@@ -251,7 +251,10 @@ describe('Tmux in the chat details sidebar', () => {
     expect(labels).not.toContain('Mods')
     expect(html).toMatch(/aria-selected="true"[^>]*>Notes/)
     expect(html).toContain('<span class="mono mod-plugin">notes</span>')
-    expect(html).not.toContain('<span class="mono mod-plugin">github-project</span>')
+    // Unselected Mod panes stay mounted but hidden, so a Mod client keeps its state across tab switches.
+    expect(html).toMatch(/<div hidden="">\s*<section class="mods-tab mod-pane"><header><b>GitHub</)
+    expect(html).not.toMatch(/<div hidden="">\s*<section class="mods-tab mod-pane"><header><b>Notes</)
+    expect(render('files')).toMatch(/<div hidden="">\s*<section class="mods-tab mod-pane"><header><b>Notes</)
     expect(render('mod:gone')).toMatch(/aria-selected="true"[^>]*>Status/)
   })
 })

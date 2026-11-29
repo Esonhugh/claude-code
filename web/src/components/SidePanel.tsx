@@ -717,16 +717,18 @@ export function SidePanel({
           <MonitorPane t={t} tasks={chat.tasks} groups={bg.groups} details={bg.details} onStop={onStopTask} />
         )}
         {tab === 'mods' && <ModsTab mods={chat.mods} t={t} />}
-        {modPane && tab === `mod:${modPane.id}` && (
-          <ModPaneTab
-            key={modPane.id}
-            pane={modPane}
-            mods={chat.mods}
-            request={onModsRequest}
-            t={t}
-            onCanvas={canvasMod === modPane.id ? undefined : () => onModCanvas(modPane)}
-          />
-        )}
+        {/* Mounted while hidden so a Mod client keeps its state across tab switches. */}
+        {chat.mods.panes.map(pane => (
+          <div key={pane.id} hidden={tab !== `mod:${pane.id}`}>
+            <ModPaneTab
+              pane={pane}
+              mods={chat.mods}
+              request={onModsRequest}
+              t={t}
+              onCanvas={canvasMod === pane.id ? undefined : () => onModCanvas(pane)}
+            />
+          </div>
+        ))}
         {tab === 'bg' && (
           <BackgroundPane t={t} tasks={chat.tasks} groups={bg.groups} details={bg.details} onStop={onStopTask} />
         )}
