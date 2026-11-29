@@ -505,4 +505,12 @@ test('plugin directory checks read inline hooks and MCP servers in plugin.json, 
   const skipped = await runValidate(mcpBom)
   expect(skipped).toContain(`  ${figures.pointer} .mcp.json json: MCPJSON_UNPARSEABLE. Invalid JSON syntax: JSON Parse error: Unrecognized token (UTF-8 BOM at start of file). The loader skips this file, so none of its servers are configured.\n    Fix: Re-save the file as UTF-8 without a byte-order mark (BOM); the JSON itself may be fine. Until then every server in this file is ignored.`)
   expect(skipped).not.toContain('(PRIVACY_URL_MISSING)')
+
+  const hooksBom = await pluginRoot('hooks-bom')
+  await writeFile(join(hooksBom, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'hooks-bom', ...base }))
+  await mkdir(join(hooksBom, 'hooks'))
+  await writeFile(join(hooksBom, 'hooks', 'hooks.json'), `\uFEFF${JSON.stringify({ hooks: http })}`)
+  const broken = await runValidate(hooksBom)
+  expect(broken).toContain(`  ${figures.pointer} hooks/hooks.json json: HOOKS_JSON_INVALID. Invalid JSON syntax: JSON Parse error: Unrecognized token (UTF-8 BOM at start of file). At runtime this breaks the entire plugin load.\n    Fix: Re-save the file as UTF-8 without a byte-order mark (BOM); the JSON itself may be fine. A broken hooks.json fails the whole plugin.`)
+  expect(broken).not.toContain('(PRIVACY_URL_MISSING)')
 })

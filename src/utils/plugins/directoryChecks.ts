@@ -17,6 +17,7 @@ const RULES = {
   PATH_TRAVERSAL: { title: 'Path climbs out of the plugin', severity: 'error', fix: 'Reference the file by its plain plugin-relative path (./servers.json).' },
   MCPJSON_UNPARSEABLE: { title: null, severity: 'error', fix: null },
   MANIFEST_INVALID_JSON: { title: null, severity: 'error', fix: null },
+  HOOKS_JSON_INVALID: { title: null, severity: 'error', fix: null },
   ARCHIVE_OS_METADATA_FILE: { title: 'macOS or Windows system file in the plugin', severity: 'warning', fix: null },
 } satisfies Record<string, { title: string | null; severity: Severity; fix: string | null }>
 
@@ -309,6 +310,14 @@ async function iconFindings(root: string, manifest: Record<string, unknown>): Pr
   return findings
 }
 
+const bomError = 'Invalid JSON syntax: JSON Parse error: Unrecognized token (UTF-8 BOM at start of file)'
+const bomFix = 'Re-save the file as UTF-8 without a byte-order mark (BOM); the JSON itself may be fine.'
+
+async function startsWithBom(root: string, file: string): Promise<boolean> {
+  const read = await readPluginFile(root, file, README_MAX_BYTES)
+  return read.bytes?.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])) === true
+}
+
 async function readJson(root: string, file: string): Promise<unknown> {
   const read = await readPluginFile(root, file, README_MAX_BYTES)
   if (!read.bytes) return undefined
@@ -362,6 +371,8 @@ async function connections(root: string, manifest: Record<string, unknown>, find
     hooksFiles.push({ file: file.replace(/^\.\//, ''), value: await readJson(root, file) })
   }
   for (const { file, value } of hooksFiles) {
+    if (file !== MANIFEST && (await startsWithBom(root, file)))
+      findings.push({ ...finding('HOOKS_JSON_INVALID', file, 'json', `${bomError}. At runtime this breaks the entire plugin load.`), fix: `${bomFix} A broken hooks.json fails the whole plugin.` })
     if (!isObject(value)) continue
     if (Array.isArray(value.modules) && value.modules.length > 0 && !moduleFiles.includes(file)) moduleFiles.push(file)
     if (!isObject(value.hooks)) continue
@@ -466,12 +477,9 @@ export async function lintPluginForDirectory(pluginRoot: string): Promise<Direct
   const manifest = await readJson(root, MANIFEST)
   if (!isObject(manifest)) return null
   const findings: DirectoryFinding[] = []
-  const bom = Buffer.from([0xef, 0xbb, 0xbf])
-  const bomError = 'Invalid JSON syntax: JSON Parse error: Unrecognized token (UTF-8 BOM at start of file)'
-  const bomFix = 'Re-save the file as UTF-8 without a byte-order mark (BOM); the JSON itself may be fine.'
-  if ((await readPluginFile(root, MANIFEST, README_MAX_BYTES)).bytes?.subarray(0, 3).equals(bom))
+  if (await startsWithBom(root, MANIFEST))
     findings.push({ ...finding('MANIFEST_INVALID_JSON', MANIFEST, 'json', bomError), fix: bomFix })
-  if ((await readPluginFile(root, '.mcp.json', README_MAX_BYTES)).bytes?.subarray(0, 3).equals(bom))
+  if (await startsWithBom(root, '.mcp.json'))
     findings.push({ ...finding('MCPJSON_UNPARSEABLE', '.mcp.json', 'json', `${bomError}. The loader skips this file, so none of its servers are configured.`), fix: `${bomFix} Until then every server in this file is ignored.` })
   const notes: string[] = []
   const claudePlugin = await readdir(path.join(root, '.claude-plugin'), { withFileTypes: true }).catch(() => [])
