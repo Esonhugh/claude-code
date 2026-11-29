@@ -281,19 +281,20 @@ export function useGrid(box: RefObject<HTMLElement | null>, rows?: number): Grid
   useLayoutEffect(() => {
     const el = box.current
     if (!el) return
-    const probe = document.createElement('span')
-    probe.className = 'mod-cell-probe'
-    probe.textContent = '0'.repeat(10)
-    el.appendChild(probe)
-    const cell = probe.getBoundingClientRect()
-    probe.remove()
-    const cw = cell.width / 10 || 8
-    const ch = cell.height || 18
     let timer = 0
     const measure = () => {
       const r = el.getBoundingClientRect()
-      // A hidden canvas tab measures 0 wide: keep the last grid rather than shrink its Client.
+      // A hidden tab measures 0 wide: keep the last grid rather than shrink its Client.
       if (!r.width && !r.height) return
+      // Measured with the box, since a box mounted hidden has no font metrics yet.
+      const probe = document.createElement('span')
+      probe.className = 'mod-cell-probe'
+      probe.textContent = '0'.repeat(10)
+      el.appendChild(probe)
+      const cell = probe.getBoundingClientRect()
+      probe.remove()
+      const cw = cell.width / 10 || 8
+      const ch = cell.height || 18
       const next = {
         columns: Math.max(10, Math.floor(r.width / cw)),
         rows: rows ?? Math.max(4, Math.floor((r.height || window.innerHeight * 0.6) / ch)),
