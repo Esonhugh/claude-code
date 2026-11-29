@@ -498,4 +498,11 @@ test('plugin directory checks read inline hooks and MCP servers in plugin.json, 
   const bom = await pluginRoot('bom')
   await writeFile(join(bom, '.claude-plugin', 'plugin.json'), `\uFEFF${JSON.stringify({ name: 'bom', ...base })}`)
   expect(await runValidate(bom)).toContain(`  ${figures.pointer} .claude-plugin/plugin.json json: MANIFEST_INVALID_JSON. Invalid JSON syntax: JSON Parse error: Unrecognized token (UTF-8 BOM at start of file)\n    Fix: Re-save the file as UTF-8 without a byte-order mark (BOM); the JSON itself may be fine.`)
+
+  const mcpBom = await pluginRoot('mcp-bom')
+  await writeFile(join(mcpBom, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'mcp-bom', ...base }))
+  await writeFile(join(mcpBom, '.mcp.json'), `\uFEFF${JSON.stringify({ mcpServers: remote })}`)
+  const skipped = await runValidate(mcpBom)
+  expect(skipped).toContain(`  ${figures.pointer} .mcp.json json: MCPJSON_UNPARSEABLE. Invalid JSON syntax: JSON Parse error: Unrecognized token (UTF-8 BOM at start of file). The loader skips this file, so none of its servers are configured.\n    Fix: Re-save the file as UTF-8 without a byte-order mark (BOM); the JSON itself may be fine. Until then every server in this file is ignored.`)
+  expect(skipped).not.toContain('(PRIVACY_URL_MISSING)')
 })
