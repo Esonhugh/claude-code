@@ -183,7 +183,8 @@ function checkPathTraversal(
   errors: ValidationError[],
   hint?: string,
 ): void {
-  if (p.includes('..')) {
+  const bare = p.replace(/^[a-zA-Z]:/, '')
+  if (/(^|[\\/])\.\.([\\/]|$)/.test(bare) || bare.split(/[/\\]/).some(part => /^\.\. [ .]*$/.test(part))) {
     errors.push({
       path: field,
       message: hint
@@ -288,6 +289,103 @@ function marketplaceSourceHint(p: string): string {
 /**
  * Validate a plugin manifest file (plugin.json)
  */
+const MCPB_CACHE = '.mcpb-cache'
+const COMPONENT_PATHS: {
+  key: string
+  recordPathProperty?: string
+  bareStringIndexed?: boolean
+  bareStringOnly?: boolean
+  jsonFile?: boolean
+  acceptsUrl?: boolean
+}[] = [
+  { key: 'commands', recordPathProperty: 'source' },
+  { key: 'hooks', bareStringIndexed: true, jsonFile: true },
+  { key: 'agents', bareStringIndexed: true },
+  { key: 'skills', bareStringIndexed: true },
+  { key: 'outputStyles' },
+  { key: 'themes' },
+  { key: 'monitors', jsonFile: true },
+  { key: 'lspServers', jsonFile: true },
+  { key: 'workflows', bareStringIndexed: true },
+  { key: 'types', bareStringOnly: true },
+  { key: 'mcpServers', jsonFile: true, acceptsUrl: true },
+]
+
+// Official 2.1.329 (its Zt walk in hn) stats every component path plugin.json
+// names, whether or not the schema accepted the manifest.
+async function checkComponentPaths(
+  manifest: Record<string, unknown>,
+  pluginRoot: string,
+  errors: ValidationError[],
+): Promise<void> {
+  const experimental = isRecord(manifest.experimental) ? manifest.experimental : undefined
+  for (const spec of COMPONENT_PATHS) {
+    let value = manifest[spec.key]
+    let field = spec.key
+    if (
+      (spec.key === 'monitors' || spec.key === 'themes') &&
+      experimental !== undefined &&
+      Object.hasOwn(experimental, spec.key) &&
+      experimental[spec.key] != null
+    ) {
+      value = experimental[spec.key]
+      field = `experimental.${spec.key}`
+    }
+    const entries: [string, unknown][] = []
+    if (spec.bareStringOnly) entries.push([field, value])
+    else if (Array.isArray(value)) value.forEach((item, i) => entries.push([`${field}[${i}]`, item]))
+    else if (!isRecord(value)) entries.push([spec.bareStringIndexed ? `${field}[0]` : field, value])
+    else if (spec.recordPathProperty !== undefined) {
+      for (const [name, item] of Object.entries(value)) {
+        if (isRecord(item)) entries.push([`${field}.${name}.${spec.recordPathProperty}`, item[spec.recordPathProperty]])
+      }
+    }
+    for (const [at, relPath] of entries) {
+      if (typeof relPath !== 'string' || (spec.acceptsUrl && /^[a-z][a-z0-9+.-]*:\/\//i.test(relPath))) continue
+      const target = path.resolve(pluginRoot, relPath)
+      if (path.relative(pluginRoot, target).split(path.sep).includes(MCPB_CACHE)) {
+        errors.push({
+          path: at,
+          message: `Path not loaded: ${relPath}: it leads into ${MCPB_CACHE}, which Claude Code may have overwritten when it unpacked the plugin's MCP bundles; the plugin's author needs to move it to another folder`,
+        })
+        continue
+      }
+      const before = errors.length
+      checkPathTraversal(relPath, at, errors)
+      if (errors.length > before || path.isAbsolute(relPath) || /^[a-zA-Z]:/.test(relPath)) continue
+      let info
+      try {
+        info = await stat(target)
+      } catch (error) {
+        const code = getErrnoCode(error)
+        const consequence = spec.key === 'mcpServers' && relPath.endsWith('.json')
+          ? 'The plugin loader skips a missing MCP servers file without reporting it, so none of its servers will load.'
+          : 'The runtime loader will report this as a load failure.'
+        errors.push({
+          path: at,
+          message: `Path not found: ${relPath}${code && code !== 'ENOENT' ? ` (${code})` : ''}. ${consequence}`,
+        })
+        continue
+      }
+      if (spec.key === 'skills' && !info.isDirectory()) {
+        const parent = path.dirname(relPath)
+        const hint = path.basename(relPath).toLowerCase() === 'skill.md'
+          ? parent === '.'
+            ? " — point to the plugin root '.' instead"
+            : ` — point to the parent directory '${parent}' instead`
+          : ''
+        errors.push({
+          path: at,
+          message: `Path is a file; skills entries must be directories containing SKILL.md${hint}: ${relPath}`,
+        })
+      }
+      if (spec.jsonFile && relPath.endsWith('.json') && info.isDirectory()) {
+        errors.push({ path: at, message: `Path is a directory; ${spec.key} must point to a JSON file: ${relPath}` })
+      }
+    }
+  }
+}
+
 export async function validatePluginManifest(
   filePath: string,
 ): Promise<ValidationResult> {
@@ -337,44 +435,6 @@ export async function validatePluginManifest(
     }
   }
 
-  // Check for path traversal in the parsed JSON before schema validation
-  // This ensures we catch security issues even if schema validation fails
-  if (parsed && typeof parsed === 'object') {
-    const obj = parsed as Record<string, unknown>
-
-    // Check commands
-    if (obj.commands) {
-      const commands = Array.isArray(obj.commands)
-        ? obj.commands
-        : [obj.commands]
-      commands.forEach((cmd, i) => {
-        if (typeof cmd === 'string') {
-          checkPathTraversal(cmd, `commands[${i}]`, errors)
-        }
-      })
-    }
-
-    // Check agents
-    if (obj.agents) {
-      const agents = Array.isArray(obj.agents) ? obj.agents : [obj.agents]
-      agents.forEach((agent, i) => {
-        if (typeof agent === 'string') {
-          checkPathTraversal(agent, `agents[${i}]`, errors)
-        }
-      })
-    }
-
-    // Check skills
-    if (obj.skills) {
-      const skills = Array.isArray(obj.skills) ? obj.skills : [obj.skills]
-      skills.forEach((skill, i) => {
-        if (typeof skill === 'string') {
-          checkPathTraversal(skill, `skills[${i}]`, errors)
-        }
-      })
-    }
-  }
-
   // Surface marketplace-only fields as a warning BEFORE validation flags
   // them. `claude plugin validate` is a developer tool — authors running it
   // want to know these fields don't belong here. But it's a warning, not an
@@ -413,8 +473,13 @@ export async function validatePluginManifest(
     errors.push(...formatZodErrors(result.error))
   }
 
+  const manifestDir = path.dirname(absolutePath)
+  const pluginRoot = path.basename(manifestDir) === '.claude-plugin'
+    ? path.dirname(manifestDir)
+    : manifestDir
   if (typeof parsed === 'object' && parsed !== null) {
     const raw = parsed as Record<string, unknown>
+    await checkComponentPaths(raw, pluginRoot, errors)
     checkServerNetworks(raw.mcpServers, '', warnings)
     checkNetwork(raw.network, 'network', warnings)
   }
@@ -467,11 +532,7 @@ export async function validatePluginManifest(
       })
     }
 
-    const manifestDir = path.dirname(absolutePath)
-    const pluginRoot = path.basename(manifestDir) === '.claude-plugin'
-      ? path.dirname(manifestDir)
-      : manifestDir
-    if (manifest.types) {
+    if (manifest.types && !errors.some(error => error.path === 'types')) {
       try {
         const contract = await loadTypeContract(pluginRoot, manifest.types)
         notes.push(

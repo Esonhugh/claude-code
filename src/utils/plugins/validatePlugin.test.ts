@@ -754,3 +754,51 @@ test('hooks.json with a second module is refused in official 2.1.329 wording', a
   const hooks = (await validatePluginContents(root)).find(result => result.fileType === 'hooks')!
   expect(hooks.errors.map(e => e.message)).toEqual(['hooks.json `modules` names one hooks module per plugin; a second entry is refused'])
 })
+
+test('checks every component path plugin.json names like official 2.1.329', async () => {
+  const root = await pluginRoot()
+  await mkdir(join(root, 'cmds'))
+  await mkdir(join(root, 'skills', 's1'), { recursive: true })
+  await mkdir(join(root, 'hk.json'))
+  await mkdir(join(root, 'lsp.json'))
+  await mkdir(join(root, '.mcpb-cache', 'x'), { recursive: true })
+  await writeFile(join(root, 'skills', 's1', 'SKILL.md'), '# s')
+  await writeFile(join(root, 'm.json'), '{}')
+  await writeFile(join(root, '.mcpb-cache', 'x', 'm.json'), '{}')
+  await writeFile(join(root, 'a..b.md'), '# a')
+  await writeFile(
+    join(root, '.claude-plugin', 'plugin.json'),
+    JSON.stringify({
+      name: 'mp',
+      commands: ['./cmds', './nocmd', './a..b.md', '../up'],
+      agents: './noagent.md',
+      skills: ['./skills/s1/SKILL.md', './skills/s1', './skills/nos'],
+      hooks: ['./hk.json', './nohooks.json'],
+      outputStyles: './nostyles',
+      lspServers: './lsp.json',
+      experimental: { monitors: './nomon.json' },
+      types: './nope.d.ts',
+      mcpServers: ['./m.json', './nope.json', '../x.json', './.mcpb-cache/x/m.json', 'https://example.com/m.json', './nojs'],
+    }),
+  )
+  const result = await validatePluginManifest(join(root, '.claude-plugin', 'plugin.json'))
+  const loadFailure = 'The runtime loader will report this as a load failure.'
+  expect(result.errors.filter(e => e.message.startsWith('Path ')).map(e => `${e.path}: ${e.message}`)).toEqual([
+    `commands[1]: Path not found: ./nocmd. ${loadFailure}`,
+    'commands[3]: Path contains ".." which could be a path traversal attempt: ../up',
+    'hooks[0]: Path is a directory; hooks must point to a JSON file: ./hk.json',
+    `hooks[1]: Path not found: ./nohooks.json. ${loadFailure}`,
+    `agents[0]: Path not found: ./noagent.md. ${loadFailure}`,
+    "skills[0]: Path is a file; skills entries must be directories containing SKILL.md — point to the parent directory './skills/s1' instead: ./skills/s1/SKILL.md",
+    `skills[2]: Path not found: ./skills/nos. ${loadFailure}`,
+    `outputStyles: Path not found: ./nostyles. ${loadFailure}`,
+    `experimental.monitors: Path not found: ./nomon.json. ${loadFailure}`,
+    'lspServers: Path is a directory; lspServers must point to a JSON file: ./lsp.json',
+    `types: Path not found: ./nope.d.ts. ${loadFailure}`,
+    'mcpServers[1]: Path not found: ./nope.json. The plugin loader skips a missing MCP servers file without reporting it, so none of its servers will load.',
+    'mcpServers[2]: Path contains ".." which could be a path traversal attempt: ../x.json',
+    "mcpServers[3]: Path not loaded: ./.mcpb-cache/x/m.json: it leads into .mcpb-cache, which Claude Code may have overwritten when it unpacked the plugin's MCP bundles; the plugin's author needs to move it to another folder",
+    `mcpServers[5]: Path not found: ./nojs. ${loadFailure}`,
+  ])
+  expect(result.errors.filter(e => e.path === 'types')).toHaveLength(1)
+})
