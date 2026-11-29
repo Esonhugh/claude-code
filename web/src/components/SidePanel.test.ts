@@ -181,8 +181,8 @@ describe('Tmux in the chat details sidebar', () => {
   it('shows the selected snapshot in the existing shell and preserves the Files tab', async () => {
     const html = await render({ sessionId: 's1', toolUseId: 'capture' })
     expect(html).toContain('class="side open"')
-    expect(html).toContain('aria-selected="true">Tmux</button>')
-    expect(html).toContain('aria-selected="false">Files')
+    expect(html).toMatch(/aria-selected="true"[^>]*>Tmux<\/button>/)
+    expect(html).toMatch(/aria-selected="false"[^>]*>Files/)
     expect(html).toContain('&lt;b&gt;one&lt;/b&gt;\ntwo</pre>')
     expect(html).toContain('tmuxResultJson')
     expect(html).not.toContain('class="filelist"')
@@ -220,7 +220,7 @@ describe('Tmux in the chat details sidebar', () => {
   it('restores the real Files pane without a matching session and tool selection', async () => {
     for (const selection of [undefined, { sessionId: 'old', toolUseId: 'capture' }, { sessionId: 's1', toolUseId: 'read' }]) {
       const html = await render(selection)
-      expect(html).toContain('aria-selected="true">Files')
+      expect(html).toMatch(/aria-selected="true"[^>]*>Files/)
       expect(html).toContain('note.txt')
       expect(html).not.toContain('tmux-details')
     }

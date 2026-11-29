@@ -188,6 +188,20 @@ test('an interrupt stops background agents and workflows, each ending before it 
   expect(state.tasks.w1).toMatchObject({ status: 'killed', notified: true })
 })
 
+// The sweep tells the main thread of every agent it stopped, nested ones included.
+test('an interrupt marks a stopped nested agent notification as going to the main thread', async () => {
+  const { stopBackgroundAgentTasks } = await import('../../tasks/LocalAgentTask/LocalAgentTask.js')
+  registerTask(agentTask, setAppState)
+  registerTask({ ...agentTask, id: 'a2', spawnDepth: 2, ownerAgentId: 'a1' } as unknown as TaskState, setAppState)
+  drainSdkEvents()
+  stopBackgroundAgentTasks(state.tasks, setAppState)
+  const ended = events().filter(e => e.subtype === 'task_notification') as { task_id: string; parent_task_id?: string | null; notification_to_main?: true }[]
+  expect(ended.map(e => [e.task_id, e.parent_task_id, e.notification_to_main])).toEqual([
+    ['a1', null, undefined],
+    ['a2', 'a1', true],
+  ])
+})
+
 // Like official 2.1.318: a subagent launched from inside another agent names
 // that agent's task; one launched by the main thread or an untracked launcher
 // carries no parent_task_id.

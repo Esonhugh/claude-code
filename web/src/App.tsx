@@ -40,7 +40,7 @@ import { Preview } from './components/Preview'
 import { ProjectDialog } from './components/ProjectDialog'
 import { ProjectView } from './components/ProjectView'
 import { type DialogKind, Sidebar, type SidebarProject } from './components/Sidebar'
-import { SidePanel, type SideTab } from './components/SidePanel'
+import { ProjectWorkspacePanel, SidePanel, type SideTab } from './components/SidePanel'
 import { StartPage } from './components/StartPage'
 import { ColumnDrag, type Columns, columnVars } from './components/ColumnDrag'
 import { FootMenu, followScroll, formatElapsed, readStored, type T, writeStored } from './components/ui'
@@ -54,6 +54,7 @@ import {
   controlRequest,
   currentTodos,
   MOD_ANSWERS,
+  mergeTaskNotes,
   type ModelOption,
   type ModPane,
   type PromptDecoration,
@@ -71,7 +72,7 @@ import {
   userMessage,
   usesTaskList,
 } from './protocol'
-import { agentInputs, messageTarget, notesByItem, taskNoteText } from './projects'
+import { agentInputs, finishCoordinatorOpen, messageTarget, notesByItem, taskNoteText, workspaceTreeScope } from './projects'
 import { turnSources } from './sources'
 import { appReducer, type HistoryEntry, initialAppState, type SessionChat } from './store'
 import { nativeCommand, type SlashCommand, withPageCommands } from './commands'
@@ -206,7 +207,7 @@ export function App() {
   // Per session: the Mod panes put on the canvas (tabs beside the file shown there), and that file.
   const [canvasMods, setCanvasMods] = useState<Record<string, string[]>>({})
   const [canvasFile, setCanvasFile] = useState<Record<string, Exclude<Canvas, { mod: string }>>>({})
-  const [info, setInfo] = useState<{ workspace?: string; tempRoot?: string; previewOrigins: string[]; version?: string; local?: boolean; brandIcon?: string }>({
+  const [info, setInfo] = useState<{ workspace?: string; tempRoot?: string; previewOrigins: string[]; version?: string; local?: boolean; brandIcon?: string; workspaceTree?: boolean }>({
     previewOrigins: [],
   })
   const [brandIcon, setBrandIcon] = useState<string>()
@@ -234,6 +235,13 @@ export function App() {
   projectsRef.current = projects
   // The project shown in place of the chat; its coordinator is `state.view`.
   const [projectId, setProjectId] = useState<string>()
+  const navigation = useRef<{ sequence: number; projectId?: string }>({ sequence: 0 })
+  const locationTarget = () => /^#([sp])=([\w-]+)$/.exec(location.hash)
+  const restoreTo = useRef(locationTarget())
+  const beginNavigation = (projectId?: string) => {
+    restoreTo.current = null
+    return (navigation.current = { sequence: navigation.current.sequence + 1, projectId })
+  }
   const [projectDialog, setProjectDialog] = useState<'new' | Project>()
   const pendingRequests = useRef(new Map<string, { id: string; settle: (response: Record<string, unknown>) => void }>())
   // The last session's models, with the provider they came from: another provider's list is stale.
@@ -317,6 +325,8 @@ export function App() {
     if (!rightClick) opener.focus({ preventScroll: true })
     setChatImage({ sessionId: view, src, alt: img.alt, opener, menu: rightClick ? { x: e.clientX, y: e.clientY } : undefined })
   }
+  const treeScope = info.workspaceTree ? workspaceTreeScope(project?.id, view) : undefined
+  const projectWorkspace = treeScope?.kind === 'project' ? treeScope.id : undefined
   const draftKey = view ?? ''
   const draft = drafts[draftKey] ?? ''
   const setDraft = (value: string) => setDrafts(d => ({ ...d, [draftKey]: value }))
@@ -483,13 +493,13 @@ export function App() {
     setWorkflowId(undefined)
     setTmuxSelection(undefined)
     setSheetOpen(false)
-  }, [view, inProject])
+  }, [view, inProject, projectWorkspace])
   const items = chat?.items
   // An agent the main conversation started that handed back its report or ended, under the turn it ended in.
   const agentNotes = useMemo(
     () =>
       notesByItem(
-        (chat?.taskNotes ?? []).filter(note => {
+        mergeTaskNotes(chat?.taskNotes ?? []).filter(note => {
           const task = tasks?.[note.taskId]
           return task !== undefined && (canChat(task) || task.type === 'local_bash' || task.type === 'local_workflow') && task.depth <= 1
         }),
@@ -597,10 +607,10 @@ export function App() {
     document.title = uiName
   }, [uiName])
   useEffect(() => {
-    document.body.classList.toggle('nosess', !chat)
+    document.body.classList.toggle('nosess', !chat && !projectWorkspace)
     document.body.classList.toggle('art', previewing)
     document.body.classList.toggle('proj', inProject)
-  }, [chat, previewing, inProject])
+  }, [chat, previewing, inProject, projectWorkspace])
 
   useEffect(() => {
     void refreshHistory()
@@ -612,7 +622,7 @@ export function App() {
           writeStored(CLI_THEME_KEY, res.theme)
           if (readStored<Theme | undefined>(THEME_KEY, undefined) === undefined) setThemeState(res.theme)
         }
-        setInfo({ workspace: res.workspace, tempRoot: res.temp_root, previewOrigins: res.preview_origins ?? [], version: res.version, local: res.local, brandIcon: res.brand_icon })
+        setInfo({ workspace: res.workspace, tempRoot: res.temp_root, previewOrigins: res.preview_origins ?? [], version: res.version, local: res.local, brandIcon: res.brand_icon, workspaceTree: res.workspace_tree })
       },
       () => {},
     )
@@ -782,7 +792,7 @@ export function App() {
 
   const getSettings = (id: string) => request(id, REQUEST_PREFIX.settings, { subtype: 'get_settings' })
 
-  const attach = async (id: string): Promise<void> => {
+  const attach = async (id: string, current = () => true): Promise<void> => {
     // Stream deltas come many times a frame; they are drawn once per frame.
     // Anything else draws the deltas before it first, so the order holds.
     let deltas: unknown[] = []
@@ -795,7 +805,9 @@ export function App() {
       deltas = []
       dispatch({ type: 'chat', id, action: { type: 'messages', raws } })
     }
+    let accepted = false
     const socket = await openSessionSocket(id, raw => {
+      if (!accepted && !current()) return
       if ((raw as { type?: string }).type === 'stream_event') {
         deltas.push(raw)
         frame ||= requestAnimationFrame(flush)
@@ -828,6 +840,11 @@ export function App() {
         setTimeout(() => void refreshHistory(), 500)
       }
     })
+    if (!current()) {
+      socket.close()
+      return
+    }
+    accepted = true
     socket.addEventListener('close', event => {
       flush()
       if (sockets.current.get(id) !== socket) return
@@ -894,8 +911,9 @@ export function App() {
     void refreshHistory()
   }
 
-  const loadInto = async (id: string, before?: number) => {
+  const loadInto = async (id: string, before?: number, current = () => true) => {
     const page = await loadTranscript(id, before)
+    if (!current()) return
     dispatch({
       type: 'loaded',
       id,
@@ -921,6 +939,7 @@ export function App() {
   }
 
   const openSession = (entry: HistoryEntry): Promise<void> => {
+    beginNavigation()
     setProjectId(undefined)
     stickToBottom.current = true
     dispatch({ type: 'view', id: entry.id })
@@ -983,66 +1002,88 @@ export function App() {
 
   /** Shows a project: starts or resumes its coordinator and attaches to it. */
   const openProject = (p: Project): Promise<void> => {
+    const previous = navigation.current
+    const pending = previous.projectId === p.id && opening.current.get(`p:${previous.sequence}`)
+    if (pending) return pending
+    const target = beginNavigation(p.id)
+    const current = () => navigation.current === target
     setSidebarOpen(false)
     setPreview(undefined)
     setStartError(undefined)
     setProjectId(p.id)
-    return openOnce(`p:${p.id}`, () => connectProject(p))
-  }
-  const connectProject = async (p: Project) => {
-    try {
-      const created = await openCoordinator(p.id)
-      const id = created.session_id
-      setProjects(list => list.map(x => (x.id === p.id ? { ...x, coordinator_session_id: id, running: true } : x)))
-      dispatch({ type: 'view', id })
-      if (!stateRef.current.chats[id]) {
+    // Reselecting the open project keeps its view (and the task drafts in it) mounted.
+    if (previous.projectId !== p.id) dispatch({ type: 'view', id: null })
+    let selected: string | undefined
+    return openOnce(`p:${target.sequence}`, () => finishCoordinatorOpen(current, {
+      open: () => openCoordinator(p.id),
+      select: created => {
+        selected = created.session_id
+        const id = selected
+        setProjects(list => list.map(x => (x.id === p.id ? { ...x, coordinator_session_id: id, running: true } : x)))
+        dispatch({ type: 'view', id })
+      },
+      prepare: async created => {
+        const id = created.session_id
+        const existing = stateRef.current.chats[id]
+        if (existing && existing.mode !== 'connecting') return
         dispatch({ type: 'mode', id, mode: 'connecting' })
-        const empty = () => dispatch({ type: 'loaded', id, messages: [], start: 0, workDir: created.work_dir })
-        // A new coordinator has no transcript yet.
+        const empty = () => {
+          if (current()) dispatch({ type: 'loaded', id, messages: [], start: 0, workDir: created.work_dir })
+        }
         if (created.fresh) empty()
-        else await loadInto(id).catch(empty)
-      }
-      if (sockets.current.has(id)) return
-      const running = await listRunning().catch(() => [])
-      if (running.find(r => r.id === id)?.attached) {
-        dispatch({ type: 'mode', id, mode: 'elsewhere' })
-        return
-      }
-      // A coordinator started again gets the context window it last had from the server, with its model and effort.
-      await attach(id)
-    } catch (err) {
-      setProjectId(undefined)
-      dispatch({ type: 'view', id: null })
-      setStartError(t('connectFailed', { error: err instanceof Error ? err.message : String(err) }))
-    }
+        else await loadInto(id, undefined, current).catch(empty)
+      },
+      attach: async ({ session_id: id }) => {
+        if (sockets.current.has(id)) return
+        const running = await listRunning().catch(() => [])
+        if (!current()) return
+        if (running.find(r => r.id === id)?.attached) {
+          dispatch({ type: 'mode', id, mode: 'elsewhere' })
+          return
+        }
+        await attach(id, current)
+      },
+      fail: err => {
+        // Keep the selected session, even if it has no verified tree root.
+        if (selected) dispatch({ type: 'mode', id: selected, mode: 'readonly' })
+        setStartError(t('connectFailed', { error: err instanceof Error ? err.message : String(err) }))
+      },
+    }))
   }
 
-  // The open session or project is kept in the address (`#s=<id>`, `#p=<id>`), so a reload reopens it.
-  const restoreTo = useRef(/^#([sp])=([\w-]+)$/.exec(location.hash))
-  const hashTarget = inProject && projectId ? `#p=${projectId}` : view ? `#s=${view}` : ''
+  // Reload and browser navigation use the same selection paths as the sidebar.
+  const hashTarget = projectId ? `#p=${projectId}` : view ? `#s=${view}` : ''
   useEffect(() => {
     if (restoreTo.current) return
     if (location.hash !== hashTarget) history.replaceState(null, '', hashTarget || location.pathname + location.search)
   }, [hashTarget])
   useEffect(() => {
-    const want = restoreTo.current
-    if (!want) return
-    if (!sidebarLoaded) return
-    restoreTo.current = null
-    const [, kind, id] = want
-    const p = kind === 'p' ? projects.find(x => x.id === id) : undefined
-    const entry = kind === 's' ? state.history.find(h => h.id === id) : undefined
-    if (p) void openProject(p)
-    else if (entry) void openSession(entry)
-    // Older than the sidebar's first page: open it if its transcript is still there.
-    else if (kind === 's') {
-      void loadTranscript(id).then(
-        page => openSession({ id, title: page.title ?? id, cwd: page.cwd, lastModified: 0 }),
-        () => history.replaceState(null, '', location.pathname + location.search),
-      )
+    const restore = (want: RegExpExecArray) => {
+      const [, kind, id] = want
+      const p = kind === 'p' ? projectsRef.current.find(x => x.id === id) : undefined
+      const entry = kind === 's' ? stateRef.current.history.find(h => h.id === id) : undefined
+      if (p) void openProject(p)
+      else if (entry) void openSession(entry)
+      // Older than the sidebar's first page: keep the selected ID, even if its transcript fails.
+      else if (kind === 's') void openSession({ id, title: id, lastModified: 0 })
+      else {
+        newChat()
+        history.replaceState(null, '', location.pathname + location.search)
+      }
     }
-    // Gone (deleted, archived): the start page, without the stale address.
-    else history.replaceState(null, '', location.pathname + location.search)
+    if (!sidebarLoaded) return
+    if (restoreTo.current) {
+      const want = restoreTo.current
+      restoreTo.current = null
+      restore(want)
+    }
+    const onHashChange = () => {
+      const want = locationTarget()
+      if (want) restore(want)
+      else newChat()
+    }
+    window.addEventListener('hashchange', onHashChange)
+    return () => window.removeEventListener('hashchange', onHashChange)
   }, [sidebarLoaded])
 
   /** The project keeps a permission mode only once the live coordinator accepted it. */
@@ -1327,6 +1368,8 @@ export function App() {
     const pending = attachments[''] ?? []
     if (!text && !pending.length) return
     if (!pending.length && openNative(text, '')) return
+    const target = beginNavigation()
+    const current = () => navigation.current === target
     const { cwd, mode, model, temporary, effort, contextWindow } = state.start
     setTrustDir(undefined)
     let createdId: string | undefined
@@ -1338,7 +1381,16 @@ export function App() {
       })
       const id = created.session_id
       createdId = id
+      if (!current()) {
+        void deleteTranscript(id).catch(() => {})
+        return
+      }
       const content = await prepareContent(id, text, pending)
+      if (!current()) {
+        void deleteTranscript(id).catch(() => {})
+        return
+      }
+      setProjectId(undefined)
       setDrafts(d => ({ ...d, '': '' }))
       setAttachments(a => ({ ...a, '': [] }))
       stickToBottom.current = true
@@ -1357,8 +1409,10 @@ export function App() {
       dispatch({ type: 'chat', id, action: { type: 'user', ...content, uuid } })
       send(id, userMessage(content.text, content.images, uuid))
     } catch (err) {
-      if (err instanceof NeedsTrustError) setTrustDir(err.directory)
-      else setStartError(t('connectFailed', { error: err instanceof Error ? err.message : String(err) }))
+      if (current()) {
+        if (err instanceof NeedsTrustError) setTrustDir(err.directory)
+        else setStartError(t('connectFailed', { error: err instanceof Error ? err.message : String(err) }))
+      }
       // The session was created but its socket never opened: a chat left 'connecting' can be
       // neither sent to nor resumed, so let the user resume it from read-only.
       if (createdId && stateRef.current.chats[createdId]?.mode === 'connecting') {
@@ -1459,9 +1513,11 @@ export function App() {
   const forkTurn = async (id: string, firstId: string) => {
     const { last } = turnOf(id, firstId)
     if (!last) return
+    const target = navigation.current
     try {
       const { session_id: forkId } = await forkSession(id, last)
       await refreshHistory()
+      if (navigation.current !== target) return
       await openSession(stateRef.current.history.find(h => h.id === forkId) ?? { ...stateRef.current.history.find(h => h.id === id)!, id: forkId })
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err)
@@ -1499,7 +1555,7 @@ export function App() {
   // The phone's bottom sheet likewise takes focus and returns it to the panel button.
   useEffect(() => {
     if (!sheetOpen) return
-    document.querySelector<HTMLElement>('.side [role=tab][aria-selected=true]')?.focus()
+    document.querySelector<HTMLElement>('.side [role=tab][aria-selected=true], .side [data-workspace-summary]')?.focus()
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setSheetOpen(false)
     }
@@ -1636,6 +1692,7 @@ export function App() {
   }
 
   function newChat({ cwd, temporary = false }: { cwd?: string; temporary?: boolean } = {}) {
+    beginNavigation()
     setProjectId(undefined)
     setStartError(undefined)
     setSidebarOpen(false)
@@ -1937,6 +1994,22 @@ export function App() {
     </AgentsContext.Provider>
   )
 
+  const panelButton = (
+    <button
+      type="button"
+      className="menu-btn panel-btn"
+      id="panel-btn"
+      aria-label={t('openPanel')}
+      aria-expanded={sheetOpen}
+      onClick={() => {
+        setPreview(undefined)
+        setSheetOpen(true)
+      }}
+    >
+      ▤
+    </button>
+  )
+
   const main = inProject ? null : !chat ? (
     <StartPage
       t={t}
@@ -1961,7 +2034,7 @@ export function App() {
       onStart={() => void startChat()}
       onOpen={entry => void openSession(entry)}
       onViewAll={focusSearch}
-      menuButton={menuButton}
+      menuButton={projectWorkspace ? <>{menuButton}{panelButton}</> : menuButton}
       gate={<LoginGate t={t} api={account} onKeyDialog={setKeyDialog} />}
       signedOut={signedOut}
     />
@@ -2028,19 +2101,7 @@ export function App() {
                 </FootMenu>
               </div>
             )}
-            <button
-              type="button"
-              className="menu-btn panel-btn"
-              id="panel-btn"
-              aria-label={t('openPanel')}
-              aria-expanded={sheetOpen}
-              onClick={() => {
-                setPreview(undefined)
-                setSheetOpen(true)
-              }}
-            >
-              ▤
-            </button>
+            {panelButton}
           </div>
           {team && <TeamBar t={t} team={team} name={teamName(chat.items)} onOpen={agentsValue.open} />}
           <QuoteOnSelect t={t} feed={feedRef} onQuote={quoteInChat} />
@@ -2277,7 +2338,7 @@ export function App() {
           setDialog(kind)
         }}
         projects={sidebarProjects}
-        projectId={inProject ? projectId : undefined}
+        projectId={project?.id}
         onProject={p => void openProject(p)}
         onNewProject={() => {
           setSidebarOpen(false)
@@ -2379,6 +2440,7 @@ export function App() {
             t={t}
             project={project}
             chat={chat}
+            workspaceTreeSupported={info.workspaceTree}
             models={models}
             menuButton={menuButton}
             signedOut={signedOut}
@@ -2441,6 +2503,7 @@ export function App() {
           open={sheetOpen}
           tab={sideTab}
           setTab={selectSideTab}
+          workspaceTreeSupported={info.workspaceTree}
           sessionId={view}
           chat={chat}
           title={chatTitle}
@@ -2472,6 +2535,9 @@ export function App() {
           onCloseTmux={() => setTmuxSelection(undefined)}
           onClose={() => setSheetOpen(false)}
         />
+      )}
+      {projectWorkspace && (
+        <ProjectWorkspacePanel key={projectWorkspace} projectId={projectWorkspace} t={t} open={sheetOpen} onClose={() => setSheetOpen(false)} />
       )}
       {sidebarOpen && <div className="scrim" aria-hidden="true" onClick={() => setSidebarOpen(false)} />}
       {sheetOpen && (
@@ -2559,10 +2625,13 @@ export function App() {
             setProjectDialog(undefined)
             setProjects(list => [saved, ...list.filter(x => x.id !== saved.id)])
             // A new project starts with the coordinator's input box focused.
-            if (projectDialog === 'new')
-              void openProject(saved).then(() =>
-                requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('#projview .pv-chat textarea')?.focus()),
-              )
+            if (projectDialog === 'new') {
+              const opened = openProject(saved)
+              const target = navigation.current
+              void opened.then(() => requestAnimationFrame(() => {
+                if (navigation.current === target) document.querySelector<HTMLTextAreaElement>('#projview .pv-chat textarea')?.focus()
+              }))
+            }
           }}
         />
       )}
