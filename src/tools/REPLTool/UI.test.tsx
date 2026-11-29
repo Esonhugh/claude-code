@@ -101,11 +101,11 @@ describe("a script's own failure shows under its call (official 2.1.329)", () =>
 
   test('the line of a failed script, and the reason of a refused dispatch, draw under the call', async () => {
     const draw = async (content: string) =>
-      (await renderToString(<>{REPLTool.renderToolUseErrorMessage?.(content, { verbose: false } as never)}</>, 200)).trim()
+      (await renderToString(<>{REPLTool.renderToolUseErrorMessage?.(content)}</>, 200)).trim()
     const reason = 'async REPL dispatch rejected: 8 evals already waiting or running \u2014 wait for their settles (Poll) before dispatching more'
     expect(await draw('TypeError: boom-21')).toBe('\u23bf \u00a0TypeError: boom-21')
     expect(await draw(`error: ${reason}`)).toBe(`\u23bf \u00a0${reason}`)
     // An error worded for the model keeps the standard row.
-    expect(REPLTool.renderToolUseErrorMessage?.('<tool_use_error>InputValidationError: x</tool_use_error>', { verbose: false } as never)).toBeNull()
+    expect(REPLTool.renderToolUseErrorMessage?.('<tool_use_error>InputValidationError: x</tool_use_error>')).toBeNull()
   })
 })

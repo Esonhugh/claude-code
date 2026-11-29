@@ -233,7 +233,7 @@ describe('REPL async lane (official NUe)', () => {
     const use = messages[0]!.message.content[0]! as { id: string }
     expect(use).toMatchObject({ type: 'tool_use', name: 'REPL', input: {} })
     expect(use.id).toMatch(/^repl-error-/)
-    expect(messages[1]!.message.content[0]!).toEqual({ type: 'tool_result', tool_use_id: use.id, content: 'Error: boom', is_error: true })
+    expect(messages[1]!.message.content[0] as unknown).toEqual({ type: 'tool_result', tool_use_id: use.id, content: 'Error: boom', is_error: true })
     expect((messages[1] as { toolUseResult?: unknown }).toolUseResult).toEqual({ error: 'Error: boom', shownOnCall: true })
   })
 
