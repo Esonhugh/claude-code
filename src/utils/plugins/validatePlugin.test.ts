@@ -280,6 +280,44 @@ describe('hooks module author validation', () => {
     }
   })
 
+  test('warns about a ui.render matcher that names no component or surface, and advises a hook that hides a shared component, as official does', async () => {
+    const root = await pluginRoot()
+    try {
+      await mkdir(join(root, 'hooks'), { recursive: true })
+      await writeFile(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'owner' }))
+      await writeFile(join(root, 'hooks', 'hooks.json'), JSON.stringify({ modules: ['./m.mjs'] }))
+      await writeFile(join(root, 'hooks', 'm.mjs'), `export function draw($, e, next) { return next(e) }
+export function register(on) {
+  on('ui.render', { component: 'Other' }, async ($, e, next) => next(e))
+  on('ui.render', { component: 'Spiner' }, async ($, e, next) => next(e))
+  on('ui.render', { component: ['Pane', 'Other'] }, async ($, e, next) => next(e))
+  on('ui.render', { component: 'ContextMenu', surface: 'terminal' }, async ($, e, next) => next(e))
+  on('ui.render', { component: ['Spinner', 'TurnDuration'], surface: ['mobile', 'phone'] }, async ($, e, next) => next(e))
+  on('ui.render', [{ component: 'ContextMenu', surface: 'terminal' }, { component: 'Pane' }], async ($, e, next) => next(e))
+  on('ui.render', { component: '*', surface: 'terminal' }, async ($, e, next) => next(e))
+  on('ui.render', { component: ['PromptHint', 'SessionMode', 'Pane'] }, async ($, e) => null)
+  on('ui.render', { component: 'PromptHint' }, async ($, e, next) => null)
+  on('ui.render', { component: 'PromptHint' }, async ($, e, next) => next(e))
+  on('ui.render', { component: 'SessionMode', surface: 'desktop' }, draw)
+}`)
+      const hooks = (await validatePluginContents(root)).find(result => result.fileType === 'hooks')!
+      // Captured from official 2.1.329.
+      expect(hooks.warnings.map(({ message }) => message)).toEqual([
+        'no component is named Other, so it never runs (on ui.render{component=Other})',
+        'no component is named Spiner (did you mean Spinner?), so it never runs (on ui.render{component=Spiner})',
+        'no component is named Other (on ui.render{component=Pane|Other})',
+        'ContextMenu is raised on the desktop surface only; this hook names terminal, so it never runs (on ui.render{component=ContextMenu, surface=terminal})',
+        'no surface is named phone; Spinner is raised on the terminal, desktop and vscode surfaces only, TurnDuration is raised on the terminal surface only; this hook names mobile, so it never runs (on ui.render{component=Spinner|TurnDuration, surface=mobile|phone})',
+      ])
+      expect(hooks.notes.filter(note => note.startsWith('./m.mjs advice: '))).toEqual([
+        './m.mjs advice: this hook never calls next(e), and every mod shares SessionMode, PromptHint, so a drawing it returns hides what the mods beneath draw there. To keep it, put await next(e) in its tree (on ui.render{component=PromptHint|SessionMode|Pane})',
+        './m.mjs advice: this hook never calls next(e), and every mod shares PromptHint, so a drawing it returns hides what the mods beneath draw there. To keep it, put await next(e) in its tree (on ui.render{component=PromptHint})',
+      ])
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   test('names the default matcher keys of a ui hook that does not pin them, as official does', async () => {
     const root = await pluginRoot()
     try {
