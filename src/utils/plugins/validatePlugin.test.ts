@@ -634,6 +634,13 @@ describe('official 2.1.318 manifest fields', () => {
     expect(result.warnings.filter(w => w.message.includes('headers/headersHelper'))).toEqual([])
   })
 
+  test('the kebab-case warning notes a name character that is not shown, like official 2.1.329', async () => {
+    const root = await pluginRoot()
+    await writeFile(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'c\u061cx' }))
+    const result = await validatePluginManifest(join(root, '.claude-plugin', 'plugin.json'))
+    expect(result.warnings.find(w => w.path === 'name')?.message).toEndWith('"my-plugin"). The name holds a character that is not shown here.')
+  })
+
   test('refuses a plugin.json name with control or bidirectional-formatting characters', async () => {
     const root = await pluginRoot()
     await writeFile(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'c\u202ex' }))

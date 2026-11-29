@@ -972,7 +972,8 @@ export async function validatePluginManifest(
               `and cannot install it from a marketplace that lists it under this name. The `
             : `Claude Code accepts it, but the `) +
           `Claude.ai marketplace sync requires kebab-case ` +
-          `(lowercase letters, digits, and hyphens only, e.g., "my-plugin").`,
+          `(lowercase letters, digits, and hyphens only, e.g., "my-plugin").` +
+          hiddenCharNote(manifest.name),
       })
     }
 
