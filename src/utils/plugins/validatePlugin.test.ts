@@ -584,6 +584,65 @@ describe('official 2.1.318 manifest fields', () => {
     expect(result.warnings.map(w => w.path)).toContain('plugins[0].source')
   })
 
+  test('warns on headers and headersHelper of an entry whose source is not an archive like official 2.1.329', async () => {
+    const root = await pluginRoot()
+    await writeFile(join(root, '.claude-plugin', 'marketplace.json'), JSON.stringify({
+      name: 'market',
+      owner: { name: 'owner' },
+      description: 'd',
+      plugins: [
+        { name: 'a', source: './a', headers: { x: 'y' } },
+        { name: 'b', source: './b', headersHelper: 'h' },
+        { name: 'c', source: { source: 'github', repo: 'o/r' }, headers: { a: 'b' }, headersHelper: '' },
+        { name: 'd', source: { source: 'archive', url: 'https://example.com/p.zip' }, headers: { a: 'b' } },
+        { name: 'e', source: './e' },
+      ],
+    }))
+    const result = await validateMarketplaceManifest(join(root, '.claude-plugin', 'marketplace.json'))
+    expect(result.errors).toEqual([])
+    const only = (name: string) => `Plugin "${name}" sets headers/headersHelper, which only apply to "archive" sources; they have no effect on this entry.`
+    expect(result.warnings.filter(w => w.message.includes('headers/headersHelper'))).toEqual([
+      { path: 'plugins[0].headers', message: only('a') },
+      { path: 'plugins[1].headersHelper', message: only('b') },
+      { path: 'plugins[2].headers', message: only('c') },
+    ])
+  })
+
+  test('checks entry names, headers and headersHelper like official 2.1.329', async () => {
+    const root = await pluginRoot()
+    await writeFile(join(root, '.claude-plugin', 'marketplace.json'), JSON.stringify({
+      name: 'market',
+      owner: { name: 'owner' },
+      description: 'd',
+      plugins: [
+        { name: 'c\u202ex', source: './c' },
+        { name: 'e', source: './e', headers: null, headersHelper: 5 },
+        { name: 'f', source: './f', headers: { a: 1 }, headersHelper: 'x'.repeat(501) },
+        { name: 'g', source: './g', headers: [], headersHelper: 'a    b' },
+      ],
+    }))
+    const result = await validateMarketplaceManifest(join(root, '.claude-plugin', 'marketplace.json'))
+    expect(result.errors.filter(e => !e.path.startsWith('plugins[')).map(e => `${e.path}: ${e.message}`)).toEqual([
+      'plugins.0.name: Plugin name cannot contain control or bidirectional-formatting characters',
+      'plugins.1.headers: Invalid input: expected record, received null',
+      'plugins.1.headersHelper: Invalid input: expected string, received number',
+      'plugins.2.headers.a: Invalid input: expected string, received number',
+      'plugins.2.headersHelper: headersHelper must not be longer than the install consent UI can display',
+      'plugins.3.headers: Invalid input: expected record, received array',
+      'plugins.3.headersHelper: headersHelper must be printable ASCII (letters, digits, punctuation, single spaces) with no runs of 4 or more spaces',
+    ])
+    expect(result.warnings.filter(w => w.message.includes('headers/headersHelper'))).toEqual([])
+  })
+
+  test('refuses a plugin.json name with control or bidirectional-formatting characters', async () => {
+    const root = await pluginRoot()
+    await writeFile(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'c\u202ex' }))
+    const result = await validatePluginManifest(join(root, '.claude-plugin', 'plugin.json'))
+    expect(result.errors.map(e => `${e.path}: ${e.message}`)).toEqual([
+      'name: Plugin name cannot contain control or bidirectional-formatting characters',
+    ])
+  })
+
   test('accepts plugin.json displayName and icon', async () => {
     const root = await pluginRoot()
     await writeFile(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'tool', displayName: 'Tool', icon: './icon.png' }))
