@@ -6,7 +6,7 @@ import { formatDuration } from '../../utils/format.js'
 import { truncateToWidth } from '../../utils/truncate.js'
 import { enqueuePollEvent, removeByFilter, REPL_EVAL_EVENT_KIND, REPL_STATUS_EVENT_KIND, settlePollEventsDropped } from '../../utils/messageQueueManager.js'
 import { SCRIPT_ASK_DECLINED } from './constants.js'
-import { createReplExecutor, type ReplExecutor } from './executor/host.js'
+import { createReplExecutor, elide, REPL_OUTPUT_TOTAL_CHARS, type ReplExecutor } from './executor/host.js'
 import { replScriptLabel } from './scriptLabel.js'
 import { isUserStop } from './stopReport.js'
 
@@ -511,8 +511,15 @@ export function formatReplEvalEvent(
 
 /** Official late event (`gc` with `bi`): what a settled eval logged since, under the line that says so. */
 export function formatReplLateEvent(id: number, log: string, at = new Date()): string {
-  const logs = [`[late output from eval #${id} (settled earlier) \u2014 delivered below.]`, log]
-  return `<event kind="repl-eval" at="${attribute(at.toISOString())}" eval="${id}" status="late">\n${logs.map(text => `<log>${escapeContent(text)}</log>`).join('\n')}\n</event>`
+  // Elided to the settled output's cap: the poll queue refuses a longer event.
+  let max = log.length
+  let body = escapeContent(log)
+  while (body.length > REPL_OUTPUT_TOTAL_CHARS && max > 0) {
+    max = Math.max(0, Math.floor((max * REPL_OUTPUT_TOTAL_CHARS) / body.length) - 64)
+    body = escapeContent(elide(log, max))
+  }
+  const head = escapeContent(`[late output from eval #${id} (settled earlier) \u2014 delivered below.]`)
+  return `<event kind="repl-eval" at="${attribute(at.toISOString())}" eval="${id}" status="late">\n<log>${head}</log>\n<log>${body}</log>\n</event>`
 }
 
 /** Official lost event (`p` in 2.1.325 chunk-z3r3ymwt.js, status `Jot`): an eval whose outcome will never come. */

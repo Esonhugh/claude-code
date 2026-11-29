@@ -444,7 +444,8 @@ export const REPLTool = buildTool({
           done => finishReplEval(session, evalId, { late: done.leftRunning !== undefined }),
           () => finishReplEval(session, evalId),
         )
-        session.pending.set(evalId, { id: evalId, startedAt, abort: reason => controller.abort(reason) })
+        const pendingEval = { id: evalId, startedAt, abort: (reason: unknown) => controller.abort(reason) }
+        session.pending.set(evalId, pendingEval)
         // Official 2.1.325 (chunk-x5qyz3j2.js `registerScriptTask`): in an
         // interactive session the script is a background task until it ends,
         // so the footer counts it and Shift+Down can stop it.
@@ -486,7 +487,9 @@ export const REPLTool = buildTool({
             ]
             const event = { id: evalId, text: formatReplEvalEvent(evalId, Date.now() - startedAt, settled), ...startsTurn() }
             deliverReplEvent(session, event, messages)
-            session.pending.delete(evalId)
+            // A late eval's running()[i].abort() still stops the calls it left running.
+            if (late.leftRunning) session.pending.set(evalId, pendingEval)
+            else session.pending.delete(evalId)
             // Official late phase: what the script logs once its calls answer goes out as an event of its own.
             void late.leftRunning?.then(() => {
               const text = formatReplLateEvent(evalId, [...lateLogs, host.lateReport()].join('\n'))

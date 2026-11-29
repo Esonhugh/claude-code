@@ -11,6 +11,7 @@ import {
   enqueuePollEvent,
   getCommandQueueSnapshot,
   POLL_EVENT_CHUNK_EVENTS,
+  POLL_EVENT_REPL_EVAL_BYTES,
   resetCommandQueue,
 } from '../../utils/messageQueueManager.js'
 import type { PermissionMode } from '../../utils/permissions/PermissionMode.js'
@@ -37,6 +38,7 @@ import {
   abortPendingReplEvals,
   findReplSession,
   formatReplEvalEvent,
+  formatReplLateEvent,
   getReplSession,
   interruptReplSession,
   MAIN_REPL_SESSION,
@@ -593,11 +595,21 @@ describe('calls left running at script end', () => {
     )
     const session = findReplSession(context.agentId!)!
     expect(replLedger(session).map(row => [row.id, row.state])).toEqual([[1, 'late']])
+    // running()[i].abort() can still stop the calls it left running.
+    expect(session.pending.has(1)).toBe(true)
     expect((await poll(context)).text).toMatch(
       /\n<event nonce="[^"]+" kind="repl-eval" at="[^"]+" eval="1" status="late">\n<log>\[late output from eval #1 \(settled earlier\) \u2014 delivered below\.\]<\/log>\n<log>late:contents of slow:150\nThe tool calls that this script left running have ended\. Completed since it returned: Read\.<\/log>\n<\/event>$/,
     )
     expect(session.ledger.size).toBe(0)
+    expect(session.pending.has(1)).toBe(false)
     expect((await poll(context)).text).toBe(NO_PENDING_EVENTS)
+  })
+
+  test('a late event too long for the poll queue is elided, not dropped', () => {
+    const text = formatReplLateEvent(1, `<${'x'.repeat(400_000)}>`)
+    expect(Buffer.byteLength(text)).toBeLessThan(POLL_EVENT_REPL_EVAL_BYTES - 200)
+    expect(text).toContain('chars elided')
+    expect(text.endsWith('x&gt;</log>\n</event>')).toBe(true)
   })
 
   test('a script whose calls had all ended has no late event', async () => {
