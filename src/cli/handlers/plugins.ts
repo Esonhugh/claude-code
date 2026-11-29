@@ -52,7 +52,7 @@ import {
   saveMarketplaceToSettings,
 } from '../../utils/plugins/marketplaceManager.js'
 import { loadPluginMcpServers } from '../../utils/plugins/mcpPluginIntegration.js'
-import { formatPluginProvides, listPluginProvides } from '../../utils/plugins/pluginProvides.js'
+import { formatPluginProvides, formatPluginHosts, listPluginProvides } from '../../utils/plugins/pluginProvides.js'
 import {
   directoryProfileFails,
   formatDirectoryReport,
@@ -487,15 +487,21 @@ export async function pluginRestoreSetAsideHandler(
 // plugin validate
 export async function pluginValidateHandler(
   manifestPath: string,
-  options: { cowork?: boolean; strict?: boolean; profile?: 'directory' },
+  options: { cowork?: boolean; strict?: boolean; profile?: 'directory'; json?: boolean },
 ): Promise<void> {
   if (options.cowork) setUseCoworkPlugins(true)
+  // --json prints the report alone, so the text lines are held back.
+  const log = (line: string) => {
+    // biome-ignore lint/suspicious/noConsole:: intentional console output
+    if (!options.json) console.log(line)
+  }
+  const print = (result: ValidationResult) => {
+    if (!options.json) printValidationResult(result)
+  }
   try {
     const result = await validateManifest(manifestPath)
-
-    // biome-ignore lint/suspicious/noConsole:: intentional console output
-    console.log(`Validating ${result.fileType} manifest: ${result.filePath}\n`)
-    printValidationResult(result)
+    log(`Validating ${result.fileType} manifest: ${result.filePath}\n`)
+    print(result)
 
     // A plugin folder may also hold the marketplace that lists it. Validate
     // the plugin itself too, as official does.
@@ -504,9 +510,8 @@ export async function pluginValidateHandler(
       const siblingPath = join(dirname(result.filePath), 'plugin.json')
       if (await pathExists(siblingPath)) {
         pluginResult = await validatePluginManifest(siblingPath)
-        // biome-ignore lint/suspicious/noConsole:: intentional console output
-        console.log(`Validating plugin: ${pluginResult.filePath}\n`)
-        printValidationResult(pluginResult)
+        log(`Validating plugin: ${pluginResult.filePath}\n`)
+        print(pluginResult)
       }
     }
 
@@ -558,9 +563,8 @@ export async function pluginValidateHandler(
           })
         }
         for (const r of contentResults) {
-          // biome-ignore lint/suspicious/noConsole:: intentional console output
-          console.log(`Validating ${r.fileType}: ${r.filePath}\n`)
-          printValidationResult(r)
+          log(`Validating ${r.fileType}: ${r.filePath}\n`)
+          print(r)
         }
       }
     }
@@ -568,27 +572,23 @@ export async function pluginValidateHandler(
     // Official 2.1.329 lists what a plugin with no errors provides and the hosts its parts reach.
     const noErrors = [result, pluginResult, ...contentResults].every(r => !r || r.errors.length === 0)
     const directoryWarned = contentResults.some(r => r.fileType === 'hooks' && r.warnings.some(w => w.path === 'directory'))
+    let listing: Awaited<ReturnType<typeof listPluginProvides>> = null
     if (pluginRoot && noErrors && !directoryWarned) {
-      const listing = await listPluginProvides(pluginRoot, contentResults)
+      listing = await listPluginProvides(pluginRoot, contentResults)
       const lines = listing ? formatPluginProvides(listing.provides) : []
-      // biome-ignore lint/suspicious/noConsole:: intentional console output
-      if (lines.length) console.log(['Provides:', '', ...lines.map(line => `  ${figures.pointer} ${line}`), ''].join('\n'))
-      // biome-ignore lint/suspicious/noConsole:: intentional console output
-      else if (!listing) console.log('Provides: not listed, as a file could not be read\n')
-      // biome-ignore lint/suspicious/noConsole:: intentional console output
-      if (listing?.hosts.length) console.log([...listing.hosts, ''].join('\n'))
+      if (lines.length) log(['Provides:', '', ...lines.map(line => `  ${figures.pointer} ${line}`), ''].join('\n'))
+      else if (!listing) log('Provides: not listed, as a file could not be read\n')
+      const hostLines = listing ? formatPluginHosts(listing.hosts) : []
+      if (hostLines.length) log([...hostLines, ''].join('\n'))
     }
 
     // Official 2.1.329 runs the plugin directory's checks on every plugin folder; --profile directory makes them fail the run.
     const directory = pluginRoot ? await lintPluginForDirectory(pluginRoot) : null
     if (pluginRoot && directory)
-      // biome-ignore lint/suspicious/noConsole:: intentional console output
-      console.log(formatDirectoryReport(pluginRoot, directory, options.profile === 'directory' ? null : 'this command with --profile directory').join('\n'))
-    const advice = formatInstallAdvice(
-      await installAdvice(manifestPath, result, pluginResult && pluginResult !== result ? [pluginResult, ...contentResults] : contentResults),
-    )
-    // biome-ignore lint/suspicious/noConsole:: intentional console output
-    if (advice.length) console.log(advice.join('\n'))
+      log(formatDirectoryReport(pluginRoot, directory, options.profile === 'directory' ? null : 'this command with --profile directory').join('\n'))
+    const adviceItems = await installAdvice(manifestPath, result, pluginResult && pluginResult !== result ? [pluginResult, ...contentResults] : contentResults)
+    const advice = formatInstallAdvice(adviceItems)
+    if (advice.length) log(advice.join('\n'))
     let directoryFailure: { reason: string; note?: string } | undefined
     if (options.profile === 'directory') {
       if (!directory)
@@ -610,8 +610,7 @@ export async function pluginValidateHandler(
             : "--profile directory with --strict treats the plugin directory's warnings as errors",
         }
     }
-    // biome-ignore lint/suspicious/noConsole:: intentional console output
-    if (directoryFailure?.note) console.log(`${directoryFailure.note}\n`)
+    if (directoryFailure?.note) log(`${directoryFailure.note}\n`)
 
     const allSuccess =
       result.success &&
@@ -624,6 +623,45 @@ export async function pluginValidateHandler(
 
     const strictFailure = allSuccess && options.strict === true && hasWarnings
     const passed = allSuccess && !strictFailure
+    if (options.json) {
+      const toJson = (r: ValidationResult) => ({
+        file: r.filePath,
+        type: r.fileType,
+        errors: r.errors.map(({ path, message }) => ({ path, message, code: null })),
+        warnings: r.warnings.map(({ path, message }) => ({ path, message, code: null })),
+        notes: r.notes ?? [],
+        gatingHooks: r.gatingHooks ?? [],
+        wasm: [],
+        modules: r.moduleReports ?? [],
+      })
+      const provides = listing?.provides
+      const report = {
+        success: passed && !directoryFailure,
+        strict: options.strict === true,
+        target: result.filePath,
+        manifest: toJson(result),
+        contents: [...(pluginResult && pluginResult !== result ? [pluginResult] : []), ...contentResults].map(toJson),
+        provides: provides
+          ? { modules: provides.modules, hooks: provides.hooks, mcpServers: provides.mcpServers, lspServers: provides.lspServers, monitors: [], skills: provides.skills, commands: provides.commands, agents: provides.agents, outputStyles: provides.outputStyles, themes: [], workflows: [], bin: [] }
+          : null,
+        hosts: listing?.hosts ?? null,
+        advice: adviceItems,
+        directory: directory || options.profile === 'directory'
+          ? {
+              profile: options.profile ?? null,
+              findings: (directory?.findings ?? []).map(({ code, title, severity, blocking, file, field, message, fix }) => ({ code, title, severity, blocking, hold: false, file, field, message, fix })),
+              undecided: [],
+              incomplete: directory?.incomplete ?? true,
+              failure: directoryFailure?.reason ?? null,
+              notes: [...(directory?.notes ?? []), ...(directoryFailure?.note ? [directoryFailure.note] : [])],
+            }
+          : null,
+      }
+      process.stdout.write(`${JSON.stringify(report, null, 2)}\n`)
+      if (!report.success) process.exit(1)
+      else cliOk()
+      return
+    }
     if (passed && !directoryFailure) {
       cliOk(
         hasWarnings
@@ -631,8 +669,7 @@ export async function pluginValidateHandler(
           : `${figures.tick} Validation passed`,
       )
     } else {
-      // biome-ignore lint/suspicious/noConsole:: intentional console output
-      console.log(`${figures.cross} Validation failed${passed ? ` (${directoryFailure!.reason})` : strictFailure ? ' (--strict treats warnings as errors)' : ''}`)
+      log(`${figures.cross} Validation failed${passed ? ` (${directoryFailure!.reason})` : strictFailure ? ' (--strict treats warnings as errors)' : ''}`)
       process.exit(1)
     }
   } catch (error) {

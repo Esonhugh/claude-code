@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import type { LoadedPlugin, PluginLoadResult } from '../../types/plugin.js'
 import * as pluginLoader from '../../utils/plugins/pluginLoader.js'
-import { formatPluginProvides, listPluginProvides } from '../../utils/plugins/pluginProvides.js'
+import { formatPluginHosts, formatPluginProvides, listPluginProvides } from '../../utils/plugins/pluginProvides.js'
 import { directoryProfileFails, formatDirectoryReport, lintPluginForDirectory, PROFILE_NEEDS_PLUGIN_FOLDER } from '../../utils/plugins/directoryChecks.js'
 import { formatInstallAdvice, installAdvice } from '../../utils/plugins/installAdvice.js'
 import { resolveForeignModStateDeclarations, validateManifest, validatePluginContents, type ValidationResult } from '../../utils/plugins/validatePlugin.js'
@@ -208,7 +208,7 @@ test.each(['declared', 'undeclared', 'broken-types', 'foreign-write'])(
     const forbidden = () => { throw new Error('plugin loading forbidden') }
     const bindings = {
       validateManifest, validatePluginContents, resolveForeignModStateDeclarations,
-      listPluginProvides, formatPluginProvides,
+      listPluginProvides, formatPluginProvides, formatPluginHosts,
       directoryProfileFails, formatDirectoryReport, lintPluginForDirectory, PROFILE_NEEDS_PLUGIN_FOLDER, formatInstallAdvice, installAdvice,
       dirname, basename, plural, figures,
       readFile: async (path: string) => readFileSync(path, 'utf8'),
@@ -532,4 +532,70 @@ test('Advice strips terminal control characters from the README path like offici
   const advice = (await runValidate(root)).split('\n').find(line => line.includes('This README has no line'))!
   expect(advice).toContain(`${join(root, 'README.md').replace('\u001b', '')}: This README`)
   expect(advice).not.toContain('\u001b')
+})
+
+test('--json prints only the report official prints, with the same exit code', async () => {
+  const root = await pluginRoot('json-plugin')
+  const output = await runValidate(root, { json: true })
+  expect(output.endsWith('\n}\n\nexit=0')).toBe(true)
+  const report = JSON.parse(output.slice(0, -'\nexit=0'.length))
+  expect(Object.keys(report)).toEqual(['success', 'strict', 'target', 'manifest', 'contents', 'provides', 'hosts', 'advice', 'directory'])
+  expect(report).toMatchObject({
+    success: true,
+    strict: false,
+    target: join(root, '.claude-plugin', 'plugin.json'),
+    manifest: { file: join(root, '.claude-plugin', 'plugin.json'), type: 'plugin', errors: [], notes: [], gatingHooks: [], wasm: [], modules: [] },
+    contents: [],
+    hosts: { named: [], unread: [], declared: { plugin: false, servers: [] } },
+    advice: [],
+    directory: { profile: null, undecided: [], incomplete: false, failure: null },
+  })
+  expect(Object.keys(report.provides)).toEqual(['modules', 'hooks', 'mcpServers', 'lspServers', 'monitors', 'skills', 'commands', 'agents', 'outputStyles', 'themes', 'workflows', 'bin'])
+  expect(report.directory.findings[0]).toHaveProperty('hold', false)
+
+  const missing = join(root, 'nope')
+  const failed = await runValidate(missing, { json: true, profile: 'directory' })
+  expect(failed.endsWith('\nexit=1')).toBe(true)
+  expect(JSON.parse(failed.slice(0, -'\nexit=1'.length))).toMatchObject({
+    success: false,
+    manifest: { errors: [{ path: 'file', message: `File not found: ${missing}`, code: null }] },
+    provides: null,
+    hosts: null,
+    directory: { profile: 'directory', findings: [], incomplete: true, failure: '--profile directory needs a plugin folder' },
+  })
+})
+
+test('--json lists each hooks module and its gating hooks like official', async () => {
+  const root = await pluginRoot('json-modules')
+  await mkdir(join(root, 'hooks'))
+  await writeFile(join(root, 'hooks', 'hooks.json'), JSON.stringify({ modules: ['./m.mjs'] }))
+  await writeFile(join(root, 'hooks', 'm.mjs'), [
+    "const top = { component: 'Pane', requestId: 't' }",
+    'export function register(on) {',
+    "  const local = { component: 'Pane' }",
+    "  on('tool.call', async ($, e, next) => next(e))",
+    "  on('ui.render', top, async ($, e, next) => next(e))",
+    "  on('ui.render', local, async ($, e, next) => next(e))",
+    "  on('ui.render', { component: ['Pane', 'Spinner'], surface: /term/i }, async ($, e, next) => next(e))",
+    '}',
+  ].join('\n'))
+  const report = JSON.parse((await runValidate(root, { json: true })).replace(/\nexit=0$/, ''))
+  const hooks = report.contents.find((r: { type: string }) => r.type === 'hooks')
+  expect(hooks.gatingHooks).toEqual([{ module: './m.mjs', pattern: 'tool.call', hook: 'tool.call', hasCatch: false }])
+  expect(hooks.modules).toEqual([{
+    module: './m.mjs',
+    uses: { events: ['tool.call', 'ui.render'], calls: [], env: { reads: [], writes: [] }, state: { reads: [], writes: [] }, hosts: { named: [], unread: [] } },
+    hooks: [
+      { pattern: 'tool.call', matcher: { has: {} }, defaultKeys: [], isGate: true, hasCatch: false },
+      { pattern: 'ui.render', matcher: { has: { component: { is: 'Pane' }, requestId: { is: 't' } } }, defaultKeys: ['plugin'], isGate: false, hasCatch: false },
+      { pattern: 'ui.render', matcher: null, defaultKeys: [], isGate: false, hasCatch: false },
+      { pattern: 'ui.render', matcher: { has: { component: { anyOf: [{ is: 'Pane' }, { is: 'Spinner' }] }, surface: { regex: 'term', flags: 'i' } } }, defaultKeys: ['plugin'], isGate: false, hasCatch: false },
+    ],
+    nextTo: [],
+    telemetry: [],
+    clients: [],
+    breaksPromptCache: false,
+    nouns: { adds: [], addsUnlessThere: [], withholds: [], replaces: [] },
+    shaders: [],
+  }])
 })
