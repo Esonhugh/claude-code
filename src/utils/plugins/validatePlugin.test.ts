@@ -904,6 +904,45 @@ test('warns on binaries entries install would ignore and on more entries than in
   expect(await warnings()).toEqual([])
 })
 
+test('warns on marketplace.json fields Claude Code does not read and checks entry fields like official 2.1.329, instead of failing', async () => {
+  const root = await pluginRoot()
+  await writeFile(
+    join(root, '.claude-plugin', 'marketplace.json'),
+    JSON.stringify({
+      name: 'mkt', owner: { name: 'o' }, description: 'd', foo: 1, descripton: 'x', main: 1, metadata: { colour: 1, pluginroot: './p' },
+      plugins: [
+        { name: 'p1', source: './p1', foo: 1, descriptin: 'x', icon: './i.png', user_config: {}, monitors: [], engines: { 'claude-code': 'nope' }, metadata: 3, network: { hosts: 3 }, binaries: { Bad: 1 } },
+        { name: 'p2', source: './p2', experimental: 3, relevance: 3, engines: 4 },
+        { name: 'p3', source: './p3', experimental: { monitorz: 1 }, relevance: { topic: 't', signals: { cli: ['x'], bogus: 1 }, extra: 1 } },
+      ],
+    }),
+  )
+  const result = await validateMarketplaceManifest(join(root, '.claude-plugin', 'marketplace.json'))
+  expect(result.errors.map(e => `${e.path}: ${e.message}`)).toEqual([
+    'plugins[0].engines.claude-code: Must be a version range such as ">=2.1.0"; got "nope". It will be ignored at load time.',
+  ])
+  const ignored = 'Claude Code ignores unrecognized fields at load time'
+  expect(result.warnings.map(w => `${w.path}: ${w.message}`)).toEqual([
+    "foo: Unknown field 'foo'. Claude Code ignores it at load time.",
+    `descripton: Unknown field 'descripton' — did you mean 'description'? ${ignored}, so this field has no effect.`,
+    `main: Unknown field 'main' (commonly seen in an npm package.json). ${ignored}, so it's safe to keep.`,
+    "metadata.colour: Unknown field 'colour'. Claude Code ignores it at load time.",
+    `metadata.pluginroot: Unknown field 'pluginroot' — did you mean 'pluginRoot'? ${ignored}, so this field has no effect.`,
+    "plugins[0].foo: Unknown field 'foo'. Claude Code ignores it at load time.",
+    `plugins[0].descriptin: Unknown field 'descriptin' — did you mean 'description'? ${ignored}, so this field has no effect.`,
+    `plugins[0].icon: Unknown field 'icon' (commonly seen in a VS Code/Cursor extension manifest). ${ignored}, so it's safe to keep.`,
+    "plugins[0].user_config: Field 'user_config' is the cross-tool spelling of Claude Code's 'userConfig'. Rename it to 'userConfig' for Claude Code to read it (the option shapes differ slightly — re-run validate after renaming to check). As-is, Claude Code ignores it at load time.",
+    "plugins[0].metadata: 'metadata' must be a free-form object; got number. It will be ignored at load time.",
+    `plugins[0].network: 'network' must be an object with a list of hosts, such as { "hosts": ["api.example.com"] }. It will be ignored at load time.`,
+    "plugins[1].experimental: 'experimental' must be an object containing component declarations; got number. It will be ignored at load time.",
+    "plugins[1].relevance: 'relevance' must be an object containing topic and signals; got number. It will be ignored at load time.",
+    `plugins[1].engines: 'engines' must be an object such as { "claude-code": ">=2.1.0" }; got number. It will be ignored at load time.`,
+    `plugins[2].experimental.monitorz: Unknown field 'monitorz' — did you mean 'monitors'? ${ignored}, so this field has no effect.`,
+    "plugins[2].relevance.extra: Unknown field 'extra'. Claude Code ignores it at load time.",
+    "plugins[2].relevance.signals.bogus: Unknown field 'bogus'. Claude Code ignores it at load time.",
+  ])
+})
+
 test('shows plugin.json field names without control or invisible characters like official 2.1.329', async () => {
   const root = await pluginRoot()
   await writeFile(
