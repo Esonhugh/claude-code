@@ -163,10 +163,13 @@ describe('hooks module author validation', () => {
       await writeFile(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'owner' }))
       await writeFile(join(outside, 'register.mjs'), 'export function register(on) {}')
       await symlink(join(outside, 'register.mjs'), join(root, 'hooks', 'outside.mjs'))
+      await mkdir(join(root, 'hooks', 'dir.mjs'))
       for (const [modulePath, message] of [
         [join('..', '..', basename(outside), 'register.mjs'), 'path is outside plugin root'],
-        [join(outside, 'register.mjs'), 'ENOENT'],
-        ['outside.mjs', 'realpath is outside plugin root'],
+        [join(outside, 'register.mjs'), ': no such file'],
+        ['outside.mjs', "resolves outside the plugin's folder"],
+        ['missing.mjs', `${basename(root)}: ${join(root, 'hooks', 'missing.mjs')}: no such file`],
+        ['dir.mjs', `${basename(root)}: ${join(root, 'hooks', 'dir.mjs')}: not a regular file`],
       ] as const) {
         await writeFile(join(root, 'hooks', 'hooks.json'), JSON.stringify({ modules: [modulePath] }))
         const hooks = (await validatePluginContents(root)).find(result => result.fileType === 'hooks')
