@@ -926,7 +926,9 @@ export function startWebServer(
       if (match![3] || url.search || req.body) return errorResponse(400, 'Invalid request')
       const cwd = realOr(project.cwd)
       const isTrusted = config.folderTrust?.isTrusted ?? isPathTrusted
-      if (cwd !== project.cwd || !isTrusted(cwd)) return errorResponse(403, 'Forbidden')
+      if (cwd !== project.cwd || (cwd !== realOr(config.workspace) && !isTrusted(cwd))) {
+        return errorResponse(403, 'Forbidden')
+      }
       return Response.json(await readProjectGithub(cwd, req.signal))
     }
     if (match![2] === 'coordinator') {

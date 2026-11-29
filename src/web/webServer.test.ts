@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'bun:test'
 import { spawn } from 'child_process'
 import { PassThrough } from 'stream'
-import { existsSync, linkSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'fs'
+import { existsSync, linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs'
 import { homedir, hostname, networkInterfaces, tmpdir } from 'os'
 import { delimiter, join } from 'path'
 import sharp from 'sharp'
@@ -819,14 +819,27 @@ describe('claude web server', () => {
     expect((await fetch(url, { method: 'POST', headers: { origin: r.origin } })).status).toBe(401)
     expect((await fetch(url, { method: 'POST', headers: { cookie } })).status).toBe(403)
     expect((await fetch(url, { method: 'POST', headers: { cookie, origin: 'http://invalid.test' } })).status).toBe(403)
-    expect((await fetch(url, { method: 'POST', headers })).status).toBe(403)
-    trusted.add(r.workspace)
     expect((await fetch(url, { headers })).status).toBe(405)
     expect((await fetch(`${url}?cwd=/`, { method: 'POST', headers })).status).toBe(400)
     expect((await fetch(url, { method: 'POST', headers, body: '{"repo":"fake/demo"}' })).status).toBe(400)
     const response = await fetch(url, { method: 'POST', headers })
     expect(response.headers.get('cache-control')).toBe('no-store')
     expect(await response.json()).toEqual({ status: 'unsupported' })
+    expect(trusted.size).toBe(0)
+    const external = realpathSync(mkdtempSync(join(tmpdir(), 'web-github-')))
+    try {
+      const created = await fetch(`${r.base}/api/projects`, {
+        method: 'POST', headers, body: JSON.stringify({ name: 'External', cwd: external, trust: true }),
+      })
+      expect(created.status).toBe(201)
+      const { id } = await created.json() as { id: string }
+      const externalUrl = `${r.base}/api/projects/${id}/github`
+      expect((await fetch(externalUrl, { method: 'POST', headers })).status).toBe(200)
+      trusted.delete(external)
+      expect((await fetch(externalUrl, { method: 'POST', headers })).status).toBe(403)
+    } finally {
+      rmSync(external, { recursive: true, force: true })
+    }
     expect((await fetch(`${r.base}/api/projects/${crypto.randomUUID()}/github`, { method: 'POST', headers })).status).toBe(404)
   })
 
@@ -1521,7 +1534,7 @@ describe('claude web over stdio', () => {
   })
 
   it('accepts Desktop’s empty body for the trusted local GitHub route', async () => {
-    const c = stdioClient({ folderTrust: { isTrusted: () => true, save: () => {} } })
+    const c = stdioClient({ folderTrust: { isTrusted: () => false, save: () => {} } })
     const headers: [string, string][] = [['origin', c.origin]]
     const created = await c.request('POST', '/api/projects', {
       headers, body: JSON.stringify({ name: 'GitHub', cwd: c.r.workspace }),
