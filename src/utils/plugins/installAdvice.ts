@@ -28,7 +28,12 @@ const PUNCTUATION = '`\'"()<>[]*.,;:!?'
 
 const trimSep = (path: string) => (path.endsWith(sep) ? path.slice(0, -sep.length) : path)
 const samePath = (a: string, b: string) => trimSep(resolve(a)) === trimSep(resolve(b))
-const clip = (text: string) => (text.length > 1024 ? `${text.slice(0, 1023)}…` : text)
+function clip(text: string): string {
+  const visible = text.replace(/[\p{Cf}\p{Co}\p{Cn}]/gu, '')
+  const cut = visible.length > 1024 ? `${visible.slice(0, 1024)}… [+${visible.length - 1024} chars]` : visible
+  // eslint-disable-next-line no-control-regex
+  return cut.replace(/[\x00-\x08\x0E-\x1F\x7F-\x9F]/g, '').replace(/\s+/g, ' ').trim()
+}
 
 function trimPunctuation(token: string): string {
   const kept = token.split('').map(char => !PUNCTUATION.includes(char))

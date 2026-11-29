@@ -524,3 +524,12 @@ test('a README with no marketplace install line gets the official Advice block',
   await writeFile(join(root, 'README.md'), `# Advised\n\nRun /plugin install advised@market to add it. ${Array.from({ length: 45 }, (_, i) => `w${i}`).join(' ')}\n`)
   expect(await runValidate(root)).not.toContain('Advice (does not change the verdict)')
 })
+
+test('Advice strips terminal control characters from the README path like official', async () => {
+  const root = await pluginRoot('esc\u001b[31mred')
+  await writeFile(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'esc', version: '1.0.0', description: 'd', author: { name: 'a' }, license: 'MIT' }))
+  await writeFile(join(root, 'README.md'), `# Esc\n\n${Array.from({ length: 45 }, (_, i) => `w${i}`).join(' ')}\n`)
+  const advice = (await runValidate(root)).split('\n').find(line => line.includes('This README has no line'))!
+  expect(advice).toContain(`${join(root, 'README.md').replace('\u001b', '')}: This README`)
+  expect(advice).not.toContain('\u001b')
+})
