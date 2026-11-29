@@ -104,7 +104,8 @@ export async function loadSkillsDirPlugins(
           continue
         }
         // The folder's own SKILL.md is already a user or project skill; the plugin adds skills/.
-        plugin.skillsPaths = plugin.skillsPaths?.filter(path => resolve(dir, path) !== dir)
+        const rootSkill = await pathExists(join(dir, 'SKILL.md'))
+        plugin.skillsPaths = plugin.skillsPaths?.filter(path => !rootSkill || resolve(dir, path) !== dir)
         if (!plugin.skillsPaths?.length) delete plugin.skillsPaths
         if (!plugin.skillsPath && (await pathExists(join(dir, 'skills')))) plugin.skillsPath = join(dir, 'skills')
         plugin.source = `${plugin.name}@${SKILLS_DIR_MARKETPLACE}`

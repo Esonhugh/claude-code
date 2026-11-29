@@ -110,3 +110,11 @@ test("a folder's own SKILL.md stays a plain skill; the plugin's skills come from
   expect(plugin!.skillsPaths).toBeUndefined()
   expect(plugin!.skillsPath).toBe(join(user, 'demo/skills'))
 })
+
+test('skills: ["./"] still finds skills under the folder when it has no SKILL.md of its own', async () => {
+  const root = join(directory, 'config/skills/bundle')
+  await mkdir(join(root, '.claude-plugin'), { recursive: true })
+  await writeFile(join(root, '.claude-plugin/plugin.json'), JSON.stringify({ name: 'bundle', skills: ['./'] }))
+  const [plugin] = (await loadSkillsDirPlugins(createPluginFromPath, {})).plugins
+  expect(plugin!.skillsPaths?.length).toBe(1)
+})
