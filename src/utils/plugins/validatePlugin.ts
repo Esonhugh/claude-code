@@ -1,6 +1,6 @@
 import { createHash } from 'crypto'
 import type { Dirent, Stats } from 'fs'
-import { readdir, readFile, realpath, stat } from 'fs/promises'
+import { lstat, readdir, readFile, realpath, stat } from 'fs/promises'
 import * as path from 'path'
 import { z } from 'zod/v4'
 import { engineFormNotes, engineFormSpelling } from '../../services/mods/engineForm.js'
@@ -11,6 +11,13 @@ import {
   validateModStateReferences,
   type ModStateDeclaration,
 } from '../../services/mods/typeContract.js'
+import {
+  McpHTTPServerConfigSchema,
+  McpServerConfigSchema,
+  McpSSEServerConfigSchema,
+  McpStdioServerConfigSchema,
+  McpWebSocketServerConfigSchema,
+} from '../../services/mcp/types.js'
 import type { LoadedPlugin } from '../../types/plugin.js'
 import { errorMessage, getErrnoCode, isENOENT } from '../errors.js'
 import {
@@ -19,6 +26,7 @@ import {
 } from '../frontmatterParser.js'
 import { stripBOM } from '../jsonRead.js'
 import { jsonParse } from '../slowOperations.js'
+import { plural } from '../stringUtils.js'
 import { parseYaml } from '../yaml.js'
 import { networkHost } from './pluginProvides.js'
 import {
@@ -56,7 +64,7 @@ export type ValidationResult = {
   moduleReports?: Record<string, unknown>[] | null
   gatingHooks?: { module: string; pattern: string; hook: string; hasCatch: boolean }[]
   filePath: string
-  fileType: 'plugin' | 'marketplace' | 'skill' | 'agent' | 'command' | 'hooks'
+  fileType: 'plugin' | 'marketplace' | 'skill' | 'agent' | 'command' | 'hooks' | 'mcp'
 }
 
 function within(root: string, candidate: string): boolean {
@@ -914,7 +922,7 @@ async function validateHooksJson(
 
   let parsed: unknown
   try {
-    parsed = jsonParse(stripBOM(content))
+    parsed = jsonParse(content)
   } catch (e) {
     return {
       success: false,
@@ -922,7 +930,7 @@ async function validateHooksJson(
         {
           path: 'json',
           message:
-            `Invalid JSON syntax: ${errorMessage(e)}. ` +
+            `Invalid JSON syntax: ${errorMessage(e).replaceAll('\uFEFF', '')}. ` +
             `At runtime this breaks the entire plugin load.`,
         },
       ],
@@ -1216,7 +1224,390 @@ export async function validatePluginContents(
     results.push(hooksResult)
   }
 
+  results.push(...(await validateMcpServerFiles(pluginDir)))
+
   return results
+}
+
+const MCP_FILE_CAP = 1048576
+const MCP_FILES_READ = 16
+const MCP_SERVER_TYPES = new Set(['stdio', 'http', 'streamable-http', 'sse', 'ws', 'sdk', 'sse-ide', 'ws-ide', 'claudeai-proxy'])
+const USER_CONFIG_REFERENCE = /\$\{user_config\.([^}$]+)\}/g
+const VARIABLE_REFERENCE = /\$\{[^}$]+\}/
+const CREDENTIAL_VALUES = [
+  /\bsk-[A-Za-z0-9_-]{16,}/,
+  /\bgh[opsur]_[A-Za-z0-9]{30,}/,
+  /\bgithub_pat_[A-Za-z0-9_]{30,}/,
+  /\bxox[abeprs]-[A-Za-z0-9-]{10,}/,
+  /\bAKIA[0-9A-Z]{16}\b/,
+  /\bglpat-[A-Za-z0-9_-]{20,}/,
+  /\bAIza[0-9A-Za-z_-]{35}\b/,
+  /(?:^|[^A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+/,
+]
+const CREDENTIAL_HEADER = /authorization|api[-_]?key|token|secret|password|credential/i
+const PLACEHOLDER_VALUE = /your[-_ ]|replace|example|changeme|placeholder|dummy|redacted|xxx|[<>]|\*\*\*/i
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]'])
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function jsonKind(value: unknown): string {
+  return value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value
+}
+
+function isRemoteMcpType(type: unknown): boolean {
+  return typeof type === 'string' && REMOTE_MCP_TYPES.has(type)
+}
+
+function entropy(value: string): number {
+  const counts = new Map<string, number>()
+  for (const char of value) counts.set(char, (counts.get(char) ?? 0) + 1)
+  let bits = 0
+  for (const count of counts.values()) {
+    const share = count / value.length
+    bits -= share * Math.log2(share)
+  }
+  return bits
+}
+
+function looksLikeCredential(header: string, value: string): boolean {
+  if (value.length > 8192 || VARIABLE_REFERENCE.test(value) || PLACEHOLDER_VALUE.test(value)) return false
+  const trimmed = value.trim()
+  if (CREDENTIAL_VALUES.some(pattern => pattern.test(trimmed))) return true
+  if (!CREDENTIAL_HEADER.test(header)) return false
+  const token = trimmed.match(/^(?:Bearer|Basic|Token|Bot)\s+(\S+)$/i)?.[1] ?? trimmed
+  return token.length >= 20 && !/\s/.test(token) && entropy(token) >= 3
+}
+
+function cleartextUrlWarning(url: string): string | undefined {
+  const parse = (fill: string) => URL.parse(url.replace(/\$\{[^}$]+\}/g, fill)) ?? undefined
+  const a = parse('probe-a.invalid') ?? parse('1')
+  const b = parse('probe-b.invalid') ?? parse('2')
+  if (!a || !b || a.hostname !== b.hostname) return undefined
+  const scheme = a.protocol === 'http:' ? 'http' : a.protocol === 'ws:' ? 'ws' : undefined
+  if (scheme === undefined || LOOPBACK_HOSTS.has(a.hostname) || a.hostname.endsWith('.localhost')) return undefined
+  return `url uses ${scheme}:// to a non-loopback host — requests, headers and any credentials travel in cleartext. Use ${scheme === 'http' ? 'https' : 'wss'}://; plugin directories may reject insecure remote server urls.`
+}
+
+// The string fields of a server the loader substitutes ${user_config.*} into (official 2.1.329's Lo).
+function substitutedFields(server: Record<string, unknown>): { field: string; value: string }[] {
+  const fields: { field: string; value: string }[] = []
+  const names: string[] = []
+  let map: string | undefined
+  if (server.type === undefined || server.type === 'stdio') {
+    names.push('command')
+    map = 'env'
+    if (Array.isArray(server.args)) {
+      server.args.forEach((value, i) => {
+        if (typeof value === 'string') fields.push({ field: `args[${i}]`, value })
+      })
+    }
+  } else if (isRemoteMcpType(server.type)) {
+    names.push('url', 'headersHelper')
+    map = 'headers'
+  }
+  for (const name of names) {
+    const value = server[name]
+    if (typeof value === 'string') fields.push({ field: name, value })
+  }
+  const values = map === undefined ? undefined : server[map]
+  if (map !== undefined && isRecord(values)) {
+    for (const [key, value] of Object.entries(values)) {
+      if (typeof value === 'string') fields.push({ field: `${map}.${key}`, value })
+    }
+  }
+  return fields
+}
+
+function checkMcpServer(
+  field: string,
+  server: Record<string, unknown>,
+  options: ReadonlySet<string> | null,
+): { errors: ValidationError[]; warnings: ValidationWarning[] } {
+  const errors: ValidationError[] = []
+  const warnings: ValidationWarning[] = []
+  checkNetwork(server.network, `${field}.network`, warnings, server.type)
+  for (const { field: name, value } of substitutedFields(server)) {
+    const keys = new Set([...value.matchAll(USER_CONFIG_REFERENCE)].map(match => match[1]))
+    if (keys.size === 0) continue
+    const at = `${field}.${name}`
+    if (name === 'headersHelper') {
+      errors.push({
+        path: at,
+        message:
+          'headersHelper references ${user_config.*}. Options are never substituted into headersHelper: the plugin loader refuses the server when the plugin declares any options (the value would be spliced into a shell command), and otherwise the literal text reaches the shell. Read the value inside the helper script instead (for example from a variable set in the server\'s "env" block).',
+      })
+      continue
+    }
+    if (options === null) continue
+    for (const key of keys) {
+      if (key !== undefined && !options.has(key)) {
+        errors.push({
+          path: at,
+          message: `references \${user_config.${key}}, which plugin.json does not declare under "userConfig" (or in this server's "channels" entry), so on a fresh install it cannot resolve: the loader drops the server or passes the literal text through. Declare the option or fix the key.`,
+        })
+      }
+    }
+  }
+  if (isRemoteMcpType(server.type) && typeof server.url === 'string') {
+    if (server.url.trim() === '') {
+      if (typeof server.directory === 'string' && server.directory !== '') {
+        warnings.push({
+          path: `${field}.directory`,
+          message:
+            '"directory" is set but url is empty. The key names a directory entry and counts only when this server\'s url is that entry\'s url, so plugin directories may reject this plugin. Set url to that entry\'s url, or remove the "directory" key.',
+        })
+      }
+    } else if (!VARIABLE_REFERENCE.test(server.url) && !URL.canParse(server.url)) {
+      errors.push({
+        path: `${field}.url`,
+        message:
+          'url is not a valid absolute URL (for example "https://host/path"). The plugin loader marks this server as invalid config and it never connects.',
+      })
+    } else {
+      const warning = cleartextUrlWarning(server.url)
+      if (warning) warnings.push({ path: `${field}.url`, message: warning })
+    }
+  }
+  if (isRemoteMcpType(server.type) && isRecord(server.headers)) {
+    for (const [header, value] of Object.entries(server.headers)) {
+      if (typeof value === 'string' && looksLikeCredential(header, value)) {
+        warnings.push({
+          path: `${field}.headers.${header}`,
+          message:
+            'header value looks like a literal credential. Everything shipped in a plugin is readable by everyone who installs it; reference a sensitive userConfig option (${user_config.KEY}) or an environment variable (${VAR}) instead of committing the value.',
+        })
+      }
+    }
+  }
+  return { errors, warnings }
+}
+
+// Why a server entry fails the loader's schema, against the schema of the type it names.
+function mcpServerSchemaErrors(field: string, server: unknown, unionError: z.ZodError): ValidationError[] {
+  if (!isRecord(server)) {
+    return [{ path: field, message: `server config must be an object (got ${jsonKind(server)}). The plugin loader silently drops this server at load.` }]
+  }
+  const type = server.type
+  if (type === undefined && !('command' in server) && 'url' in server) {
+    return [{
+      path: `${field}.type`,
+      message:
+        'server has a "url" but no "type". Remote servers must set "type" to "http" (or "sse" / "ws"); without it the entry is parsed as a stdio server, fails for lacking "command", and is silently dropped at load.',
+    }]
+  }
+  if (type !== undefined && (typeof type !== 'string' || !MCP_SERVER_TYPES.has(type))) {
+    const named = typeof type === 'string' ? `"${type}"` : jsonKind(type)
+    return [{
+      path: `${field}.type`,
+      message: `unknown server type ${named} — expected "stdio" (or no type) for a local command, or "http", "sse", "ws" for a remote server. The plugin loader silently drops this server at load.`,
+    }]
+  }
+  const schema = type === undefined || type === 'stdio'
+    ? McpStdioServerConfigSchema()
+    : type === 'http' || type === 'streamable-http'
+      ? McpHTTPServerConfigSchema()
+      : type === 'sse'
+        ? McpSSEServerConfigSchema()
+        : type === 'ws'
+          ? McpWebSocketServerConfigSchema()
+          : undefined
+  const parsed = schema?.safeParse(server)
+  if (!parsed) {
+    return [{
+      path: field,
+      message: `is not a valid "${String(type)}" server config (${unionError.issues[0]?.message ?? 'invalid'}). The plugin loader silently drops this server at load.`,
+    }]
+  }
+  return formatZodErrors(parsed.success ? unionError : parsed.error).map(error => ({
+    ...error,
+    path: error.path === 'root' ? field : `${field}.${error.path}`,
+    message: `${error.message}. The plugin loader silently drops this server at load.`,
+  }))
+}
+
+function unreadMcpFile(filePath: string, message: string): ValidationResult {
+  return { success: true, errors: [], warnings: [{ path: 'directory', message }], filePath, fileType: 'mcp' }
+}
+
+async function validateMcpServerFile(
+  filePath: string,
+  shownPath: string,
+  optionsFor: (server: string) => ReadonlySet<string> | null,
+): Promise<ValidationResult | null> {
+  const unread = (reason: string) => unreadMcpFile(
+    shownPath,
+    `${reason} — MCP server files are read without following symlinks and are capped at ${MCP_FILE_CAP} bytes. The plugin loader has neither limit, so validate the real file separately.`,
+  )
+  let content: string
+  try {
+    const stats = await lstat(filePath)
+    if (!stats.isFile()) return unread('The file is not a regular file (a symlink, a FIFO, a directory) and was not read')
+    if (stats.size > MCP_FILE_CAP) return unread('The file is past the size cap and was not read')
+    content = await readFile(filePath, 'utf-8')
+  } catch (e) {
+    const code = getErrnoCode(e)
+    if (code === 'ENOENT' || code === 'ENOTDIR') return null
+    return { success: false, errors: [{ path: 'file', message: `Failed to read file: ${errorMessage(e)}` }], warnings: [], filePath: shownPath, fileType: 'mcp' }
+  }
+  let parsed: unknown
+  try {
+    parsed = jsonParse(content)
+  } catch (e) {
+    const reason = content.startsWith('\uFEFF')
+      ? 'the file starts with a UTF-8 byte-order mark (BOM), which this file (unlike plugin.json) must not have — re-save it as UTF-8 without BOM'
+      : errorMessage(e)
+    return {
+      success: false,
+      errors: [{ path: 'json', message: `Invalid JSON syntax: ${reason}. The plugin loader logs this at debug level and loads no servers from the file.` }],
+      warnings: [],
+      filePath: shownPath,
+      fileType: 'mcp',
+    }
+  }
+  const errors: ValidationError[] = []
+  const warnings: ValidationWarning[] = []
+  const wrapped = isRecord(parsed) && Boolean(parsed.mcpServers)
+  const servers = wrapped ? (parsed as Record<string, unknown>).mcpServers : parsed
+  const at = wrapped ? 'mcpServers' : 'root'
+  let entries: [string, unknown][]
+  if (isRecord(servers)) {
+    entries = Object.entries(servers)
+  } else if (Array.isArray(servers)) {
+    entries = servers.map((server, i) => [String(i), server])
+    if (servers.length > 0) {
+      warnings.push({
+        path: at,
+        message:
+          'is an array; the plugin loader keys its servers by array index ("0", "1", ...), and review tooling has misread this shape as \'no servers\'. Use an object keyed by server name.',
+      })
+    }
+  } else {
+    return {
+      success: false,
+      errors: [{ path: at, message: `must be an object mapping server names to server configs (got ${jsonKind(servers)}). No servers load from this file.` }],
+      warnings: [],
+      filePath: shownPath,
+      fileType: 'mcp',
+    }
+  }
+  for (const [name, server] of entries) {
+    const field = wrapped ? `mcpServers.${name}` : name
+    const result = McpServerConfigSchema().safeParse(server)
+    if (!result.success) {
+      errors.push(...mcpServerSchemaErrors(field, server, result.error))
+      continue
+    }
+    const type = result.data.type
+    if (type === 'sdk' || type === 'sse-ide' || type === 'ws-ide') {
+      errors.push({
+        path: `${field}.type`,
+        message: `type "${type}" servers are registered by the host application at runtime and cannot be declared by a plugin. The plugin loader drops this server at load.`,
+      })
+      continue
+    }
+    if (type === 'claudeai-proxy') {
+      errors.push({
+        path: `${field}.type`,
+        message:
+          'type "claudeai-proxy" is used only by claude.ai connectors and cannot be declared by a plugin — declare the server with type "http" instead. The plugin loader drops this server at load.',
+      })
+      continue
+    }
+    const checked = checkMcpServer(field, server as Record<string, unknown>, optionsFor(name))
+    errors.push(...checked.errors)
+    warnings.push(...checked.warnings)
+  }
+  return { success: errors.length === 0, errors, warnings, filePath: shownPath, fileType: 'mcp' }
+}
+
+// Whether every directory from the plugin root down to `dir` is a real directory, not a link.
+async function plainDirectory(root: string, dir: string): Promise<'ok' | 'refused' | 'absent'> {
+  let current = root
+  for (const part of path.relative(root, dir).split(path.sep).filter(Boolean)) {
+    current = path.join(current, part)
+    try {
+      const stats = await lstat(current)
+      if (stats.isSymbolicLink()) return 'refused'
+      if (!stats.isDirectory()) return 'absent'
+    } catch {
+      return 'absent'
+    }
+  }
+  return 'ok'
+}
+
+// The userConfig keys a server's ${user_config.*} may name: the plugin's, plus its channel's.
+function userConfigOptions(manifest: Record<string, unknown>): (server: string) => ReadonlySet<string> {
+  const options = new Set(isRecord(manifest.userConfig) ? Object.keys(manifest.userConfig) : [])
+  const channels = new Map<string, Set<string>>()
+  if (Array.isArray(manifest.channels)) {
+    for (const channel of manifest.channels) {
+      if (isRecord(channel) && typeof channel.server === 'string' && !channels.has(channel.server)) {
+        channels.set(channel.server, new Set(isRecord(channel.userConfig) ? Object.keys(channel.userConfig) : []))
+      }
+    }
+  }
+  return server => {
+    const own = channels.get(server)
+    return own === undefined ? options : new Set([...options, ...own])
+  }
+}
+
+/**
+ * Validate the plugin's .mcp.json and the MCP server files plugin.json names, as official
+ * 2.1.329 does. Returns the files with errors or warnings.
+ */
+async function validateMcpServerFiles(pluginDir: string): Promise<ValidationResult[]> {
+  const manifestPath = path.join(pluginDir, '.claude-plugin', 'plugin.json')
+  let manifest: Record<string, unknown> | undefined
+  try {
+    const parsed = jsonParse(stripBOM(await readFile(manifestPath, 'utf-8')))
+    if (isRecord(parsed)) manifest = parsed
+  } catch {
+    // The manifest's own result reports an unreadable plugin.json.
+  }
+  const options = manifest ? userConfigOptions(manifest) : undefined
+  const optionsFor = (server: string) => options ? options(server) : null
+  const results: ValidationResult[] = []
+  const defaultFile = path.join(pluginDir, '.mcp.json')
+  const first = await validateMcpServerFile(defaultFile, defaultFile, optionsFor)
+  if (first) results.push(first)
+  const seen = new Set([path.resolve(defaultFile)])
+  const listed = manifest?.mcpServers === undefined ? [] : Array.isArray(manifest.mcpServers) ? manifest.mcpServers : [manifest.mcpServers]
+  let budget = MCP_FILES_READ
+  let skipped = 0
+  for (const entry of listed) {
+    if (typeof entry !== 'string' || !entry.startsWith('./') || !entry.endsWith('.json') || entry.includes('..')) continue
+    const filePath = path.join(pluginDir, entry)
+    const resolved = path.resolve(filePath)
+    if (seen.has(resolved)) continue
+    seen.add(resolved)
+    if (budget <= 0) {
+      skipped++
+      continue
+    }
+    budget--
+    const directory = await plainDirectory(pluginDir, path.dirname(filePath))
+    if (directory === 'refused') {
+      results.push(unreadMcpFile(
+        filePath,
+        'A directory on the way to this MCP servers file is a link (a symlink or a Windows junction) or escapes the plugin, and the file was not read — the plugin loader follows it, so validate the real file separately.',
+      ))
+      continue
+    }
+    if (directory !== 'ok') continue
+    const result = await validateMcpServerFile(filePath, filePath, optionsFor)
+    if (result) results.push(result)
+  }
+  if (skipped > 0) {
+    results.push(unreadMcpFile(
+      manifestPath,
+      `plugin.json names more than ${MCP_FILES_READ} MCP server files; ${skipped} ${plural(skipped, 'file')} past that limit were not examined. The plugin loader reads them all, so validate those files separately.`,
+    ))
+  }
+  return results.filter(result => result.errors.length > 0 || result.warnings.length > 0)
 }
 
 /**

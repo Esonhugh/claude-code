@@ -638,7 +638,7 @@ test('a marketplace with a malformed entry still loads its other plugins', () =>
 describe('UTF-8 BOM', () => {
   const BOM = '﻿'
 
-  test('accepts plugin, marketplace and hooks files that start with a BOM', async () => {
+  test('accepts plugin and marketplace files that start with a BOM, and refuses hooks and MCP server files that do like official', async () => {
     const root = await pluginRoot()
     const manifest = join(root, '.claude-plugin', 'plugin.json')
     await writeFile(manifest, BOM + JSON.stringify({ name: 'bom', description: 'd' }))
@@ -646,11 +646,18 @@ describe('UTF-8 BOM', () => {
     await writeFile(marketplace, BOM + JSON.stringify({ name: 'bm', owner: { name: 'x' }, plugins: [] }))
     await mkdir(join(root, 'hooks'))
     await writeFile(join(root, 'hooks', 'hooks.json'), BOM + JSON.stringify({ hooks: {} }))
+    await writeFile(join(root, '.mcp.json'), BOM + JSON.stringify({ mcpServers: {} }))
 
     expect((await validatePluginManifest(manifest)).errors).toEqual([])
     expect((await validateMarketplaceManifest(marketplace)).errors).toEqual([])
-    const hooks = (await validatePluginContents(root)).find(result => result.fileType === 'hooks')
-    expect(hooks?.errors ?? []).toEqual([])
+    const results = await validatePluginContents(root)
+    expect(results.find(result => result.fileType === 'hooks')?.errors.map(e => e.message)).toEqual([
+      "Invalid JSON syntax: JSON Parse error: Unrecognized token ''. At runtime this breaks the entire plugin load.",
+    ])
+    expect(results.find(result => result.fileType === 'mcp')?.errors).toEqual([{
+      path: 'json',
+      message: 'Invalid JSON syntax: the file starts with a UTF-8 byte-order mark (BOM), which this file (unlike plugin.json) must not have — re-save it as UTF-8 without BOM. The plugin loader logs this at debug level and loads no servers from the file.',
+    }])
   })
 })
 
@@ -690,4 +697,60 @@ describe('marketplace validation checks each local plugin.json', () => {
     expect(result.warnings.map(w => w.path)).toEqual(['description', 'plugins[0] plugin.json → author'])
     await rm(root, { recursive: true, force: true })
   })
+})
+
+describe('MCP server files', () => {
+  test('checks .mcp.json and the files plugin.json names like official 2.1.329', async () => {
+    const root = await pluginRoot()
+    await writeFile(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({
+      name: 'mcp',
+      userConfig: { KEY: { type: 'string', title: 'k', description: 'd' } },
+      mcpServers: ['./extra.json', './extra.json', './sub/link.json'],
+    }))
+    await writeFile(join(root, '.mcp.json'), JSON.stringify({ mcpServers: {
+      a: { url: 'https://x' },
+      b: { type: 'bogus' },
+      c: { type: 'sdk', name: 'c' },
+      d: { command: 'node', args: ['${user_config.MISSING}', '${user_config.KEY}'] },
+      e: { type: 'http', url: 'http://example.com/mcp', headers: { Authorization: 'Bearer abcdefghijklmnopqrstuvwxyz123456' } },
+      h: { command: '' },
+      i: 'str',
+      l: { type: 'http', url: '', directory: 'x' },
+      o: { type: 'http', url: 'http://localhost:3000/mcp' },
+    } }))
+    await writeFile(join(root, 'extra.json'), JSON.stringify([{ command: 'x' }]))
+    await mkdir(join(root, 'real'))
+    await writeFile(join(root, 'real', 'link.json'), JSON.stringify({ z: { command: 'y' } }))
+    await symlink(join(root, 'real'), join(root, 'sub'))
+
+    const mcp = (await validatePluginContents(root)).filter(result => result.fileType === 'mcp')
+    expect(mcp.map(result => basename(result.filePath))).toEqual(['.mcp.json', 'extra.json', 'link.json'])
+    expect(mcp[0]!.errors.map(e => e.path)).toEqual([
+      'mcpServers.a.type',
+      'mcpServers.b.type',
+      'mcpServers.c.type',
+      'mcpServers.d.args[0]',
+      'mcpServers.h.command',
+      'mcpServers.i',
+    ])
+    expect(mcp[0]!.errors[4]!.message).toBe('Command cannot be empty. The plugin loader silently drops this server at load.')
+    expect(mcp[0]!.warnings.map(w => w.path)).toEqual([
+      'mcpServers.e.url',
+      'mcpServers.e.headers.Authorization',
+      'mcpServers.l.directory',
+    ])
+    expect(mcp[1]!.warnings[0]!.message).toStartWith('is an array; the plugin loader keys its servers by array index')
+    expect(mcp[2]!.warnings).toEqual([{
+      path: 'directory',
+      message: 'A directory on the way to this MCP servers file is a link (a symlink or a Windows junction) or escapes the plugin, and the file was not read — the plugin loader follows it, so validate the real file separately.',
+    }])
+  })
+})
+
+test('hooks.json with a second module is refused in official 2.1.329 wording', async () => {
+  const root = await pluginRoot()
+  await mkdir(join(root, 'hooks'))
+  await writeFile(join(root, 'hooks', 'hooks.json'), JSON.stringify({ modules: ['./a.mjs', './b.mjs'] }))
+  const hooks = (await validatePluginContents(root)).find(result => result.fileType === 'hooks')!
+  expect(hooks.errors.map(e => e.message)).toEqual(['hooks.json `modules` names one hooks module per plugin; a second entry is refused'])
 })
