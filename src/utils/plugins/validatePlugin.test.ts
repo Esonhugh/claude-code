@@ -4,6 +4,7 @@ import { basename, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { LoadedPlugin } from '../../types/plugin.js'
 import {
+  forDisplay,
   resolveForeignModStateDeclarations,
   validatePluginContents,
   validateMarketplaceManifest,
@@ -838,4 +839,15 @@ test('warns on plugin.json fields Claude Code does not read like official 2.1.32
     `engines: 'engines' must be an object such as { "claude-code": ">=2.1.0" }; got string. It will be ignored at load time.`,
     "binaries: 'binaries' must be an object mapping basenames to { sha256 }; got number. It will be ignored at install time.",
   ])
+})
+
+test('shows plugin.json field names without control or invisible characters like official 2.1.329', async () => {
+  const root = await pluginRoot()
+  await writeFile(
+    join(root, '.claude-plugin', 'plugin.json'),
+    '{"name":"mk","version":"1.0.0","description":"d","author":{"name":"a"},"a\\r\\nb":1,"c\\u000bd":1,"e\\u000cf":1,"g\\u0085h":1,"i\\u2029j":1,"k\\u200bl":1,"m\\u001b[31mn":1,"' + 'x'.repeat(205) + '":1}',
+  )
+  const result = forDisplay(await validatePluginManifest(join(root, '.claude-plugin', 'plugin.json')))
+  expect(result.warnings.map(w => w.path)).toEqual(['a b', 'c d', 'e f', 'gh', 'i j', 'kl', 'm[31mn', `${'x'.repeat(200)}… [+5 chars]`])
+  expect(result.warnings[0]!.message).toBe("Unknown field 'a b'. Claude Code ignores it at load time.")
 })

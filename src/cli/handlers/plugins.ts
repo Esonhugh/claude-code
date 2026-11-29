@@ -102,6 +102,7 @@ import type { PluginSource } from '../../utils/plugins/schemas.js'
 import {
   resolveForeignModStateDeclarations,
   type ValidationResult,
+  forDisplay,
   validateManifest,
   validatePluginContents,
   validatePluginManifest,
@@ -499,7 +500,8 @@ export async function pluginValidateHandler(
     if (!options.json) printValidationResult(result)
   }
   try {
-    const result = await validateManifest(manifestPath)
+    // Official 2.1.329 clips the manifest it was pointed at twice, so a long path ends in `… [+12 chars]`.
+    const result = forDisplay(forDisplay(await validateManifest(manifestPath)))
     log(`Validating ${result.fileType} manifest: ${result.filePath}\n`)
     print(result)
 
@@ -509,7 +511,7 @@ export async function pluginValidateHandler(
     if (result.fileType === 'marketplace') {
       const siblingPath = join(dirname(result.filePath), 'plugin.json')
       if (await pathExists(siblingPath)) {
-        pluginResult = await validatePluginManifest(siblingPath)
+        pluginResult = forDisplay(await validatePluginManifest(siblingPath))
         log(`Validating plugin: ${pluginResult.filePath}\n`)
         print(pluginResult)
       }
@@ -562,6 +564,7 @@ export async function pluginValidateHandler(
             message: foreignWarning,
           })
         }
+        contentResults = contentResults.map(r => forDisplay(r, 256))
         for (const r of contentResults) {
           log(`Validating ${r.fileType}: ${r.filePath}\n`)
           print(r)

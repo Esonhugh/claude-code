@@ -134,6 +134,41 @@ function unknownFieldMessage(key: string, known: Set<string>, marketplaceOnly?: 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
+
+// Official 2.1.329 shows every validation line this way: invisible characters dropped,
+// the length capped, then control characters dropped and whitespace folded.
+function displayText(text: string, max: number): string {
+  let visible = text.replace(LONE_SURROGATE, '')
+  for (let i = 0; i < 10; i++) {
+    const next = visible
+      .replace(/[\p{Cf}\p{Co}\p{Cn}]/gu, '')
+      .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF\uE000-\uF8FF]/g, '')
+    if (next === visible) break
+    visible = next
+  }
+  if (visible.length > max) {
+    const high = visible.charCodeAt(max - 1)
+    const cut = visible.slice(0, high >= 0xd800 && high <= 0xdbff ? max - 1 : max)
+    visible = `${cut}… [+${visible.length - cut.length} chars]`
+  }
+  // eslint-disable-next-line no-control-regex
+  return visible.replace(/[\x00-\x08\x0E-\x1F\x7F-\x9F]/g, '').replace(/\s+/g, ' ').trim()
+}
+
+export function forDisplay(result: ValidationResult, filePathMax?: number): ValidationResult {
+  return {
+    ...result,
+    ...(filePathMax !== undefined && { filePath: displayText(result.filePath, filePathMax) }),
+    errors: result.errors.map(error => ({ ...error, path: displayText(error.path, 200), message: displayText(error.message, 1000) })),
+    warnings: result.warnings.map(warning => ({ path: displayText(warning.path, 200), message: displayText(warning.message, 1000) })),
+    ...(result.notes !== undefined && { notes: result.notes.map(note => displayText(note, 1000)) }),
+    ...(result.gatingHooks !== undefined && {
+      gatingHooks: result.gatingHooks.map(hook => ({ ...hook, hook: displayText(hook.hook, 1000) })),
+    }),
+  }
+}
+
 function checkManifestFields(raw: Record<string, unknown>, warnings: ValidationWarning[]): void {
   for (const key of Object.keys(raw)) {
     if (key === 'capabilities') {
