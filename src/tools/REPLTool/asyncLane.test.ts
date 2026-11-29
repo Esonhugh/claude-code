@@ -11,6 +11,7 @@ import {
   enqueuePollEvent,
   getCommandQueueSnapshot,
   POLL_EVENT_CHUNK_EVENTS,
+  POLL_EVENT_REPL_EVAL_BYTES,
   resetCommandQueue,
 } from '../../utils/messageQueueManager.js'
 import type { PermissionMode } from '../../utils/permissions/PermissionMode.js'
@@ -25,11 +26,19 @@ import { PollTool, setPollWaitForTesting } from '../PollTool/PollTool.js'
 import { resetToolsUsedForTesting } from '../PollTool/toolsUsed.js'
 import { isCodeModeEnabled, noteReplLaunchPermissionMode, resetCodeModeGateForTesting } from './codeModeGate.js'
 import { getReplPrompt } from './prompt.js'
-import { REPL_ASYNC_WALL_CAP_MS, REPL_MAX_PENDING_EVALS, REPLTool, setReplAsyncTimingForTesting } from './REPLTool.js'
+import {
+  REPL_ASYNC_WALL_CAP_MS,
+  REPL_MAX_PENDING_EVALS,
+  REPL_NEW_CONTEXT_NOTICE,
+  REPL_TIMEOUT_RESET_NOTE,
+  REPLTool,
+  setReplAsyncTimingForTesting,
+} from './REPLTool.js'
 import {
   abortPendingReplEvals,
   findReplSession,
   formatReplEvalEvent,
+  formatReplLateEvent,
   getReplSession,
   interruptReplSession,
   MAIN_REPL_SESSION,
@@ -194,6 +203,20 @@ describe('REPL async lane (official NUe)', () => {
     expect(text).toMatch(/eval="1"[^>]*>\n<result>slow<\/result>/)
   })
 
+  test('after a timeout took the context, the next outcome opens with the new-context notices', async () => {
+    const context = contextFor()
+    await run('globalThis.before = 41', context)
+    expect((await poll(context)).text).toContain('<result>41</result>')
+    await run('while (true) {}', context, { timeout: 200 })
+    expect((await poll(context)).text).toContain('timed out after 200ms')
+    await run('typeof before', context)
+    expect((await poll(context)).text).toContain(
+      `status="settled">\n<log>${REPL_NEW_CONTEXT_NOTICE}\n${REPL_TIMEOUT_RESET_NOTE}</log>\n<result>undefined</result>\n</event>`,
+    )
+    await run('typeof before', context)
+    expect((await poll(context)).text).toContain('status="settled">\n<result>undefined</result>')
+  })
+
   test('a failed script comes back as an error event and a virtual REPL pair', async () => {
     const context = contextFor()
     await run(`await new Promise(r => setTimeout(r, 50)); throw new Error('boom')`, context)
@@ -208,10 +231,12 @@ describe('REPL async lane (official NUe)', () => {
       ['assistant', true],
       ['user', true],
     ])
-    const use = messages[0]!.message.content[0]!
-    expect(use).toMatchObject({ type: 'tool_use', name: 'REPL' })
-    expect(use.id).toMatch(/^repl_eval_/)
-    expect(messages[1]!.message.content[0]!.content).toContain('<repl-output eval="1">')
+    // Official `tyn`: an errored call with no code, so its one line is all that draws.
+    const use = messages[0]!.message.content[0]! as { id: string }
+    expect(use).toMatchObject({ type: 'tool_use', name: 'REPL', input: {} })
+    expect(use.id).toMatch(/^repl-error-/)
+    expect(messages[1]!.message.content[0] as unknown).toEqual({ type: 'tool_result', tool_use_id: use.id, content: 'Error: boom', is_error: true })
+    expect((messages[1] as { toolUseResult?: unknown }).toolUseResult).toEqual({ error: 'Error: boom', shownOnCall: true })
   })
 
   test('running() lists the session\u2019s evals and marks the caller; abort() cancels one still waiting', async () => {
@@ -310,6 +335,13 @@ describe('REPL async lane limits', () => {
     )
     expect(refused.data.asyncDispatched).toBe(true)
     expect(findReplSession(context.agentId!)?.pending.size).toBe(REPL_MAX_PENDING_EVALS)
+    // Official 2.1.329: the refusal is a plain error result, not a <repl-output>.
+    expect(REPLTool.mapToolResultToToolResultBlockParam(refused.data, 'toolu_current')).toEqual({
+      tool_use_id: 'toolu_current',
+      type: 'tool_result',
+      content: `error: ${refused.data.error}`,
+      is_error: true,
+    })
   })
 
   test('the wall-clock cap stops a dispatched script', async () => {
@@ -555,12 +587,37 @@ describe('calls left running at script end', () => {
   const savedConcurrency = process.env.CLAUDE_CODE_MAX_TOOL_USE_CONCURRENCY
   afterEach(() => restore('CLAUDE_CODE_MAX_TOOL_USE_CONCURRENCY', savedConcurrency))
 
-  test('the async lane says they run on', async () => {
+  test('the async lane says they run on, and what they then log comes as a late event (official 2.1.329)', async () => {
     const context = contextFor('bypassPermissions')
-    await run(`Read({file_path: 'slow:150'}); 'ok'`, context)
+    await run(`void Read({file_path: 'slow:150'}).then(text => self.log('late:' + text)); 'ok'`, context)
     expect((await poll(context)).text).toContain(
-      "status=\"settled\">\n<log>[stderr] \u26a0 1 tool call(s) still running at script end (Read) \u2014 they run on and their effects happen; what a .then(self.log) logs arrives as late output, anything else is not in this result. Do not re-issue them; await next time.</log>\n<result>ok</result>\n</event>",
+      "status=\"settled\">\n<log>[stderr] \u26a0 1 tool call(s) still running at script end (Read) \u2014 they run on and their effects happen; what a .then(self.log) logs arrives as late output, anything else is not in this result. Do not re-issue them; await a call whose result the script needs. You will be told when they have ended. A loop left running ends at its next sleep() or timer, or when none of its calls is running.</log>\n<result>ok</result>\n</event>",
     )
+    const session = findReplSession(context.agentId!)!
+    expect(replLedger(session).map(row => [row.id, row.state])).toEqual([[1, 'late']])
+    // running()[i].abort() can still stop the calls it left running.
+    expect(session.pending.has(1)).toBe(true)
+    expect((await poll(context)).text).toMatch(
+      /\n<event nonce="[^"]+" kind="repl-eval" at="[^"]+" eval="1" status="late">\n<log>\[late output from eval #1 \(settled earlier\) \u2014 delivered below\.\]<\/log>\n<log>late:contents of slow:150\nThe tool calls that this script left running have ended\. Completed since it returned: Read\.<\/log>\n<\/event>$/,
+    )
+    expect(session.ledger.size).toBe(0)
+    expect(session.pending.has(1)).toBe(false)
+    expect((await poll(context)).text).toBe(NO_PENDING_EVENTS)
+  })
+
+  test.each(['x', '漢', '😀', '&'])('a late event of %s too long for the poll queue is elided, not dropped', char => {
+    const text = formatReplLateEvent(1, `<${char.repeat(400_000)}tail>`)
+    expect(Buffer.byteLength(text)).toBeLessThan(POLL_EVENT_REPL_EVAL_BYTES - 200)
+    expect(text).toContain('chars elided')
+    expect(text.endsWith('tail&gt;</log>\n</event>')).toBe(true)
+  })
+
+  test('a script whose calls had all ended has no late event', async () => {
+    const context = contextFor('bypassPermissions')
+    await run(`await Read({file_path: 'a'}); 'ok'`, context)
+    expect((await poll(context)).text).toContain('<result>ok</result>')
+    expect(findReplSession(context.agentId!)!.ledger.size).toBe(0)
+    expect((await poll(context)).text).toBe(NO_PENDING_EVENTS)
   })
 
   test('the sync lane waits for a running call and does not start one still queued', async () => {

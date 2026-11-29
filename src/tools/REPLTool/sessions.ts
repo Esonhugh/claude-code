@@ -4,9 +4,9 @@ import { registerCleanup } from '../../utils/cleanupRegistry.js'
 import { logForDebugging } from '../../utils/debug.js'
 import { formatDuration } from '../../utils/format.js'
 import { truncateToWidth } from '../../utils/truncate.js'
-import { enqueuePollEvent, removeByFilter, REPL_EVAL_EVENT_KIND, REPL_STATUS_EVENT_KIND, settlePollEventsDropped } from '../../utils/messageQueueManager.js'
+import { enqueuePollEvent, POLL_EVENT_REPL_EVAL_BYTES, removeByFilter, REPL_EVAL_EVENT_KIND, REPL_STATUS_EVENT_KIND, settlePollEventsDropped } from '../../utils/messageQueueManager.js'
 import { SCRIPT_ASK_DECLINED } from './constants.js'
-import { createReplExecutor, type ReplExecutor } from './executor/host.js'
+import { createReplExecutor, elide, REPL_OUTPUT_TOTAL_CHARS, type ReplExecutor } from './executor/host.js'
 import { replScriptLabel } from './scriptLabel.js'
 import { isUserStop } from './stopReport.js'
 
@@ -507,6 +507,24 @@ export function formatReplEvalEvent(
   if (status === 'failed') return `${open}${escapeContent(`eval #${id} FAILED before settling:\n${output}`)}</event>`
   const body = output.replace(/^<repl-output[^>]*>\n?/, '').replace(/\n?<\/repl-output>$/, '')
   return `${open}\n${body}\n</event>`
+}
+
+/** Official late event (`gc` with `bi`): what a settled eval logged since, under the line that says so. */
+export function formatReplLateEvent(id: number, log: string, at = new Date()): string {
+  const head = escapeContent(`[late output from eval #${id} (settled earlier) \u2014 delivered below.]`)
+  const open = `<event kind="repl-eval" at="${attribute(at.toISOString())}" eval="${id}" status="late">\n<log>${head}</log>\n<log>`
+  const close = '</log>\n</event>'
+  // The queue counts the escaped UTF-8 envelope, including the nonce it inserts.
+  const maxBytes = POLL_EVENT_REPL_EVAL_BYTES - Buffer.byteLength(open + close) - 256
+  let max = log.length
+  let body = escapeContent(log)
+  while (max > 0) {
+    const scale = Math.min(REPL_OUTPUT_TOTAL_CHARS / body.length, maxBytes / Buffer.byteLength(body))
+    if (scale >= 1) break
+    max = Math.max(0, Math.floor(max * scale) - 64)
+    body = escapeContent(elide(log, max))
+  }
+  return open + body + close
 }
 
 /** Official lost event (`p` in 2.1.325 chunk-z3r3ymwt.js, status `Jot`): an eval whose outcome will never come. */
