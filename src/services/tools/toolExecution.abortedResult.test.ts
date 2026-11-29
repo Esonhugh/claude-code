@@ -29,6 +29,7 @@ afterAll(() => {
 // the tool result instead of a synthetic "The operation was aborted" error.
 test.each(['none', 'passthrough', 'failing after next'])('a tool result produced after the turn was aborted is recorded as is (tool.call hook: %s)', async hooked => {
   const inputSchema = z.object({ command: z.string() })
+  const { promise: callStarted, resolve: startCall } = Promise.withResolvers<void>()
   const tool: Tool<typeof inputSchema, string> = buildTool({
     name: 'KilledShell',
     inputSchema,
@@ -39,9 +40,10 @@ test.each(['none', 'passthrough', 'failing after next'])('a tool result produced
     prompt: async () => 'fixture',
     renderToolUseMessage: () => null,
     call: async (_input, context) => {
-      await new Promise<void>(resolve =>
-        context.abortController.signal.addEventListener('abort', () => resolve(), { once: true }),
-      )
+      await new Promise<void>(resolve => {
+        context.abortController.signal.addEventListener('abort', () => resolve(), { once: true })
+        startCall()
+      })
       return { data: 'Exit code 137\nHOLD_START' }
     },
     mapToolResultToToolResultBlockParam: (data: string, id: string) => ({
@@ -73,7 +75,7 @@ test.each(['none', 'passthrough', 'failing after next'])('a tool result produced
     id: 'toolu_killed', name: tool.name, input: { command: 'sleep 300' },
   }
   try {
-    setTimeout(() => abortController.abort(), 50)
+    void callStarted.then(() => abortController.abort())
     const updates = await Array.fromAsync(runToolUse(
       block, createAssistantMessage({ content: [block] }), async () => ({ behavior: 'allow' }), context,
     ))
