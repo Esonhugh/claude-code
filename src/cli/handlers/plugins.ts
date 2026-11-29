@@ -574,10 +574,10 @@ export async function pluginValidateHandler(
 
     // Official 2.1.329 lists what a plugin with no errors provides and the hosts its parts reach.
     const noErrors = [result, pluginResult, ...contentResults].every(r => !r || r.errors.length === 0)
-    const directoryWarned = contentResults.some(r => r.fileType === 'hooks' && r.warnings.some(w => w.path === 'directory'))
+    const directoryWarned = contentResults.some(r => (r.fileType === 'hooks' || r.fileType === 'mcp') && r.warnings.some(w => w.path === 'directory'))
     let listing: Awaited<ReturnType<typeof listPluginProvides>> = null
-    if (pluginRoot && noErrors && !directoryWarned) {
-      listing = await listPluginProvides(pluginRoot, contentResults)
+    if (pluginRoot && noErrors) {
+      listing = directoryWarned ? null : await listPluginProvides(pluginRoot, contentResults)
       const lines = listing ? formatPluginProvides(listing.provides) : []
       if (lines.length) log(['Provides:', '', ...lines.map(line => `  ${figures.pointer} ${line}`), ''].join('\n'))
       else if (!listing) log('Provides: not listed, as a file could not be read\n')
