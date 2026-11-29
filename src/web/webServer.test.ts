@@ -752,7 +752,7 @@ describe('claude web server', () => {
     const r = start({ projectsDb: ':memory:', folderTrust: { isTrusted: dir => trusted.has(dir), save: dir => trusted.add(dir) } })
     const cookie = `${COOKIE_NAME}=${signCookie(Buffer.alloc(32, 1))}`
     const info = await fetch(`${r.base}/api/info`, { headers: { cookie } })
-    expect(await info.json()).toMatchObject({ workspace_tree: process.platform === 'darwin' && process.arch === 'arm64' })
+    expect(await info.json()).toMatchObject({ workspace_tree: true })
     expect(info.headers.get('cache-control')).toBe('no-store')
     const register = async (cwd: string) => {
       const res = await fetch(`${r.base}/api/projects`, {
@@ -777,11 +777,6 @@ describe('claude web server', () => {
     expect((await get(id, undefined, {})).status).toBe(401)
     expect((await get(id, undefined, { cookie, origin: 'http://other.example' })).status).toBe(403)
     const root = await get(id)
-    if (process.platform !== 'darwin' || process.arch !== 'arm64') {
-      expect(root.status).toBe(404)
-      expect(r.spawned).toEqual([])
-      return
-    }
     expect(root.status).toBe(200)
     expect(root.headers.get('cache-control')).toBe('no-store')
     expect(await root.json()).toEqual({ entries: [
@@ -1494,16 +1489,13 @@ describe('claude web over stdio', () => {
     }
     const info = await c.request('GET', '/api/info')
     const advertised = JSON.parse(info.body) as { workspace: string; workspace_tree?: boolean }
-    const supported = process.platform === 'darwin' && process.arch === 'arm64'
-    expect(advertised).toMatchObject({ workspace, workspace_tree: supported })
+    expect(advertised).toMatchObject({ workspace, workspace_tree: true })
     expect(info.headers.get('cache-control')).toBe('no-store')
     const path = await register(c, advertised.workspace)
     const root = await c.request('GET', path)
-    expect(root.status).toBe(supported ? 200 : 404)
-    if (supported) {
-      expect(JSON.parse(root.body)).toEqual({ entries: [{ name: 'src', type: 'directory' }, { name: 'readme.txt', type: 'file' }], truncated: false })
-      expect(JSON.parse((await c.request('GET', await register(c, subproject, true))).body)).toEqual({ entries: [], truncated: false })
-    }
+    expect(root.status).toBe(200)
+    expect(JSON.parse(root.body)).toEqual({ entries: [{ name: 'src', type: 'directory' }, { name: 'readme.txt', type: 'file' }], truncated: false })
+    expect(JSON.parse((await c.request('GET', await register(c, subproject, true))).body)).toEqual({ entries: [], truncated: false })
     for (const dir of [web, configDir, sibling, uploadsDir, transcripts, join(workspace, '.private')]) {
       const denied = await c.request('GET', await register(c, dir, true))
       expect(denied.status).toBe(404)
@@ -1551,14 +1543,9 @@ describe('claude web over stdio', () => {
     const bId = (JSON.parse(b.body) as { session_id: string }).session_id
     const aTree = await c.request('GET', tree(aId))
     const bTree = await c.request('GET', tree(bId))
-    if (process.platform === 'darwin' && process.arch === 'arm64') {
-      expect(JSON.parse(aTree.body)).toEqual({ entries: [{ name: 'branch.txt', type: 'file' }], truncated: false })
-      expect(JSON.parse(bTree.body)).toEqual({ entries: [{ name: 'other.txt', type: 'file' }], truncated: false })
-      expect((await c.request('GET', `${tree(aId)}?cwd=${encodeURIComponent(sibling)}`)).status).toBe(400)
-    } else {
-      expect(aTree.status).toBe(404)
-      expect(bTree.status).toBe(404)
-    }
+    expect(JSON.parse(aTree.body)).toEqual({ entries: [{ name: 'branch.txt', type: 'file' }], truncated: false })
+    expect(JSON.parse(bTree.body)).toEqual({ entries: [{ name: 'other.txt', type: 'file' }], truncated: false })
+    expect((await c.request('GET', `${tree(aId)}?cwd=${encodeURIComponent(sibling)}`)).status).toBe(400)
     expect((await c.request('PATCH', `/api/sessions/${bId}/meta`, { headers: [['origin', c.origin]], body: '{"archived":true}' })).status).toBe(200)
     expect((await c.request('GET', tree(bId))).status).toBe(404)
     expect((await c.request('DELETE', `/api/sessions/${aId}`, { headers: [['origin', c.origin]] })).status).toBe(204)
@@ -1643,12 +1630,8 @@ describe('claude web over stdio', () => {
     const { id } = JSON.parse(created.body) as { id: string }
     const path = `/api/projects/${id}/tree`
     const response = await c.request('GET', path)
-    if (process.platform === 'darwin' && process.arch === 'arm64') {
-      expect(response.status).toBe(200)
-      expect(JSON.parse(response.body)).toEqual({ entries: [{ name: 'notes.txt', type: 'file' }], truncated: false })
-    } else {
-      expect(response.status).toBe(404)
-    }
+    expect(response.status).toBe(200)
+    expect(JSON.parse(response.body)).toEqual({ entries: [{ name: 'notes.txt', type: 'file' }], truncated: false })
     expect(response.headers.get('cache-control')).toBe('no-store')
     expect((await c.request('GET', path, { headers: [['origin', 'null']] })).status).toBe(403)
     const canceled = c.nextId()

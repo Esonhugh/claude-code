@@ -1252,7 +1252,9 @@ export function AskDock({
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
       const target = e.target as HTMLElement | null
-      if (target?.closest?.('textarea, input, select, .sessions, .side, .artview, .dialog')) return
+      if (target?.closest?.('textarea, input, select, .sessions, .side, .artview, .dialog, .workspace-files')) return
+      // A dock in a hidden pane (another tab of the panel is shown) must not answer.
+      if (dockRef.current?.closest('[hidden]')) return
       const n = Number(e.key)
       if (n >= 1 && n <= options.length) {
         e.preventDefault()

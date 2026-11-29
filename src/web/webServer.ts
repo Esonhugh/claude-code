@@ -567,7 +567,7 @@ export function startWebServer(
   const defaultWorkspace = config.usesDefaultWorkspace ? defaultTreeWorkspace(configDir, config.workspace) : undefined
   const treeAvailable = (local: boolean) => local && projectTreeSupported()
   // Object keys isolate reused IDs, with no ID-based exit callback to clear a newer binding.
-  const sessionTreeRoots = new WeakMap<SessionInfo, { root: TreeRoot; process: SessionInfo['process']; projectId?: string }>()
+  const sessionTreeRoots = new WeakMap<SessionInfo, { root: TreeRoot; projectId?: string }>()
   const csp = contentSecurityPolicy(previewOrigins)
   const withHeaders = (res: Response): Response => {
     res.headers.set('Content-Security-Policy', csp)
@@ -905,7 +905,7 @@ export function startWebServer(
       const path = scope === 'project' ? projects().get(id)?.cwd : sessionRoot?.path
       const authorized = () => {
         if (scope === 'project') return projects().get(id)?.archived_at === null
-        if (!session || !binding || sessionManager.get(id) !== session || session.process !== binding.process ||
+        if (!session || !binding || sessionManager.get(id) !== session ||
           !session.process || session.process.killed || (session.status !== 'running' && session.status !== 'detached')) return false
         if (binding.projectId && projects().get(binding.projectId)?.archived_at !== null) return false
         const mark = db().query('SELECT archived_at FROM session_meta WHERE session_id = ?').get(id) as { archived_at: number | null } | null
@@ -1072,7 +1072,7 @@ export function startWebServer(
         coordinator: coordinatorSpawn(project),
         onCreated: session => {
           fresh = !resume
-          if (root) sessionTreeRoots.set(session, { root, process: session.process, projectId: project.id })
+          if (root) sessionTreeRoots.set(session, { root, projectId: project.id })
         },
       })
       coordinators.set(session.id, project.id)
@@ -1131,7 +1131,7 @@ export function startWebServer(
         resume,
         channels: ext.readDefaultChannels(config.configDir ?? getClaudeConfigHomeDir()),
         onCreated: session => {
-          if (treeRoot) sessionTreeRoots.set(session, { root: treeRoot, process: session.process })
+          if (treeRoot) sessionTreeRoots.set(session, { root: treeRoot })
         },
       })
       if (spawned) {

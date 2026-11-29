@@ -35,7 +35,7 @@
 
 `GET /api/sessions/:id/tree?dir=` 和 `GET /api/projects/:id/tree?dir=` 共用同一条目录枚举策略。会话必须仍在运行且有服务端启动时记录的授权根；没有可信绑定的冷恢复或历史会话不回退到工作区或项目根。当前不会跟随动态 `EnterWorktree`、代理或单个 shell 工具的 `cd`；启动时显式选择并通过信任检查的 worktree 可以作为自己的根。内置的 `<config>/web/workspace` 有仅限该目录及可见子目录的例外，命令行 `--workspace` 不获得这项例外；配置、transcript 和 uploads 仍不提供浏览。
 
-由 `/api/info` 按请求公布可用性。MVP 仅启用 Apple Silicon macOS 上直连回环地址的浏览器和 Desktop 私有 stdio；直连 LAN 不可用。不要通过反向代理共享该服务：代理连接本身若来自回环，服务端不能据 TCP 来源识别实际外部访问者。当前 Bun 的 `fs.opendir()` 会把整层目录放进内存，因此这里只使用该平台已验证的原生目录描述符逐层打开，不跟随符号链接；其他平台不走兼容回退。枚举会核验目录身份，但不是可变文件系统的原子快照，也不是会话工具 `Read` 权限的实现。
+由 `/api/info` 按请求公布可用性。Windows、Linux、macOS 上都启用，仅限直连回环地址的浏览器和 Desktop 私有 stdio；直连 LAN 不可用。不要通过反向代理共享该服务：代理连接本身若来自回环，服务端不能据 TCP 来源识别实际外部访问者。64 位 macOS 上用原生目录描述符从固定的根逐层打开（`O_NOFOLLOW`），读取有上限；Linux 和 Windows 先确认根的 `realpath` 未经链接、逐层 `lstat` 拒绝符号链接和 junction，再用 `fs.opendir()` 读取（当前 Bun 会把整层目录放进内存）。只返回名称和类型，不读取文件内容，也不执行任何文件。枚举会核验目录身份，但不是可变文件系统的原子快照，也不是会话工具 `Read` 权限的实现。
 
 ## 3. 侧栏
 

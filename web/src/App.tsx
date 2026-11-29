@@ -932,7 +932,8 @@ export function App() {
     setPreview(undefined)
     setStartError(undefined)
     setProjectId(p.id)
-    dispatch({ type: 'view', id: null })
+    // Reselecting the open project keeps its view (and the task drafts in it) mounted.
+    if (previous.projectId !== p.id) dispatch({ type: 'view', id: null })
     let selected: string | undefined
     return openOnce(`p:${target.sequence}`, () => finishCoordinatorOpen(current, {
       open: () => openCoordinator(p.id),
