@@ -976,6 +976,43 @@ test('fails marketplace renames that do not resolve and bare sources without a u
   ])
 })
 
+test('checks marketplace and plugin names Claude Code cannot install, Claude Desktop rejects, or that pass as Anthropic\'s own, like official 2.1.329', async () => {
+  const root = await pluginRoot()
+  const findings = async (name: string, names: string[]) => {
+    await writeFile(join(root, '.claude-plugin', 'marketplace.json'), JSON.stringify({
+      name, owner: { name: 'o' }, description: 'd', plugins: names.map((n, i) => ({ name: n, source: `./p${i}` })),
+    }))
+    const result = await validateMarketplaceManifest(join(root, '.claude-plugin', 'marketplace.json'))
+    return { errors: result.errors.map(e => `${e.path}: ${e.code ?? ''} ${e.message}`), warnings: result.warnings.map(w => `${w.path}: ${w.message}`) }
+  }
+  const rule = 'Each part of a plugin id (plugin@marketplace) may use only the letters a-z and A-Z, digits, ".", "_" and "-", and must start with a letter or digit.'
+  const desktop = 'is not accepted by Claude Desktop (letters, digits, ".", "_", "-"; must start alphanumeric; max 128 chars).'
+  const reserved = (n: string) => `Plugin name "${n}" is reserved: it passes as one of Anthropic's own. A third party's plugin name cannot start with "claude-", "anthropic-", "anthropics-", or "cc-plugin-", be "claude", "anthropic", "anthropics", "claude-code", or "claude-mods", or put "official" beside "claude" or "anthropic". Name it for what it does.`
+
+  expect(await findings('-bad', ['_x'])).toEqual({
+    errors: [
+      `name: UNRECORDABLE_NAME Claude Code cannot install plugins from marketplace "-bad". ${rule} Change the marketplace's "name".`,
+      `plugins[0].name: UNRECORDABLE_NAME Claude Code cannot install plugin "_x". ${rule} Change this entry's "name".`,
+    ],
+    warnings: [
+      `name: Marketplace name "-bad" ${desktop} The Claude Desktop managed marketplace sync (allowedPluginMarketplaces) will reject the whole marketplace.`,
+      `plugins[0].name: Plugin name "_x" ${desktop} The Claude Desktop managed marketplace sync (allowedPluginMarketplaces) will drop this entry.`,
+    ],
+  })
+  const long = 'x'.repeat(130)
+  expect(await findings('org', ['claude-helper', 'cc-plugin-x', 'claude-code', 'my-claude-tool', 'official.claude', 'claudecode', 'anthropics', 'tool-anthropic', 'ok-tool', long])).toEqual({
+    errors: ['claude-helper', 'cc-plugin-x', 'claude-code', 'official.claude', 'claudecode', 'anthropics'].map(n =>
+      `plugins[${['claude-helper', 'cc-plugin-x', 'claude-code', 'my-claude-tool', 'official.claude', 'claudecode', 'anthropics'].indexOf(n)}].name:  ${reserved(n)}`),
+    warnings: [
+      'name: Marketplace name "org" is reserved in Claude Desktop. Claude Code accepts it, but the Claude Desktop managed marketplace sync (allowedPluginMarketplaces) will reject the whole marketplace.',
+      `plugins[3].name: Plugin name "my-claude-tool" reads as one of Anthropic's own. Name it for what it does.`,
+      `plugins[7].name: Plugin name "tool-anthropic" reads as one of Anthropic's own. Name it for what it does.`,
+      `plugins[9].name: Plugin name "${long}" ${desktop} Claude Code accepts it, but the Claude Desktop managed marketplace sync (allowedPluginMarketplaces) will drop this entry.`,
+    ],
+  })
+  expect((await findings('claude-plugins-official', ['claude-helper'])).errors).toEqual([])
+})
+
 test('shows plugin.json field names without control or invisible characters like official 2.1.329', async () => {
   const root = await pluginRoot()
   await writeFile(
