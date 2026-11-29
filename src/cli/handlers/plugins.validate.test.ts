@@ -1,6 +1,6 @@
 import { resetSettingsCache } from '../../utils/settings/settingsCache.js'
 import { beforeEach, afterEach, expect, spyOn, test } from 'bun:test'
-import { mkdir, mkdtemp, writeFile, realpath, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, writeFile, realpath, rm, symlink } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import ts from 'typescript'
 import figures from 'figures'
@@ -464,6 +464,38 @@ test('the plugin directory refuses MCP configs that are not JSON objects like of
     `  ${figures.pointer} .mcp.json root: MCPJSON_UNPARSEABLE. ${shape}\n` +
       `  ${figures.pointer} m.json mcpServers: MCPJSON_UNPARSEABLE. mcpServers must be an object mapping server names to configs.\n` +
       `  ${figures.pointer} n.json root: MCPJSON_UNPARSEABLE. ${shape}\n`,
+  )
+})
+
+test('the plugin directory refuses MCP and hooks files it could not read like official 2.1.329', async () => {
+  const linked = await pluginRoot('unread-links')
+  await writeFile(join(linked, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'unread-links', mcpServers: './ln/m.json', hooks: './h.json' }))
+  await mkdir(join(linked, 'real'))
+  await mkdir(join(linked, 'hooks'))
+  await writeFile(join(linked, 'real', 'x.json'), '{}')
+  await writeFile(join(linked, 'real', 'm.json'), '{}')
+  await writeFile(join(linked, 'real', 'hooks.json'), '{"hooks":{}}')
+  await symlink('real/x.json', join(linked, '.mcp.json'))
+  await symlink('real', join(linked, 'ln'))
+  await symlink('../real/hooks.json', join(linked, 'hooks', 'hooks.json'))
+  await symlink('real/hooks.json', join(linked, 'h.json'))
+  const mcpLink = 'MCP config is a symlink, goes through one, or is not a regular file and was not read. The loader reads it anyway, so none of its servers were checked.\n    Fix: Ship the config as a regular file inside the plugin.\n'
+  expect(await runValidate(linked)).toContain(
+    `  ${figures.pointer} .mcp.json file: MCP_FILE_UNREAD. ${mcpLink}` +
+      `  ${figures.pointer} ln/m.json file: MCP_FILE_UNREAD. ${mcpLink}` +
+      `  ${figures.pointer} hooks/hooks.json hooks: HOOKS_FILE_UNREAD. hooks.json is not a regular file (a symlink, a FIFO, a directory) \u2014 hooks are read without following symlinks and are capped at 1048576 bytes. The plugin loader has neither limit and would run these hooks unscreened, so the directory refuses them.\n    Fix: Ship hooks/hooks.json as a regular file under the size cap.\n` +
+      `  ${figures.pointer} h.json hooks: HOOKS_FILE_UNREAD. This hooks file is a symlink, goes through one, is not a regular file, or is larger than 1048576 bytes, and was not read. The plugin loader reads it anyway and would run these hooks unscreened, so the directory refuses them.\n    Fix: Ship the hooks file as a regular file under the size cap.\n`,
+  )
+
+  const large = await pluginRoot('unread-large')
+  await writeFile(join(large, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'unread-large' }))
+  await writeFile(join(large, '.mcp.json'), JSON.stringify({ a: 'x'.repeat(1100000) }))
+  await mkdir(join(large, 'real'))
+  await writeFile(join(large, 'real', 'hooks.json'), '{"hooks":{}}')
+  await symlink('real', join(large, 'hooks'))
+  expect(await runValidate(large)).toContain(
+    `  ${figures.pointer} .mcp.json file: MCP_FILE_UNREAD. MCP config is larger than 1048576 bytes and was not read. The loader reads it anyway, so none of its servers were checked.\n    Fix: Keep MCP config files small; move large data elsewhere.\n` +
+      `  ${figures.pointer} hooks/hooks.json hooks: HOOKS_FILE_UNREAD. The hooks directory is a symlink and was not read \u2014 hooks are read without following symlinks and are capped at 1048576 bytes. The plugin loader has neither limit and would run these hooks unscreened, so the directory refuses them.\n    Fix: Ship hooks/hooks.json as a regular file under the size cap.\n`,
   )
 })
 
