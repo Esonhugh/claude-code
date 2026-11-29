@@ -374,6 +374,8 @@ export function createReplExecutor({ onAbortEval }: { onAbortEval?: (id: number)
   let nextRunId = 1
   // More than one when a detached script runs beside the next (async lane).
   const active = new Map<number, ActiveRun>()
+  // Runs whose script has not returned yet.
+  const live = new Set<number>()
   let queue: Promise<unknown> = Promise.resolve()
 
   let nextGlobalsId = 1
@@ -493,9 +495,9 @@ export function createReplExecutor({ onAbortEval }: { onAbortEval?: (id: number)
             const end = endLate
             endLate = undefined
             // The context answers in order: what the script logs on this reply comes first.
-            // No answer in time means another script holds the context: ask again.
+            // No answer in time while another script runs means it holds the context: ask again.
             const drained = (): Promise<void> =>
-              scriptGlobalNames().then(names => (names === undefined && worker === target ? drained() : undefined))
+              scriptGlobalNames().then(names => (names === undefined && worker === target && live.size > 0 ? drained() : undefined))
             void drained().then(() => {
               active.delete(id)
               end()
@@ -535,6 +537,7 @@ export function createReplExecutor({ onAbortEval }: { onAbortEval?: (id: number)
         finish(end) {
           if (settled) return
           settled = true
+          live.delete(id)
           deadline.cancel()
           clearTimeout(capTimer)
           o.signal.removeEventListener('abort', onAbort)
@@ -572,6 +575,7 @@ export function createReplExecutor({ onAbortEval }: { onAbortEval?: (id: number)
       }
 
       active.set(id, run)
+      live.add(id)
       o.signal.addEventListener('abort', onAbort, { once: true })
       if (o.totalCapMs !== undefined) {
         const cap = Math.max(1, o.totalCapMs)
