@@ -93,6 +93,10 @@ export type ModDeclaration = {
     engineForm?: EngineForm & { at?: string }
     /** Read for validate only: a refusal of a spelling official 2.1.329 loads, which this loader refuses. */
     engineSpelling?: string
+    /** Read for validate only: ui.render matchers no component and surface can meet. */
+    renderWarnings?: readonly string[]
+    /** Read for validate only: ui.render hooks that hide a component every mod shares. */
+    renderAdvice?: readonly string[]
     /** The telemetry streams the module's telemetry hooks stand on. */
     telemetry?: readonly string[]
     /** Read for validate only: why loading refuses the module for its telemetry streams. */

@@ -134,6 +134,105 @@ function isFunction(node: Node): boolean {
   return ['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'].includes(node.type)
 }
 
+const unknownMatcherPart = Symbol('unknown matcher part')
+const renderSurfaces = ['terminal', 'desktop', 'mobile', 'vscode']
+// Official 2.1.329: the surfaces each ui.render component is raised on, in its order.
+const renderComponentSurfaces: Record<string, readonly string[]> = {
+  AskUserQuestion: renderSurfaces, UserMessage: renderSurfaces, AssistantMessage: renderSurfaces, ToolUse: renderSurfaces, ToolResult: renderSurfaces,
+  ToolGroup: renderSurfaces, ToolProgress: ['terminal'], CommandOutput: renderSurfaces, Spinner: ['terminal', 'desktop', 'vscode'], TurnDuration: ['terminal'],
+  InfoNotice: ['terminal'], SessionMode: ['terminal', 'desktop'], PromptHint: ['terminal', 'desktop', 'mobile'], AbovePrompt: ['terminal', 'desktop', 'mobile'],
+  AbovePromptList: ['terminal', 'desktop', 'mobile'], AgentRow: renderSurfaces, ContextMenu: ['desktop'], Pane: renderSurfaces, Placed: renderSurfaces,
+  Backdrop: ['desktop', 'mobile'],
+}
+const renderComponents = Object.keys(renderComponentSurfaces)
+const sharedRenderComponents = ['SessionMode', 'PromptHint']
+
+const isPlainMatcher = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
+
+function matcherStrings(matcher: unknown, key: string): string[] {
+  if (!isPlainMatcher(matcher) || !Object.hasOwn(matcher, key)) return []
+  const value = matcher[key]
+  if (typeof value === 'string') return [value]
+  return Array.isArray(value) && value.length > 0 && value.every(item => typeof item === 'string') ? value : []
+}
+
+function matcherTakes(matcher: unknown, key: string, name: string): boolean {
+  const value = isPlainMatcher(matcher) ? matcher[key] : undefined
+  if (typeof value === 'string') return value === name || value === '*'
+  return !Array.isArray(value) || value.includes(name) || value.includes('*')
+}
+
+function editDistance(a: string, b: string): number {
+  let previous = Array.from({ length: b.length + 1 }, (_, index) => index)
+  for (let i = 1; i <= a.length; i++) {
+    const current = [i]
+    for (let j = 1; j <= b.length; j++) current[j] = Math.min(previous[j]! + 1, current[j - 1]! + 1, previous[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1))
+    previous = current
+  }
+  return previous[b.length]!
+}
+
+function unknownNames(names: string[], known: readonly string[], kind: string): string[] {
+  return [...new Set(names)].filter(name => !known.includes(name)).map(name => {
+    const [closest] = known.filter(candidate => Math.abs(candidate.length - name.length) <= 2)
+      .map(candidate => ({ candidate, distance: editDistance(name, candidate) }))
+      .filter(({ distance }) => distance <= 2).sort((a, b) => a.distance - b.distance)
+    return `no ${kind} is named ${name}${closest ? ` (did you mean ${closest.candidate}?)` : ''}`
+  })
+}
+
+function raisedOn(component: string): string {
+  const surfaces = renderComponentSurfaces[component]!
+  if (renderSurfaces.every(surface => surfaces.includes(surface))) return 'every attached surface'
+  return surfaces.length === 1 ? `the ${surfaces[0]} surface only` : `the ${surfaces.slice(0, -1).join(', ')} and ${surfaces.at(-1)} surfaces only`
+}
+
+function mentions(node: unknown, name: string): boolean {
+  if (Array.isArray(node)) return node.some(item => mentions(item, name))
+  if (!isPlainMatcher(node) || typeof node.type !== 'string') return false
+  if (node.type === 'Identifier') return node.name === name
+  return Object.entries(node).some(([key, child]) =>
+    !(key === 'property' && node.type === 'MemberExpression' && !node.computed) &&
+    !(key === 'key' && node.type === 'Property' && !node.computed) &&
+    mentions(child, name))
+}
+
+// Official 2.1.329 counts a hook as reaching next unless it names a third parameter it never reads.
+function hookReachesNext(handler: Node): boolean {
+  const next = handler.params?.[2]
+  return next !== undefined && (next.type !== 'Identifier' || mentions(handler.body, next.name)) || mentions(handler.body, 'eval')
+}
+
+// Official 2.1.329 warns about a ui.render matcher no component and surface can meet, and advises a hook that hides a shared component.
+function renderMatcherFindings(matchers: readonly { registration: string; matcher: unknown; reachesNext: boolean }[]) {
+  const renderWarnings: string[] = []
+  const renderAdvice: string[] = []
+  for (const { registration, matcher, reachesNext } of matchers) {
+    if (matcher === unknownMatcherPart) continue
+    const alternatives = (Array.isArray(matcher) ? matcher : [matcher]).map(item =>
+      isPlainMatcher(item) && [item.component].flat().includes('*') ? { ...item, component: undefined } : item)
+    const components = alternatives.flatMap(item => matcherStrings(item, 'component'))
+    const surfaces = alternatives.flatMap(item => matcherStrings(item, 'surface'))
+    const namedComponents = renderComponents.filter(component => components.includes(component))
+    const namedSurfaces = renderSurfaces.filter(surface => surfaces.includes(surface))
+    const neverRuns = alternatives.every(item => !renderComponents.some(component =>
+      matcherTakes(item, 'component', component) && renderComponentSurfaces[component]!.some(surface => matcherTakes(item, 'surface', surface))))
+    const parts = [
+      ...unknownNames(components, renderComponents, 'component'),
+      ...unknownNames(surfaces, renderSurfaces, 'surface'),
+      ...neverRuns && namedComponents.length && namedSurfaces.length
+        ? [`${namedComponents.map(component => `${component} is raised on ${raisedOn(component)}`).join(', ')}; this hook names ${namedSurfaces.join(', ')}`]
+        : [],
+    ]
+    if (parts.length) renderWarnings.push(`${parts.join('; ')}${neverRuns ? ', so it never runs' : ''} (on ${registration})`)
+    const shared = renderComponents.filter(component => sharedRenderComponents.includes(component) &&
+      (Array.isArray(matcher) ? matcher : [matcher]).some(item => matcherStrings(item, 'component').includes(component)))
+    if (!reachesNext && shared.length)
+      renderAdvice.push(`this hook never calls next(e), and every mod shares ${shared.join(', ')}, so a drawing it returns hides what the mods beneath draw there. To keep it, put await next(e) in its tree (on ${registration})`)
+  }
+  return { renderWarnings, renderAdvice }
+}
+
 function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entrypoints: string[], compiledLines: Map<string, string[]>, defersEngineSpelling = false) {
   // A refusal names the line of the node the scan is at, unless it names a node itself.
   let at: Node | undefined
@@ -148,7 +247,7 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
   }
   const events = new Set<string>()
   const calls = new Set<string>()
-  const registrationDescriptions = new Map<Node, { event: string; matcher?: Node; scope: Scope; hasCatch: boolean }>()
+  const registrationDescriptions = new Map<Node, { event: string; matcher?: Node; scope: Scope; hasCatch: boolean; handler?: Node }>()
   const firstRegistrations = new Map<string, { path: string; line?: number }>()
   const directCalls = new Set<string>()
   const callsVia = new Map<string, Set<string>>()
@@ -731,6 +830,18 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
     return ['plugin', 'component'].filter(key => !keys.includes(key))
   }
 
+  // The matcher as a value, where its literals say it; unknown parts stay unknownMatcherPart.
+  function matcherValue(node: Node, scope: Scope, seen = new Set<Binding>()): unknown {
+    const value = diagnosticNode(node, scope, seen)
+    if (!value) return unknownMatcherPart
+    node = value.node; scope = value.scope; seen = value.seen
+    if (node.type === 'Literal') return typeof node.value === 'string' && !node.regex ? node.value : unknownMatcherPart
+    if (node.type === 'TemplateLiteral' && node.expressions.length === 0 && node.quasis[0]?.value.cooked != null) return node.quasis[0].value.cooked
+    if (node.type === 'ArrayExpression') return node.elements.map((item: Node | null) => item === null ? unknownMatcherPart : matcherValue(item, scope, seen))
+    if (node.type !== 'ObjectExpression' || node.properties.some((property: Node) => property.type !== 'Property' || property.computed)) return unknownMatcherPart
+    return Object.fromEntries(node.properties.map((property: Node) => [String(property.key.name ?? property.key.value), matcherValue(property.value, scope, seen)]))
+  }
+
   function diagnosticMatcher(node: Node, scope: Scope, seen = new Set<Binding>()): string {
     const value = diagnosticNode(node, scope, seen)
     if (!value) return '?'
@@ -1059,7 +1170,7 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
     if (!collecting) {
       const parent = parents.get(node)
       const hasCatch = parent?.type === 'MemberExpression' && parent.object === node && !parent.computed && parent.property.type === 'Identifier' && parent.property.name === 'catch'
-      registrationDescriptions.set(node, { event, ...(node.arguments.length === 3 ? { matcher: node.arguments[1] } : {}), scope, hasCatch })
+      registrationDescriptions.set(node, { event, ...(node.arguments.length === 3 ? { matcher: node.arguments[1] } : {}), scope, hasCatch, handler: isFunction(handler) ? handler : helper ? helper.node : undefined })
     }
     const callerPath = path
     try {
@@ -1506,6 +1617,9 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
       const keys = defaultMatcherKeys(event, matcher, scope)
       return keys.length ? `${registration} (default matcher key: ${keys.join(', ')})` : registration
     }),
+    ...renderMatcherFindings([...registrationDescriptions.values()].flatMap(({ event, matcher, scope, handler }) => event === 'ui.render' && matcher !== undefined
+      ? [{ registration: `${event}${diagnosticMatcher(matcher, scope)}`, matcher: matcherValue(matcher, scope), reachesNext: handler === undefined || hookReachesNext(handler) }]
+      : [])),
     gates: [...registrationDescriptions.values()].filter(({ event }) => isGate(event)).map(({ event, matcher, scope, hasCatch }) => ({
       registration: matcher === undefined ? event : `${event}${diagnosticMatcher(matcher, scope)}`,
       hasCatch,

@@ -990,6 +990,8 @@ async function validateHooksJson(
       } else if (form === undefined && declaration.validation?.engineSpelling) {
         errors.push({ path: `modules.${modulePath}`, message: `${directory}: ${declaration.validation.engineSpelling}` })
       }
+      warnings.push(...(declaration.validation?.renderWarnings ?? []).map(message => ({ path: `modules.${modulePath}`, message })))
+      notes.push(...(declaration.validation?.renderAdvice ?? []).map(advice => `${modulePath} advice: ${advice}`))
       // Official 2.1.329 lists env, then state, then each wasm file.
       if (declaration.env && (declaration.env.writes.length || declaration.env.reads.length)) {
         notes.push(
