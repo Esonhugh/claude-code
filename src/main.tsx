@@ -6465,8 +6465,14 @@ async function run(): Promise<CommanderCommand> {
       '--strict',
       'Treat warnings as errors (exit 1). Use in CI to fail on unrecognized fields, missing metadata, and other issues that the runtime tolerates.',
     )
+    .addOption(
+      new Option(
+        '--profile <name>',
+        'Also exit 1 when the plugin directory (the catalog that plugins are submitted to) would refuse a submission of the plugin on a check this command runs, such as a missing README, or when such a check could not be made: plugin.json lists more than 16 files for MCP servers or for hooks (16 of each are checked), or an MCP or hooks file is one these checks cannot use, such as one that is not valid JSON. With --strict, also fail on its warnings. The directory runs more checks.',
+      ).choices(['directory']),
+    )
     .addOption(coworkOption())
-    .action(async (manifestPath: string, options: { cowork?: boolean; strict?: boolean }) => {
+    .action(async (manifestPath: string, options: { cowork?: boolean; strict?: boolean; profile?: 'directory' }) => {
       const { pluginValidateHandler } = await import(
         './cli/handlers/plugins.js'
       )

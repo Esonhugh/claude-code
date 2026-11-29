@@ -332,6 +332,8 @@ const PluginManifestMetadataSchema = lazySchema(() =>
       .optional()
       .describe('Plugin homepage or documentation URL'),
     repository: z.string().optional().describe('Source code repository URL'),
+    // Official 2.1.329 accepts any value here; only the plugin directory checks read it.
+    privacyPolicyUrl: z.unknown().optional().describe('Privacy policy URL for the plugin directory listing'),
     license: z
       .string()
       .optional()
