@@ -711,3 +711,14 @@ test('--json lists Client modules as plugin paths and leaves modules not read as
   await writeFile(join(root, 'hooks', 'hooks.json'), '{')
   expect(hooksOf(await parse()).modules).toBeNull()
 })
+
+test('a hooks path in plugin.json holding ".." gets PATH_TRAVERSAL at hooks[i] with no Fix line, like official 2.1.329', async () => {
+  const root = await pluginRoot('hooks-traversal')
+  await writeFile(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'hooks-traversal', hooks: '../out.json' }))
+  const output = await runValidate(root)
+  expect(output).toContain(`  ${figures.pointer} .claude-plugin/plugin.json hooks[0]: Path climbs out of the plugin (PATH_TRAVERSAL). Path contains ".." which could be a path traversal attempt: ../out.json\n\n`)
+
+  const encoded = await pluginRoot('hooks-encoded')
+  await writeFile(join(encoded, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'hooks-encoded', hooks: ['./%2e%2e/x.json'] }))
+  expect(await runValidate(encoded)).not.toContain('hooks[0]: Path climbs out of the plugin')
+})
