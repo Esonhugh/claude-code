@@ -112,6 +112,21 @@ describe('web history', () => {
     ])
   })
 
+  it('shows the task ending that woke a worker, but no other meta prompt', async () => {
+    const file = join(root, 'config', 'projects', sanitizePath(join(root, 'project')), ID, 'subagents', 'workflows', 'run1', 'agent-abc123.jsonl')
+    const wake = (uuid: string, parentUuid: string, content: string) =>
+      line({ type: 'user', isSidechain: true, agentId: 'abc123', uuid, parentUuid, isMeta: true, message: { role: 'user', content } })
+    writeFileSync(file, readFileSync(file, 'utf8') +
+      wake('b0000000-0000-4000-8000-000000000003', 'b0000000-0000-4000-8000-000000000002', '<task-notification>done</task-notification>') + '\n' +
+      wake('b0000000-0000-4000-8000-000000000004', 'b0000000-0000-4000-8000-000000000003', 'internal reminder') + '\n')
+    const page = await readAgentTranscript(ID, 'abc123')
+    expect(page?.messages.map(m => m.uuid)).toEqual([
+      'b0000000-0000-4000-8000-000000000001',
+      'b0000000-0000-4000-8000-000000000002',
+      'b0000000-0000-4000-8000-000000000003',
+    ])
+  })
+
   it('finds the subagent that issued an Agent call', async () => {
     const dir = join(root, 'config', 'projects', sanitizePath(join(root, 'project')), ID, 'subagents')
     writeFileSync(
