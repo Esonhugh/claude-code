@@ -930,7 +930,7 @@ async function validateHooksJson(
         {
           path: 'json',
           message:
-            `Invalid JSON syntax: ${errorMessage(e)}. ` +
+            `Invalid JSON syntax: ${errorMessage(e).replaceAll('\uFEFF', '')}. ` +
             `At runtime this breaks the entire plugin load.`,
         },
       ],

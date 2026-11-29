@@ -652,7 +652,7 @@ describe('UTF-8 BOM', () => {
     expect((await validateMarketplaceManifest(marketplace)).errors).toEqual([])
     const results = await validatePluginContents(root)
     expect(results.find(result => result.fileType === 'hooks')?.errors.map(e => e.message)).toEqual([
-      expect.stringMatching(/^Invalid JSON syntax: .*\. At runtime this breaks the entire plugin load\.$/),
+      "Invalid JSON syntax: JSON Parse error: Unrecognized token ''. At runtime this breaks the entire plugin load.",
     ])
     expect(results.find(result => result.fileType === 'mcp')?.errors).toEqual([{
       path: 'json',
