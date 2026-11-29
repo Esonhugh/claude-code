@@ -1528,6 +1528,47 @@ export const PluginMarketplaceSchema = lazySchema(() =>
   }),
 )
 
+const BARE_SOURCE_NAME = /^[A-Za-z0-9][-A-Za-z0-9._]*$/
+
+const isObjectRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+export function isBareSourceName(source: unknown): source is string {
+  return typeof source === 'string' && BARE_SOURCE_NAME.test(source) && !source.includes('..')
+}
+
+/** metadata.pluginRoot as a normalized path inside the marketplace, or undefined. */
+export function resolvePluginRoot(pluginRoot: unknown): string | undefined {
+  if (
+    typeof pluginRoot !== 'string' ||
+    pluginRoot === '' ||
+    pluginRoot.startsWith('/') ||
+    pluginRoot.includes('\\') ||
+    pluginRoot.includes(':')
+  ) {
+    return undefined
+  }
+  const root = pluginRoot.replace(/^\.\//, '').replace(/\/+$/, '')
+  if (root === '' || root === '.') return '.'
+  if (root.split('/').some(segment => segment === '' || segment === '.' || segment === '..')) return undefined
+  return root
+}
+
+/** Rewrites bare plugin source names to "./<pluginRoot>/<name>" before schema parsing. */
+export function resolveBareSourceNames(marketplace: unknown): unknown {
+  if (!isObjectRecord(marketplace) || !Array.isArray(marketplace.plugins)) return marketplace
+  const root = isObjectRecord(marketplace.metadata) ? resolvePluginRoot(marketplace.metadata.pluginRoot) : undefined
+  if (root === undefined) return marketplace
+  return {
+    ...marketplace,
+    plugins: marketplace.plugins.map((entry: unknown) =>
+      isObjectRecord(entry) && isBareSourceName(entry.source)
+        ? { ...entry, source: root === '.' ? `./${entry.source}` : `./${root}/${entry.source}` }
+        : entry,
+    ),
+  }
+}
+
 /**
  * Schema for plugin ID format
  *

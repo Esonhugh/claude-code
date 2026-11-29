@@ -8,7 +8,7 @@ import { isSafeRefName } from '../git/gitFilesystem.js'
 import { findGitRoot, gitExe } from '../git.js'
 import { stripBOM } from '../jsonRead.js'
 import { jsonParse } from '../slowOperations.js'
-import { PluginMarketplaceSchema } from './schemas.js'
+import { PluginMarketplaceSchema, resolveBareSourceNames } from './schemas.js'
 import {
   validatePluginContents,
   validatePluginManifest,
@@ -87,7 +87,7 @@ async function findMarketplaceEntry(pluginRoot: string, name: string) {
   for (let dir = pluginRoot; ; ) {
     const path = join(dir, '.claude-plugin', 'marketplace.json')
     const marketplace = await readFile(path, 'utf8')
-      .then(text => PluginMarketplaceSchema().safeParse(jsonParse(stripBOM(text))))
+      .then(text => PluginMarketplaceSchema().safeParse(resolveBareSourceNames(jsonParse(stripBOM(text)))))
       .catch(() => undefined)
     if (marketplace?.success) {
       for (const [entryIndex, entry] of marketplace.data.plugins.entries()) {
