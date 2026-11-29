@@ -968,16 +968,18 @@ async function validateHooksJson(
       })
       scanned.push({ path: path.relative(pluginRoot, resolved).split(path.sep).join('/'), calls: declaration.calls, events: declaration.events, ...(declaration.hosts && { hosts: declaration.hosts }) })
       const form = declaration.validation?.engineForm
+      const calls = [
+        ...declaration.calls.map(call => {
+          const via = declaration.validation?.helperCalls[call]
+          return `$.${call}${via === undefined ? '' : ` (via ${via.join(', ')})`}`
+        }),
+        ...declaration.nextTiers.map(tier => `next.to:${tier}`),
+      ]
+      const registrations = declaration.validation?.registrations ?? declaration.events
       notes.push(
-        `${modulePath} hooks: ${(declaration.validation?.registrations ?? declaration.events).join(', ') || 'nothing'}`,
+        ...noteLines(modulePath, 'hooks', registrations.length ? registrations : ['nothing']),
         ...(declaration.validation?.gates ?? []).map(({ registration, hasCatch }) => `${modulePath} gating hook ${hasCatch ? 'with' : 'without'} .catch: ${registration}`),
-        `${modulePath} calls: ${[
-          ...declaration.calls.map(call => {
-            const via = declaration.validation?.helperCalls[call]
-            return `$.${call}${via === undefined ? '' : ` (via ${via.join(', ')})`}`
-          }),
-          ...declaration.nextTiers.map(tier => `next.to:${tier}`),
-        ].join(', ') || 'nothing on $'}`,
+        ...noteLines(modulePath, 'calls', calls.length ? calls : ['nothing on $']),
         ...(declaration.events.includes('engine.create') && form?.isInForm !== false ? engineFormNotes(form, coreNouns).map(line => `${modulePath} ${line}`) : []),
       )
       if (form?.isInForm === false) {
@@ -991,15 +993,18 @@ async function validateHooksJson(
       // Official 2.1.329 lists env, then state, then each wasm file.
       if (declaration.env && (declaration.env.writes.length || declaration.env.reads.length)) {
         notes.push(
-          `${modulePath} env writes: ${declaration.env.writes.join(', ') || 'nothing'}`,
-          `${modulePath} env reads: ${declaration.env.reads.join(', ') || 'nothing'}`,
+          ...noteLines(modulePath, 'env writes', declaration.env.writes.length ? declaration.env.writes : ['nothing']),
+          ...noteLines(modulePath, 'env reads', declaration.env.reads.length ? declaration.env.reads : ['nothing']),
         )
       }
+      if (declaration.events.some(event => event.startsWith('telemetry.')))
+        notes.push(`${modulePath} hooks telemetry for: ${declaration.validation?.telemetry?.join(', ') || 'nothing'}`)
+      if (declaration.validation?.telemetryRefusal)
+        errors.push({ path: `modules.${modulePath}`, message: declaration.validation.telemetryRefusal })
       if (declaration.state && (declaration.state.writes.length || declaration.state.reads.length)) {
       for (const direction of ['writes', 'reads'] as const) {
-        notes.push(
-          `${modulePath} state ${direction}: ${declaration.state[direction].map(({ plugin, key }) => `${plugin}.${key}`).join(', ') || 'nothing'}`,
-        )
+        const references = declaration.state[direction].map(({ plugin, key }) => `${plugin}.${key}`)
+        notes.push(...noteLines(modulePath, `state ${direction}`, references.length ? references : ['nothing']))
       }
       const state = validateModStateReferences({
         owner,
@@ -1115,6 +1120,18 @@ async function collectMarkdown(
  * Returns one ValidationResult per file that has errors, warnings or author
  * notes. Files with no diagnostics are omitted.
  */
+// Official 2.1.329 splits a note so each line holds at most 700 characters after its label.
+function noteLines(modulePath: string, label: string, items: readonly string[]): string[] {
+  const limit = 700 - label.length
+  const lines: string[] = []
+  for (const item of items) {
+    const last = lines.at(-1)
+    if (last === undefined || last.length + item.length + 2 > limit) lines.push(item)
+    else lines[lines.length - 1] = `${last}, ${item}`
+  }
+  return lines.map(line => `${modulePath} ${label}: ${line}`)
+}
+
 export async function validatePluginContents(
   pluginDir: string,
   foreignDeclarations?: readonly ModStateDeclaration[],

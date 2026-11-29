@@ -93,6 +93,10 @@ export type ModDeclaration = {
     engineForm?: EngineForm & { at?: string }
     /** Read for validate only: a refusal of a spelling official 2.1.329 loads, which this loader refuses. */
     engineSpelling?: string
+    /** The telemetry streams the module's telemetry hooks stand on. */
+    telemetry?: readonly string[]
+    /** Read for validate only: why loading refuses the module for its telemetry streams. */
+    telemetryRefusal?: string
   }
   env?: { reads: string[]; writes: string[] }
   state?: { reads: ModStateReference[]; writes: ModStateReference[] }
