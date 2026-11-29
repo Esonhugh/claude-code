@@ -103,6 +103,7 @@ import {
   type PluginMarketplace,
   type PluginMarketplaceEntry,
   PluginMarketplaceSchema,
+  resolveBareSourceNames,
   validateOfficialNameSource,
 } from './schemas.js'
 import { publishDirectory } from './stagingDirectory.js'
@@ -1416,7 +1417,7 @@ async function cacheMarketplaceFromUrl(
 
   safeCallProgress(onProgress, 'Validating marketplace data')
   // Validate the response is a valid marketplace
-  const result = PluginMarketplaceSchema().safeParse(response.data)
+  const result = MarketplaceFileSchema.safeParse(response.data)
   if (!result.success) {
     logPluginFetch(
       'marketplace_url',
@@ -1465,6 +1466,10 @@ function getCachePathForSource(source: MarketplaceSource): string {
             ? basename(source.path)
             : 'temp_' + Date.now()
   return tempName
+}
+
+const MarketplaceFileSchema = {
+  safeParse: (data: unknown) => PluginMarketplaceSchema().safeParse(resolveBareSourceNames(data)),
 }
 
 /**
@@ -1802,7 +1807,7 @@ async function loadAndCacheMarketplace(
     try {
       marketplace = await parseFileWithSchema(
         marketplacePath,
-        PluginMarketplaceSchema(),
+        MarketplaceFileSchema,
       )
     } catch (e) {
       if (isENOENT(e)) {
@@ -2177,13 +2182,13 @@ export async function readCachedMarketplace(
   // (ENOTDIR) or the nested file is simply missing (ENOENT).
   const nestedPath = join(installLocation, '.claude-plugin', 'marketplace.json')
   try {
-    return await parseFileWithSchema(nestedPath, PluginMarketplaceSchema())
+    return await parseFileWithSchema(nestedPath, MarketplaceFileSchema)
   } catch (e) {
     if (e instanceof ConfigParseError) throw e
     const code = getErrnoCode(e)
     if (code !== 'ENOENT' && code !== 'ENOTDIR') throw e
   }
-  return await parseFileWithSchema(installLocation, PluginMarketplaceSchema())
+  return await parseFileWithSchema(installLocation, MarketplaceFileSchema)
 }
 
 /**

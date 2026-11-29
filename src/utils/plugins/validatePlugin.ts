@@ -34,8 +34,12 @@ import {
   PluginHooksSchema,
   PluginManifestSchema,
   PluginMarketplaceEntrySchema,
+  PluginIdSchema,
   PluginMarketplaceSchema,
+  isBareSourceName,
   isUnsupportedPluginSource,
+  resolveBareSourceNames,
+  resolvePluginRoot,
 } from './schemas.js'
 
 /**
@@ -256,6 +260,26 @@ function warnUnknownFields(value: Record<string, unknown>, known: Set<string>, a
   for (const key of Object.keys(value)) {
     if (!known.has(key)) warnings.push({ path: at ? `${at}.${key}` : key, message: unknownFieldMessage(key, known) })
   }
+}
+
+const MAX_RENAME_CHAIN = 16
+
+function resolveRename(
+  from: string,
+  renames: Record<string, string | null>,
+  names: Set<string>,
+): { kind: 'renamed'; to: string } | { kind: 'removed' } | { kind: 'unresolved'; reason: string } {
+  const seen = new Set<string>()
+  let name = from
+  for (let depth = 0; depth < MAX_RENAME_CHAIN; depth++) {
+    if (seen.has(name)) return { kind: 'unresolved', reason: 'cycle' }
+    seen.add(name)
+    const next = Object.hasOwn(renames, name) ? renames[name] : undefined
+    if (next === undefined) return names.has(name) ? { kind: 'renamed', to: name } : { kind: 'unresolved', reason: 'target-missing' }
+    if (next === null) return { kind: 'removed' }
+    name = next
+  }
+  return { kind: 'unresolved', reason: 'chain-too-deep' }
 }
 
 function checkMarketplaceFields(raw: Record<string, unknown>, errors: ValidationError[], warnings: ValidationWarning[]): void {
@@ -879,6 +903,8 @@ export async function validateMarketplaceManifest(
   // This ensures we catch security issues even if schema validation fails
   if (parsed && typeof parsed === 'object') {
     const obj = parsed as Record<string, unknown>
+    const pluginRoot = isPlainObject(obj.metadata) ? obj.metadata.pluginRoot : undefined
+    const resolvedRoot = resolvePluginRoot(pluginRoot)
 
     if (Array.isArray(obj.plugins)) {
       obj.plugins.forEach((plugin: unknown, i: number) => {
@@ -892,6 +918,17 @@ export async function validateMarketplaceManifest(
               errors,
               marketplaceSourceHint(source),
             )
+          }
+          if (isBareSourceName(source) && resolvedRoot === undefined) {
+            errors.push({
+              path: `plugins[${i}].source`,
+              message:
+                pluginRoot === undefined
+                  ? `Bare source name "${source}" requires metadata.pluginRoot. Use "./relative/path", or set metadata.pluginRoot (e.g. "./plugins") to allow bare names.`
+                  : typeof pluginRoot === 'string'
+                    ? `Bare source name "${source}" cannot resolve: metadata.pluginRoot ("${pluginRoot}") must be a relative path inside the marketplace (e.g. "./plugins").`
+                    : `Bare source name "${source}" cannot resolve: metadata.pluginRoot must be a relative path inside the marketplace (e.g. "./plugins").`,
+            })
           }
           // Check object-source .path (git-subdir: subdirectory within the
           // remote repo, sparse-cloned). '..' here is a genuine traversal attempt
@@ -916,12 +953,30 @@ export async function validateMarketplaceManifest(
 
   // Unknown keys are warnings, as official 2.1.329; plugins are parsed as an
   // array so a malformed entry is reported instead of becoming a placeholder.
+  const resolved = resolveBareSourceNames(parsed)
   const result = PluginMarketplaceSchema()
-    .extend({ plugins: z.array(PluginMarketplaceEntrySchema()) })
-    .safeParse(parsed)
+    .extend({
+      plugins: z.array(PluginMarketplaceEntrySchema()),
+      renames: z.record(z.string(), z.string().nullable()).optional(),
+    })
+    .safeParse(resolved)
 
   if (!result.success) {
     errors.push(...formatZodErrors(result.error))
+  }
+  if (result.success && result.data.renames) {
+    const names = new Set(result.data.plugins.map(plugin => plugin.name))
+    for (const from of Object.keys(result.data.renames)) {
+      const rename = resolveRename(from, result.data.renames, names)
+      if (rename.kind === 'unresolved') {
+        errors.push({
+          path: `renames.${from}`,
+          message: `chain does not resolve (${rename.reason}) — target must be a name in plugins[], a key in renames, or null`,
+        })
+      } else if (rename.kind === 'renamed' && !PluginIdSchema().safeParse(`${rename.to}@placeholder`).success) {
+        errors.push({ path: `renames.${from}`, message: `target "${rename.to}" is not a valid plugin name (PluginIdSchema)` })
+      }
+    }
   }
   if (isPlainObject(parsed)) checkMarketplaceFields(parsed, errors, warnings)
 
@@ -977,8 +1032,8 @@ export async function validateMarketplaceManifest(
     path.basename(manifestDir) === '.claude-plugin'
       ? path.dirname(manifestDir)
       : manifestDir
-  const rawPlugins = parsed && typeof parsed === 'object' && Array.isArray((parsed as { plugins?: unknown }).plugins)
-    ? (parsed as { plugins: unknown[] }).plugins
+  const rawPlugins = isPlainObject(resolved) && Array.isArray(resolved.plugins)
+    ? resolved.plugins
     : []
   for (const [i, raw] of rawPlugins.entries()) {
     const parsedEntry = PluginMarketplaceEntrySchema().safeParse(raw)

@@ -20,6 +20,7 @@ import {
   KnownMarketplacesFileSchema,
   type PluginMarketplace,
   PluginMarketplaceSchema,
+  resolveBareSourceNames,
 } from './schemas.js'
 import {
   atomicWriteToZipCache,
@@ -81,7 +82,7 @@ export async function readMarketplaceJson(
   try {
     const content = await readFile(fullPath, 'utf-8')
     const parsed = jsonParse(content)
-    const result = PluginMarketplaceSchema().safeParse(parsed)
+    const result = PluginMarketplaceSchema().safeParse(resolveBareSourceNames(parsed))
     if (result.success) {
       return result.data
     }

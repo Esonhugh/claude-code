@@ -41,3 +41,15 @@ test('an in-place catalog saved with a UTF-8 BOM is read', async () => {
   const policy = {enabledPlugins:{'guard@corp':true},extraKnownMarketplaces:{corp:{source:{source:'directory' as const,path:market}}}}
   expect((await getInPlacePluginSource('guard@corp',policy))?.path).toBe(plugin)
 })
+
+test('in-place directory plugins resolve bare catalog sources under metadata.pluginRoot', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'managed-mod-bare-')))
+  roots.push(root)
+  const market = join(root,'market'); const plugin = join(market,'plugins','guard')
+  await mkdir(join(market,'.claude-plugin'),{recursive:true}); await mkdir(plugin,{recursive:true})
+  await writeFile(join(market,'.claude-plugin','marketplace.json'), JSON.stringify({name:'corp',owner:{name:'corp'},metadata:{pluginRoot:'./plugins'},plugins:[{name:'guard',source:'guard'}]}))
+  const policy = {enabledPlugins:{'guard@corp':true},extraKnownMarketplaces:{corp:{source:{source:'directory' as const,path:market}}}}
+  const inPlace = await getInPlacePluginSource('guard@corp',policy)
+  expect(inPlace?.path).toBe(plugin)
+  expect(inPlace?.folder).toBe(plugin)
+})

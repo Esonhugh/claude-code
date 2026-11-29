@@ -6,7 +6,7 @@ import { parseGitConfigValue } from '../git/gitConfigParser.js'
 import { stripBOM } from '../jsonRead.js'
 import { logError } from '../log.js'
 import { jsonParse } from '../slowOperations.js'
-import { PluginMarketplaceSchema } from './schemas.js'
+import { PluginMarketplaceSchema, resolveBareSourceNames } from './schemas.js'
 import type { ValidationResult } from './validatePlugin.js'
 
 export type InstallAdvice = { file: string; message: string; installLine: string }
@@ -106,7 +106,7 @@ async function listedPlugins(root: string): Promise<Candidate[]> {
   let marketplace: Marketplace | undefined
   try {
     const parsed = PluginMarketplaceSchema().safeParse(
-      jsonParse(stripBOM(await readFile(join(root, '.claude-plugin', 'marketplace.json'), 'utf8'))),
+      resolveBareSourceNames(jsonParse(stripBOM(await readFile(join(root, '.claude-plugin', 'marketplace.json'), 'utf8')))),
     )
     marketplace = parsed.success ? (parsed.data as Marketplace) : undefined
   } catch {

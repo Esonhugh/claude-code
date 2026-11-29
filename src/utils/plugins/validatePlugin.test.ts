@@ -943,6 +943,39 @@ test('warns on marketplace.json fields Claude Code does not read and checks entr
   ])
 })
 
+test('fails marketplace renames that do not resolve and bare sources without a usable pluginRoot, like official 2.1.329', async () => {
+  const root = await pluginRoot()
+  const errors = async (marketplace: Record<string, unknown>) => {
+    await writeFile(join(root, '.claude-plugin', 'marketplace.json'), JSON.stringify({ name: 'mkt', owner: { name: 'o' }, description: 'd', ...marketplace }))
+    return (await validateMarketplaceManifest(join(root, '.claude-plugin', 'marketplace.json'))).errors.map(e => `${e.path}: ${e.message}`)
+  }
+  const unresolved = (reason: string) => `chain does not resolve (${reason}) — target must be a name in plugins[], a key in renames, or null`
+
+  expect(await errors({
+    metadata: { pluginRoot: './plugins' },
+    plugins: [{ name: 'p1', source: 'p1' }, { name: 'p2', source: './p2' }],
+    renames: { old: 'p1', gone: null, bad: 'missing', loop1: 'loop2', loop2: 'loop1', chain: 'old' },
+  })).toEqual([
+    `renames.bad: ${unresolved('target-missing')}`,
+    `renames.loop1: ${unresolved('cycle')}`,
+    `renames.loop2: ${unresolved('cycle')}`,
+  ])
+  expect(await errors({ plugins: [{ name: 'p1', source: 'p1' }] })).toContain(
+    'plugins[0].source: Bare source name "p1" requires metadata.pluginRoot. Use "./relative/path", or set metadata.pluginRoot (e.g. "./plugins") to allow bare names.',
+  )
+  expect(await errors({ metadata: { pluginRoot: '../x' }, plugins: [{ name: 'p1', source: 'p1' }] })).toContain(
+    'plugins[0].source: Bare source name "p1" cannot resolve: metadata.pluginRoot ("../x") must be a relative path inside the marketplace (e.g. "./plugins").',
+  )
+  expect(await errors({ metadata: { pluginRoot: 5 }, plugins: [{ name: 'p1', source: 'p1' }] })).toEqual([
+    'plugins[0].source: Bare source name "p1" cannot resolve: metadata.pluginRoot must be a relative path inside the marketplace (e.g. "./plugins").',
+    'plugins.0.source: Invalid string: must start with "./"',
+    'metadata.pluginRoot: Invalid input: expected string, received number',
+  ])
+  expect(await errors({ metadata: { pluginRoot: '.' }, plugins: [{ name: 'p1', source: 'p1' }], renames: { x: 3 } })).toEqual([
+    'renames.x: Invalid input: expected string, received number',
+  ])
+})
+
 test('shows plugin.json field names without control or invisible characters like official 2.1.329', async () => {
   const root = await pluginRoot()
   await writeFile(
