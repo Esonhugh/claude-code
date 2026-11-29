@@ -991,6 +991,7 @@ test('checks experimental components and relevance signals against the official 
       { experimental: { monitors: [{ ...monitor, zz: 1 }, { ...monitor, when: 'on-skill-invoke:' }] } },
       { experimental: { monitors: [monitor, monitor] } },
       { experimental: { syntaxHighlighting: { hljsLanguages: [{ id: 'A', remote: 'bad' }] } } },
+      { relevance: { signals: { manifestDeps: [{ file: '(', pattern: '[' }, { file: 'a{', pattern: '\\p' }] } } },
     ].map((entry, i) => ({ name: `p${i}`, source: `./p${i}`, ...entry })),
   }))
   const market = await validateMarketplaceManifest(join(root, '.claude-plugin', 'marketplace.json'))
@@ -1012,6 +1013,8 @@ test('checks experimental components and relevance signals against the official 
     'plugins.8.experimental.monitors: Monitor names must be unique within a plugin',
     'plugins.9.experimental.syntaxHighlighting.hljsLanguages.0.id: must match ^[a-z][a-z0-9_-]*$',
     'plugins.9.experimental.syntaxHighlighting.hljsLanguages.0.remote: must be npm:<pkg>[@ver] or github:<owner>/<repo>@<ref>#<path>.js',
+    'plugins.10.relevance.signals.manifestDeps.0.file: must be a valid regular expression',
+    'plugins.10.relevance.signals.manifestDeps.0.pattern: must be a valid regular expression',
   ])
 
   await writeFile(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'p', experimental: { evals: 1, monitors: 3 } }))

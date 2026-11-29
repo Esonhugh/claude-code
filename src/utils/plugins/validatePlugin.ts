@@ -621,6 +621,17 @@ const ExperimentalComponentsSchema = z.preprocess(
     .optional(),
 )
 
+function isRegExpSource(source: string): boolean {
+  try {
+    new RegExp(source)
+    return true
+  } catch {
+    return false
+  }
+}
+
+const ManifestDepRegExp = () => z.string().max(256).refine(isRegExpSource, 'must be a valid regular expression')
+
 const RELEVANCE_SIGNALS = ['cli', 'hosts', 'filesRead', 'manifestDeps', 'cwd'] as const
 
 const RelevanceSchema = z.preprocess(
@@ -633,7 +644,7 @@ const RelevanceSchema = z.preprocess(
           cli: z.array(z.string().max(64)).max(10).optional(),
           hosts: z.array(z.string().max(128)).max(20).optional(),
           filesRead: z.array(z.string().max(256)).max(10).optional(),
-          manifestDeps: z.array(z.object({ file: z.string().max(256), pattern: z.string().max(256) })).max(10).optional(),
+          manifestDeps: z.array(z.object({ file: ManifestDepRegExp(), pattern: ManifestDepRegExp() })).max(10).optional(),
           cwd: z.array(z.string().max(256)).max(10).optional(),
         })
         .refine(signals => RELEVANCE_SIGNALS.some(key => (signals[key]?.length ?? 0) > 0), {
