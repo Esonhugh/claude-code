@@ -59,7 +59,7 @@ function hookNotice(m: Record<string, unknown>): Record<string, unknown> {
   return { type: 'system', subtype: 'hook_notice', uuid: m.uuid, hook_name: a.hookName, hook_event: a.hookEvent, ...outcome }
 }
 
-function isVisible(message: Record<string, unknown>): boolean {
+function isVisible(message: Record<string, unknown>, sidechain = false): boolean {
   if (message.type === 'assistant') return true
   // The compaction divider and the summary under it.
   if (message.type === 'system') {
@@ -79,11 +79,13 @@ function isVisible(message: Record<string, unknown>): boolean {
   if (message.type === 'user' && (message.origin as { kind?: unknown } | undefined)?.kind === 'channel') return true
   // So is a message another Claude session sent (`<cross-session-message>`).
   if (message.type === 'user' && (message.origin as { kind?: unknown } | undefined)?.kind === 'peer') return true
+  const inner = message.message as { content?: unknown } | undefined
+  const content = inner?.content
+  // A worker woken by its own background task reads the ending as a meta prompt.
+  if (sidechain && message.type === 'user' && message.isMeta && typeof content === 'string' && content.startsWith('<task-notification>')) return true
   if (message.type !== 'user' || message.isMeta) {
     return false
   }
-  const inner = message.message as { content?: unknown } | undefined
-  const content = inner?.content
   // Slash commands and their local output show like the TUI's `> /model` and `⎿` lines.
   // A task ending the coordinator read: the page notes it where it happened.
   if (typeof content === 'string') return !content.startsWith('<') || LOCAL_COMMAND.test(content) || content.startsWith('<task-notification>')
@@ -187,7 +189,7 @@ function toStreamJson(
     if (Number.isFinite(at)) last = at
   }
   return (messages as Record<string, unknown>[])
-    .filter(m => (sidechain || !m.isSidechain) && isVisible(m))
+    .filter(m => (sidechain || !m.isSidechain) && isVisible(m, sidechain))
     .map(m => {
       // Shaped like the live stream's `system/compact_boundary` and `goal_state_changed`.
       if (m.type === 'system' && m.subtype === 'local_command') {
