@@ -290,6 +290,7 @@ export function replWorkerMain(): void {
   let runningJson = '[]'
   const evalIds = new Map<number, number>()
   const handles = new Map<number, { handle: ReturnType<typeof setTimeout>; runId: number }>()
+  const endedRuns = new Set<number>()
   const clearHandle = (id: number) => {
     const entry = handles.get(id)
     if (entry === undefined) return
@@ -313,6 +314,8 @@ export function replWorkerMain(): void {
         post({ t: 'call', runId: runIdNow(), id, kind, name, ...(input === undefined ? {} : { input }) })
       }),
     (id: number, ms: number, repeat: boolean) => {
+      // Official: a loop a returned script left running ends at its next sleep() or timer.
+      if (endedRuns.has(runIdNow())) return kernel.forget(id)
       const fire = () => kernel.fire(id)
       const handle = repeat ? setInterval(fire, ms) : setTimeout(() => { handles.delete(id); fire() }, ms)
       handles.set(id, { handle, runId: runIdNow() })
@@ -399,6 +402,7 @@ export function replWorkerMain(): void {
       post({ t: 'done', runId: message.runId, error: kernel.describeError(error) })
     } finally {
       clearRunTimers(message.runId)
+      endedRuns.add(message.runId)
       evalIds.delete(message.runId)
     }
   }

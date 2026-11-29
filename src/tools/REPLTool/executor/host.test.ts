@@ -209,6 +209,35 @@ describe('REPL executor', () => {
     expect((await run("void Read({}); 'sync'", { onLateLog: undefined })).leftRunning).toBeUndefined()
   })
 
+  test('late output still arrives when a later script keeps the context busy past the globals reply', async () => {
+    const late: string[] = []
+    const { run } = setup({
+      callTool: async () => {
+        await sleep(30)
+        return 'slow'
+      },
+      onLateLog: text => late.push(text),
+    })
+    const first = await run("void Read({}).then(v => self.log('late:' + v)); 'early'")
+    const busy = run("const until = Date.now() + 1500; while (Date.now() < until) {}; 'busy'")
+    await first.leftRunning
+    expect(late).toEqual(['late:slow'])
+    expect((await busy).value).toBe('busy')
+  }, 10_000)
+
+  test('a timer a late callback sets never fires: the loop ends at it', async () => {
+    const { run } = setup({
+      callTool: async () => {
+        await sleep(20)
+        return 'slow'
+      },
+      onLateLog: () => {},
+    })
+    const first = await run("globalThis.ticks = 0; void Read({}).then(() => setInterval(() => ticks++, 5)); 'early'")
+    await first.leftRunning
+    expect((await run('await new Promise(r => setTimeout(r, 60)); ticks')).value).toBe('0')
+  })
+
   test('a script that ends with timers still waiting is told they were cancelled (official 2.1.329 gh)', async () => {
     const { run } = setup()
     const warning = (n: number) =>

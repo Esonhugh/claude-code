@@ -493,7 +493,10 @@ export function createReplExecutor({ onAbortEval }: { onAbortEval?: (id: number)
             const end = endLate
             endLate = undefined
             // The context answers in order: what the script logs on this reply comes first.
-            void scriptGlobalNames().then(() => {
+            // No answer in time means another script holds the context: ask again.
+            const drained = (): Promise<void> =>
+              scriptGlobalNames().then(names => (names === undefined && worker === target ? drained() : undefined))
+            void drained().then(() => {
               active.delete(id)
               end()
             })
