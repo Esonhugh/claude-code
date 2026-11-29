@@ -2612,7 +2612,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await page.locator('#panel-btn').click()
       await page.locator('.side.open').waitFor()
       await page.setViewportSize({ width: 800, height: 844 })
-      expect(await page.evaluate(() => [...document.querySelectorAll('.scrim')].every(el => getComputedStyle(el).display === 'none'))).toBe(true)
+      expect(await page.evaluate(() => Array.from(document.querySelectorAll('.scrim')).every(el => getComputedStyle(el).display === 'none'))).toBe(true)
       await page.setViewportSize({ width: 390, height: 844 })
       await page.keyboard.press('Escape')
       await page.locator('.side.open').waitFor({ state: 'detached' })
