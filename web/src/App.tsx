@@ -2539,7 +2539,7 @@ export function App() {
       )}
       {sidebarOpen && <div className="scrim" aria-hidden="true" onClick={() => setSidebarOpen(false)} />}
       {sheetOpen && (
-        <div className="scrim" style={{ zIndex: 26 }} aria-hidden="true" onClick={() => setSheetOpen(false)} />
+        <div className="scrim sheet-scrim" style={{ zIndex: 26 }} aria-hidden="true" onClick={() => setSheetOpen(false)} />
       )}
       {chatImage && chatImage.sessionId === view && !inProject && (chatImage.menu ? (
         createPortal(

@@ -2608,6 +2608,14 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
         await page.keyboard.press('Escape')
         await page.locator(menu).waitFor({ state: 'detached' })
       }
+      // Widening past the phone layout with the details sheet open leaves no scrim over the panel.
+      await page.locator('#panel-btn').click()
+      await page.locator('.side.open').waitFor()
+      await page.setViewportSize({ width: 800, height: 844 })
+      expect(await page.evaluate(() => [...document.querySelectorAll('.scrim')].every(el => getComputedStyle(el).display === 'none'))).toBe(true)
+      await page.setViewportSize({ width: 390, height: 844 })
+      await page.keyboard.press('Escape')
+      await page.locator('.side.open').waitFor({ state: 'detached' })
       await menuBtn.click()
       await page.locator('#acct-btn').click()
       expect(await inside('#acct-menu')).toBe(true)
