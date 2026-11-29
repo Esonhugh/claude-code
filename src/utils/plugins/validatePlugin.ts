@@ -262,6 +262,55 @@ function warnUnknownFields(value: Record<string, unknown>, known: Set<string>, a
   }
 }
 
+const PLUGIN_ID_PART = /^[A-Za-z0-9][-A-Za-z0-9._]*$/
+const DESKTOP_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
+const DESKTOP_RESERVED_MARKETPLACE_NAMES = new Set(['org', 'org-provisioned', 'unknown'])
+const PLUGIN_ID_RULE =
+  'Each part of a plugin id (plugin@marketplace) may use only the letters a-z and A-Z, digits, ".", "_" and "-", and must start with a letter or digit.'
+const OFFICIAL_MARKETPLACE_NAMES = new Set([
+  'claude-code-marketplace', 'claude-code-plugins', 'claude-plugins-official', 'anthropic-marketplace', 'anthropic-plugins',
+  'agent-skills', 'anthropic-agent-skills', 'life-sciences', 'knowledge-work-plugins', 'claude-for-legal',
+  'claude-for-financial-services', 'financial-services-plugins', 'first-party-plugins', 'claude-tag-plugins', 'healthcare',
+])
+const ANTHROPIC_MARKS = ['claude', 'anthropic', 'anthropics']
+const RESERVED_NAME_PREFIXES = [...ANTHROPIC_MARKS, 'cc-plugin']
+const RESERVED_NAMES = [...ANTHROPIC_MARKS, 'claude-code', 'claude-mods']
+const nameParts = (name: string) => name.split(/[^a-z0-9]+/i).filter(part => part !== '')
+const RESERVED_PREFIX_KEYS = new Set(RESERVED_NAME_PREFIXES.map(name => nameParts(name).join('')))
+const RESERVED_NAME_KEYS = new Set(RESERVED_NAMES.map(name => nameParts(name).join('')))
+const MAX_RESERVED_KEY = Math.max(...[...RESERVED_PREFIX_KEYS, ...RESERVED_NAME_KEYS].map(key => key.length))
+const OFFICIAL_BESIDE_MARK = /official[^a-z0-9]*(anthropic|claude)|(?:anthropic|claude)[^a-z0-9]*official/i
+const quotedList = (items: string[]) =>
+  new Intl.ListFormat('en', { type: 'disjunction' }).format(items.map(item => `"${item}"`))
+
+function hiddenCharNote(name: string): string {
+  return displayText(name, name.length) === name ? '' : ' The name holds a character that is not shown here.'
+}
+
+// Official 2.1.329 reads non-ASCII names through a confusable-character
+// skeleton first; this build checks ASCII names only.
+function reservedNameFinding(name: string): { severity: 'error' | 'warning'; message: string } | undefined {
+  if (/[^\u0020-\u007E]/.test(name)) return undefined
+  const parts = nameParts(name.toLowerCase())
+  let joined = ''
+  let reserved = false
+  for (const [i, part] of parts.entries()) {
+    joined += part
+    if ((i === parts.length - 1 ? RESERVED_NAME_KEYS : RESERVED_PREFIX_KEYS).has(joined)) reserved = true
+    if (reserved || joined.length > MAX_RESERVED_KEY) break
+  }
+  if (reserved || OFFICIAL_BESIDE_MARK.test(name) || OFFICIAL_BESIDE_MARK.test(parts.join(''))) {
+    return {
+      severity: 'error',
+      message: `Plugin name "${name}" is reserved: it passes as one of Anthropic's own. A third party's plugin name cannot start with ${quotedList(RESERVED_NAME_PREFIXES.map(prefix => `${prefix}-`))}, be ${quotedList(RESERVED_NAMES)}, or put "official" beside "claude" or "anthropic". Name it for what it does.`,
+    }
+  }
+  if (ANTHROPIC_MARKS.some(mark => parts.includes(mark))) {
+    return { severity: 'warning', message: `Plugin name "${name}" reads as one of Anthropic's own. Name it for what it does.` }
+  }
+  return undefined
+}
+
 const MAX_RENAME_CHAIN = 16
 
 function resolveRename(
@@ -284,12 +333,52 @@ function resolveRename(
 
 function checkMarketplaceFields(raw: Record<string, unknown>, errors: ValidationError[], warnings: ValidationWarning[]): void {
   warnUnknownFields(raw, new Set(Object.keys(PluginMarketplaceSchema().shape)), '', warnings)
+  if (typeof raw.name === 'string' && raw.name) {
+    const installable = PLUGIN_ID_PART.test(raw.name)
+    if (!installable) {
+      errors.push({
+        path: 'name',
+        code: 'UNRECORDABLE_NAME',
+        message: `Claude Code cannot install plugins from marketplace "${displayText(raw.name, 64)}". ${PLUGIN_ID_RULE} Change the marketplace's "name".${hiddenCharNote(raw.name)}`,
+      })
+    }
+    if (DESKTOP_RESERVED_MARKETPLACE_NAMES.has(raw.name.toLowerCase())) {
+      warnings.push({
+        path: 'name',
+        message: `Marketplace name "${raw.name}" is reserved in Claude Desktop. Claude Code accepts it, but the Claude Desktop managed marketplace sync (allowedPluginMarketplaces) will reject the whole marketplace.`,
+      })
+    } else if (!DESKTOP_NAME.test(raw.name)) {
+      warnings.push({
+        path: 'name',
+        message: `Marketplace name "${raw.name}" is not accepted by Claude Desktop (letters, digits, ".", "_", "-"; must start alphanumeric; max 128 chars). ${installable ? 'Claude Code accepts it, but the ' : 'The '}Claude Desktop managed marketplace sync (allowedPluginMarketplaces) will reject the whole marketplace.${hiddenCharNote(raw.name)}`,
+      })
+    }
+  }
+  const officialMarketplace = typeof raw.name === 'string' && OFFICIAL_MARKETPLACE_NAMES.has(raw.name.toLowerCase())
   if (isPlainObject(raw.metadata)) warnUnknownFields(raw.metadata, MARKETPLACE_METADATA_FIELDS, 'metadata', warnings)
   if (!Array.isArray(raw.plugins)) return
   raw.plugins.forEach((entry: unknown, i: number) => {
     if (!isPlainObject(entry)) return
     const at = `plugins[${i}]`
     warnUnknownFields(entry, MARKETPLACE_ENTRY_FIELDS, at, warnings)
+    if (typeof entry.name === 'string' && entry.name) {
+      const installable = PLUGIN_ID_PART.test(entry.name)
+      if (!installable) {
+        errors.push({
+          path: `${at}.name`,
+          code: 'UNRECORDABLE_NAME',
+          message: `Claude Code cannot install plugin "${displayText(entry.name, 64)}". ${PLUGIN_ID_RULE} Change this entry's "name".${hiddenCharNote(entry.name)}`,
+        })
+      }
+      if (!DESKTOP_NAME.test(entry.name)) {
+        warnings.push({
+          path: `${at}.name`,
+          message: `Plugin name "${entry.name}" is not accepted by Claude Desktop (letters, digits, ".", "_", "-"; must start alphanumeric; max 128 chars). ${installable ? 'Claude Code accepts it, but the ' : 'The '}Claude Desktop managed marketplace sync (allowedPluginMarketplaces) will drop this entry.${hiddenCharNote(entry.name)}`,
+        })
+      }
+      const reserved = officialMarketplace ? undefined : reservedNameFinding(entry.name)
+      if (reserved) (reserved.severity === 'error' ? errors : warnings).push({ path: `${at}.name`, message: reserved.message })
+    }
     if (isPlainObject(entry.experimental)) {
       warnUnknownFields(entry.experimental, EXPERIMENTAL_MANIFEST_FIELDS, `${at}.experimental`, warnings)
     } else if (entry.experimental !== undefined) {
