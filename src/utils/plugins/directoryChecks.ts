@@ -452,7 +452,7 @@ async function connections(root: string, manifest: Record<string, unknown>, find
   }
   for (const { file, value } of hooksFiles) {
     if (file !== MANIFEST && (await startsWithBom(root, file)))
-      findings.push({ ...finding('HOOKS_JSON_INVALID', file, 'json', `${bomError}. At runtime this breaks the entire plugin load.`), fix: `${bomFix} A broken hooks.json fails the whole plugin.` })
+      findings.push({ ...finding('HOOKS_JSON_INVALID', file, 'json', `${bomError}. At runtime this breaks the entire plugin load.`), fix: file === HOOKS_FILE ? `${bomFix} A broken hooks.json fails the whole plugin.` : bomFix })
     if (!isObject(value)) continue
     if (Array.isArray(value.modules) && value.modules.length > 0 && !moduleFiles.includes(file)) moduleFiles.push(file)
     if (!isObject(value.hooks)) continue
