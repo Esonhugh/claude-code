@@ -6461,8 +6461,12 @@ async function run(): Promise<CommanderCommand> {
   pluginCmd
     .command('validate <path>')
     .description('Validate a plugin or marketplace manifest')
+    .option(
+      '--strict',
+      'Treat warnings as errors (exit 1). Use in CI to fail on unrecognized fields, missing metadata, and other issues that the runtime tolerates.',
+    )
     .addOption(coworkOption())
-    .action(async (manifestPath: string, options: { cowork?: boolean }) => {
+    .action(async (manifestPath: string, options: { cowork?: boolean; strict?: boolean }) => {
       const { pluginValidateHandler } = await import(
         './cli/handlers/plugins.js'
       )

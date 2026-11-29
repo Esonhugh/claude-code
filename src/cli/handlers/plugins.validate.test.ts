@@ -78,7 +78,7 @@ function loadedPlugin(root: string, name: string, types?: string): LoadedPlugin 
   }
 }
 
-async function runValidate(root: string): Promise<string> {
+async function runValidate(root: string, options: Parameters<typeof pluginValidateHandler>[1] = {}): Promise<string> {
   const lines: string[] = []
   const exit = spyOn(process, 'exit').mockImplementation((() => undefined) as never)
   const log = spyOn(console, 'log').mockImplementation((...args: unknown[]) => lines.push(args.join(' ')))
@@ -88,7 +88,8 @@ async function runValidate(root: string): Promise<string> {
     return true
   }) as never)
   try {
-    await pluginValidateHandler(root, {})
+    await pluginValidateHandler(root, options)
+    if (exit.mock.calls.length) lines.push(`exit=${exit.mock.calls[0]![0]}`)
   } finally {
     exit.mockRestore()
     log.mockRestore()
@@ -156,15 +157,23 @@ test.each(['token-weather', 'blast-radius', 'replay-theater'])(
       expect(output).toContain(`${name}.mjs state writes:`)
       expect(output).toContain(`${name}.mjs state reads:`)
     }
-    // Official 2.1.292: matcher and helper notes captured in validate-notes-official292.json.
+    // Official 2.1.329: matcher and helper notes captured in validate-notes-official329.json.
     if (name === 'token-weather') {
-      expect(output).toContain('session.start, turn.complete, ui.render{component=AbovePrompt}')
+      expect(output).toContain('session.start, turn.complete, ui.render{component=AbovePrompt} (default matcher key: plugin)')
       expect(output).toContain('$.session.usage (via takeReading), $.state.get, $.state.set (via takeReading), $.ui.resolve')
       expect(output).toContain('state writes: token-weather.readings')
       expect(output).toContain('state reads: token-weather.readings')
     }
   },
 )
+
+test('--strict fails a plugin that has only warnings, as official 2.1.329 does', async () => {
+  const root = await pluginRoot('strict')
+  expect(await runValidate(root)).toContain(`${figures.tick} Validation passed with warnings`)
+  const strict = await runValidate(root, { strict: true })
+  expect(strict).toContain('No author information provided')
+  expect(strict).toContain(`${figures.cross} Validation failed (--strict treats warnings as errors)\nexit=1`)
+})
 
 test('keeps errors and warnings alongside notes and accepts absent notes', () => {
   const result: ValidationResult = {

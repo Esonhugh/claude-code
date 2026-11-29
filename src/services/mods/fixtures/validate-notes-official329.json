@@ -1,0 +1,31 @@
+{
+  "officialVersion": "2.1.329",
+  "officialBinarySha256": "30e2724e2aecb1bf5dc9f3130901afb71c5fa229051c190a6d7ad9aff6378d6d",
+  "source": "Fresh official native plugin validate on unchanged author examples; hooks and calls notes only, excluding warnings and other validation output.",
+  "examples": [
+    {
+      "name": "token-weather",
+      "notes": [
+        "./token-weather.mjs hooks: session.start, turn.complete, ui.render{component=AbovePrompt} (default matcher key: plugin)",
+        "./token-weather.mjs calls: $.session.usage (via takeReading), $.state.get, $.state.set (via takeReading), $.ui.resolve"
+      ],
+      "capturedStdoutSha256": "1f338fdcc1a8895918fddf722d042bba284f552be47d75887a236c1e44e07091"
+    },
+    {
+      "name": "blast-radius",
+      "notes": [
+        "./blast-radius.mjs hooks: tool.call{tool=Bash}, ui.render{component=Pane, requestId=blast-radius} (default matcher key: plugin), ui.render{component=AbovePrompt} (default matcher key: plugin)",
+        "./blast-radius.mjs calls: $.process.run, $.session.cwd, $.ui.close, $.ui.invalidate, $.ui.open, $.ui.resolve"
+      ],
+      "capturedStdoutSha256": "7bd5b7a11daff57c03b50f4dcc94cf546ab7c800ac9f6dd79ace50dff4e540b6"
+    },
+    {
+      "name": "replay-theater",
+      "notes": [
+        "./replay-theater.mjs hooks: tool.call, turn.start, turn.complete, session.start, command.run{command=replay}, ui.render{component=AbovePrompt} (default matcher key: plugin), ui.render{component=Pane, requestId=replay-theater} (default matcher key: plugin)",
+        "./replay-theater.mjs calls: $.command.register, $.fs.read (via stepsFor), $.state.get, $.state.set, $.ui.close, $.ui.open (via openReplay), $.ui.resolve"
+      ],
+      "capturedStdoutSha256": "a0b15f6e6640c02d188283e99ae587c6fea7737222af0fcc112422714b6fd61d"
+    }
+  ]
+}

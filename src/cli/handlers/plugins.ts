@@ -480,7 +480,7 @@ export async function pluginRestoreSetAsideHandler(
 // plugin validate
 export async function pluginValidateHandler(
   manifestPath: string,
-  options: { cowork?: boolean },
+  options: { cowork?: boolean; strict?: boolean },
 ): Promise<void> {
   if (options.cowork) setUseCoworkPlugins(true)
   try {
@@ -581,7 +581,8 @@ export async function pluginValidateHandler(
       (pluginResult?.warnings.length ?? 0) > 0 ||
       contentResults.some(r => r.warnings.length > 0)
 
-    if (allSuccess) {
+    const strictFailure = allSuccess && options.strict === true && hasWarnings
+    if (allSuccess && !strictFailure) {
       cliOk(
         hasWarnings
           ? `${figures.tick} Validation passed with warnings`
@@ -589,7 +590,7 @@ export async function pluginValidateHandler(
       )
     } else {
       // biome-ignore lint/suspicious/noConsole:: intentional console output
-      console.log(`${figures.cross} Validation failed`)
+      console.log(`${figures.cross} Validation failed${strictFailure ? ' (--strict treats warnings as errors)' : ''}`)
       process.exit(1)
     }
   } catch (error) {
