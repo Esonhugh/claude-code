@@ -1546,9 +1546,11 @@ function reduceControlResponse(state: ChatState, raw: Json): ChatState {
       // null: the session sends no effort (the model's own default), so none is shown.
       effort: applied.effort === null ? undefined : (str(applied.effort) ?? state.effort),
       contextWindow:
-        typeof applied.autoCompactWindow === 'number' || applied.autoCompactWindow === null
-          ? applied.autoCompactWindow
-          : state.contextWindow,
+        applied.autoCompactWindow === null
+          ? null
+          : typeof applied.autoCompactWindow === 'number'
+            ? applied.autoCompactWindow
+            : state.contextWindow,
       env: {
         ...state.env,
         uiName: str(effective.uiName),

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { mock } from 'bun:test'
 
-import { initialState, reduce } from '../../../web/src/protocol.js'
+import { initialState, reduce, type ChatState } from '../../../web/src/protocol.js'
 import { coordinatorTaskNotes, workerTaskNotes } from '../../../web/src/projects.js'
 import { getEmptyToolPermissionContext } from '../../Tool.js'
 import type { AppState } from '../../state/AppState.js'
@@ -186,7 +186,7 @@ for (const ownerIsLive of [true, false]) {
   assert.ok(!String(queuedForOwner?.value).includes('<tool-use-id>'))
   const history = (uuid: string, content: unknown) => ({ type: 'user', isReplay: true, uuid, message: { content } })
   const ownedHistory = reduce(initialState, history('owner-log', queuedForOwner?.value))
-  const before = [...starts, end].reduce(reduce, initialState)
+  const before = [...starts, end].reduce<ChatState>(reduce, initialState)
   assert.deepEqual(coordinatorTaskNotes(before), [])
   assert.equal(workerTaskNotes(before, owner, ownedHistory).length, 1)
   assert.equal(ownedHistory.taskNotes[0]?.runId, started.run_id)
@@ -205,7 +205,7 @@ for (const ownerIsLive of [true, false]) {
   assert.equal(rerouted.sdkTaskNotificationSent, true)
   assert.ok(!sdkNotice(child))
   const mainLog = history('main-log', rerouted.value)
-  for (const after of [reduce(before, mainLog), [mainLog, ...starts, end].reduce(reduce, initialState)]) {
+  for (const after of [reduce(before, mainLog), [mainLog, ...starts, end].reduce<ChatState>(reduce, initialState)]) {
     assert.deepEqual(coordinatorTaskNotes(after).map(note => note.runId), [started.run_id])
     assert.deepEqual(workerTaskNotes(after, owner, ownedHistory), [])
     assert.deepEqual(workerTaskNotes(after, owner, initialState), [])
@@ -228,7 +228,7 @@ for (const ownerIsLive of [true, false]) {
   assert.equal(command.agentId, undefined)
   const log = { type: 'user', isReplay: true, uuid: 'web-resume-log', message: { content: command.value } }
   for (const frames of [[end, log], [log, end]]) {
-    assert.deepEqual(coordinatorTaskNotes(frames.reduce(reduce, initialState)).map(note => note.runId), [runId])
+    assert.deepEqual(coordinatorTaskNotes(frames.reduce<ChatState>(reduce, initialState)).map(note => note.runId), [runId])
   }
   state = { ...state, tasks: {} }
 }
