@@ -302,7 +302,9 @@ assert.equal(started?.description, 'Small real workflow covering phase log args 
 assert.equal(started?.prompt, script)
 
 const progressEvents = events.filter(event => event.subtype === 'task_progress')
-const progress = progressEvents[0]
+// Rows are batched on a timer: on a slow machine the phase row can flush alone,
+// as a run-level progress, before the first agent's.
+const progress = progressEvents.find(event => event.last_tool_name !== undefined)
 assert.equal(progress?.task_id, started?.task_id)
 assert.equal(progress?.tool_use_id, 'toolu_workflow_test')
 assert.equal(progress?.description, 'Parallel: alpha')
