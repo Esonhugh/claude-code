@@ -392,23 +392,12 @@ export function ModView({
 }
 
 /** The side panel's Mods tab: each plugin's status entry, then every pane a Mod opened. */
-export function ModsTab({
-  mods,
-  request,
-  t,
-  canvasId,
-  onCanvas,
-}: {
-  mods: ModsState
-  request: HostRequest
-  t: T
-  canvasId?: string
-  onCanvas: (pane: ModPane) => void
-}) {
+/** What the Mods put in the status line, for the Mods tab; each pane has its own tab. */
+export function ModsTab({ mods, t }: { mods: ModsState; t: T }) {
   const status = Object.entries(mods.status)
   return (
     <div className="mods-tab">
-      {status.length > 0 && (
+      {status.length > 0 ? (
         <section className="mod-status">
           {status.map(([plugin, text]) => (
             <div key={plugin}>
@@ -416,25 +405,42 @@ export function ModsTab({
             </div>
           ))}
         </section>
+      ) : (
+        <p className="note">{t('modsNone')}</p>
       )}
-      {!mods.panes.length && !status.length && <p className="note">{t('modsNone')}</p>}
-      {mods.panes.map(pane => (
-        <section key={pane.id} className="mod-pane">
-          <header>
-            <b>{pane.title}</b>
-            <span className="mono mod-plugin">{pane.plugin}</span>
-            <button type="button" className="btn" onClick={() => onCanvas(pane)} disabled={canvasId === pane.id}>
-              {t('modOpenCanvas')}
-            </button>
-          </header>
-          {canvasId === pane.id ? (
-            <p className="note">{t('modOnCanvas')}</p>
-          ) : (
-            <ModView request={request} component="Pane" instanceId={pane.id} mods={mods} t={t} rows={pane.rows ?? 16} />
-          )}
-        </section>
-      ))}
     </div>
+  )
+}
+
+/** One Mod pane as its own details tab; `onCanvas` is absent while the canvas shows it. */
+export function ModPaneTab({
+  pane,
+  mods,
+  request,
+  t,
+  onCanvas,
+}: {
+  pane: ModPane
+  mods: ModsState
+  request: HostRequest
+  t: T
+  onCanvas?: () => void
+}) {
+  return (
+    <section className="mods-tab mod-pane">
+      <header>
+        <b>{pane.title}</b>
+        <span className="mono mod-plugin">{pane.plugin}</span>
+        <button type="button" className="btn" onClick={onCanvas} disabled={!onCanvas}>
+          {t('modOpenCanvas')}
+        </button>
+      </header>
+      {onCanvas ? (
+        <ModView request={request} component="Pane" instanceId={pane.id} mods={mods} t={t} rows={pane.rows ?? 16} />
+      ) : (
+        <p className="note">{t('modOnCanvas')}</p>
+      )}
+    </section>
   )
 }
 

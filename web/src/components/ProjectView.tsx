@@ -49,7 +49,6 @@ import { DetailTabs, useCompactDetailPanel } from './DetailTabs'
 import { Dialog } from './Dialog'
 import { AgentConversation, joinTurns, Message, modelName, QuoteContext, QuoteOnSelect, replyPrompt, type SentMessage, useUnread } from './Message'
 import { WORKER_MODELS } from './ProjectDialog'
-import { ProjectGithub } from './ProjectGithub'
 import { mergeSkills, useEnabledSkills } from './StartPage'
 import { followScroll, readStored, type T, writeStored } from './ui'
 import { WorkspaceFiles } from './WorkspaceFiles'
@@ -549,8 +548,6 @@ export function ProjectView({
   onContextWindow,
   onAnswer,
   onSettings,
-  local,
-  githubModRequest,
   onStopTask,
   onSendTask,
   onSendCoordinator,
@@ -586,8 +583,6 @@ export function ProjectView({
   onContextWindow: (tokens: number | null) => void
   onAnswer: (approval: Approval, choice: ApprovalChoice) => void
   onSettings: () => void
-  local?: boolean
-  githubModRequest?: HostRequest
   /** Rejects when the coordinator is gone or refuses the stop. */
   onStopTask: (taskId: string) => Promise<unknown>
   /** Resolves with the delivery (`queued`, `resumed`…); an ended task resumes on `model` and `effort`. */
@@ -1068,7 +1063,6 @@ export function ProjectView({
       <span className="sp" />
       <div className="pv-head-actions">
         {seg}
-        {local && <ProjectGithub key={project.id} projectId={project.id} modRequest={githubModRequest} t={t} />}
         {ib(t('projectSettings'), '⚙', onSettings)}
       </div>
     </div>

@@ -10,12 +10,12 @@ import { type AgentInput, type AgentPick, AgentsTab, type AgentsView, agentTasks
 import { BackgroundPane, type HostRequest, MonitorPane, TerminalsPane, useBackground } from './BackgroundPanes'
 import { shortTokens } from './Composer'
 import { DetailTabs, useCompactDetailPanel } from './DetailTabs'
-import { ModsTab } from './Mods'
+import { ModPaneTab, ModsTab } from './Mods'
 import { modelName } from './Message'
 import { compactHint, formatElapsed, modeOf, type T } from './ui'
 import { WorkspaceFiles } from './WorkspaceFiles'
 
-export type SideTab = 'status' | 'files' | 'workspace' | 'agents' | 'workflow' | 'terminals' | 'monitor' | 'bg' | 'mods'
+export type SideTab = 'status' | 'files' | 'workspace' | 'agents' | 'workflow' | 'terminals' | 'monitor' | 'bg' | 'mods' | `mod:${string}`
 
 const runningCount = (tasks: AgentTask[]) => tasks.filter(task => !isFinished(task)).length
 
@@ -605,7 +605,9 @@ export function SidePanel({
 }) {
   const tmux = selectedTmuxTool(sessionId, chat.items, tmuxSelection)
   const compact = useCompactDetailPanel()
-  const baseTab = requestedTab === 'workspace' && !workspaceTreeSupported ? 'status' : requestedTab
+  const modPane = requestedTab.startsWith('mod:') ? chat.mods.panes.find(x => `mod:${x.id}` === requestedTab) : undefined
+  const baseTab =
+    (requestedTab === 'workspace' && !workspaceTreeSupported) || (requestedTab.startsWith('mod:') && !modPane) ? 'status' : requestedTab
   const tab = tmux ? 'tmux' : baseTab
   const files = useMemo(() => sessionFiles(chat.items).length, [chat.items])
   const agents = Object.keys(agentTasks(chat.tasks)).length
@@ -617,19 +619,21 @@ export function SidePanel({
       { id: 'status', label: 'Status' },
       { id: 'files', label: 'Files', count: files },
       { id: 'workspace', label: t('workspaceFilesTab') },
+      ...chat.mods.panes.map(x => ({ id: `mod:${x.id}` as const, label: x.title })),
       { id: 'agents', label: 'Agents', count: agents },
       { id: 'workflow', label: 'Workflow' },
       { id: 'terminals', label: 'Terminals', count: terminals.length },
       { id: 'monitor', label: 'Monitor', count: monitors.length },
       { id: 'bg', label: 'Background Tasks', count: background.length },
-      { id: 'mods', label: 'Mods', count: chat.mods.panes.length },
+      { id: 'mods', label: 'Mods' },
     ] satisfies { id: SideTab; label: string; count?: number }[]
   ).filter(
     x =>
       x.id === 'workspace' ? workspaceTreeSupported : (
         ['status', 'files', 'agents', baseTab].includes(x.id) ||
+        x.id.startsWith('mod:') ||
         used.includes(x.id as Pane) ||
-        (x.id === 'mods' && (chat.mods.panes.length > 0 || Object.keys(chat.mods.status).length > 0))
+        (x.id === 'mods' && Object.keys(chat.mods.status).length > 0)
       ),
   )
   if (tmux) tabs.push({ id: 'tmux', label: tmux.name })
@@ -714,8 +718,16 @@ export function SidePanel({
         {tab === 'monitor' && (
           <MonitorPane t={t} tasks={chat.tasks} groups={bg.groups} details={bg.details} onStop={onStopTask} />
         )}
-        {tab === 'mods' && (
-          <ModsTab mods={chat.mods} request={onModsRequest} t={t} canvasId={canvasMod} onCanvas={onModCanvas} />
+        {tab === 'mods' && <ModsTab mods={chat.mods} t={t} />}
+        {modPane && tab === `mod:${modPane.id}` && (
+          <ModPaneTab
+            key={modPane.id}
+            pane={modPane}
+            mods={chat.mods}
+            request={onModsRequest}
+            t={t}
+            onCanvas={canvasMod === modPane.id ? undefined : () => onModCanvas(modPane)}
+          />
         )}
         {tab === 'bg' && (
           <BackgroundPane t={t} tasks={chat.tasks} groups={bg.groups} details={bg.details} onStop={onStopTask} />
