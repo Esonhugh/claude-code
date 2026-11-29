@@ -1469,14 +1469,32 @@ async function validateHooksJson(
   filePath: string,
   pluginRoot: string,
   foreignDeclarations?: readonly ModStateDeclaration[],
+  namingModules?: string[],
 ): Promise<ValidationResult> {
+  const unreadFile = (reason: string): ValidationResult => ({
+    success: true,
+    errors: [],
+    warnings: [{
+      path: 'directory',
+      message: `${reason} — hooks are read without following symlinks and are capped at ${JSON_FILE_CAP} bytes. The plugin loader has neither limit and fails the whole plugin on bad hook config, so validate the real file separately.`,
+    }],
+    filePath,
+    fileType: 'hooks',
+    moduleReports: null,
+  })
   let content: string
   try {
+    const directory = await plainDirectory(pluginRoot, path.dirname(filePath))
+    if (directory === 'refused') return unreadFile('The hooks directory is a link (a symlink or a Windows junction) and was not read')
+    const stats = directory === 'ok' ? await lstat(filePath) : undefined
+    if (stats === undefined) return { success: true, errors: [], warnings: [], filePath, fileType: 'hooks' }
+    if (!stats.isFile()) return unreadFile('hooks.json is not a regular file (a symlink, a FIFO, a directory)')
+    if (stats.size > JSON_FILE_CAP) return unreadFile('hooks.json is past the size cap and was not read')
     content = await readFile(filePath, { encoding: 'utf-8' })
   } catch (e: unknown) {
     const code = getErrnoCode(e)
     // ENOENT is fine — hooks are optional
-    if (code === 'ENOENT') {
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
       return {
         success: true,
         errors: [],
@@ -1550,6 +1568,7 @@ async function validateHooksJson(
     // Manifest validation reports unreadable or invalid contracts separately.
   }
 
+  if (result.data.modules?.length) namingModules?.push(filePath)
   for (const modulePath of result.data.modules ?? []) {
     const resolved = path.join(path.dirname(filePath), modulePath)
     try {
@@ -1788,17 +1807,44 @@ export async function validatePluginContents(
     }
   }
 
-  const hooksResult = await validateHooksJson(
-    path.join(pluginDir, 'hooks', 'hooks.json'),
-    pluginDir,
-    foreignDeclarations,
-  )
-  if (
-    hooksResult.errors.length > 0 ||
-    hooksResult.warnings.length > 0 ||
-    hooksResult.notes?.length
-  ) {
-    results.push(hooksResult)
+  // Official 2.1.329 validates hooks/hooks.json and each hooks file plugin.json names inside the plugin.
+  const hooksFiles = [path.join(pluginDir, 'hooks', 'hooks.json')]
+  let listed: unknown
+  try {
+    const manifest = jsonParse(stripBOM(await readFile(path.join(pluginDir, '.claude-plugin', 'plugin.json'), 'utf-8')))
+    if (isRecord(manifest)) listed = manifest.hooks
+  } catch {
+    // The manifest's own result reports an unreadable plugin.json.
+  }
+  for (const entry of Array.isArray(listed) ? listed : [listed]) {
+    if (typeof entry !== 'string') continue
+    const resolved = path.resolve(pluginDir, entry)
+    const relative = path.relative(pluginDir, resolved)
+    if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) continue
+    if (!hooksFiles.some(file => path.resolve(file) === resolved)) hooksFiles.push(resolved)
+  }
+  const namingModules: string[] = []
+  for (const hooksFile of hooksFiles) {
+    const hooksResult = await validateHooksJson(hooksFile, pluginDir, foreignDeclarations, namingModules)
+    if (
+      hooksResult.errors.length > 0 ||
+      hooksResult.warnings.length > 0 ||
+      hooksResult.notes?.length
+    ) {
+      results.push(hooksResult)
+    }
+  }
+  if (namingModules.length > 1) {
+    results.push({
+      success: false,
+      errors: [{
+        path: 'modules',
+        message: `The plugin names one hooks module per plugin, but ${namingModules.map(file => path.relative(pluginDir, file)).join(' and ')} each name one; the loader refuses both`,
+      }],
+      warnings: [],
+      filePath: namingModules[1]!,
+      fileType: 'hooks',
+    })
   }
 
   results.push(...(await validateMcpServerFiles(pluginDir)))
@@ -1806,7 +1852,7 @@ export async function validatePluginContents(
   return results
 }
 
-const MCP_FILE_CAP = 1048576
+const JSON_FILE_CAP = 1048576
 const MCP_FILES_READ = 16
 const MCP_SERVER_TYPES = new Set(['stdio', 'http', 'streamable-http', 'sse', 'ws', 'sdk', 'sse-ide', 'ws-ide', 'claudeai-proxy'])
 const USER_CONFIG_REFERENCE = /\$\{user_config\.([^}$]+)\}/g
@@ -2015,13 +2061,13 @@ async function validateMcpServerFile(
 ): Promise<ValidationResult | null> {
   const unread = (reason: string) => unreadMcpFile(
     shownPath,
-    `${reason} — MCP server files are read without following symlinks and are capped at ${MCP_FILE_CAP} bytes. The plugin loader has neither limit, so validate the real file separately.`,
+    `${reason} — MCP server files are read without following symlinks and are capped at ${JSON_FILE_CAP} bytes. The plugin loader has neither limit, so validate the real file separately.`,
   )
   let content: string
   try {
     const stats = await lstat(filePath)
     if (!stats.isFile()) return unread('The file is not a regular file (a symlink, a FIFO, a directory) and was not read')
-    if (stats.size > MCP_FILE_CAP) return unread('The file is past the size cap and was not read')
+    if (stats.size > JSON_FILE_CAP) return unread('The file is past the size cap and was not read')
     content = await readFile(filePath, 'utf-8')
   } catch (e) {
     const code = getErrnoCode(e)

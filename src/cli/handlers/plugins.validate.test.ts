@@ -502,6 +502,36 @@ test('the plugin directory refuses MCP and hooks files it could not read like of
   )
 })
 
+test('validate reads every hooks file plugin.json lists, without following symlinks, like official 2.1.329', async () => {
+  const linked = await pluginRoot('hooks-unread')
+  await writeFile(join(linked, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'hooks-unread', hooks: './h.json' }))
+  await mkdir(join(linked, 'real'))
+  await mkdir(join(linked, 'hooks'))
+  await writeFile(join(linked, 'real', 'hooks.json'), '{"hooks":{}}')
+  await symlink('../real/hooks.json', join(linked, 'hooks', 'hooks.json'))
+  await symlink('real/hooks.json', join(linked, 'h.json'))
+  const unread = `  ${figures.pointer} directory: hooks.json is not a regular file (a symlink, a FIFO, a directory) \u2014 hooks are read without following symlinks and are capped at 1048576 bytes. The plugin loader has neither limit and fails the whole plugin on bad hook config, so validate the real file separately.`
+  const output = await runValidate(linked)
+  expect(output).toContain(`Validating hooks: ${join(linked, 'hooks', 'hooks.json')}`)
+  expect(output).toContain(`Validating hooks: ${join(linked, 'h.json')}`)
+  expect(output.split(unread).length).toBe(3)
+  expect(output).toContain('Provides: not listed, as a file could not be read')
+
+  const listed = await pluginRoot('hooks-listed')
+  await writeFile(join(listed, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'hooks-listed', hooks: ['./x/bad.json', './x/bad.json', './x/m.json', '../out.json'] }))
+  await mkdir(join(listed, 'hooks'))
+  await mkdir(join(listed, 'x'))
+  await writeFile(join(listed, 'x', 'bad.json'), '{"hooks":')
+  await writeFile(join(listed, 'x', 'm.json'), '{"hooks":{},"modules":["./a.js"]}')
+  await writeFile(join(listed, 'hooks', 'hooks.json'), '{"hooks":{},"modules":["./b.js"]}')
+  await writeFile(join(listed, 'x', 'a.js'), 'export default function () {}')
+  await writeFile(join(listed, 'hooks', 'b.js'), 'export default function () {}')
+  const report = await runValidate(listed)
+  expect(report.split(`Validating hooks: ${join(listed, 'x', 'bad.json')}`).length).toBe(2)
+  expect(report).toContain(`  ${figures.pointer} json: Invalid JSON syntax: JSON Parse error: Unexpected EOF. At runtime this breaks the entire plugin load.`)
+  expect(report).toContain(`  ${figures.pointer} modules: The plugin names one hooks module per plugin, but hooks/hooks.json and x/m.json each name one; the loader refuses both`)
+})
+
 test('--profile directory with --strict fails on directory warnings; a marketplace is not a plugin folder', async () => {
   const root = await pluginRoot('full')
   await writeFile(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'full', version: '1.0.0', description: 'd', author: { name: 'a' }, license: 'MIT', icon: './logo.svg' }))
