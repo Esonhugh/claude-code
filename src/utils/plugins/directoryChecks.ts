@@ -1,0 +1,577 @@
+import figures from 'figures'
+import { lstat, readdir, readFile, realpath, stat } from 'fs/promises'
+import path from 'path'
+import { plural } from '../stringUtils.js'
+
+type Severity = 'error' | 'warning' | 'info'
+
+// Rules of the plugin directory (the catalog plugins are submitted to) that official 2.1.329 checks locally.
+const RULES = {
+  README_MISSING: { title: 'README missing', severity: 'error', fix: 'Add a README.md to the plugin folder describing what the plugin does, how to use it, and any setup it needs, in at least 40 words. A README at the repository root also counts for a plugin in a sub-folder.' },
+  README_TRIVIAL: { title: 'README too short or couldn’t be read', severity: 'error', fix: null },
+  LICENSE_MISSING: { title: 'License missing', severity: 'error', fix: 'Add a LICENSE file to the plugin folder, or set `license` (an SPDX id) in plugin.json. A LICENSE at the repository root also counts for a plugin in a sub-folder.' },
+  ICON_MISSING: { title: 'No icon', severity: 'warning', fix: 'Add a square PNG to the plugin folder at .claude-plugin/icon.png, or set `icon` in plugin.json to the path of a square PNG or JPEG in the plugin: 512 to 2048 px on each side, under 2 MB. SVG and WebP are not accepted. That file may become the listing icon only once: the first time the plugin is saved or submitted in the developer portal. Adding or changing it later does not change the icon.' },
+  ICON_INVALID: { title: 'Icon can’t be used', severity: 'warning', fix: null },
+  PRIVACY_URL_MISSING: { title: 'No privacy policy URL', severity: 'warning', fix: 'Set `privacyPolicyUrl` in plugin.json.' },
+  LISTING_URL_SCHEME: { title: 'Listing link or icon path not accepted', severity: 'warning', fix: null },
+  PATH_TRAVERSAL: { title: 'Path climbs out of the plugin', severity: 'error', fix: 'Reference the file by its plain plugin-relative path (./servers.json).' },
+  ARCHIVE_OS_METADATA_FILE: { title: 'macOS or Windows system file in the plugin', severity: 'warning', fix: null },
+} satisfies Record<string, { title: string; severity: Severity; fix: string | null }>
+
+type RuleCode = keyof typeof RULES
+
+export type DirectoryFinding = {
+  code: RuleCode
+  title: string | null
+  severity: Severity
+  blocking: boolean
+  file: string
+  field: string
+  message: string
+  fix: string | null
+}
+
+export type DirectoryReport = {
+  findings: DirectoryFinding[]
+  notes: string[]
+  incomplete: boolean
+}
+
+const MANIFEST = '.claude-plugin/plugin.json'
+const README_FILES = ['README.md', 'readme.md', 'Readme.md', 'README.markdown', 'README', 'README.txt', 'docs/README.md']
+const REPOSITORY_README_FILES = README_FILES.filter(file => !file.includes('/')).toSorted()
+const LICENSE_FILES = ['LICENSE', 'LICENSE.md', 'LICENSE.txt', 'LICENCE', 'LICENCE.md', 'COPYING', 'COPYING.md', 'LICENSE-MIT', 'LICENSE-APACHE']
+const ICON_FILES = ['.claude-plugin/icon.svg', '.claude-plugin/icon.png', 'icon.svg', 'icon.png', 'assets/icon.svg', 'assets/icon.png', 'assets/logo.svg', 'assets/logo.png', 'images/icon.png', 'images/icon.svg']
+const README_MIN_WORDS = 40
+const README_MAX_BYTES = 262144
+const ICON_MAX_BYTES = 2097152
+const MAX_ENTRIES = 20000
+const MAX_DEPTH = 32
+const MAX_SYSTEM_FILES = 20
+const SYSTEM_FILES = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini'])
+const SPACE = /[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/
+const LEADING_SPACE = /^[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*/
+const URL = /https?:\/\/[^ \t\n\f\r)<>"']+/
+const REMOTE_MCP_TYPES = ['http', 'streamable-http', 'claudeai-proxy', 'sse', 'sse-ide', 'ws', 'ws-ide']
+
+export const PROFILE_NEEDS_PLUGIN_FOLDER =
+  '--profile directory needs a plugin folder (one with .claude-plugin/plugin.json, or one with no plugin.json and a skills/<name>/SKILL.md; a symbolic link in place of the folder, of skills, of <name> or of SKILL.md does not count, and SKILL.md must be a file)'
+
+const SYSTEM_FILES_NOTE =
+  'System files: this command reads the folder on disk. A plugin submitted from a git repository holds only what is committed there. For each file a finding names, run `git ls-files <file>`. If it prints nothing, the file is not committed and so is not submitted with the plugin; add its name to .gitignore. If it prints the file, remove it as the finding says. In CI, run --profile directory --strict on a fresh checkout; --strict also fails on the directory\'s other warnings.'
+
+const MARKETPLACE_NOTE =
+  "This folder also holds a marketplace manifest. The plugin directory treats such a folder as a plugin, so these checks cover only the plugin in this folder. To check another plugin that the marketplace lists, run validate on that plugin's folder."
+
+function clip(text: string, max: number): string {
+  let out = ''
+  let count = 0
+  let space = false
+  for (const char of text) {
+    if (count >= max) {
+      out += '…[truncated]'
+      break
+    }
+    if ('\n\r\t\u2028\u2029'.includes(char)) {
+      if (!space) {
+        out += ' '
+        count++
+      }
+      space = true
+      continue
+    }
+    const code = char.codePointAt(0) ?? 0
+    if (code < 32 || code === 127 || (code >= 128 && code <= 159)) continue
+    space = char === ' '
+    out += char
+    count++
+  }
+  return out.trim()
+}
+
+function finding(code: RuleCode, file: string, field: string, message: string): DirectoryFinding {
+  const rule = RULES[code]
+  return {
+    code,
+    title: rule.title,
+    severity: rule.severity,
+    blocking: rule.severity === 'error',
+    file: clip(file, 300),
+    field: clip(field, 200),
+    message: clip(message, 1000),
+    fix: rule.fix,
+  }
+}
+
+function manifestString(manifest: Record<string, unknown>, key: string): string {
+  const value = manifest[key]
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function climbs(file: string): boolean {
+  let value = file
+  for (let round = 0; ; round++) {
+    if (value.replaceAll('\\', '/').includes('..') || /%2e/i.test(value)) return true
+    const decoded = value.replace(/%([0-9a-fA-F]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
+    if (round === 3 || decoded === value) return false
+    value = decoded
+  }
+}
+
+function isListingUrl(value: string, mailto: boolean): boolean {
+  // eslint-disable-next-line no-control-regex
+  if (value === '' || /["'<>\\\u0000-\u0020\u007f]/.test(value)) return false
+  if (/^mailto:/i.test(value)) {
+    const address = value.slice(7).split(/[?#]/, 1)[0] ?? ''
+    return mailto && address !== '' && !address.startsWith('/') && address.includes('@')
+  }
+  if (!/^https:\/\//i.test(value)) return false
+  const rest = value.slice(8)
+  const host = rest.slice(0, rest.search(/[/?#]|$/))
+  const hash = value.indexOf('#')
+  const beforeHash = hash === -1 ? value : value.slice(0, hash)
+  const query = beforeHash.indexOf('?')
+  const checked = (query === -1 ? beforeHash : beforeHash.slice(0, query)) + (hash === -1 ? '' : value.slice(hash))
+  if (host === '' || host.includes('@') || /[`{}]/.test(host) || /%(?![0-9A-Fa-f]{2})/.test(checked) || /%[0-7][0-9A-Fa-f]/.test(host))
+    return false
+  return globalThis.URL.canParse(value) && new globalThis.URL(value).hostname !== ''
+}
+
+/** Reads a file inside the plugin without following links, as official does. */
+async function readPluginFile(root: string, file: string, maxBytes: number): Promise<{ found: boolean; bytes?: Buffer; tooLarge?: boolean }> {
+  const parts = path.posix.normalize(file.split(path.sep).join('/')).split('/').filter(part => part !== '' && part !== '.')
+  if (parts.length === 0 || parts.includes('..')) return { found: false }
+  let current = root
+  for (const [index, part] of parts.entries()) {
+    const entries = await readdir(current, { withFileTypes: true }).catch(() => [])
+    const entry = entries.find(e => e.name === part)
+    const last = index === parts.length - 1
+    if (!entry || !(last ? entry.isFile() : entry.isDirectory())) return { found: false }
+    current = path.join(current, part)
+  }
+  const size = await stat(current).then(s => s.size, () => undefined)
+  if (size !== undefined && size > maxBytes) return { found: true, tooLarge: true }
+  const bytes = await readFile(current).catch(() => undefined)
+  return { found: true, ...(bytes && { bytes }) }
+}
+
+function markdownLinks(line: string): { start: number; end: number; text: string; url: string }[] {
+  const links: { start: number; end: number; text: string; url: string }[] = []
+  let urlStart = -1
+  let urlEnd = -1
+  let close = -1
+  let open = line.indexOf('[')
+  while (open !== -1) {
+    if (close <= open) {
+      close = line.indexOf(']', open + 1)
+      if (close === -1) break
+    }
+    const start = close + 2
+    const scheme = line.startsWith('https://', start) ? 8 : line.startsWith('http://', start) ? 7 : 0
+    if (line[close + 1] === '(' && scheme > 0 && shortLinkText(line, open + 1, close)) {
+      if (start < urlStart || start >= urlEnd) {
+        urlStart = start
+        urlEnd = start
+        while (urlEnd < line.length && !') \t\n\f\r'.includes(line[urlEnd] ?? '')) urlEnd++
+      }
+      if (line[urlEnd] === ')' && urlEnd > start + scheme) {
+        links.push({ start: open, end: urlEnd + 1, text: line.slice(open + 1, close), url: line.slice(start, urlEnd) })
+        open = line.indexOf('[', urlEnd + 1)
+        continue
+      }
+    }
+    open = line.indexOf('[', open + 1)
+  }
+  return links
+}
+
+function shortLinkText(line: string, start: number, end: number): boolean {
+  const length = end - start
+  if (length < 0 || length > 160) return false
+  if (length <= 80) return true
+  let chars = 0
+  for (let index = start; index < end; index++) {
+    const code = line.charCodeAt(index)
+    if (code < 0xdc00 || code > 0xdfff) chars++
+  }
+  return chars <= 80
+}
+
+export function readmeWords(text: string): number {
+  let words = 0
+  let fenced = false
+  for (const line of text.split('\n')) {
+    const indent = LEADING_SPACE.exec(line)?.[0].length ?? 0
+    if (line.startsWith('```', indent) || line.startsWith('~~~', indent)) {
+      fenced = !fenced
+      continue
+    }
+    if (fenced) continue
+    let plain = ''
+    let at = 0
+    for (const link of markdownLinks(line)) {
+      plain += line.slice(at, link.start) + link.text
+      at = link.end
+    }
+    plain = (plain + line.slice(at)).replace(new RegExp(URL.source, 'g'), '')
+    words += plain.split(SPACE).filter(word => word !== '').length
+  }
+  return words
+}
+
+function readmeLink(text: string, topic: RegExp): string {
+  for (const line of text.split('\n')) {
+    if (!topic.test(line)) continue
+    const links = markdownLinks(line)
+    const link = links.find(l => topic.test(l.text) || topic.test(l.url)) ?? links[0]
+    if (link) return link.url
+    const bare = URL.exec(line)
+    if (bare) return bare[0]
+  }
+  return ''
+}
+
+function usableIcon(file: string, bytes: Buffer | undefined): boolean {
+  if (bytes === undefined || bytes.length < 12) return false
+  const name = file.slice(file.lastIndexOf('/') + 1)
+  const dot = name.lastIndexOf('.')
+  switch (dot === -1 ? '' : name.slice(dot).toLowerCase()) {
+    case '.png':
+      return bytes.subarray(0, 8).equals(Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'))
+    case '.jpg':
+    case '.jpeg':
+      return bytes.subarray(0, 3).equals(Buffer.from([255, 216, 255]))
+    case '.webp':
+      return bytes.subarray(0, 4).toString('latin1') === 'RIFF' && bytes.subarray(8, 12).toString('latin1') === 'WEBP'
+    case '.svg': {
+      const svg = bytes.toString('utf-8')
+      const lower = svg.toLowerCase()
+      const uncommented = lower.replace(/<!--[\s\S]*?(-->|$)/g, '')
+      return (
+        lower.slice(0, 1024).includes('<svg') &&
+        !uncommented.includes('<!doctype') &&
+        !uncommented.includes('<!entity') &&
+        !/<\s*(?:script|foreignobject|animate|animatemotion|animatetransform|set|discard|style|iframe|embed|object)\b/i.test(svg) &&
+        !/\son[a-z]+\s*=/i.test(svg) &&
+        !/href\s*=\s*(?:["']\s*)?[^"'#\s>]/i.test(svg) &&
+        !lower.includes('javascript:') &&
+        !lower.includes('@import')
+      )
+    }
+    default:
+      return false
+  }
+}
+
+async function iconFindings(root: string, manifest: Record<string, unknown>): Promise<DirectoryFinding[]> {
+  const findings: DirectoryFinding[] = []
+  const icon = manifestString(manifest, 'icon')
+  const remote = icon.includes('://') || icon.startsWith('//') || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(icon)
+  const local = icon !== '' && !remote
+  if (local && climbs(icon))
+    findings.push(finding('PATH_TRAVERSAL', MANIFEST, 'icon', `Path contains ".." which could be a path traversal attempt: ${clip(icon, 200)}`))
+  // eslint-disable-next-line no-control-regex
+  else if (local && /["'<>\\`&\u0000-\u0020\u007f]/.test(icon))
+    findings.push({ ...finding('LISTING_URL_SCHEME', MANIFEST, 'icon', `manifest \`icon\` path ${JSON.stringify(clip(icon, 120))} contains characters that are not allowed in a listing path (quotes, angle brackets, backslash, backtick, whitespace or control characters); it was dropped from the listing preview.`), fix: 'Use a plain relative path to a file inside the plugin.' })
+  else if (remote && !isListingUrl(icon, false))
+    findings.push({ ...finding('LISTING_URL_SCHEME', MANIFEST, 'icon', `manifest \`icon\` URL ${JSON.stringify(clip(icon, 120))} is not https://; it was dropped from the listing preview.`), fix: 'Use an https:// URL or a file inside the plugin.' })
+
+  let found: { file: string; bytes?: Buffer } | undefined
+  for (const file of ICON_FILES) {
+    const read = await readPluginFile(root, file, ICON_MAX_BYTES)
+    if (read.found) {
+      found = { file, bytes: read.bytes }
+      break
+    }
+  }
+  if (!found && icon === '') {
+    findings.push(finding('ICON_MISSING', MANIFEST, 'icon', 'No icon found in the plugin. The validator looked for `icon` in plugin.json and for a file at .claude-plugin/icon.png or .svg, assets/icon.png or .svg, or a similar path.'))
+    return findings
+  }
+  const unusable = 'Icon file is not a usable SVG/PNG (unrecognised format, or an SVG with script, event handlers, foreignObject, animation, style or non-fragment references).'
+  if (found && !usableIcon(found.file, found.bytes)) findings.push(finding('ICON_INVALID', found.file, '', unusable))
+  if (local) {
+    const file = icon.replace(/^\.\//, '')
+    const normal = path.posix.normalize(file)
+    const read = !path.isAbsolute(file) && normal !== '..' && !normal.startsWith('../')
+      ? await readPluginFile(root, file, ICON_MAX_BYTES)
+      : { found: false }
+    if (!read.found)
+      findings.push(finding('ICON_INVALID', MANIFEST, 'icon', `manifest \`icon\` points at ${JSON.stringify(icon)}, which is not a file in the plugin.`))
+    else if (!usableIcon(file, read.bytes)) findings.push(finding('ICON_INVALID', file, '', unusable))
+  }
+  return findings
+}
+
+async function readJson(root: string, file: string): Promise<unknown> {
+  const read = await readPluginFile(root, file, README_MAX_BYTES)
+  if (!read.bytes) return undefined
+  try {
+    return JSON.parse(read.bytes.toString('utf-8'))
+  } catch {
+    return undefined
+  }
+}
+
+function mcpConfigs(value: unknown): Record<string, unknown>[] {
+  if (!isObject(value)) return []
+  const servers = isObject(value.mcpServers) ? value.mcpServers : value
+  return Object.values(servers).filter(isObject)
+}
+
+function filesOf(value: unknown): { file: string; field: string }[] {
+  if (typeof value === 'string') return [{ file: value, field: '' }]
+  if (Array.isArray(value)) return value.flatMap((item, index) => typeof item === 'string' ? [{ file: item, field: `[${index}]` }] : [])
+  return []
+}
+
+/** What the plugin's MCP servers and hooks reach: whether any is remote, and which hooks files name a module. */
+async function connections(root: string, manifest: Record<string, unknown>, findings: DirectoryFinding[]) {
+  let remote = false
+  const moduleFiles: string[] = []
+  const servers = mcpConfigs(await readJson(root, '.mcp.json'))
+  if (isObject(manifest.mcpServers)) servers.push(...mcpConfigs(manifest.mcpServers))
+  for (const { file, field } of filesOf(manifest.mcpServers)) {
+    if (climbs(file)) {
+      findings.push(finding('PATH_TRAVERSAL', MANIFEST, `mcpServers${field}`, `Path contains ".." which could be a path traversal attempt: ${clip(file, 200)}`))
+      continue
+    }
+    servers.push(...mcpConfigs(await readJson(root, file)))
+  }
+  for (const server of servers) {
+    const type = typeof server.type === 'string' ? server.type : ''
+    if (REMOTE_MCP_TYPES.includes(type) && typeof server.url === 'string' && server.url.trim() !== '') remote = true
+  }
+
+  const hooksFiles: { file: string; value: unknown }[] = [{ file: 'hooks/hooks.json', value: await readJson(root, 'hooks/hooks.json') }]
+  if (isObject(manifest.hooks)) hooksFiles.push({ file: MANIFEST, value: manifest.hooks })
+  for (const { file, field } of filesOf(manifest.hooks)) {
+    if (climbs(file)) {
+      findings.push(finding('PATH_TRAVERSAL', MANIFEST, `hooks${field}`, `Path contains ".." which could be a path traversal attempt: ${clip(file, 200)}`))
+      continue
+    }
+    hooksFiles.push({ file: file.replace(/^\.\//, ''), value: await readJson(root, file) })
+  }
+  for (const { file, value } of hooksFiles) {
+    if (!isObject(value)) continue
+    if (Array.isArray(value.modules) && value.modules.length > 0 && !moduleFiles.includes(file)) moduleFiles.push(file)
+    if (!isObject(value.hooks)) continue
+    for (const matchers of Object.values(value.hooks))
+      for (const matcher of Array.isArray(matchers) ? matchers : [])
+        for (const hook of isObject(matcher) && Array.isArray(matcher.hooks) ? matcher.hooks : [])
+          if (isObject(hook) && hook.type === 'http') remote = true
+  }
+  return { remote, moduleFiles }
+}
+
+async function systemFiles(root: string, notes: string[]): Promise<{ findings: DirectoryFinding[]; notSearched: boolean }> {
+  const found: string[] = []
+  const pending = [{ relative: '', depth: 0 }]
+  const unlisted: string[] = []
+  let entries = 0
+  let cut = false
+  while (pending.length > 0) {
+    const dir = pending.pop()!
+    const listed = await readdir(path.join(root, dir.relative), { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') unlisted.push(dir.relative === '' ? '.' : dir.relative)
+      return []
+    })
+    for (const entry of listed) {
+      if (entries++ >= MAX_ENTRIES) {
+        cut = true
+        break
+      }
+      const relative = dir.relative === '' ? entry.name : `${dir.relative}/${entry.name}`
+      if (entry.isDirectory()) {
+        if (entry.name === '.git' && dir.relative === '') continue
+        if (dir.depth + 1 > MAX_DEPTH) {
+          cut = true
+          continue
+        }
+        pending.push({ relative, depth: dir.depth + 1 })
+      } else if (entry.isFile() && (SYSTEM_FILES.has(entry.name) || `/${dir.relative}/`.includes('/__MACOSX/'))) {
+        found.push(relative)
+      }
+    }
+    if (cut && entries > MAX_ENTRIES) break
+  }
+  if (cut)
+    notes.push(`Looked for macOS and Windows system files in the first ${MAX_ENTRIES} entries and ${MAX_DEPTH} folder levels of the plugin only; the rest was not checked.`)
+  if (unlisted.length > 0)
+    notes.push(`Could not list ${listOf(unlisted)} inside the plugin, so what is under ${unlisted.length === 1 ? 'it' : 'them'} was not searched for macOS and Windows system files. Check that ${unlisted.length === 1 ? 'the folder' : 'each folder'} can be read, and validate again.`)
+  found.sort()
+  if (found.length > 0) notes.push(SYSTEM_FILES_NOTE)
+  const findings = found.slice(0, MAX_SYSTEM_FILES).map(file =>
+    finding('ARCHIVE_OS_METADATA_FILE', file, '', 'This is a macOS or Windows system file (.DS_Store, Thumbs.db, desktop.ini, or anything under __MACOSX), not part of your plugin. The directory cannot scan or list a plugin that contains one. Remove it from the repository (git rm --cached the file, commit and push, and add the name to .gitignore), then validate again.'),
+  )
+  if (found.length > MAX_SYSTEM_FILES)
+    findings.push(finding('ARCHIVE_OS_METADATA_FILE', '', '', `${found.length - MAX_SYSTEM_FILES} more macOS or Windows system files (.DS_Store, Thumbs.db, desktop.ini, __MACOSX) are inside a plugin; remove every one from the repository, then validate again.`))
+  return { findings, notSearched: cut || unlisted.length > 0 }
+}
+
+function listOf(items: string[]): string {
+  const shown = items.slice(0, 3).map(item => clip(item, 100))
+  const more = items.length - shown.length
+  return `${shown.join(', ')}${more > 0 ? ` and ${more} more` : ''}`
+}
+
+async function readReadme(dir: string, files: string[], fromRepositoryRoot: boolean) {
+  for (const file of files) {
+    const read = await readPluginFile(dir, file, README_MAX_BYTES)
+    if (!read.found) continue
+    const text = read.bytes?.toString('utf-8') ?? ''
+    const unread: 'too-large' | 'unreadable' | undefined = read.bytes === undefined ? (read.tooLarge ? 'too-large' : 'unreadable') : undefined
+    return { file, text, words: readmeWords(text), unread, fromRepositoryRoot }
+  }
+  return undefined
+}
+
+async function licenseFile(dir: string): Promise<string | undefined> {
+  const names = new Set(LICENSE_FILES.map(name => name.toLowerCase()))
+  const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
+  return entries.find(entry => entry.isFile() && names.has(entry.name.normalize('NFC').toLowerCase()))?.name
+}
+
+/** The nearest parent folder with a .git folder or file, when the plugin folder is really inside it. */
+async function repositoryRoot(root: string): Promise<string | undefined> {
+  let dir = root
+  for (let depth = 0; depth <= MAX_DEPTH; depth++) {
+    const git = await lstat(path.join(dir, '.git')).catch(() => undefined)
+    if (git) {
+      if (dir === root || (!git.isDirectory() && !git.isFile())) return undefined
+      const real = await Promise.all([realpath(root), realpath(dir)]).catch(() => undefined)
+      if (!real) return undefined
+      const inside = path.relative(real[1], real[0])
+      return inside !== '' && !inside.startsWith('..') && !path.isAbsolute(inside) ? dir : undefined
+    }
+    const parent = path.dirname(dir)
+    if (parent === dir) return undefined
+    dir = parent
+  }
+  return undefined
+}
+
+/** The plugin directory's checks for a plugin folder, or null when its manifest is not a readable JSON object. */
+export async function lintPluginForDirectory(pluginRoot: string): Promise<DirectoryReport | null> {
+  const root = path.resolve(pluginRoot)
+  const manifest = await readJson(root, MANIFEST)
+  if (!isObject(manifest)) return null
+  const findings: DirectoryFinding[] = []
+  const notes: string[] = []
+  const claudePlugin = await readdir(path.join(root, '.claude-plugin'), { withFileTypes: true }).catch(() => [])
+  if (claudePlugin.some(entry => entry.name === 'marketplace.json' && entry.isFile())) notes.push(MARKETPLACE_NOTE)
+
+  const ownLicense = manifestString(manifest, 'license') !== '' || (await licenseFile(root)) !== undefined
+  let readme = await readReadme(root, README_FILES, false)
+  const repository = !readme || !ownLicense ? await repositoryRoot(root) : undefined
+  if (!readme && repository) readme = await readReadme(repository, REPOSITORY_README_FILES, true)
+  const repositoryLicense = !ownLicense && repository ? await licenseFile(repository) : undefined
+  if (repository) {
+    const used = [...(readme?.fromRepositoryRoot ? [readme.file] : []), ...(repositoryLicense ? [repositoryLicense] : [])]
+    const notFound = [...(readme ? [] : ['README']), ...(!ownLicense && !repositoryLicense ? ['license file'] : [])]
+    const parts = [
+      ...(used.length === 0 ? [] : [`${clip(used.join(' and '), 300)} ${used.length === 1 ? 'was' : 'were'} taken from it, because this plugin folder has none of its own.`]),
+      ...(notFound.length === 0 ? [] : [`No ${notFound.join(' or ')} that counts (a regular file with one of the file names the plugin directory accepts) was found there either.`]),
+    ]
+    if (parts.length > 0)
+      notes.push(`The repository root was taken to be ${clip(repository, 4096)}, the nearest parent folder with a .git folder or file. ${parts.join(' ')} For a plugin submitted from a git repository, the repository root is the top folder of that repository, with only what is committed there, so check that the folder named above is that top folder.`)
+  }
+
+  const readmeName = readme?.fromRepositoryRoot ? 'The repository-root README (this plugin folder has none of its own)' : 'README'
+  if (!readme) {
+    findings.push(finding('README_MISSING', 'README.md', '', "This plugin has no README.md. People who install it and the directory's automated review read the README to learn what it does; the first line of a README in the plugin folder also stands in as the listing summary when plugin.json has no description."))
+  } else if (readme.unread === 'too-large') {
+    findings.push({ ...finding('README_TRIVIAL', readme.file, '', `${readmeName} is larger than the 256 KiB size limit and was not read, so the listing has no usable description.`), fix: 'Cut the README to under 256 KiB; move long reference material into other files and link to them.' })
+  } else if (readme.unread === 'unreadable') {
+    findings.push({ ...finding('README_TRIVIAL', readme.file, '', `${readmeName} was found but could not be opened or read, so the listing has no usable description.`), fix: 'Check that the README is an ordinary, readable file and submit again.' })
+  } else if (readme.words < README_MIN_WORDS) {
+    findings.push({ ...finding('README_TRIVIAL', readme.file, '', `${readmeName} has ${readme.words} words; at least ${README_MIN_WORDS} are required so the listing has a usable description.`), fix: `Add a few sentences on what the plugin does, how to use it and any setup it needs: at least ${README_MIN_WORDS} words in all.` })
+  }
+
+  if (!ownLicense && !repositoryLicense)
+    findings.push(finding('LICENSE_MISSING', 'LICENSE', '', 'This plugin has no LICENSE file and plugin.json has no `license`. The directory requires one of them.'))
+
+  findings.push(...(await iconFindings(root, manifest)))
+
+  for (const key of ['homepage', 'repository']) {
+    const value = manifestString(manifest, key)
+    if (value !== '' && !isListingUrl(value, false))
+      findings.push({ ...finding('LISTING_URL_SCHEME', MANIFEST, key, `${key} ${JSON.stringify(clip(value, 120))} is not https://; it was dropped from the listing preview.`), fix: 'Use an https:// URL.' })
+  }
+  let privacy = manifestString(manifest, 'privacyPolicyUrl')
+  const privacyFromReadme = privacy === '' && readme !== undefined
+  if (privacyFromReadme) privacy = readmeLink(readme.text, /privacy/i).trim()
+  const privacyUrl = privacy !== '' && isListingUrl(privacy, false) ? privacy : undefined
+  if (privacy !== '' && !privacyUrl)
+    findings.push({ ...finding('LISTING_URL_SCHEME', privacyFromReadme ? 'README.md' : MANIFEST, privacyFromReadme ? '' : 'privacyPolicyUrl', `privacyPolicyUrl ${JSON.stringify(clip(privacy, 120))} is not https://; it was dropped from the listing preview.`), fix: 'Use an https:// URL.' })
+
+  const reach = await connections(root, manifest, findings)
+  if (reach.moduleFiles.length > 0) {
+    const files = reach.moduleFiles.map(file => clip(file, 100))
+    const last = files.pop() ?? ''
+    const subject = files.length === 0 ? `${last} names a hooks module` : `${files.join(', ')} and ${last} each name a hooks module`
+    notes.push(`${subject} (a code file listed under \`modules\`). The plugin directory has rules of its own for such code, and these checks apply none of them, so passing here does not mean the directory accepts the plugin. The developer portal's own validation applies those rules.`)
+  }
+  if (reach.remote && !privacyUrl)
+    findings.push(finding('PRIVACY_URL_MISSING', MANIFEST, 'privacyPolicyUrl', "This plugin connects to a remote MCP server or HTTP hook but declares no privacy policy URL (plugin.json `privacyPolicyUrl`, or a 'Privacy' link in README)."))
+  else if (reach.remote && privacyFromReadme)
+    findings.push({ ...finding('PRIVACY_URL_MISSING', MANIFEST, 'privacyPolicyUrl', `Privacy policy URL taken from README (${clip(privacy, 1000)}); set \`privacyPolicyUrl\` in plugin.json to make it explicit.`), title: null, severity: 'info', blocking: false, fix: null })
+
+  const system = await systemFiles(root, notes)
+  findings.push(...system.findings)
+
+  const seen = new Set<string>()
+  const unique = findings.filter(f => {
+    const key = JSON.stringify([f.code, f.file, f.field, f.message])
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+  const rank = (f: DirectoryFinding) => (f.blocking ? 0 : f.severity === 'info' ? 2 : 1)
+  return {
+    findings: unique.toSorted((a, b) => rank(a) - rank(b)),
+    notes,
+    incomplete: system.notSearched || reach.moduleFiles.length > 0,
+  }
+}
+
+/** Whether --profile directory fails on these findings: a blocking one, or with --strict any warning. */
+export function directoryProfileFails(findings: DirectoryFinding[], strict: boolean): boolean {
+  return findings.some(f => f.blocking || (strict && f.severity === 'warning'))
+}
+
+export function formatDirectoryReport(target: string, report: DirectoryReport, rerun: string | null): string[] {
+  const lines = [`Plugin directory checks for ${clip(target, 4096)}. The plugin directory is the catalog that plugins are submitted to; this is a subset of what it runs.`, '']
+  const section = (heading: string, items: DirectoryFinding[]) => {
+    if (items.length === 0) return
+    lines.push(heading, '')
+    for (const item of items) {
+      const where = [item.file, item.field].filter(part => part !== '').join(' ')
+      const title = item.title === null ? item.code : `${item.title} (${item.code})`
+      lines.push(`  ${figures.pointer} ${where === '' ? '' : `${where}: `}${title}. ${item.message}`)
+      if (item.fix !== null) lines.push(`    Fix: ${item.fix}`)
+    }
+    lines.push('')
+  }
+  const blocking = report.findings.filter(f => f.blocking)
+  const warnings = report.findings.filter(f => !f.blocking && f.severity !== 'info')
+  const info = report.findings.filter(f => f.severity === 'info')
+  section(`${figures.cross} Found ${blocking.length} ${plural(blocking.length, 'problem')} the plugin directory refuses a submission for:`, blocking)
+  section(`${figures.warning} Found ${warnings.length} plugin directory ${plural(warnings.length, 'warning')}:`, warnings)
+  section(`${figures.info} Found ${info.length} plugin directory ${plural(info.length, 'note')}:`, info)
+  if (report.notes.length > 0) {
+    lines.push('About these checks:', '')
+    for (const note of report.notes) lines.push(`  ${figures.pointer} ${note}`)
+    lines.push('')
+  }
+  if (report.findings.length === 0)
+    lines.push(report.incomplete ? 'These checks found nothing to report in what they looked at. The notes above say what they did not look at or apply.' : `${figures.tick} These checks found nothing to report`, '')
+  else if (rerun !== null)
+    lines.push(`These plugin directory checks do not change the result below.${blocking.length > 0 ? ` To fail on problems the directory refuses a submission for, run ${rerun}.` : ''}`, '')
+  lines.push('The directory also runs a safety scan and a policy review that this command does not.', '')
+  return lines
+}

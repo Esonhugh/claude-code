@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url'
 import type { LoadedPlugin, PluginLoadResult } from '../../types/plugin.js'
 import * as pluginLoader from '../../utils/plugins/pluginLoader.js'
 import { formatPluginProvides, listPluginProvides } from '../../utils/plugins/pluginProvides.js'
+import { directoryProfileFails, formatDirectoryReport, lintPluginForDirectory, PROFILE_NEEDS_PLUGIN_FOLDER } from '../../utils/plugins/directoryChecks.js'
 import { resolveForeignModStateDeclarations, validateManifest, validatePluginContents, type ValidationResult } from '../../utils/plugins/validatePlugin.js'
 import { pluginValidateHandler } from './plugins.js'
 
@@ -207,6 +208,7 @@ test.each(['declared', 'undeclared', 'broken-types', 'foreign-write'])(
     const bindings = {
       validateManifest, validatePluginContents, resolveForeignModStateDeclarations,
       listPluginProvides, formatPluginProvides,
+      directoryProfileFails, formatDirectoryReport, lintPluginForDirectory, PROFILE_NEEDS_PLUGIN_FOLDER,
       dirname, basename, plural, figures,
       readFile: async (path: string) => readFileSync(path, 'utf8'),
       jsonParse: JSON.parse,
@@ -389,4 +391,90 @@ test('a folder with both marketplace.json and plugin.json validates the plugin a
   expect(output).toContain('Validating plugin manifest')
   expect(output).toContain('Validating hooks')
   expect(output).toContain('Validation failed')
+})
+
+const directoryIntro = (root: string) =>
+  `Plugin directory checks for ${root}. The plugin directory is the catalog that plugins are submitted to; this is a subset of what it runs.`
+
+test('validate prints the plugin directory checks, and --profile directory fails on them, as official 2.1.329 does', async () => {
+  const root = await pluginRoot('bare')
+  const output = await runValidate(root)
+  expect(output).toContain([
+    directoryIntro(root),
+    '',
+    `${figures.cross} Found 2 problems the plugin directory refuses a submission for:`,
+    '',
+    `  ${figures.pointer} README.md: README missing (README_MISSING). This plugin has no README.md. People who install it and the directory's automated review read the README to learn what it does; the first line of a README in the plugin folder also stands in as the listing summary when plugin.json has no description.`,
+    '    Fix: Add a README.md to the plugin folder describing what the plugin does, how to use it, and any setup it needs, in at least 40 words. A README at the repository root also counts for a plugin in a sub-folder.',
+    `  ${figures.pointer} LICENSE: License missing (LICENSE_MISSING). This plugin has no LICENSE file and plugin.json has no \`license\`. The directory requires one of them.`,
+    '    Fix: Add a LICENSE file to the plugin folder, or set `license` (an SPDX id) in plugin.json. A LICENSE at the repository root also counts for a plugin in a sub-folder.',
+    '',
+    `${figures.warning} Found 1 plugin directory warning:`,
+    '',
+    `  ${figures.pointer} .claude-plugin/plugin.json icon: No icon (ICON_MISSING). No icon found in the plugin. The validator looked for \`icon\` in plugin.json and for a file at .claude-plugin/icon.png or .svg, assets/icon.png or .svg, or a similar path.`,
+  ].join('\n'))
+  expect(output).toContain([
+    'These plugin directory checks do not change the result below. To fail on problems the directory refuses a submission for, run this command with --profile directory.',
+    '',
+    'The directory also runs a safety scan and a policy review that this command does not.',
+    '',
+  ].join('\n'))
+  expect(output).not.toContain('exit=1')
+
+  const profiled = await runValidate(root, { profile: 'directory' })
+  expect(profiled).not.toContain('These plugin directory checks do not change the result below.')
+  expect(profiled).toContain('\nThe directory also runs a safety scan and a policy review that this command does not.\n')
+  expect(profiled).not.toContain('run this command with --profile directory')
+  expect(profiled).toContain(`${figures.cross} Validation failed (--profile directory: the plugin directory would refuse a submission of this plugin)\nexit=1`)
+})
+
+test('plugin directory checks read the README, license, icon, MCP servers and system files', async () => {
+  const root = await pluginRoot('short')
+  await writeFile(join(root, 'README.md'), '# Short\n\nfew [words](https://example.com) here\n\n```\nnot counted at all\n```\n')
+  await writeFile(join(root, 'LICENSE'), 'MIT')
+  await writeFile(join(root, '.DS_Store'), '')
+  await writeFile(join(root, '.claude-plugin', 'icon.png'), '\x89PNG\r\n\x1a\n')
+  await writeFile(join(root, '.mcp.json'), JSON.stringify({ mcpServers: { r: { type: 'http', url: 'https://example.com/mcp' } } }))
+  const output = await runValidate(root)
+  expect(output).toContain(`  ${figures.pointer} README.md: README too short or couldn’t be read (README_TRIVIAL). README has 5 words; at least 40 are required so the listing has a usable description.\n    Fix: Add a few sentences on what the plugin does, how to use it and any setup it needs: at least 40 words in all.`)
+  expect(output).not.toContain('LICENSE_MISSING')
+  expect(output).toContain(`  ${figures.pointer} .claude-plugin/icon.png: Icon can’t be used (ICON_INVALID). Icon file is not a usable SVG/PNG`)
+  expect(output).toContain(`  ${figures.pointer} .claude-plugin/plugin.json privacyPolicyUrl: No privacy policy URL (PRIVACY_URL_MISSING). This plugin connects to a remote MCP server or HTTP hook`)
+  expect(output).toContain(`  ${figures.pointer} .DS_Store: macOS or Windows system file in the plugin (ARCHIVE_OS_METADATA_FILE).`)
+  expect(output).toContain(`About these checks:\n\n  ${figures.pointer} System files: this command reads the folder on disk.`)
+})
+
+test('--profile directory with --strict fails on directory warnings; a marketplace is not a plugin folder', async () => {
+  const root = await pluginRoot('full')
+  await writeFile(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'full', version: '1.0.0', description: 'd', author: { name: 'a' }, license: 'MIT', icon: './logo.svg' }))
+  await writeFile(join(root, 'README.md'), `# Full\n\n${Array.from({ length: 45 }, (_, i) => `word${i}`).join(' ')}\n`)
+  await writeFile(join(root, 'logo.svg'), '<svg xmlns="http://www.w3.org/2000/svg"></svg>')
+  expect(await runValidate(root, { profile: 'directory', strict: true })).toContain(`${figures.tick} These checks found nothing to report`)
+
+  await writeFile(join(root, 'logo.svg'), '<svg onload="x()"></svg>')
+  const strict = await runValidate(root, { profile: 'directory', strict: true })
+  expect(strict).toContain(`  ${figures.pointer} logo.svg: Icon can’t be used (ICON_INVALID).`)
+  expect(strict).toContain(`${figures.cross} Validation failed (--profile directory with --strict treats the plugin directory's warnings as errors)\nexit=1`)
+  expect(await runValidate(root, { profile: 'directory' })).not.toContain('exit=1')
+
+  const market = await pluginRoot('market')
+  await rm(join(market, '.claude-plugin', 'plugin.json'))
+  await writeFile(join(market, '.claude-plugin', 'marketplace.json'), JSON.stringify({ name: 'm', owner: { name: 'o' }, plugins: [] }))
+  const output = await runValidate(market, { profile: 'directory' })
+  expect(output).not.toContain('Plugin directory checks for')
+  expect(output).toContain('--profile directory needs a plugin folder (one with .claude-plugin/plugin.json, or one with no plugin.json and a skills/<name>/SKILL.md; a symbolic link in place of the folder, of skills, of <name> or of SKILL.md does not count, and SKILL.md must be a file), and this target was validated as a marketplace. To check a plugin in it, pass that plugin\'s folder or its .claude-plugin/plugin.json. None of the plugin directory\'s rules were checked.\n')
+  expect(output).toContain(`${figures.cross} Validation failed (--profile directory needs a plugin folder)\nexit=1`)
+})
+
+test('a plugin in a sub-folder of a git repository uses the README at the repository root, as official 2.1.329 does', async () => {
+  const repository = await pluginRoot('repo')
+  await mkdir(join(repository, '.git'))
+  await writeFile(join(repository, 'README.md'), Array.from({ length: 45 }, (_, i) => `word${i}`).join(' '))
+  const root = join(repository, 'plugins', 'sub')
+  await mkdir(join(root, '.claude-plugin'), { recursive: true })
+  await writeFile(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'sub' }))
+  const output = await runValidate(root)
+  expect(output).not.toContain('README_MISSING')
+  expect(output).toContain('LICENSE_MISSING')
+  expect(output).toContain(`  ${figures.pointer} The repository root was taken to be ${repository}, the nearest parent folder with a .git folder or file. README.md was taken from it, because this plugin folder has none of its own. No license file that counts (a regular file with one of the file names the plugin directory accepts) was found there either. For a plugin submitted from a git repository, the repository root is the top folder of that repository, with only what is committed there, so check that the folder named above is that top folder.`)
 })

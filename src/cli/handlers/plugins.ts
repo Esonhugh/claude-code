@@ -52,6 +52,12 @@ import {
 } from '../../utils/plugins/marketplaceManager.js'
 import { loadPluginMcpServers } from '../../utils/plugins/mcpPluginIntegration.js'
 import { formatPluginProvides, listPluginProvides } from '../../utils/plugins/pluginProvides.js'
+import {
+  directoryProfileFails,
+  formatDirectoryReport,
+  lintPluginForDirectory,
+  PROFILE_NEEDS_PLUGIN_FOLDER,
+} from '../../utils/plugins/directoryChecks.js'
 import { parseMarketplaceInput } from '../../utils/plugins/parseMarketplaceInput.js'
 import { getTrustedPluginConfigs } from '../../utils/plugins/mcpbHandler.js'
 import {
@@ -480,7 +486,7 @@ export async function pluginRestoreSetAsideHandler(
 // plugin validate
 export async function pluginValidateHandler(
   manifestPath: string,
-  options: { cowork?: boolean; strict?: boolean },
+  options: { cowork?: boolean; strict?: boolean; profile?: 'directory' },
 ): Promise<void> {
   if (options.cowork) setUseCoworkPlugins(true)
   try {
@@ -572,6 +578,35 @@ export async function pluginValidateHandler(
       if (listing?.hosts.length) console.log([...listing.hosts, ''].join('\n'))
     }
 
+    // Official 2.1.329 runs the plugin directory's checks on every plugin folder; --profile directory makes them fail the run.
+    const directory = pluginRoot ? await lintPluginForDirectory(pluginRoot) : null
+    if (pluginRoot && directory)
+      // biome-ignore lint/suspicious/noConsole:: intentional console output
+      console.log(formatDirectoryReport(pluginRoot, directory, options.profile === 'directory' ? null : 'this command with --profile directory').join('\n'))
+    let directoryFailure: { reason: string; note?: string } | undefined
+    if (options.profile === 'directory') {
+      if (!directory)
+        directoryFailure = pluginRoot
+          ? {
+              reason: "--profile directory could not read the plugin's manifest",
+              note: "--profile directory could not read this plugin's .claude-plugin/plugin.json as a regular file holding a JSON object (a symlink is not followed), so none of the plugin directory's rules were checked.",
+            }
+          : {
+              reason: '--profile directory needs a plugin folder',
+              note: result.fileType === 'marketplace'
+                ? `${PROFILE_NEEDS_PLUGIN_FOLDER}, and this target was validated as a marketplace. To check a plugin in it, pass that plugin's folder or its .claude-plugin/plugin.json. None of the plugin directory's rules were checked.`
+                : `${PROFILE_NEEDS_PLUGIN_FOLDER}. None of the plugin directory's rules were checked.`,
+            }
+      else if (directoryProfileFails(directory.findings, options.strict === true))
+        directoryFailure = {
+          reason: directory.findings.some(finding => finding.blocking)
+            ? '--profile directory: the plugin directory would refuse a submission of this plugin'
+            : "--profile directory with --strict treats the plugin directory's warnings as errors",
+        }
+    }
+    // biome-ignore lint/suspicious/noConsole:: intentional console output
+    if (directoryFailure?.note) console.log(`${directoryFailure.note}\n`)
+
     const allSuccess =
       result.success &&
       (pluginResult?.success ?? true) &&
@@ -582,7 +617,8 @@ export async function pluginValidateHandler(
       contentResults.some(r => r.warnings.length > 0)
 
     const strictFailure = allSuccess && options.strict === true && hasWarnings
-    if (allSuccess && !strictFailure) {
+    const passed = allSuccess && !strictFailure
+    if (passed && !directoryFailure) {
       cliOk(
         hasWarnings
           ? `${figures.tick} Validation passed with warnings`
@@ -590,7 +626,7 @@ export async function pluginValidateHandler(
       )
     } else {
       // biome-ignore lint/suspicious/noConsole:: intentional console output
-      console.log(`${figures.cross} Validation failed${strictFailure ? ' (--strict treats warnings as errors)' : ''}`)
+      console.log(`${figures.cross} Validation failed${passed ? ` (${directoryFailure!.reason})` : strictFailure ? ' (--strict treats warnings as errors)' : ''}`)
       process.exit(1)
     }
   } catch (error) {
