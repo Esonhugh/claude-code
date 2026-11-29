@@ -244,6 +244,34 @@ describe('hooks module author validation', () => {
     }
   })
 
+  test('names the default matcher keys of a ui hook that does not pin them, as official does', async () => {
+    const root = await pluginRoot()
+    try {
+      await mkdir(join(root, 'hooks'), { recursive: true })
+      await writeFile(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'owner' }))
+      await writeFile(join(root, 'hooks', 'hooks.json'), JSON.stringify({ modules: ['./m.mjs'] }))
+      await writeFile(join(root, 'hooks', 'm.mjs'), `const pane = { component: 'Pane', requestId: 'r' }
+      export function register(on) {
+        on('ui.focus', async ($, e, next) => next(e))
+        on('ui.focus', { component: 'Other' }, async ($, e, next) => next(e))
+        on('ui.render', { plugin: 'x' }, async ($, e, next) => next(e))
+        on('ui.render', { component: ['Pane', 'Other'] }, async ($, e, next) => next(e))
+        on('ui.render', { component: 'Other' }, async ($, e, next) => next(e))
+        on('ui.render', { component: '*' }, async ($, e, next) => next(e))
+        on('ui.press', { plugin: '*' }, async ($, e, next) => next(e))
+        on('ui.select', 'foo', async ($, e, next) => next(e))
+        on('ui.input', { component: 'Pane', plugin: 'x' }, async ($, e, next) => next(e))
+        on('ui.render', pane, async ($, e, next) => next(e))
+        on('session.start', async () => {})
+      }`)
+      const hooks = (await validatePluginContents(root)).find(result => result.fileType === 'hooks')!
+      expect(hooks.errors).toEqual([])
+      expect(hooks.notes[0]).toBe('./m.mjs hooks: ui.focus (default matcher key: plugin, component), ui.focus{component=Other} (default matcher key: plugin), ui.render{plugin=x} (default matcher key: component), ui.render{component=Pane|Other} (default matcher key: plugin), ui.render{component=Other}, ui.render{component=*}, ui.press{plugin=*} (default matcher key: component), ui.selectfoo, ui.input{component=Pane, plugin=x}, ui.render{component=Pane, requestId=r} (default matcher key: plugin), session.start')
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   test('reports empty registrations and calls honestly', async () => {
     const root = await pluginRoot()
     await mkdir(join(root, 'hooks'))

@@ -717,6 +717,20 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
     }).join(', ')
   }
 
+  // ui hooks are matched on plugin and component by default; official names the keys a matcher leaves to that default.
+  function defaultMatcherKeys(event: string, matcher: Node | undefined, scope: Scope): string[] {
+    if (!['ui.focus', 'ui.input', 'ui.press', 'ui.render', 'ui.select'].includes(event)) return []
+    if (matcher === undefined) return ['plugin', 'component']
+    const value = diagnosticNode(matcher, scope, new Set())
+    if (value?.node.type !== 'ObjectExpression') return []
+    const properties = value.node.properties as Node[]
+    if (properties.some(property => property.type !== 'Property')) return []
+    const keys = properties.map(property => String(property.key.name ?? property.key.value))
+    const component = properties.findLast(property => String(property.key.name ?? property.key.value) === 'component')
+    if (event === 'ui.render' && component && !diagnosticMatcher(component.value, value.scope).split('|').some(name => ['Pane', 'AbovePrompt', 'ContextMenu'].includes(name))) return []
+    return ['plugin', 'component'].filter(key => !keys.includes(key))
+  }
+
   function diagnosticMatcher(node: Node, scope: Scope, seen = new Set<Binding>()): string {
     const value = diagnosticNode(node, scope, seen)
     if (!value) return '?'
@@ -1487,7 +1501,11 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
   const telemetry = telemetryRegistrations.length ? telemetryStreams.filter(stream => streams.has(stream)) : undefined
   const hosts = urlHosts()
   return { events, calls, env, state, nextTiers, telemetry, wasm, hosts, engineSpelling, validation: {
-    registrations: [...registrationDescriptions.values()].map(({ event, matcher, scope }) => matcher === undefined ? event : `${event}${diagnosticMatcher(matcher, scope)}`),
+    registrations: [...registrationDescriptions.values()].map(({ event, matcher, scope }) => {
+      const registration = matcher === undefined ? event : `${event}${diagnosticMatcher(matcher, scope)}`
+      const keys = defaultMatcherKeys(event, matcher, scope)
+      return keys.length ? `${registration} (default matcher key: ${keys.join(', ')})` : registration
+    }),
     gates: [...registrationDescriptions.values()].filter(({ event }) => isGate(event)).map(({ event, matcher, scope, hasCatch }) => ({
       registration: matcher === undefined ? event : `${event}${diagnosticMatcher(matcher, scope)}`,
       hasCatch,
