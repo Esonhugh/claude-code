@@ -632,7 +632,7 @@ export async function pluginValidateHandler(
         notes: r.notes ?? [],
         gatingHooks: r.gatingHooks ?? [],
         wasm: [],
-        modules: r.moduleReports ?? [],
+        modules: r.moduleReports === undefined ? [] : r.moduleReports,
       })
       const provides = listing?.provides
       const report = {

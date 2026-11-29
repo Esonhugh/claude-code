@@ -599,3 +599,23 @@ test('--json lists each hooks module and its gating hooks like official', async 
     shaders: [],
   }])
 })
+
+test('--json lists Client modules as plugin paths and leaves modules not read as null like official', async () => {
+  const root = await pluginRoot('json-clients')
+  await mkdir(join(root, 'hooks'))
+  await mkdir(join(root, 'clients'))
+  await writeFile(join(root, 'hooks', 'hooks.json'), JSON.stringify({ modules: ['./m.mjs'] }))
+  await writeFile(join(root, 'hooks', 'm.mjs'), [
+    "const render = ({ Client }) => [Client({ key: 'c', module: '../clients/c.mjs' })]",
+    "export function register(on) { on('ui.render', ($, e) => render($.ui.resolve(e))) }",
+  ].join('\n'))
+  await writeFile(join(root, 'clients', 'c.mjs'), 'export default function View() { return null }')
+  const parse = async () => JSON.parse((await runValidate(root, { json: true })).replace(/\nexit=\d$/, ''))
+  const hooksOf = (report: { contents: { type: string; modules: unknown }[] }) => report.contents.find(r => r.type === 'hooks')!
+  expect((hooksOf(await parse()).modules as { clients: unknown }[])[0]!.clients).toEqual(['clients/c.mjs'])
+
+  await writeFile(join(root, 'hooks', 'm.mjs'), "export function register(on) {\n  on('session.start', async () => {\n}\n")
+  expect(hooksOf(await parse()).modules).toBeNull()
+  await writeFile(join(root, 'hooks', 'hooks.json'), '{')
+  expect(hooksOf(await parse()).modules).toBeNull()
+})
