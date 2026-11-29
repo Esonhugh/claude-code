@@ -681,7 +681,14 @@ export function stopBackgroundAgentTasks(
   const stopped = Object.values(tasks).filter(isLiveLocalAgentTask).filter(task => task.isBackgrounded)
   for (const task of stopped) {
     killAsyncAgent(task.id, setAppState, 'user')
-    emitTaskTerminatedSdk(task.id, 'stopped', { toolUseId: task.toolUseId, parentTaskId: task.ownerAgentId ?? null, summary: task.description, outputFile: getTaskOutputPath(task.id) })
+    // The sweep's notices go to the main thread (enqueueStopSweepNotices), owned or not.
+    emitTaskTerminatedSdk(task.id, 'stopped', {
+      toolUseId: task.toolUseId,
+      parentTaskId: task.ownerAgentId ?? null,
+      notificationToMain: task.ownerAgentId !== undefined,
+      summary: task.description,
+      outputFile: getTaskOutputPath(task.id),
+    })
     markAgentsNotified(task.id, setAppState)
   }
   return stopped
