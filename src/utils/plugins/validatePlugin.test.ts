@@ -244,6 +244,42 @@ describe('hooks module author validation', () => {
     }
   })
 
+  test('reports a module on the anthropic telemetry stream as an error and still lists its notes, as official does', async () => {
+    const root = await pluginRoot()
+    try {
+      await mkdir(join(root, 'hooks'), { recursive: true })
+      await writeFile(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'owner' }))
+      await writeFile(join(root, 'hooks', 'hooks.json'), JSON.stringify({ modules: ['./m.mjs'] }))
+      await writeFile(join(root, 'hooks', 'm.mjs'), `export function register(on) { on('telemetry.log', async ($, e, next) => next(e)) }`)
+      const hooks = (await validatePluginContents(root)).find(result => result.fileType === 'hooks')!
+      expect(hooks.errors).toEqual([{ path: 'modules../m.mjs', message: 'its hooks stand on the telemetry stream "anthropic" (a matcher names it, or a telemetry hook names no "to" and so stands on every stream), which is for the plugins built into the CLI; name the collector on each telemetry hook: on("telemetry.log", { to: "collector" }, hook)' }])
+      expect(hooks.notes).toContain('./m.mjs hooks: telemetry.log')
+      expect(hooks.notes).toContain('./m.mjs hooks telemetry for: anthropic, collector')
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  test('splits a hooks note longer than 700 characters into several, as official does', async () => {
+    const root = await pluginRoot()
+    try {
+      await mkdir(join(root, 'hooks'), { recursive: true })
+      await writeFile(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'owner' }))
+      await writeFile(join(root, 'hooks', 'hooks.json'), JSON.stringify({ modules: ['./m.mjs'] }))
+      const tools = Array.from({ length: 30 }, (_, i) => `Tool${String(i).padStart(2, '0')}${'x'.repeat(20)}`)
+      await writeFile(join(root, 'hooks', 'm.mjs'), `export function register(on) { ${tools.map(tool => `on('tool.call', { tool: '${tool}' }, async ($, e, next) => next(e));`).join(' ')} }`)
+      const hooks = (await validatePluginContents(root)).find(result => result.fileType === 'hooks')!
+      const registrations = tools.map(tool => `tool.call{tool=${tool}}`)
+      // 700 - "hooks".length leaves room for 15 of these 42-character registrations joined by ", ".
+      expect(hooks.notes.filter(note => note.startsWith('./m.mjs hooks: '))).toEqual([
+        `./m.mjs hooks: ${registrations.slice(0, 15).join(', ')}`,
+        `./m.mjs hooks: ${registrations.slice(15).join(', ')}`,
+      ])
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   test('names the default matcher keys of a ui hook that does not pin them, as official does', async () => {
     const root = await pluginRoot()
     try {

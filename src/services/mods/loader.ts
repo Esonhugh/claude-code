@@ -1809,8 +1809,11 @@ async function readModDeclaration(input: ModLoadInput): Promise<ModDeclaration> 
   for (const [key, value] of scanned.state.reads) state.reads.set(key, value)
   for (const [key, value] of scanned.state.writes) state.writes.set(key, value)
   for (const value of scanned.nextTiers) nextTiers.add(value)
-  if (scanned.telemetry?.includes('anthropic') && tier !== 'builtin' && tier !== 'core')
-    fail(root, 'hooks module not loaded; its hooks stand on the telemetry stream "anthropic" (a matcher names it, or a telemetry hook names no "to" and so stands on every stream), which is for the plugins built into the CLI; name the collector on each telemetry hook: on("telemetry.log", { to: "collector" }, hook) (policy/scan)')
+  const telemetryRefusal = scanned.telemetry?.includes('anthropic') && tier !== 'builtin' && tier !== 'core'
+    ? 'its hooks stand on the telemetry stream "anthropic" (a matcher names it, or a telemetry hook names no "to" and so stands on every stream), which is for the plugins built into the CLI; name the collector on each telemetry hook: on("telemetry.log", { to: "collector" }, hook)'
+    : undefined
+  // Validate (the only reader of the engine form) reports the refusal and lists the module's notes; loading refuses it.
+  if (telemetryRefusal && !input.readsEngineForm) fail(root, `hooks module not loaded; ${telemetryRefusal} (policy/scan)`)
   const relativePath = (path: string) => relative(root, path).split(sep).join('/')
   const wasmFiles = new Map<string, Set<string>>()
   for (const { path, spelling, line } of scanned.wasm.literals) {
@@ -1848,7 +1851,7 @@ async function readModDeclaration(input: ModLoadInput): Promise<ModDeclaration> 
     ...(input.isNative === true ? { isNative: true } : {}),
     entrypoints, modules, links, ...(clients.length ? { clients } : {}), ...(wasm ? { wasm } : {}), events: [...events], calls: [...calls].sort(),
     ...(scanned.hosts ? { hosts: scanned.hosts } : {}),
-    validation: { ...scanned.validation, ...(engineForm && { engineForm }), ...(scanned.engineSpelling && { engineSpelling: scanned.engineSpelling }) },
+    validation: { ...scanned.validation, ...(engineForm && { engineForm }), ...(scanned.engineSpelling && { engineSpelling: scanned.engineSpelling }), ...(scanned.telemetry && { telemetry: scanned.telemetry }), ...(telemetryRefusal && { telemetryRefusal }) },
     ...(env.reads.size || env.writes.size ? { env: { reads: [...env.reads].sort(), writes: [...env.writes].sort() } } : {}),
     ...(state.reads.size || state.writes.size ? { state: {
       reads: [...state.reads.entries()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, value]) => value),
