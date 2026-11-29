@@ -17,6 +17,8 @@ const RULES = {
   PATH_TRAVERSAL: { title: 'Path climbs out of the plugin', severity: 'error', fix: 'Reference the file by its plain plugin-relative path (./servers.json).' },
   IDENTIFIER_NON_ASCII: { title: null, severity: 'error', fix: null },
   MCPJSON_UNPARSEABLE: { title: null, severity: 'error', fix: null },
+  MCP_FILE_UNREAD: { title: null, severity: 'error', fix: null },
+  HOOKS_FILE_UNREAD: { title: null, severity: 'error', fix: null },
   MANIFEST_INVALID_JSON: { title: null, severity: 'error', fix: null },
   HOOKS_JSON_INVALID: { title: null, severity: 'error', fix: null },
   ARCHIVE_OS_METADATA_FILE: { title: 'macOS or Windows system file in the plugin', severity: 'warning', fix: null },
@@ -48,6 +50,8 @@ const LICENSE_FILES = ['LICENSE', 'LICENSE.md', 'LICENSE.txt', 'LICENCE', 'LICEN
 const ICON_FILES = ['.claude-plugin/icon.svg', '.claude-plugin/icon.png', 'icon.svg', 'icon.png', 'assets/icon.svg', 'assets/icon.png', 'assets/logo.svg', 'assets/logo.png', 'images/icon.png', 'images/icon.svg']
 const README_MIN_WORDS = 40
 const README_MAX_BYTES = 262144
+const JSON_MAX_BYTES = 1048576
+const HOOKS_FILE = 'hooks/hooks.json'
 const ICON_MAX_BYTES = 2097152
 const MAX_ENTRIES = 20000
 const MAX_DEPTH = 32
@@ -167,15 +171,22 @@ function isListingUrl(value: string, mailto: boolean): boolean {
 }
 
 /** Reads a file inside the plugin without following links, as official does. */
-async function readPluginFile(root: string, file: string, maxBytes: number): Promise<{ found: boolean; bytes?: Buffer; tooLarge?: boolean }> {
+type PluginFile = { found: boolean; bytes?: Buffer; tooLarge?: boolean; refused?: { segment: number; isLink: boolean } }
+
+async function readPluginFile(root: string, file: string, maxBytes: number): Promise<PluginFile> {
   const parts = path.posix.normalize(file.split(path.sep).join('/')).split('/').filter(part => part !== '' && part !== '.')
-  if (parts.length === 0 || parts.includes('..')) return { found: false }
+  if (parts.includes('..')) return { found: false }
+  if (parts.length === 0) return { found: false, refused: { segment: 0, isLink: false } }
   let current = root
   for (const [index, part] of parts.entries()) {
-    const entries = await readdir(current, { withFileTypes: true }).catch(() => [])
+    const entries = await readdir(current, { withFileTypes: true }).catch((e: NodeJS.ErrnoException) =>
+      e.code === 'ENOENT' || e.code === 'ENOTDIR' ? [] : undefined,
+    )
+    if (!entries) return { found: false, refused: { segment: index, isLink: false } }
     const entry = entries.find(e => e.name === part)
     const last = index === parts.length - 1
-    if (!entry || !(last ? entry.isFile() : entry.isDirectory())) return { found: false }
+    if (!entry) return { found: false }
+    if (!(last ? entry.isFile() : entry.isDirectory())) return { found: false, refused: { segment: index, isLink: entry.isSymbolicLink() } }
     current = path.join(current, part)
   }
   const size = await stat(current).then(s => s.size, () => undefined)
@@ -336,19 +347,56 @@ const bomError = 'Invalid JSON syntax: JSON Parse error: Unrecognized token (UTF
 const bomFix = 'Re-save the file as UTF-8 without a byte-order mark (BOM); the JSON itself may be fine.'
 
 async function startsWithBom(root: string, file: string): Promise<boolean> {
-  const read = await readPluginFile(root, file, README_MAX_BYTES)
+  const read = await readPluginFile(root, file, JSON_MAX_BYTES)
   return read.bytes?.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])) === true
 }
 
 async function readJson(root: string, file: string): Promise<unknown> {
   const read = await readPluginFile(root, file, README_MAX_BYTES)
-  if (!read.bytes) return undefined
+  return parseJson(read.bytes, file === MANIFEST)
+}
+
+function parseJson(bytes: Buffer | undefined, stripBom = false): unknown {
+  if (!bytes) return undefined
   try {
-    const text = read.bytes.toString('utf-8')
-    return JSON.parse(file === MANIFEST ? text.replace(/^\uFEFF/, '') : text)
+    const text = bytes.toString('utf-8')
+    return JSON.parse(stripBom ? text.replace(/^\uFEFF/, '') : text)
   } catch {
     return undefined
   }
+}
+
+/** Reads an MCP or hooks file like readJson, and refuses one it could not read. */
+async function readConfig(root: string, file: string, kind: 'mcp' | 'hooks', findings: DirectoryFinding[]): Promise<unknown> {
+  const read = await readPluginFile(root, file, JSON_MAX_BYTES)
+  const shown = file.replace(/^\.\//, '')
+  if (read.found ? read.bytes !== undefined : read.refused === undefined) return parseJson(read.bytes)
+  const directoryRefused = read.refused?.segment === 0
+  const tooLarge = read.tooLarge === true
+  if (kind === 'mcp')
+    findings.push({
+      ...finding('MCP_FILE_UNREAD', shown, 'file', tooLarge
+        ? `MCP config is larger than ${JSON_MAX_BYTES} bytes and was not read. The loader reads it anyway, so none of its servers were checked.`
+        : 'MCP config is a symlink, goes through one, or is not a regular file and was not read. The loader reads it anyway, so none of its servers were checked.'),
+      fix: tooLarge ? 'Keep MCP config files small; move large data elsewhere.' : 'Ship the config as a regular file inside the plugin.',
+    })
+  else if (shown !== HOOKS_FILE)
+    findings.push({
+      ...finding('HOOKS_FILE_UNREAD', shown, 'hooks', `This hooks file is a symlink, goes through one, is not a regular file, or is larger than ${JSON_MAX_BYTES} bytes, and was not read. The plugin loader reads it anyway and would run these hooks unscreened, so the directory refuses them.`),
+      fix: 'Ship the hooks file as a regular file under the size cap.',
+    })
+  else if (!directoryRefused || read.refused?.isLink) {
+    const reason = tooLarge
+      ? 'hooks.json is past the size cap and was not read'
+      : directoryRefused
+        ? 'The hooks directory is a symlink and was not read'
+        : 'hooks.json is not a regular file (a symlink, a FIFO, a directory)'
+    findings.push({
+      ...finding('HOOKS_FILE_UNREAD', HOOKS_FILE, 'hooks', `${reason} \u2014 hooks are read without following symlinks and are capped at ${JSON_MAX_BYTES} bytes. The plugin loader has neither limit and would run these hooks unscreened, so the directory refuses them.`),
+      fix: 'Ship hooks/hooks.json as a regular file under the size cap.',
+    })
+  }
+  return undefined
 }
 
 function mcpConfigs(value: unknown): Record<string, unknown>[] {
@@ -375,7 +423,7 @@ function filesOf(value: unknown): { file: string; field: string }[] {
 async function connections(root: string, manifest: Record<string, unknown>, findings: DirectoryFinding[]) {
   let remote = false
   const moduleFiles: string[] = []
-  const servers = mcpConfigs(mcpShape('.mcp.json', await readJson(root, '.mcp.json'), findings))
+  const servers = mcpConfigs(mcpShape('.mcp.json', await readConfig(root, '.mcp.json', 'mcp', findings), findings))
   for (const inline of Array.isArray(manifest.mcpServers) ? manifest.mcpServers : [manifest.mcpServers])
     if (isObject(inline)) servers.push(...mcpConfigs(inline))
   for (const { file, field } of filesOf(manifest.mcpServers)) {
@@ -383,14 +431,16 @@ async function connections(root: string, manifest: Record<string, unknown>, find
       findings.push(finding('PATH_TRAVERSAL', MANIFEST, `mcpServers${field}`, `Path contains ".." which could be a path traversal attempt: ${clip(file, 200)}`))
       continue
     }
-    servers.push(...mcpConfigs(mcpShape(file.replace(/^\.\//, ''), await readJson(root, file), findings)))
+    // Official reads only ./*.json entries here; .mcpb and .dxt bundles are not MCP config files.
+    if (!file.startsWith('./') || !file.endsWith('.json')) continue
+    servers.push(...mcpConfigs(mcpShape(file.replace(/^\.\//, ''), await readConfig(root, file, 'mcp', findings), findings)))
   }
   for (const server of servers) {
     const type = typeof server.type === 'string' ? server.type : ''
     if (REMOTE_MCP_TYPES.includes(type) && typeof server.url === 'string' && server.url.trim() !== '') remote = true
   }
 
-  const hooksFiles: { file: string; value: unknown }[] = [{ file: 'hooks/hooks.json', value: await readJson(root, 'hooks/hooks.json') }]
+  const hooksFiles: { file: string; value: unknown }[] = [{ file: HOOKS_FILE, value: await readConfig(root, HOOKS_FILE, 'hooks', findings) }]
   for (const inline of Array.isArray(manifest.hooks) ? manifest.hooks : [manifest.hooks])
     if (isObject(inline)) hooksFiles.push({ file: MANIFEST, value: { hooks: inline } })
   for (const { file, field } of filesOf(manifest.hooks)) {
@@ -398,7 +448,7 @@ async function connections(root: string, manifest: Record<string, unknown>, find
       findings.push(finding('PATH_TRAVERSAL', MANIFEST, `hooks${field}`, `Path contains ".." which could be a path traversal attempt: ${clip(file, 200)}`))
       continue
     }
-    hooksFiles.push({ file: file.replace(/^\.\//, ''), value: await readJson(root, file) })
+    hooksFiles.push({ file: file.replace(/^\.\//, ''), value: await readConfig(root, file, 'hooks', findings) })
   }
   for (const { file, value } of hooksFiles) {
     if (file !== MANIFEST && (await startsWithBom(root, file)))
