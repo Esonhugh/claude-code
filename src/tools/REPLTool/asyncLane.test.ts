@@ -605,11 +605,11 @@ describe('calls left running at script end', () => {
     expect((await poll(context)).text).toBe(NO_PENDING_EVENTS)
   })
 
-  test('a late event too long for the poll queue is elided, not dropped', () => {
-    const text = formatReplLateEvent(1, `<${'x'.repeat(400_000)}>`)
+  test.each(['x', '漢', '😀', '&'])('a late event of %s too long for the poll queue is elided, not dropped', char => {
+    const text = formatReplLateEvent(1, `<${char.repeat(400_000)}tail>`)
     expect(Buffer.byteLength(text)).toBeLessThan(POLL_EVENT_REPL_EVAL_BYTES - 200)
     expect(text).toContain('chars elided')
-    expect(text.endsWith('x&gt;</log>\n</event>')).toBe(true)
+    expect(text.endsWith('tail&gt;</log>\n</event>')).toBe(true)
   })
 
   test('a script whose calls had all ended has no late event', async () => {
