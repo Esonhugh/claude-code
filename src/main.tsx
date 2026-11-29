@@ -6491,6 +6491,25 @@ async function run(): Promise<CommanderCommand> {
     })
 
   pluginCmd
+    .command('init <name>')
+    .alias('new')
+    .description(
+      'Scaffold a new plugin at ~/.claude/skills/<name>/ (auto-loads next session as <name>@skills-dir)',
+    )
+    .option('--author <name>', 'Author name (default: git config user.name)')
+    .option('--author-email <email>', 'Author email (default: git config user.email)')
+    .option('--description <text>', 'Manifest description')
+    .option('-f, --force', 'Overwrite an existing .claude-plugin/ at the target')
+    .option(
+      '--with <components...>',
+      'Also scaffold: skills, agents, hooks, mcp, lsp, output-style, channel',
+    )
+    .action(async (name: string, options) => {
+      const { pluginInitHandler } = await import('./cli/handlers/pluginInit.js')
+      await pluginInitHandler(name, options)
+    })
+
+  pluginCmd
     .command('restore-set-aside <plugin>')
     .description(
       'Give a plugin id back the options and secrets set aside when a marketplace your organization declares replaced another source',

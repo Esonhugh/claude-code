@@ -291,6 +291,7 @@ export const PluginAuthorSchema = lazySchema(() =>
  */
 const PluginManifestMetadataSchema = lazySchema(() =>
   z.object({
+    $schema: z.string().optional(),
     name: z
       .string()
       .min(1, 'Plugin name cannot be empty')
