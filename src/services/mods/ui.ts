@@ -2217,7 +2217,10 @@ export function createModUi({
           if (pane.requestedFocus && pane.visible) focusRequestedId = pane.id
           delete pane.requestedFocus
         }
-        const preferred = [...prepared, ...late].find(pane => pane.focused)
+        // A late remote pane is selected over an unfocused shown one, as ui.open does on a committed owner.
+        const lateRemote = late.findLast(pane => pane.presentation.headless && pane.visible)
+        const preferred = [...prepared, ...late].find(pane => pane.focused) ??
+          (lateRemote && ([...active.values()].find(pane => pane.visible && pane.focused) ?? lateRemote))
         reconcileShown(preferred)
         candidates.delete(owner)
         activeOwners.add(owner)

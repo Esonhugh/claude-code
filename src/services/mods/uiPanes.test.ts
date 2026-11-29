@@ -155,6 +155,17 @@ test('a pending person focus receipt cannot claim the replacement pane even with
   }
 })
 
+test('a remote pane opened after prepareCommit is shown over an unfocused one, as an open on a committed owner is',async()=>{
+ const remote={...wide,headless:true as const}
+ for(const late of [false,true]){
+  const ui=uiFixture(),a={plugin:'a'},b={plugin:'b'}
+  await ui.commit(a);await ui.open(a,{id:'old'},{kind:'plugin'},remote)
+  const publish=late?await ui.prepareCommit(b):(await ui.commit(b),async()=>{})
+  await ui.open(b,{id:'new'},{kind:'plugin'},remote);await publish()
+  expect([late,ui.panes(a)[0]?.isShown,ui.panes(b)[0]?.isShown]).toEqual([late,false,true])
+  await ui.dispose()
+ }
+})
 test('a pane opened after prepareCommit but before publish is committed and drawn',async()=>{
  const ui=uiFixture(),owner={plugin:'one'}
  const publish=await ui.prepareCommit(owner)
