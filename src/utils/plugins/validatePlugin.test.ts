@@ -976,6 +976,55 @@ test('fails marketplace renames that do not resolve and bare sources without a u
   ])
 })
 
+test('checks experimental components and relevance signals against the official 2.1.329 schema', async () => {
+  const root = await pluginRoot()
+  const monitor = { name: 'x', command: 'c', description: 'd' }
+  await writeFile(join(root, '.claude-plugin', 'marketplace.json'), JSON.stringify({
+    name: 'mkt', owner: { name: 'o' }, description: 'd', plugins: [
+      { relevance: { topic: 't' } },
+      { relevance: { signals: { cli: [] } } },
+      { relevance: { topic: 5, signals: { hosts: ['x'.repeat(129)], manifestDeps: [{ file: 'a' }] } } },
+      { relevance: 'x' },
+      { relevance: { signals: { cwd: ['a'] } }, experimental: { evals: ['e'], themes: ['./t'], monitors: [monitor], outputStyles: './o', zz: 1 } },
+      { experimental: { evals: 1, outputStyles: 1, themes: 1, monitors: 1 } },
+      { experimental: { monitors: '../x' } },
+      { experimental: { monitors: [{ ...monitor, zz: 1 }, { ...monitor, when: 'on-skill-invoke:' }] } },
+      { experimental: { monitors: [monitor, monitor] } },
+      { experimental: { syntaxHighlighting: { hljsLanguages: [{ id: 'A', remote: 'bad' }] } } },
+      { relevance: { signals: { manifestDeps: [{ file: '(', pattern: '[' }, { file: 'a{', pattern: '\\p' }] } } },
+    ].map((entry, i) => ({ name: `p${i}`, source: `./p${i}`, ...entry })),
+  }))
+  const market = await validateMarketplaceManifest(join(root, '.claude-plugin', 'marketplace.json'))
+  expect(market.errors.map(e => `${e.path}: ${e.message}`)).toEqual([
+    'plugins.0.relevance.signals: Invalid input: expected object, received undefined',
+    'plugins.1.relevance.signals: must declare at least one signal (cli, hosts, filesRead, manifestDeps, or cwd)',
+    'plugins.2.relevance.topic: Invalid input: expected string, received number',
+    'plugins.2.relevance.signals.hosts.0: Too big: expected string to have <=128 characters',
+    'plugins.2.relevance.signals.manifestDeps.0.pattern: Invalid input: expected string, received undefined',
+    'plugins.5.experimental.themes: Invalid input',
+    'plugins.5.experimental.monitors: Invalid input',
+    'plugins.5.experimental.outputStyles: Invalid input',
+    'plugins.5.experimental.evals: Invalid input',
+    'plugins.6.experimental.monitors: Invalid string: must start with "./"',
+    'plugins.6.experimental.monitors: Invalid string: must end with ".json"',
+    'plugins.7.experimental.monitors.0: Unrecognized key: "zz"',
+    'plugins.7.experimental.monitors.1.when: on-skill-invoke: must specify a skill name',
+    'plugins.7.experimental.monitors: Monitor names must be unique within a plugin',
+    'plugins.8.experimental.monitors: Monitor names must be unique within a plugin',
+    'plugins.9.experimental.syntaxHighlighting.hljsLanguages.0.id: must match ^[a-z][a-z0-9_-]*$',
+    'plugins.9.experimental.syntaxHighlighting.hljsLanguages.0.remote: must be npm:<pkg>[@ver] or github:<owner>/<repo>@<ref>#<path>.js',
+    'plugins.10.relevance.signals.manifestDeps.0.file: must be a valid regular expression',
+    'plugins.10.relevance.signals.manifestDeps.0.pattern: must be a valid regular expression',
+  ])
+
+  await writeFile(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'p', experimental: { evals: 1, monitors: 3 } }))
+  const plugin = await validatePluginManifest(join(root, '.claude-plugin', 'plugin.json'))
+  expect(plugin.errors.map(e => `${e.path}: ${e.message}`)).toEqual([
+    'experimental.monitors: Invalid input',
+    'experimental.evals: Invalid input',
+  ])
+})
+
 test('checks marketplace and plugin names Claude Code cannot install, Claude Desktop rejects, or that pass as Anthropic\'s own, like official 2.1.329', async () => {
   const root = await pluginRoot()
   const findings = async (name: string, names: string[]) => {
