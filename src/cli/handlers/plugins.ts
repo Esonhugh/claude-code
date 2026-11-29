@@ -55,6 +55,7 @@ import { loadPluginMcpServers } from '../../utils/plugins/mcpPluginIntegration.j
 import { formatPluginProvides, formatPluginHosts, listPluginProvides } from '../../utils/plugins/pluginProvides.js'
 import {
   directoryProfileFails,
+  undecidedRulesThatFail,
   formatDirectoryReport,
   lintPluginForDirectory,
   PROFILE_NEEDS_PLUGIN_FOLDER,
@@ -606,12 +607,22 @@ export async function pluginValidateHandler(
                 ? `${PROFILE_NEEDS_PLUGIN_FOLDER}, and this target was validated as a marketplace. To check a plugin in it, pass that plugin's folder or its .claude-plugin/plugin.json. None of the plugin directory's rules were checked.`
                 : `${PROFILE_NEEDS_PLUGIN_FOLDER}. None of the plugin directory's rules were checked.`,
             }
-      else if (directoryProfileFails(directory.findings, options.strict === true))
-        directoryFailure = {
-          reason: directory.findings.some(finding => finding.blocking)
+      else {
+        const refused = directoryProfileFails(directory.findings, options.strict === true)
+          ? directory.findings.some(finding => finding.blocking)
             ? '--profile directory: the plugin directory would refuse a submission of this plugin'
-            : "--profile directory with --strict treats the plugin directory's warnings as errors",
-        }
+            : "--profile directory with --strict treats the plugin directory's warnings as errors"
+          : undefined
+        const failing = undecidedRulesThatFail(directory.undecided, options.strict === true)
+        const undecided = failing.length === 0
+          ? undefined
+          : `${failing.length === 1 ? 'a plugin directory rule' : 'plugin directory rules'} could not be decided, because MCP or hooks files were not checked or could not be used: ${failing.join(', ')}`
+        if (refused !== undefined || undecided !== undefined)
+          directoryFailure = {
+            reason: refused === undefined ? `--profile directory: ${undecided}` : undecided === undefined ? refused : `${refused}; also, ${undecided}`,
+            ...(undecided !== undefined && { note: '--profile directory fails this run because one or more rules could not be decided. The notes under "About these checks" (directory.notes in --json) name the files and say what to do.' }),
+          }
+      }
     }
     if (directoryFailure?.note) log(`${directoryFailure.note}\n`)
 
@@ -653,7 +664,7 @@ export async function pluginValidateHandler(
           ? {
               profile: options.profile ?? null,
               findings: (directory?.findings ?? []).map(({ code, title, severity, blocking, file, field, message, fix }) => ({ code, title, severity, blocking, hold: false, file, field, message, fix })),
-              undecided: [],
+              undecided: directory?.undecided ?? [],
               incomplete: directory?.incomplete ?? true,
               failure: directoryFailure?.reason ?? null,
               notes: [...(directory?.notes ?? []), ...(directoryFailure?.note ? [directoryFailure.note] : [])],

@@ -1,6 +1,7 @@
 import figures from 'figures'
 import { lstat, readdir, readFile, realpath, stat } from 'fs/promises'
 import path from 'path'
+import { HOOK_EVENTS } from '../../entrypoints/sdk/coreTypes.js'
 import { plural } from '../stringUtils.js'
 
 type Severity = 'error' | 'warning' | 'info'
@@ -21,6 +22,8 @@ const RULES = {
   HOOKS_FILE_UNREAD: { title: null, severity: 'error', fix: null },
   MANIFEST_INVALID_JSON: { title: null, severity: 'error', fix: null },
   HOOKS_JSON_INVALID: { title: null, severity: 'error', fix: null },
+  HOOKS_MISSING_WRAPPER: { title: null, severity: 'error', fix: null },
+  HOOKS_SCHEMA_INVALID: { title: null, severity: 'error', fix: null },
   ARCHIVE_OS_METADATA_FILE: { title: 'macOS or Windows system file in the plugin', severity: 'warning', fix: null },
 } satisfies Record<string, { title: string | null; severity: Severity; fix: string | null }>
 
@@ -40,8 +43,12 @@ export type DirectoryFinding = {
 export type DirectoryReport = {
   findings: DirectoryFinding[]
   notes: string[]
+  undecided: RuleCode[]
   incomplete: boolean
 }
+
+/** A hooks or MCP file the checks read but could not use, so the rule it names stays undecided. */
+type Unusable = { file: string; reason: string; todo: string; rule: RuleCode }
 
 const MANIFEST = '.claude-plugin/plugin.json'
 const README_FILES = ['README.md', 'readme.md', 'Readme.md', 'README.markdown', 'README', 'README.txt', 'docs/README.md']
@@ -367,10 +374,18 @@ function parseJson(bytes: Buffer | undefined, stripBom = false): unknown {
 }
 
 /** Reads an MCP or hooks file like readJson, and refuses one it could not read. */
-async function readConfig(root: string, file: string, kind: 'mcp' | 'hooks', findings: DirectoryFinding[]): Promise<unknown> {
+async function readConfig(root: string, file: string, kind: 'mcp' | 'hooks', findings: DirectoryFinding[], unusable: Unusable[]): Promise<unknown> {
   const read = await readPluginFile(root, file, JSON_MAX_BYTES)
   const shown = file.replace(/^\.\//, '')
-  if (read.found ? read.bytes !== undefined : read.refused === undefined) return parseJson(read.bytes)
+  if (read.found ? read.bytes !== undefined : read.refused === undefined) {
+    const value = parseJson(read.bytes)
+    // A BOM is reported as a finding of its own; any other parse failure leaves the file's rule undecided.
+    if (read.bytes && value === undefined && !(read.bytes[0] === 0xef && read.bytes[1] === 0xbb && read.bytes[2] === 0xbf))
+      unusable.push({ file: shown, reason: 'is not valid JSON', todo: 'Fix the JSON.', rule: kind === 'mcp' ? 'MCPJSON_UNPARSEABLE' : 'HOOKS_JSON_INVALID' })
+    const shape = kind === 'hooks' && value !== undefined ? hooksShape(value) : undefined
+    if (shape) unusable.push({ file: shown, ...shape })
+    return value
+  }
   const directoryRefused = read.refused?.segment === 0
   const tooLarge = read.tooLarge === true
   if (kind === 'mcp')
@@ -423,7 +438,8 @@ function filesOf(value: unknown): { file: string; field: string }[] {
 async function connections(root: string, manifest: Record<string, unknown>, findings: DirectoryFinding[]) {
   let remote = false
   const moduleFiles: string[] = []
-  const servers = mcpConfigs(mcpShape('.mcp.json', await readConfig(root, '.mcp.json', 'mcp', findings), findings))
+  const unusable: Unusable[] = []
+  const servers = mcpConfigs(mcpShape('.mcp.json', await readConfig(root, '.mcp.json', 'mcp', findings, unusable), findings))
   for (const inline of Array.isArray(manifest.mcpServers) ? manifest.mcpServers : [manifest.mcpServers])
     if (isObject(inline)) servers.push(...mcpConfigs(inline))
   for (const { file, field } of filesOf(manifest.mcpServers)) {
@@ -433,14 +449,14 @@ async function connections(root: string, manifest: Record<string, unknown>, find
     }
     // Official reads only ./*.json entries here; .mcpb and .dxt bundles are not MCP config files.
     if (!file.startsWith('./') || !file.endsWith('.json')) continue
-    servers.push(...mcpConfigs(mcpShape(file.replace(/^\.\//, ''), await readConfig(root, file, 'mcp', findings), findings)))
+    servers.push(...mcpConfigs(mcpShape(file.replace(/^\.\//, ''), await readConfig(root, file, 'mcp', findings, unusable), findings)))
   }
   for (const server of servers) {
     const type = typeof server.type === 'string' ? server.type : ''
     if (REMOTE_MCP_TYPES.includes(type) && typeof server.url === 'string' && server.url.trim() !== '') remote = true
   }
 
-  const hooksFiles: { file: string; value: unknown }[] = [{ file: HOOKS_FILE, value: await readConfig(root, HOOKS_FILE, 'hooks', findings) }]
+  const hooksFiles: { file: string; value: unknown }[] = [{ file: HOOKS_FILE, value: await readConfig(root, HOOKS_FILE, 'hooks', findings, unusable) }]
   for (const inline of Array.isArray(manifest.hooks) ? manifest.hooks : [manifest.hooks])
     if (isObject(inline)) hooksFiles.push({ file: MANIFEST, value: { hooks: inline } })
   for (const { file, field } of filesOf(manifest.hooks)) {
@@ -449,20 +465,41 @@ async function connections(root: string, manifest: Record<string, unknown>, find
       findings.push({ ...finding('PATH_TRAVERSAL', MANIFEST, `hooks${field || '[0]'}`, `Path contains ".." which could be a path traversal attempt: ${file}`), fix: null })
       continue
     }
-    hooksFiles.push({ file: file.replace(/^\.\//, ''), value: await readConfig(root, file, 'hooks', findings) })
+    hooksFiles.push({ file: file.replace(/^\.\//, ''), value: await readConfig(root, file, 'hooks', findings, unusable) })
   }
   for (const { file, value } of hooksFiles) {
     if (file !== MANIFEST && (await startsWithBom(root, file)))
       findings.push({ ...finding('HOOKS_JSON_INVALID', file, 'json', `${bomError}. At runtime this breaks the entire plugin load.`), fix: file === HOOKS_FILE ? `${bomFix} A broken hooks.json fails the whole plugin.` : bomFix })
     if (!isObject(value)) continue
-    if (Array.isArray(value.modules) && value.modules.length > 0 && !moduleFiles.includes(file)) moduleFiles.push(file)
+    if ((file === MANIFEST || !hooksShape(value)) && Array.isArray(value.modules) && value.modules.some(m => typeof m === 'string') && !moduleFiles.includes(file)) moduleFiles.push(file)
     if (!isObject(value.hooks)) continue
     for (const matchers of Object.values(value.hooks))
       for (const matcher of Array.isArray(matchers) ? matchers : [])
         for (const hook of isObject(matcher) && Array.isArray(matcher.hooks) ? matcher.hooks : [])
           if (isObject(hook) && hook.type === 'http') remote = true
   }
-  return { remote, moduleFiles }
+  return { remote, moduleFiles, unusable }
+}
+
+const HOOK_EVENT_NAMES = new Set<string>(HOOK_EVENTS)
+
+/** Why official 2.1.329 cannot use a parsed hooks file, if it cannot. */
+function hooksShape(value: unknown): Omit<Unusable, 'file'> | undefined {
+  if (!isObject(value)) return { reason: 'is read as a hooks file and is not a JSON object', todo: 'Write it as {"hooks": {}}, with the hook events inside the inner braces.', rule: 'HOOKS_SCHEMA_INVALID' }
+  const modules = value.modules
+  if (Object.hasOwn(value, 'modules') && !(Array.isArray(modules) && modules.length <= 1 && modules.every(m => typeof m === 'string')))
+    return { reason: 'has a "modules" that is not a list of at most one string', todo: 'Write "modules" as a list that holds the path of one hooks module, or remove it.', rule: 'HOOKS_SCHEMA_INVALID' }
+  if (Object.hasOwn(value, 'description') && typeof value.description !== 'string')
+    return { reason: 'has a "description" that is not a string', todo: 'Make "description" a string, or remove it.', rule: 'HOOKS_SCHEMA_INVALID' }
+  if (Object.hasOwn(value, 'surface')) return { reason: 'has a "surface" key', todo: 'Remove "surface" from the hooks file.', rule: 'HOOKS_SCHEMA_INVALID' }
+  if (!Object.hasOwn(value, 'hooks')) {
+    if (Array.isArray(modules) && modules.length > 0) return undefined
+    return { reason: 'is read as a hooks file and has no "hooks" key', todo: 'If it is meant to hold hooks, put the hook events under a "hooks" key, or write {"hooks": {}} if there are none.', rule: 'HOOKS_MISSING_WRAPPER' }
+  }
+  const hooks = value.hooks
+  if (!isObject(hooks)) return { reason: 'has a "hooks" that is not an object', todo: 'Make "hooks" an object that maps each hook event to a list.', rule: 'HOOKS_SCHEMA_INVALID' }
+  const event = Object.keys(hooks).find(key => HOOK_EVENT_NAMES.has(key) && !Array.isArray(hooks[key]))
+  return event === undefined ? undefined : { reason: `has a hook event (${event}) whose value is not a list`, todo: 'Give that event a list of matchers.', rule: 'HOOKS_SCHEMA_INVALID' }
 }
 
 async function systemFiles(root: string, notes: string[]): Promise<{ findings: DirectoryFinding[]; notSearched: boolean }> {
@@ -613,6 +650,20 @@ export async function lintPluginForDirectory(pluginRoot: string): Promise<Direct
     findings.push({ ...finding('LISTING_URL_SCHEME', privacyFromReadme ? 'README.md' : MANIFEST, privacyFromReadme ? '' : 'privacyPolicyUrl', `privacyPolicyUrl ${JSON.stringify(clip(privacy, 120))} is not https://; it was dropped from the listing preview.`), fix: 'Use an https:// URL.' })
 
   const reach = await connections(root, manifest, findings)
+  const unusable: (Omit<Unusable, 'rule'> & { rules: RuleCode[] })[] = []
+  for (const { rule, ...item } of reach.unusable) {
+    const same = unusable.find(u => u.file === item.file && u.reason === item.reason)
+    if (!same) unusable.push({ ...item, rules: [rule] })
+    else if (!same.rules.includes(rule)) same.rules.push(rule)
+  }
+  const privacyUndecided = unusable.length > 0 && !reach.remote && !privacyUrl
+  const undecided: RuleCode[] = []
+  for (const { rules } of unusable) for (const rule of rules) if (!undecided.includes(rule)) undecided.push(rule)
+  if (privacyUndecided) undecided.push('PRIVACY_URL_MISSING')
+  for (const { file, reason, todo, rules } of unusable)
+    notes.push(`${clip(file, 100)} ${reason}. The directory refuses a plugin with such a file (${rules.join(', ')}). ${todo}`)
+  if (privacyUndecided)
+    notes.push(`No remote service was seen in what these checks could read, and plugin.json sets no privacy policy URL that they accept, so the directory's privacy warning (PRIVACY_URL_MISSING) cannot be ruled out until the ${unusable.length === 1 ? 'file' : 'files'} named above can be read in full. Fix that first, or set \`privacyPolicyUrl\` in plugin.json if the plugin connects to a remote service.`)
   if (reach.moduleFiles.length > 0) {
     const files = reach.moduleFiles.map(file => clip(file, 100))
     const last = files.pop() ?? ''
@@ -638,8 +689,14 @@ export async function lintPluginForDirectory(pluginRoot: string): Promise<Direct
   return {
     findings: unique.toSorted((a, b) => rank(a) - rank(b)),
     notes,
-    incomplete: system.notSearched || reach.moduleFiles.length > 0,
+    undecided,
+    incomplete: undecided.length > 0 || system.notSearched || reach.moduleFiles.length > 0,
   }
+}
+
+/** The undecided rules that fail --profile directory: errors, and with --strict warnings too. */
+export function undecidedRulesThatFail(undecided: RuleCode[], strict: boolean): RuleCode[] {
+  return undecided.filter(rule => RULES[rule].severity === 'error' || (strict && RULES[rule].severity === 'warning'))
 }
 
 /** Whether --profile directory fails on these findings: a blocking one, or with --strict any warning. */
