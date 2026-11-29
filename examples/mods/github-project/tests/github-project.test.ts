@@ -5,13 +5,14 @@ const PANE_PROPS = { title: 'GitHub', isFocused: false, bodyColumns: 60, placeme
 const ok = (stdout: string) => ({ exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false })
 const failed = { exitCode: 1, stdout: '', stderr: 'denied', isStdoutTruncated: false, isStderrTruncated: false }
 
-function world(on: any, answers: Record<string, unknown>) {
+function world(on: any, answers: Record<string, unknown>, delayMs = 0) {
   const ran: string[][] = []
   const opened: unknown[] = []
   on('session.start', ($: any, e: any) => ({ cwd: e.cwd }))
   on('session.cwd', () => ({ value: '/work' }))
-  on('process.run', ($: any, e: any) => {
+  on('process.run', async ($: any, e: any) => {
     ran.push([...e.argv])
+    if (delayMs > 0) await new Promise(resolve => setTimeout(resolve, delayMs))
     return { value: answers[e.argv.slice(0, 2).join(' ')] ?? failed }
   })
   on('ui.open', ($: any, e: any) => {
@@ -25,7 +26,7 @@ function world(on: any, answers: Record<string, unknown>) {
 describe('github-project', () => {
   test('a GitHub repository gets a pane with its issues and pull requests, read with gh', async ($, on) => {
     const w = world(on, {
-      'git remote': ok('git@github.com:example/project.git\n'),
+      'git config': ok('git@github.com:example/project.git\n'),
       'gh issue': ok(JSON.stringify([{ number: 1, title: '<fixture>', state: 'OPEN', url: 'https://github.com/example/project/issues/1' }])),
       'gh pr': ok(JSON.stringify([{ number: 2, title: 'Fix', state: 'OPEN', isDraft: true, url: 'https://github.com/example/project/pull/2' }])),
     })
@@ -39,18 +40,38 @@ describe('github-project', () => {
     await ui.unmount()
   })
 
+  test('the pane is open by the time session.start returns, so it is committed with the module', async ($, on) => {
+    const w = world(on, { 'git config': ok('https://github.com/example/project.git\n'), 'gh pr': ok('[]') }, 20)
+    await $.session.start({ surface: 'desktop', isInteractive: true, cwd: '/work' } as any)
+    expect(w.opened.length).toBeGreaterThan(0)
+    await new Promise(resolve => setTimeout(resolve, 100)) // let the gh reads finish
+  })
+
   test('a folder that is not on GitHub opens no pane and runs no gh', async ($, on) => {
-    const w = world(on, { 'git remote': ok('https://gitlab.com/example/project.git\n') })
+    const w = world(on, { 'git config': ok('https://gitlab.com/example/project.git\n') })
     await $.session.start({ surface: 'desktop', isInteractive: true, cwd: '/work' } as any)
     expect(w.opened).toEqual([])
     expect(w.ran.some(argv => argv[0] === 'gh')).toBe(false)
   })
 
   test('gh failing shows the login hint, and Issues turned off still lists pull requests', async ($, on) => {
-    world(on, { 'git remote': ok('https://github.com/example/project\n') })
+    world(on, { 'git config': ok('https://github.com/example/project\n') })
     await $.session.start({ surface: 'desktop', isInteractive: true, cwd: '/work' } as any)
     const ui = await $.ui.mount({ plugin: 'github-project', surface: 'desktop', component: 'Pane', requestId: 'github-project', props: PANE_PROPS } as any)
     expect((await ui.find({ type: 'Text', text: /gh auth status/ }))).toBeDefined()
+    await ui.unmount()
+  })
+
+  test('the configured origin is read, not the one rewritten by url.<base>.insteadOf', async ($, on) => {
+    const w = world(on, {
+      'git remote': ok('https://mirror.example.com/proxy/github.com/example/project.git\n'),
+      'git config': ok('https://github.com/example/project.git\n'),
+      'gh pr': ok('[]'),
+    })
+    await $.session.start({ surface: 'desktop', isInteractive: true, cwd: '/work' } as any)
+    const ui = await $.ui.mount({ plugin: 'github-project', surface: 'desktop', component: 'Pane', requestId: 'github-project', props: PANE_PROPS } as any)
+    expect(w.opened.length).toBeGreaterThan(0)
+    expect(w.ran).toContainEqual(['git', 'config', '--get', 'remote.origin.url'])
     await ui.unmount()
   })
 

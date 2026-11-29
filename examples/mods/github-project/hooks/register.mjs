@@ -12,7 +12,9 @@ let view;
 export function register(on) {
   on("session.start", async ($, e, next) => {
     const result = await next(e);
-    void refresh($);
+    // Open before returning: a pane opened after session.start is not committed with the module.
+    const target = await detect($);
+    if (target) void load($, target);
     return result;
   });
 
@@ -30,12 +32,22 @@ export function repositoryOf(remote) {
 }
 
 async function refresh($) {
+  const target = await detect($);
+  if (target) await load($, target);
+}
+
+async function detect($) {
   const cwd = await $.session.cwd();
-  const origin = await $.process.run(["git", "remote", "get-url", "origin"], { cwd }).catch(() => undefined);
+  // The configured URL: `git remote get-url` applies url.<base>.insteadOf and may hide github.com.
+  const origin = await $.process.run(["git", "config", "--get", "remote.origin.url"], { cwd }).catch(() => undefined);
   const repo = origin?.exitCode === 0 ? repositoryOf(origin.stdout) : undefined;
-  if (!repo) return; // not a GitHub project: no pane
+  if (!repo) return undefined; // not a GitHub project: no pane
   view = { repo, loading: true };
   await $.ui.open({ id: PANE, title: "GitHub" });
+  return { cwd, repo };
+}
+
+async function load($, { cwd, repo }) {
   $.ui.invalidate("ui.render");
   view = { repo, ...(await read($, cwd, repo)) };
   $.ui.invalidate("ui.render");
