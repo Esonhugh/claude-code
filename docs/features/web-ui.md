@@ -73,7 +73,7 @@ Claude web UI: http://127.0.0.1:33777/?token=…
 Sessions start in ~/.claude/web/workspace and run with your local credentials and full access to this machine. Press Ctrl+C to stop.
 ```
 
-浏览器会自动打开这个地址（SSH 会话里或加 `--no-open` 时只打印）。地址里的 token 用一次就换成 cookie，地址栏随即去掉 token。已经有一个 `claude web` 在跑时不会再起第二个，而是打印 `claude web is already running (pid …) at …` 并打开它。浏览器标签页的图标是侧边栏的像素蟹，系统为深色时图标底色变深。
+浏览器会自动打开这个地址（SSH 会话里或加 `--no-open` 时只打印）。地址里的 token 用一次就换成 cookie，地址栏随即去掉 token。已经有一个 `claude web` 在跑时不会再起第二个，而是打印 `claude web is already running (pid …) at …` 并打开它。默认标签页图标是侧边栏的像素蟹，系统为深色时图标底色变深；也可[自定义品牌图标](#自定义品牌图标)。
 
 **第 2 步：开始对话。** 起始页是一个大输入框，下面左边选工作目录（默认 `~/.claude/web/workspace`，也可以选临时目录（排在最前）、最近用过的目录或手填路径），右边选权限模式和模型。还没有会话时输入 `/` 也列出命令和已启用的 skill，`@` 搜索所选目录里的文件。下方列出这个目录最近的 3 个会话。第一条消息发出时才启动会话进程；在默认工作目录以外的目录第一次开会话时，页面会先问你是否信任这个目录。
 
@@ -126,6 +126,12 @@ Sessions start in ~/.claude/web/workspace and run with your local credentials an
 
 ![统计](images/web-ui-stats.png)
 
+## 自定义品牌图标
+
+- 浏览器：放置 `~/.claude/web/icon.png`，重启 `claude web` 后重新打开或刷新页面。登录后，左上角品牌图标和浏览器标签页共用这张图。
+- 桌面：放置 `~/.claude/desktop/icon.png`，退出并重启应用。只替换窗口内容内的品牌图标，不影响 Dock、开始菜单或安装包。
+- 设置了 `CLAUDE_CONFIG_DIR` 时，以它代替 `~/.claude`。仅支持固定文件名 `icon.png`，文件不超过 1 MiB、宽和高各不超过 1024 像素，不接受链接。图片等比缩小到最长边最多 128 像素；非正方形透明补边，不裁切、不拉伸，也不在服务端放大小图。删除图标或文件无效时，重启后恢复默认图标。
+
 ## 左侧栏
 
 从上到下：品牌、`+ 新会话`、搜索，MCP / Skills / 插件 / 记忆 / Hooks 五个入口（点开是对应的管理弹窗，记忆弹窗可以搜索全部记忆文件；Channels 是 MCP 弹窗里的页签，Mods 是 Hooks 弹窗里的页签；Hooks 弹窗和终端 `/hooks` 一样只读，增改 hook 请编辑 settings.json 或让 Claude 改），然后是 **置顶**、**项目**、**临时对话**、**最近目录**（按目录分组，最近改过的目录在前）。插件弹窗的市场列表里 Esonhugh-Marketplace 排第一（`claude web` 首次启动时和终端一样自动安装它，`CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1` 关闭）；用 ChatGPT 账号登录（OpenAI 模式）时多一个“ChatGPT 应用”页签，可以逐个开关 Codex 应用。Channels 页签可以给当前会话开启开发频道（本地开发中的 channel 插件或 MCP server），会先显示一次本地开发警告，再点一次才开启。每段标题可以折叠。每行一行标题；没有标题的会话显示最后一条消息，再没有就显示 session id。正在运行的会话前面有绿点，未读的加粗并带蓝点。
@@ -168,7 +174,8 @@ Status、Files、Agents 一直在；Workflow、Terminals、Monitor、Background 
 | Terminals | Terminal 工具开的终端，每个终端是一个抽屉，可以同时展开几个；彩色屏幕每秒刷新，下面的输入框回车把一行发进终端，Ctrl+C 按钮发中断，行上的“停止”结束它 |
 | Monitor | Monitor 任务和最近的事件 |
 | Background Tasks | 后台 shell、终端、Monitor 等任务的命令、状态、时长和最后一行输出，可以停止 |
-| Mods | 启用的 [Mod](mods.md) 写的状态条目和它们打开的每个面板；面板上的“Open on canvas”把它作为一个页签放进中间栏（和文件预览并列，切换页签时 Mod 保留自己的状态） |
+| Mod 面板 | 启用的 [Mod](mods.md) 用 `$.ui.open` 打开的每个面板各占一个页签，排在所有内置页签（含 Mods 状态汇总）之后，页签名是面板标题；面板关闭后页签消失，选着它时回到 Status。面板上的“Open on canvas”把它作为一个页签放进中间栏（和文件预览并列，切换页签时 Mod 保留自己的状态） |
+| Mods | 有 Mod 写了状态条目时出现，列出这些条目 |
 
 Mod 画在终端里的东西在网页里也有对应位置：输入框上方的状态条（band）、输入框上方的 toast、对话里被 `ui.render` hook 改写的消息行、输入框的改写 / 补全 / 装饰，以及 Mod 自己的斜杠命令。Mod 用的终端颜色（red、gray 等）跟随当前配色和浅色 / 深色，输入框里的装饰和面板里的颜色一致。Mod 的 Client 代码在独立来源的沙箱 iframe + Worker 里运行，不能联网，不能 `eval`，卡住 2 秒就被停止。
 

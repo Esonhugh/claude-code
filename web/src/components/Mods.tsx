@@ -281,19 +281,20 @@ export function useGrid(box: RefObject<HTMLElement | null>, rows?: number): Grid
   useLayoutEffect(() => {
     const el = box.current
     if (!el) return
-    const probe = document.createElement('span')
-    probe.className = 'mod-cell-probe'
-    probe.textContent = '0'.repeat(10)
-    el.appendChild(probe)
-    const cell = probe.getBoundingClientRect()
-    probe.remove()
-    const cw = cell.width / 10 || 8
-    const ch = cell.height || 18
     let timer = 0
     const measure = () => {
       const r = el.getBoundingClientRect()
-      // A hidden canvas tab measures 0 wide: keep the last grid rather than shrink its Client.
+      // A hidden tab measures 0 wide: keep the last grid rather than shrink its Client.
       if (!r.width && !r.height) return
+      // Measured with the box, since a box mounted hidden has no font metrics yet.
+      const probe = document.createElement('span')
+      probe.className = 'mod-cell-probe'
+      probe.textContent = '0'.repeat(10)
+      el.appendChild(probe)
+      const cell = probe.getBoundingClientRect()
+      probe.remove()
+      const cw = cell.width / 10 || 8
+      const ch = cell.height || 18
       const next = {
         columns: Math.max(10, Math.floor(r.width / cw)),
         rows: rows ?? Math.max(4, Math.floor((r.height || window.innerHeight * 0.6) / ch)),
@@ -392,23 +393,12 @@ export function ModView({
 }
 
 /** The side panel's Mods tab: each plugin's status entry, then every pane a Mod opened. */
-export function ModsTab({
-  mods,
-  request,
-  t,
-  canvasId,
-  onCanvas,
-}: {
-  mods: ModsState
-  request: HostRequest
-  t: T
-  canvasId?: string
-  onCanvas: (pane: ModPane) => void
-}) {
+/** What the Mods put in the status line, for the Mods tab; each pane has its own tab. */
+export function ModsTab({ mods, t }: { mods: ModsState; t: T }) {
   const status = Object.entries(mods.status)
   return (
     <div className="mods-tab">
-      {status.length > 0 && (
+      {status.length > 0 ? (
         <section className="mod-status">
           {status.map(([plugin, text]) => (
             <div key={plugin}>
@@ -416,25 +406,42 @@ export function ModsTab({
             </div>
           ))}
         </section>
+      ) : (
+        <p className="note">{t('modsNone')}</p>
       )}
-      {!mods.panes.length && !status.length && <p className="note">{t('modsNone')}</p>}
-      {mods.panes.map(pane => (
-        <section key={pane.id} className="mod-pane">
-          <header>
-            <b>{pane.title}</b>
-            <span className="mono mod-plugin">{pane.plugin}</span>
-            <button type="button" className="btn" onClick={() => onCanvas(pane)} disabled={canvasId === pane.id}>
-              {t('modOpenCanvas')}
-            </button>
-          </header>
-          {canvasId === pane.id ? (
-            <p className="note">{t('modOnCanvas')}</p>
-          ) : (
-            <ModView request={request} component="Pane" instanceId={pane.id} mods={mods} t={t} rows={pane.rows ?? 16} />
-          )}
-        </section>
-      ))}
     </div>
+  )
+}
+
+/** One Mod pane as its own details tab; `onCanvas` is absent while the canvas shows it. */
+export function ModPaneTab({
+  pane,
+  mods,
+  request,
+  t,
+  onCanvas,
+}: {
+  pane: ModPane
+  mods: ModsState
+  request: HostRequest
+  t: T
+  onCanvas?: () => void
+}) {
+  return (
+    <section className="mods-tab mod-pane">
+      <header>
+        <b>{pane.title}</b>
+        <span className="mono mod-plugin">{pane.plugin}</span>
+        <button type="button" className="btn" onClick={onCanvas} disabled={!onCanvas}>
+          {t('modOpenCanvas')}
+        </button>
+      </header>
+      {onCanvas ? (
+        <ModView request={request} component="Pane" instanceId={pane.id} mods={mods} t={t} rows={pane.rows ?? 16} />
+      ) : (
+        <p className="note">{t('modOnCanvas')}</p>
+      )}
+    </section>
   )
 }
 

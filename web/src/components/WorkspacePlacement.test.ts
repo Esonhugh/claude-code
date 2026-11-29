@@ -25,7 +25,7 @@ it('leaves Workspace out of the projects and chats navigation', () => {
     t, lang: 'en' as const, open: true, uiName: 'Fixture', env: {}, history: [], historyMore: false, folders: {},
     running: {}, view: sessionId, searchRef: { current: null }, onNew: nop, onOpen: nop, onPatched: nop,
     onDeleted: nop, onMore: nop, onDialog: nop, account: null, projects: [], onProject: nop, onNewProject: nop,
-    onProjectSettings: nop, onProjectChanged: nop, archivedProjects: [], onProjectRestored: nop, ...workspace,
+    onProjectSettings: nop, onProjectChanged: nop, archivedProjects: [], onProjectRestored: nop, onBrandIconError: nop, ...workspace,
   }
   const html = renderToStaticMarkup(createElement(Sidebar, props))
   expect(html).toContain('class="sessions sidebar open"')
@@ -37,7 +37,7 @@ it('keeps Status and session Files, and browses Workspace in the same right pane
     t, open: true, tab, setTab: nop, sessionId, chat: withReference, title: 'Fixture', models: [], statusText: 'Idle',
     agentsView: { kind: 'tree' }, setAgentsView: nop, setWorkflowId: nop, onOpenFile: nop, onStopTask: nop,
     onSendTask: async () => {}, agentInput: { model: undefined, effort: undefined, models: [], tools: chatTools(chat, async () => [], [], undefined, nop) }, onRequest: async () => ({}), onModsRequest: async () => ({}),
-    onModCanvas: nop, onClose: nop, workspaceTreeSupported: supported,
+    onModCanvas: nop, onClose: nop, onCloseTmux: nop, workspaceTreeSupported: supported,
   }))
   const status = render('status')
   expect(status).toContain('class="side open"')
