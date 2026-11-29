@@ -601,6 +601,11 @@ test('plugin directory checks read inline hooks and MCP servers in plugin.json, 
   const broken = await runValidate(hooksBom)
   expect(broken).toContain(`  ${figures.pointer} hooks/hooks.json json: HOOKS_JSON_INVALID. Invalid JSON syntax: JSON Parse error: Unrecognized token (UTF-8 BOM at start of file). At runtime this breaks the entire plugin load.\n    Fix: Re-save the file as UTF-8 without a byte-order mark (BOM); the JSON itself may be fine. A broken hooks.json fails the whole plugin.`)
   expect(broken).not.toContain('(PRIVACY_URL_MISSING)')
+
+  const listedBom = await pluginRoot('listed-bom')
+  await writeFile(join(listedBom, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'listed-bom', ...base, hooks: './h.json' }))
+  await writeFile(join(listedBom, 'h.json'), `\uFEFF${JSON.stringify({ hooks: {} })}`)
+  expect(await runValidate(listedBom)).toContain(`  ${figures.pointer} h.json json: HOOKS_JSON_INVALID. Invalid JSON syntax: JSON Parse error: Unrecognized token (UTF-8 BOM at start of file). At runtime this breaks the entire plugin load.\n    Fix: Re-save the file as UTF-8 without a byte-order mark (BOM); the JSON itself may be fine.\n`)
 })
 
 test('a README with no marketplace install line gets the official Advice block', async () => {
