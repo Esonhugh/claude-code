@@ -557,6 +557,92 @@ function detectManifestType(
 /**
  * Format Zod validation errors into a readable format
  */
+const ComponentPath = () => z.string().startsWith('./')
+const ComponentPaths = () => z.union([ComponentPath(), z.array(ComponentPath())])
+const nonObjectAsAbsent = (value: unknown) => (isPlainObject(value) ? value : undefined)
+
+const MONITOR_SHAPE = {
+  name: z.string().min(1),
+  command: z.string().min(1),
+  description: z.string().min(1),
+  when: z
+    .union([
+      z.literal('always'),
+      z.string().startsWith('on-skill-invoke:').refine(when => when.length > 16, { message: 'on-skill-invoke: must specify a skill name' }),
+    ])
+    .default('always'),
+}
+
+// Official 2.1.329 reports a monitor's unknown keys through the monitors union
+// instead of collapsing it to "Invalid input", so the key check must not abort.
+const MonitorSchema = z.looseObject(MONITOR_SHAPE).superRefine((monitor, ctx) => {
+  const keys = Object.keys(monitor).filter(key => !Object.hasOwn(MONITOR_SHAPE, key))
+  if (keys.length > 0) {
+    ctx.addIssue({
+      code: 'unrecognized_keys',
+      keys,
+      input: monitor,
+      message: `Unrecognized key${keys.length > 1 ? 's' : ''}: ${keys.map(key => `"${key}"`).join(', ')}`,
+    })
+  }
+})
+
+const HljsLanguageSchema = z.strictObject({
+  id: z.string().max(64).regex(/^[a-z][a-z0-9_-]*$/, 'must match ^[a-z][a-z0-9_-]*$'),
+  remote: z
+    .string()
+    .max(256)
+    .regex(/^(npm:[@a-z0-9/._-]+(@[a-z0-9._+-]+)?|github:[\w.-]+\/[\w.-]+@[\w./-]+#.+\.js)$/, 'must be npm:<pkg>[@ver] or github:<owner>/<repo>@<ref>#<path>.js')
+    .optional(),
+  integrity: z
+    .string()
+    .max(512)
+    .regex(/^sha(256|384|512)-[A-Za-z0-9+/=]+$/, 'must be SRI form: sha256-, sha384-, or sha512-<base64>')
+    .optional(),
+})
+
+// The manifest shape official 2.1.329 parses under `experimental`; other keys pass through.
+const ExperimentalComponentsSchema = z.preprocess(
+  nonObjectAsAbsent,
+  z
+    .looseObject({
+      themes: ComponentPaths(),
+      syntaxHighlighting: z.strictObject({ hljsLanguages: z.array(HljsLanguageSchema).max(16) }),
+      monitors: z.union([
+        ComponentPath().endsWith('.json'),
+        z.array(MonitorSchema).refine(monitors => new Set(monitors.map(monitor => monitor.name)).size === monitors.length, {
+          message: 'Monitor names must be unique within a plugin',
+        }),
+      ]),
+      outputStyles: ComponentPaths(),
+      evals: z.union([z.string(), z.array(z.string())]),
+    })
+    .partial()
+    .optional(),
+)
+
+const RELEVANCE_SIGNALS = ['cli', 'hosts', 'filesRead', 'manifestDeps', 'cwd'] as const
+
+const RelevanceSchema = z.preprocess(
+  nonObjectAsAbsent,
+  z
+    .object({
+      topic: z.string().max(64).optional(),
+      signals: z
+        .object({
+          cli: z.array(z.string().max(64)).max(10).optional(),
+          hosts: z.array(z.string().max(128)).max(20).optional(),
+          filesRead: z.array(z.string().max(256)).max(10).optional(),
+          manifestDeps: z.array(z.object({ file: z.string().max(256), pattern: z.string().max(256) })).max(10).optional(),
+          cwd: z.array(z.string().max(256)).max(10).optional(),
+        })
+        .refine(signals => RELEVANCE_SIGNALS.some(key => (signals[key]?.length ?? 0) > 0), {
+          message: 'must declare at least one signal (cli, hosts, filesRead, manifestDeps, or cwd)',
+        }),
+    })
+    .optional(),
+)
+
 function formatZodErrors(zodError: z.ZodError): ValidationError[] {
   return zodError.issues.map(error => ({
     path: error.path.join('.') || 'root',
@@ -832,7 +918,7 @@ export async function validatePluginManifest(
     }
   }
 
-  const result = PluginManifestSchema().safeParse(parsed)
+  const result = PluginManifestSchema().extend({ experimental: ExperimentalComponentsSchema }).safeParse(parsed)
 
   if (!result.success) {
     errors.push(...formatZodErrors(result.error))
@@ -1045,7 +1131,9 @@ export async function validateMarketplaceManifest(
   const resolved = resolveBareSourceNames(parsed)
   const result = PluginMarketplaceSchema()
     .extend({
-      plugins: z.array(PluginMarketplaceEntrySchema()),
+      plugins: z.array(
+        PluginMarketplaceEntrySchema().extend({ experimental: ExperimentalComponentsSchema, relevance: RelevanceSchema }),
+      ),
       renames: z.record(z.string(), z.string().nullable()).optional(),
     })
     .safeParse(resolved)
