@@ -18,6 +18,8 @@
   "tmuxNoResult": "本次调用未记录结果。",
   "tmuxNoSnapshot": "本次调用未返回终端窗格快照。",
   "tmuxResultJson": "结果 JSON",
+  "toolDescription": "描述",
+  "toolArgs": "参数",
   "sessionEnded": "会话已结束。",
   "sessionEndedReason": "会话已结束：{reason}",
   "sessionDisconnected": "与会话的连接已断开，发送消息即可继续。",
