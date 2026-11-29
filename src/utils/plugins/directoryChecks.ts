@@ -352,9 +352,17 @@ async function readJson(root: string, file: string): Promise<unknown> {
 }
 
 function mcpConfigs(value: unknown): Record<string, unknown>[] {
-  if (!isObject(value)) return []
+  if (!isObject(value) || (value.mcpServers !== undefined && !isObject(value.mcpServers))) return []
   const servers = isObject(value.mcpServers) ? value.mcpServers : value
   return Object.values(servers).filter(isObject)
+}
+
+function mcpShape(file: string, value: unknown, findings: DirectoryFinding[]): unknown {
+  if (value !== undefined && !isObject(value))
+    findings.push(finding('MCPJSON_UNPARSEABLE', file, 'root', 'MCP config must be a JSON object ({"mcpServers": {...}} or a bare {name: config} map).'))
+  else if (isObject(value) && 'mcpServers' in value && !isObject(value.mcpServers))
+    findings.push(finding('MCPJSON_UNPARSEABLE', file, 'mcpServers', 'mcpServers must be an object mapping server names to configs.'))
+  return value
 }
 
 function filesOf(value: unknown): { file: string; field: string }[] {
@@ -367,7 +375,7 @@ function filesOf(value: unknown): { file: string; field: string }[] {
 async function connections(root: string, manifest: Record<string, unknown>, findings: DirectoryFinding[]) {
   let remote = false
   const moduleFiles: string[] = []
-  const servers = mcpConfigs(await readJson(root, '.mcp.json'))
+  const servers = mcpConfigs(mcpShape('.mcp.json', await readJson(root, '.mcp.json'), findings))
   for (const inline of Array.isArray(manifest.mcpServers) ? manifest.mcpServers : [manifest.mcpServers])
     if (isObject(inline)) servers.push(...mcpConfigs(inline))
   for (const { file, field } of filesOf(manifest.mcpServers)) {
@@ -375,7 +383,7 @@ async function connections(root: string, manifest: Record<string, unknown>, find
       findings.push(finding('PATH_TRAVERSAL', MANIFEST, `mcpServers${field}`, `Path contains ".." which could be a path traversal attempt: ${clip(file, 200)}`))
       continue
     }
-    servers.push(...mcpConfigs(await readJson(root, file)))
+    servers.push(...mcpConfigs(mcpShape(file.replace(/^\.\//, ''), await readJson(root, file), findings)))
   }
   for (const server of servers) {
     const type = typeof server.type === 'string' ? server.type : ''

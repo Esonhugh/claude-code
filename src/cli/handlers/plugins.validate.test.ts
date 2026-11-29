@@ -452,6 +452,21 @@ test('the plugin directory refuses a plugin.json name with non-ASCII characters 
   expect(output).toContain(`problems the plugin directory refuses a submission for:\n\n  ${figures.pointer} .claude-plugin/plugin.json name: IDENTIFIER_NON_ASCII. Plugin name "c\\u202ex\u00e9\\a" contains non-ASCII characters; directory names must be printable ASCII.\n`)
 })
 
+test('the plugin directory refuses MCP configs that are not JSON objects like official 2.1.329', async () => {
+  const root = await pluginRoot('mcp-shape')
+  await writeFile(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'mcp-shape', mcpServers: ['./m.json', './n.json'] }))
+  await writeFile(join(root, '.mcp.json'), '[]')
+  await writeFile(join(root, 'm.json'), JSON.stringify({ mcpServers: 5 }))
+  await writeFile(join(root, 'n.json'), '"x"')
+  const output = await runValidate(root)
+  const shape = 'MCP config must be a JSON object ({"mcpServers": {...}} or a bare {name: config} map).'
+  expect(output).toContain(
+    `  ${figures.pointer} .mcp.json root: MCPJSON_UNPARSEABLE. ${shape}\n` +
+      `  ${figures.pointer} m.json mcpServers: MCPJSON_UNPARSEABLE. mcpServers must be an object mapping server names to configs.\n` +
+      `  ${figures.pointer} n.json root: MCPJSON_UNPARSEABLE. ${shape}\n`,
+  )
+})
+
 test('--profile directory with --strict fails on directory warnings; a marketplace is not a plugin folder', async () => {
   const root = await pluginRoot('full')
   await writeFile(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'full', version: '1.0.0', description: 'd', author: { name: 'a' }, license: 'MIT', icon: './logo.svg' }))
