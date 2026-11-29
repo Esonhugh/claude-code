@@ -493,6 +493,9 @@ test('the plugin directory refuses MCP and hooks files it could not read like of
   await mkdir(join(large, 'real'))
   await writeFile(join(large, 'real', 'hooks.json'), '{"hooks":{}}')
   await symlink('real', join(large, 'hooks'))
+  await writeFile(join(large, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'unread-large', mcpServers: ['./big.mcpb', './big.mcpb'] }))
+  await writeFile(join(large, 'big.mcpb'), Buffer.alloc(1100000))
+  expect(await runValidate(large)).not.toContain('big.mcpb file: MCP_FILE_UNREAD')
   expect(await runValidate(large)).toContain(
     `  ${figures.pointer} .mcp.json file: MCP_FILE_UNREAD. MCP config is larger than 1048576 bytes and was not read. The loader reads it anyway, so none of its servers were checked.\n    Fix: Keep MCP config files small; move large data elsewhere.\n` +
       `  ${figures.pointer} hooks/hooks.json hooks: HOOKS_FILE_UNREAD. The hooks directory is a symlink and was not read \u2014 hooks are read without following symlinks and are capped at 1048576 bytes. The plugin loader has neither limit and would run these hooks unscreened, so the directory refuses them.\n    Fix: Ship hooks/hooks.json as a regular file under the size cap.\n`,

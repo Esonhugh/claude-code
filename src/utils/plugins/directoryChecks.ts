@@ -431,6 +431,8 @@ async function connections(root: string, manifest: Record<string, unknown>, find
       findings.push(finding('PATH_TRAVERSAL', MANIFEST, `mcpServers${field}`, `Path contains ".." which could be a path traversal attempt: ${clip(file, 200)}`))
       continue
     }
+    // Official reads only ./*.json entries here; .mcpb and .dxt bundles are not MCP config files.
+    if (!file.startsWith('./') || !file.endsWith('.json')) continue
     servers.push(...mcpConfigs(mcpShape(file.replace(/^\.\//, ''), await readConfig(root, file, 'mcp', findings), findings)))
   }
   for (const server of servers) {
