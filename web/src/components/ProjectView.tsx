@@ -1005,7 +1005,7 @@ export function ProjectView({
   const ownApprovals = coordinatorApprovals(tasks, chat.approvals)
   const approval = ownApprovals[0]
   const head = (
-    <div className="pv-head">
+    <div className="pv-head pv-project-head">
       {menuButton}
       <b>{project.name}</b>
       <span className="chip">
@@ -1020,9 +1020,11 @@ export function ProjectView({
       </span>
       <span className="chip mono">{tilde(project.cwd)}</span>
       <span className="sp" />
-      {seg}
-      {local && <ProjectGithub key={project.id} projectId={project.id} modRequest={githubModRequest} t={t} />}
-      {ib(t('projectSettings'), '⚙', onSettings)}
+      <div className="pv-head-actions">
+        {seg}
+        {local && <ProjectGithub key={project.id} projectId={project.id} modRequest={githubModRequest} t={t} />}
+        {ib(t('projectSettings'), '⚙', onSettings)}
+      </div>
     </div>
   )
 

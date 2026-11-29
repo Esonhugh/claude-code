@@ -1063,6 +1063,7 @@ body.proj .main, body.proj .side, body.proj .artview, body.proj #panel-btn { dis
 .pv-head { display: flex; align-items: center; gap: 8px; padding: 0 12px 0 18px; height: 44px; border-bottom: 1px solid var(--line); font-size: 12.5px; color: var(--muted); min-width: 0; flex: none }
 .pv-head b { color: var(--fg); font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0 }
 .pv-head .chip { flex: none } .pv-head .sp { margin-left: auto }
+.pv-head-actions { display: flex; align-items: center; gap: 8px }
 /* A narrow column cuts the folder chip before the project name, then the name; the buttons stay. */
 .pv-head b { flex: 0 1 auto; max-width: 60%; min-width: 64px }
 .pv-head > :not(b):not(.chip.mono):not(.pv-crumb) { flex: none }
@@ -1127,6 +1128,13 @@ body.proj .main, body.proj .side, body.proj .artview, body.proj #panel-btn { dis
   /* An open task: the Tasks segment already says where this is; the title gets the room. */
   .pv-crumb:has(> span[aria-hidden]) > button, .pv-crumb > span[aria-hidden] { display: none }
   .pv-crumb > span:last-child { color: var(--fg); font-weight: 600 }
+}
+@media (max-width: 480px) {
+  .pv-project-head { flex-wrap: wrap; height: auto; padding-block: 6px }
+  .pv-project-head > b { flex: 1; min-width: 0 }
+  .pv-project-head > .sp { display: none }
+  .pv-project-head > .pv-head-actions { width: 100% }
+  .pv-head-actions > .seg { margin-right: auto }
 }
 .pv-head .seg { flex: none } .pv-seg button { white-space: nowrap }
 .pv-head .menu-btn { flex: none; padding: 2px 9px }
