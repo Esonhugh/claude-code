@@ -67,6 +67,19 @@ const KNOWN_MANIFEST_FIELDS = new Set([
 
 const EXPERIMENTAL_MANIFEST_FIELDS = new Set(['themes', 'monitors', 'outputStyles', 'evals', 'syntaxHighlighting'])
 
+const MARKETPLACE_ENTRY_FIELDS = new Set([
+  '$schema', 'name', 'displayName', 'version', 'description', 'author', 'homepage', 'repository', 'license', 'keywords',
+  'defaultEnabled', 'dependencies', 'metadata', 'engines', 'network', 'hooks', 'commands', 'agents', 'skills', 'outputStyles',
+  'themes', 'workflows', 'channels', 'mcpServers', 'lspServers', 'monitors', 'settings', 'types', 'userConfig', 'binaries',
+  'experimental', 'source', 'headers', 'headersHelper', 'category', 'tags', 'strict', 'relevance',
+])
+
+const MARKETPLACE_METADATA_FIELDS = new Set(['pluginRoot', 'version', 'description'])
+
+const RELEVANCE_FIELDS = new Set(['topic', 'signals'])
+
+const RELEVANCE_SIGNAL_FIELDS = new Set(['cli', 'hosts', 'filesRead', 'manifestDeps', 'cwd'])
+
 const CROSS_TOOL_FIELD_SPELLINGS = new Map([['user_config', 'userConfig']])
 
 const FOREIGN_MANIFEST_FIELDS = new Map([
@@ -214,13 +227,17 @@ function checkManifestFields(
       message: `'metadata' must be a free-form object; got ${jsonKind(raw.metadata)}. It will be ignored at load time.`,
     })
   }
-  if (raw.engines !== undefined && !isPlainObject(raw.engines)) {
+  checkEngines(raw.engines, 'engines', errors, warnings)
+}
+
+function checkEngines(engines: unknown, at: string, errors: ValidationError[], warnings: ValidationWarning[]): void {
+  if (engines !== undefined && !isPlainObject(engines)) {
     warnings.push({
-      path: 'engines',
-      message: `'engines' must be an object such as { "claude-code": ">=2.1.0" }; got ${jsonKind(raw.engines)}. It will be ignored at load time.`,
+      path: at,
+      message: `'engines' must be an object such as { "claude-code": ">=2.1.0" }; got ${jsonKind(engines)}. It will be ignored at load time.`,
     })
-  } else if (isPlainObject(raw.engines) && Object.hasOwn(raw.engines, 'claude-code')) {
-    const range = raw.engines['claude-code']
+  } else if (isPlainObject(engines) && Object.hasOwn(engines, 'claude-code')) {
+    const range = engines['claude-code']
     if (
       typeof range !== 'string' ||
       range.length > 256 ||
@@ -228,11 +245,56 @@ function checkManifestFields(
       validRange(range) === null
     ) {
       errors.push({
-        path: 'engines.claude-code',
+        path: `${at}.claude-code`,
         message: `Must be a version range such as ">=2.1.0"; got ${typeof range === 'string' ? `"${displayText(range, 100)}"` : jsonKind(range)}. It will be ignored at load time.`,
       })
     }
   }
+}
+
+function warnUnknownFields(value: Record<string, unknown>, known: Set<string>, at: string, warnings: ValidationWarning[]): void {
+  for (const key of Object.keys(value)) {
+    if (!known.has(key)) warnings.push({ path: at ? `${at}.${key}` : key, message: unknownFieldMessage(key, known) })
+  }
+}
+
+function checkMarketplaceFields(raw: Record<string, unknown>, errors: ValidationError[], warnings: ValidationWarning[]): void {
+  warnUnknownFields(raw, new Set(Object.keys(PluginMarketplaceSchema().shape)), '', warnings)
+  if (isPlainObject(raw.metadata)) warnUnknownFields(raw.metadata, MARKETPLACE_METADATA_FIELDS, 'metadata', warnings)
+  if (!Array.isArray(raw.plugins)) return
+  raw.plugins.forEach((entry: unknown, i: number) => {
+    if (!isPlainObject(entry)) return
+    const at = `plugins[${i}]`
+    warnUnknownFields(entry, MARKETPLACE_ENTRY_FIELDS, at, warnings)
+    if (isPlainObject(entry.experimental)) {
+      warnUnknownFields(entry.experimental, EXPERIMENTAL_MANIFEST_FIELDS, `${at}.experimental`, warnings)
+    } else if (entry.experimental !== undefined) {
+      warnings.push({
+        path: `${at}.experimental`,
+        message: `'experimental' must be an object containing component declarations; got ${jsonKind(entry.experimental)}. It will be ignored at load time.`,
+      })
+    }
+    if (isPlainObject(entry.relevance)) {
+      warnUnknownFields(entry.relevance, RELEVANCE_FIELDS, `${at}.relevance`, warnings)
+      if (isPlainObject(entry.relevance.signals)) {
+        warnUnknownFields(entry.relevance.signals, RELEVANCE_SIGNAL_FIELDS, `${at}.relevance.signals`, warnings)
+      }
+    } else if (entry.relevance !== undefined) {
+      warnings.push({
+        path: `${at}.relevance`,
+        message: `'relevance' must be an object containing topic and signals; got ${jsonKind(entry.relevance)}. It will be ignored at load time.`,
+      })
+    }
+    if (entry.metadata !== undefined && !isPlainObject(entry.metadata)) {
+      warnings.push({
+        path: `${at}.metadata`,
+        message: `'metadata' must be a free-form object; got ${jsonKind(entry.metadata)}. It will be ignored at load time.`,
+      })
+    }
+    checkEngines(entry.engines, `${at}.engines`, errors, warnings)
+    checkNetwork(entry.network, `${at}.network`, warnings)
+    checkServerNetworks(entry.mcpServers, `${at}.`, warnings)
+  })
 }
 
 const BINARY_BASENAME = /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9_-])?$/
@@ -848,31 +910,20 @@ export async function validateMarketplaceManifest(
             )
           }
         }
-        if (plugin && typeof plugin === 'object' && !Array.isArray(plugin)) {
-          const entry = plugin as Record<string, unknown>
-          checkNetwork(entry.network, `plugins[${i}].network`, warnings)
-          checkServerNetworks(entry.mcpServers, `plugins[${i}].`, warnings)
-        }
       })
     }
   }
 
-  // Validate against schema.
-  // The base schemas are lenient (strip unknown keys) for runtime resilience,
-  // but this is a developer tool — authors want typo feedback. We rebuild the
-  // schema with .strict() here. Note .strict() on the outer object does NOT
-  // propagate into z.array() elements, so we also override the plugins array
-  // with strict entries to catch typos inside individual plugin entries too.
-  const strictMarketplaceSchema = PluginMarketplaceSchema()
-    .extend({
-      plugins: z.array(PluginMarketplaceEntrySchema().strict()),
-    })
-    .strict()
-  const result = strictMarketplaceSchema.safeParse(parsed)
+  // Unknown keys are warnings, as official 2.1.329; plugins are parsed as an
+  // array so a malformed entry is reported instead of becoming a placeholder.
+  const result = PluginMarketplaceSchema()
+    .extend({ plugins: z.array(PluginMarketplaceEntrySchema()) })
+    .safeParse(parsed)
 
   if (!result.success) {
     errors.push(...formatZodErrors(result.error))
   }
+  if (isPlainObject(parsed)) checkMarketplaceFields(parsed, errors, warnings)
 
   // Check for common issues and add warnings
   if (result.success) {
