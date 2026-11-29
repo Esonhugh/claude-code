@@ -12,6 +12,7 @@ import type { LoadedPlugin, PluginLoadResult } from '../../types/plugin.js'
 import * as pluginLoader from '../../utils/plugins/pluginLoader.js'
 import { formatPluginProvides, listPluginProvides } from '../../utils/plugins/pluginProvides.js'
 import { directoryProfileFails, formatDirectoryReport, lintPluginForDirectory, PROFILE_NEEDS_PLUGIN_FOLDER } from '../../utils/plugins/directoryChecks.js'
+import { formatInstallAdvice, installAdvice } from '../../utils/plugins/installAdvice.js'
 import { resolveForeignModStateDeclarations, validateManifest, validatePluginContents, type ValidationResult } from '../../utils/plugins/validatePlugin.js'
 import { pluginValidateHandler } from './plugins.js'
 
@@ -208,7 +209,7 @@ test.each(['declared', 'undeclared', 'broken-types', 'foreign-write'])(
     const bindings = {
       validateManifest, validatePluginContents, resolveForeignModStateDeclarations,
       listPluginProvides, formatPluginProvides,
-      directoryProfileFails, formatDirectoryReport, lintPluginForDirectory, PROFILE_NEEDS_PLUGIN_FOLDER,
+      directoryProfileFails, formatDirectoryReport, lintPluginForDirectory, PROFILE_NEEDS_PLUGIN_FOLDER, formatInstallAdvice, installAdvice,
       dirname, basename, plural, figures,
       readFile: async (path: string) => readFileSync(path, 'utf8'),
       jsonParse: JSON.parse,
@@ -388,7 +389,7 @@ test('a folder with both marketplace.json and plugin.json validates the plugin a
   await writeFile(join(root, 'hooks', 'hooks.json'), JSON.stringify({ hooks: { Stop: 'not-an-array' } }))
   const output = await runValidate(root)
   expect(output).toContain('Validating marketplace manifest')
-  expect(output).toContain('Validating plugin manifest')
+  expect(output).toContain(`Validating plugin: ${join(root, '.claude-plugin', 'plugin.json')}\n`)
   expect(output).toContain('Validating hooks')
   expect(output).toContain('Validation failed')
 })
@@ -513,4 +514,22 @@ test('plugin directory checks read inline hooks and MCP servers in plugin.json, 
   const broken = await runValidate(hooksBom)
   expect(broken).toContain(`  ${figures.pointer} hooks/hooks.json json: HOOKS_JSON_INVALID. Invalid JSON syntax: JSON Parse error: Unrecognized token (UTF-8 BOM at start of file). At runtime this breaks the entire plugin load.\n    Fix: Re-save the file as UTF-8 without a byte-order mark (BOM); the JSON itself may be fine. A broken hooks.json fails the whole plugin.`)
   expect(broken).not.toContain('(PRIVACY_URL_MISSING)')
+})
+
+test('a README with no marketplace install line gets the official Advice block', async () => {
+  const root = await pluginRoot('advised')
+  await writeFile(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'advised', version: '1.0.0', description: 'd', author: { name: 'a' }, license: 'MIT' }))
+  await writeFile(join(root, 'README.md'), `# Advised\n\n${Array.from({ length: 45 }, (_, i) => `w${i}`).join(' ')}\n`)
+  expect(await runValidate(root)).toContain(`${figures.info} Advice (does not change the verdict):\n\n  ${figures.pointer} ${join(root, 'README.md')}: This README has no line that installs "advised" from a marketplace. Add the install line, which works in one step on Claude Code 2.1.275 or later. Validate the folder that holds its marketplace.json to have <owner>/<repo> filled in, and the name its marketplace lists it under.\n      /plugin install advised --marketplace <owner>/<repo>\n`)
+  await writeFile(join(root, 'README.md'), `# Advised\n\nRun /plugin install advised@market to add it. ${Array.from({ length: 45 }, (_, i) => `w${i}`).join(' ')}\n`)
+  expect(await runValidate(root)).not.toContain('Advice (does not change the verdict)')
+})
+
+test('Advice strips terminal control characters from the README path like official', async () => {
+  const root = await pluginRoot('esc\u001b[31mred')
+  await writeFile(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'esc', version: '1.0.0', description: 'd', author: { name: 'a' }, license: 'MIT' }))
+  await writeFile(join(root, 'README.md'), `# Esc\n\n${Array.from({ length: 45 }, (_, i) => `w${i}`).join(' ')}\n`)
+  const advice = (await runValidate(root)).split('\n').find(line => line.includes('This README has no line'))!
+  expect(advice).toContain(`${join(root, 'README.md').replace('\u001b', '')}: This README`)
+  expect(advice).not.toContain('\u001b')
 })

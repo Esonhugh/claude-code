@@ -29,6 +29,7 @@ import { isInBundledMode } from '../../utils/bundledMode.js'
 import { errorMessage } from '../../utils/errors.js'
 import { pathExists } from '../../utils/file.js'
 import { logError } from '../../utils/log.js'
+import { formatInstallAdvice, installAdvice } from '../../utils/plugins/installAdvice.js'
 import { clearAllCaches } from '../../utils/plugins/cacheUtils.js'
 import { getInstallCounts } from '../../utils/plugins/installCounts.js'
 import {
@@ -504,7 +505,7 @@ export async function pluginValidateHandler(
       if (await pathExists(siblingPath)) {
         pluginResult = await validatePluginManifest(siblingPath)
         // biome-ignore lint/suspicious/noConsole:: intentional console output
-        console.log(`Validating plugin manifest: ${pluginResult.filePath}\n`)
+        console.log(`Validating plugin: ${pluginResult.filePath}\n`)
         printValidationResult(pluginResult)
       }
     }
@@ -583,6 +584,11 @@ export async function pluginValidateHandler(
     if (pluginRoot && directory)
       // biome-ignore lint/suspicious/noConsole:: intentional console output
       console.log(formatDirectoryReport(pluginRoot, directory, options.profile === 'directory' ? null : 'this command with --profile directory').join('\n'))
+    const advice = formatInstallAdvice(
+      await installAdvice(manifestPath, result, pluginResult && pluginResult !== result ? [pluginResult, ...contentResults] : contentResults),
+    )
+    // biome-ignore lint/suspicious/noConsole:: intentional console output
+    if (advice.length) console.log(advice.join('\n'))
     let directoryFailure: { reason: string; note?: string } | undefined
     if (options.profile === 'directory') {
       if (!directory)
