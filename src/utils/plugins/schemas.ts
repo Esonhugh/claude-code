@@ -383,7 +383,7 @@ export const PluginHooksSchema = lazySchema(() =>
       .describe(
         'The hooks provided by the plugin, in the same format as the one used for settings',
       ),
-    modules: z.array(z.string()).max(1, "hooks.json 'modules' names one hooks module per plugin; a second entry is refused").optional(),
+    modules: z.array(z.string()).max(1, 'hooks.json `modules` names one hooks module per plugin; a second entry is refused').optional(),
   }).refine(value => value.hooks !== undefined || (value.modules?.length ?? 0) > 0, {
     message: "hooks.json must have 'hooks' (the hook matchers) or 'modules' (hooks modules), or both",
   }),
