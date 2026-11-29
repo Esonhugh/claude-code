@@ -1182,7 +1182,8 @@ body.proj .main, body.proj .side, body.proj .artview, body.proj #panel-btn { dis
 .mod-svg { max-width: 100% }
 .mods-tab { display: flex; flex-direction: column; gap: 12px }
 .mod-status { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface) }
-.mod-pane { border: 1px solid var(--line); border-radius: 8px; background: var(--surface); overflow: hidden }
+/* Grows to its content so the details panel scrolls it, instead of shrinking and clipping it. */
+.mod-pane { flex-shrink: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); overflow: hidden }
 .mod-pane > header { display: flex; gap: 8px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--line) }
 .mod-pane > header b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px }
 .mod-pane > header .btn { padding: 2px 8px; font-size: 12px }
