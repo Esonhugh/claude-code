@@ -445,6 +445,13 @@ test('plugin directory checks read the README, license, icon, MCP servers and sy
   expect(output).toContain(`About these checks:\n\n  ${figures.pointer} System files: this command reads the folder on disk.`)
 })
 
+test('the plugin directory refuses a plugin.json name with non-ASCII characters like official 2.1.329', async () => {
+  const root = await pluginRoot('ascii')
+  await writeFile(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'c\u202ex\u00e9\u0007' }))
+  const output = await runValidate(root)
+  expect(output).toContain(`problems the plugin directory refuses a submission for:\n\n  ${figures.pointer} .claude-plugin/plugin.json name: IDENTIFIER_NON_ASCII. Plugin name "c\\u202ex\u00e9\\a" contains non-ASCII characters; directory names must be printable ASCII.\n`)
+})
+
 test('--profile directory with --strict fails on directory warnings; a marketplace is not a plugin folder', async () => {
   const root = await pluginRoot('full')
   await writeFile(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'full', version: '1.0.0', description: 'd', author: { name: 'a' }, license: 'MIT', icon: './logo.svg' }))

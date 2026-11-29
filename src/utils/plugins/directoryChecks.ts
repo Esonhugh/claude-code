@@ -15,6 +15,7 @@ const RULES = {
   PRIVACY_URL_MISSING: { title: 'No privacy policy URL', severity: 'warning', fix: 'Set `privacyPolicyUrl` in plugin.json.' },
   LISTING_URL_SCHEME: { title: 'Listing link or icon path not accepted', severity: 'warning', fix: null },
   PATH_TRAVERSAL: { title: 'Path climbs out of the plugin', severity: 'error', fix: 'Reference the file by its plain plugin-relative path (./servers.json).' },
+  IDENTIFIER_NON_ASCII: { title: null, severity: 'error', fix: null },
   MCPJSON_UNPARSEABLE: { title: null, severity: 'error', fix: null },
   MANIFEST_INVALID_JSON: { title: null, severity: 'error', fix: null },
   HOOKS_JSON_INVALID: { title: null, severity: 'error', fix: null },
@@ -90,6 +91,27 @@ function clip(text: string, max: number): string {
     count++
   }
   return out.trim()
+}
+
+const ESCAPES: Record<string, string> = { '"': '\\"', '\\': '\\\\', '\x07': '\\a', '\b': '\\b', '\f': '\\f', '\n': '\\n', '\r': '\\r', '\t': '\\t', '\v': '\\v' }
+
+// A double-quoted literal with every character that does not print written as an escape.
+function quoted(text: string): string {
+  let out = '"'
+  for (const char of text) {
+    const code = char.codePointAt(0) ?? 0
+    const hex = code.toString(16)
+    out +=
+      ESCAPES[char] ??
+      (/^[\p{L}\p{M}\p{N}\p{P}\p{S} ]$/u.test(char)
+        ? char
+        : code < 32 || code === 127
+          ? `\\x${hex.padStart(2, '0')}`
+          : code > 0xffff
+            ? `\\U${hex.padStart(8, '0')}`
+            : `\\u${hex.padStart(4, '0')}`)
+  }
+  return `${out}"`
 }
 
 function finding(code: RuleCode, file: string, field: string, message: string): DirectoryFinding {
@@ -479,6 +501,8 @@ export async function lintPluginForDirectory(pluginRoot: string): Promise<Direct
   const findings: DirectoryFinding[] = []
   if (await startsWithBom(root, MANIFEST))
     findings.push({ ...finding('MANIFEST_INVALID_JSON', MANIFEST, 'json', bomError), fix: bomFix })
+  if (typeof manifest.name === 'string' && /[^\x20-\x7E]/.test(manifest.name))
+    findings.push(finding('IDENTIFIER_NON_ASCII', MANIFEST, 'name', `Plugin name ${quoted(manifest.name)} contains non-ASCII characters; directory names must be printable ASCII.`))
   if (await startsWithBom(root, '.mcp.json'))
     findings.push({ ...finding('MCPJSON_UNPARSEABLE', '.mcp.json', 'json', `${bomError}. The loader skips this file, so none of its servers are configured.`), fix: `${bomFix} Until then every server in this file is ignored.` })
   const notes: string[] = []
