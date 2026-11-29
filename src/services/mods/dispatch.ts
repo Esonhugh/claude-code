@@ -169,19 +169,20 @@ export function dispatchModStream(options: {
         Atomics.add(clock, 0, 1n)
       }
       const stop = () => {
-        if (timer !== undefined) { clearTimeout(timer); timer = undefined; remaining -= performance.now() - started }
+        if (timer !== undefined) {
+          clearTimeout(timer); timer = undefined; remaining -= performance.now() - started
+          // An overdue timer never got to run: the host thread was stalled, not
+          // the hook. Give back the stalled time once per invocation.
+          if (!stalled && remaining <= -1) { stalled = true; remaining = Math.min(-remaining, allowance) }
+        }
         publish()
       }
       const resume = () => {
         if (!working || pauses || timer !== undefined || controller.signal.aborted) return
         started = performance.now()
-        const deadline = started + Math.max(0, remaining)
         timer = setTimeout(() => {
-          // A late timer means the host thread was stalled, not the hook: give
-          // back the stalled time once per invocation, as dispatchModEvent does.
-          const late = performance.now() - deadline
           stop()
-          if (!stalled && late >= 1) { stalled = true; remaining = Math.min(late, allowance); resume(); return }
+          if (remaining > 0) { resume(); return }
           timedOut = true
           const error = new Error(`Mod ${hook?.plugin} timed out for ${options.event}`)
           operationController.abort(error); expire?.(error); controller.abort(error)
@@ -659,6 +660,10 @@ export async function dispatchModEvent(options: {
         clearTimeout(timer)
         timer = undefined
         remaining -= performance.now() - started
+        // An overdue timer never got to run: the host thread was stalled, not
+        // the hook, whose answer may be queued behind the stall. Give back the
+        // stalled time once per invocation, so a hung hook still times out promptly.
+        if (!stalled && remaining <= -1) { stalled = true; remaining = Math.min(-remaining, allowance) }
       }
       publishBudget()
     }
@@ -673,14 +678,9 @@ export async function dispatchModEvent(options: {
         return
       if (pending > 0 || external > 0) return
       started = performance.now()
-      const deadline = started + Math.max(0, remaining)
       timer = setTimeout(() => {
-        // A late timer means the host thread was stalled, not the hook: the
-        // hook's answer may be queued behind the stall. Give back the stalled
-        // time once per invocation, so a hung hook still times out promptly.
-        const late = performance.now() - deadline
         stopTimer()
-        if (!stalled && late >= 1) { stalled = true; remaining = Math.min(late, allowance); startTimer(); return }
+        if (remaining > 0) { startTimer(); return }
         expire?.()
       }, Math.max(0, remaining))
       publishBudget()
