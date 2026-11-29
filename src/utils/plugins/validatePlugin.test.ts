@@ -841,6 +841,69 @@ test('warns on plugin.json fields Claude Code does not read like official 2.1.32
   ])
 })
 
+test.each([
+  ['>=2.1.0 garbage', '">=2.1.0 garbage"'],
+  [5, 'number'],
+  [null, 'null'],
+  ['^2.1\u200e', '"^2.1"'],
+  ['x'.repeat(300), `"${'x'.repeat(100)}… [+200 chars]"`],
+])('fails an engines["claude-code"] that is not a version range like official 2.1.329: %p', async (range, shown) => {
+  const root = await pluginRoot()
+  await writeFile(
+    join(root, '.claude-plugin', 'plugin.json'),
+    JSON.stringify({ name: 'eb', version: '1.0.0', description: 'd', author: { name: 'a' }, engines: { 'claude-code': range } }),
+  )
+  const result = await validatePluginManifest(join(root, '.claude-plugin', 'plugin.json'))
+  expect(result.success).toBe(false)
+  expect(result.errors).toEqual([
+    { path: 'engines.claude-code', message: `Must be a version range such as ">=2.1.0"; got ${shown}. It will be ignored at load time.` },
+  ])
+})
+
+test.each([{ 'claude-code': '' }, { 'claude-code': '>=2.1.0 <3' }, { node: '>=18' }])(
+  'accepts engines %p like official 2.1.329', async engines => {
+    const root = await pluginRoot()
+    await writeFile(
+      join(root, '.claude-plugin', 'plugin.json'),
+      JSON.stringify({ name: 'eb', version: '1.0.0', description: 'd', author: { name: 'a' }, engines }),
+    )
+    const result = await validatePluginManifest(join(root, '.claude-plugin', 'plugin.json'))
+    expect(result.errors).toEqual([])
+    expect(result.warnings).toEqual([])
+  },
+)
+
+test('warns on binaries entries install would ignore and on more entries than install fetches, like official 2.1.329', async () => {
+  const root = await pluginRoot()
+  const sha256 = 'a'.repeat(64)
+  const manifest = (binaries: unknown) => writeFile(
+    join(root, '.claude-plugin', 'plugin.json'),
+    JSON.stringify({ name: 'eb', version: '1.0.0', description: 'd', author: { name: 'a' }, binaries }),
+  )
+  const warnings = async () => (await validatePluginManifest(join(root, '.claude-plugin', 'plugin.json'))).warnings.map(w => `${w.path}: ${w.message}`)
+  const invalid = (name: string) => `binaries.${name}: Invalid binaries entry; it will be ignored at install time. The basename must match /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9_-])?$/ (lowercase, no leading or trailing dot) and the value must be an object with a 64-character lowercase-hex 'sha256'.`
+
+  await manifest({
+    ok: { sha256 }, Bad: { sha256 }, '.x': { sha256 }, 'a.': { sha256 }, a_: { sha256 }, 'a-b.c': { sha256, extra: 1 },
+    short: { sha256: 'abc' }, nobj: 3, arr: [sha256], up: { sha256: 'A'.repeat(64) },
+  })
+  expect(await warnings()).toEqual([invalid('Bad'), invalid('.x'), invalid('a.'), invalid('short'), invalid('nobj'), invalid('arr'), invalid('up')])
+
+  await manifest(Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`b${i}`, { sha256 }])))
+  expect(await warnings()).toEqual([
+    'binaries: 20 valid binaries entries declared, but only the first 16 are fetched at install time; the rest are ignored. Reduce the count or split across plugins.',
+  ])
+
+  await manifest(Object.fromEntries(Array.from({ length: 70 }, (_, i) => [`b${i}`, { sha256 }])))
+  expect(await warnings()).toEqual([
+    'binaries: 70 valid binaries entries declared, but the install hook processes at most 64; the rest are dropped entirely.',
+    'binaries: 64 valid binaries entries declared, but only the first 16 are fetched at install time; the rest are ignored. Reduce the count or split across plugins.',
+  ])
+
+  await manifest({})
+  expect(await warnings()).toEqual([])
+})
+
 test('shows plugin.json field names without control or invisible characters like official 2.1.329', async () => {
   const root = await pluginRoot()
   await writeFile(
