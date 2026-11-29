@@ -13,7 +13,7 @@ import * as pluginLoader from '../../utils/plugins/pluginLoader.js'
 import { formatPluginHosts, formatPluginProvides, listPluginProvides } from '../../utils/plugins/pluginProvides.js'
 import { directoryProfileFails, formatDirectoryReport, lintPluginForDirectory, PROFILE_NEEDS_PLUGIN_FOLDER } from '../../utils/plugins/directoryChecks.js'
 import { formatInstallAdvice, installAdvice } from '../../utils/plugins/installAdvice.js'
-import { resolveForeignModStateDeclarations, validateManifest, validatePluginContents, type ValidationResult } from '../../utils/plugins/validatePlugin.js'
+import { forDisplay, resolveForeignModStateDeclarations, validateManifest, validatePluginContents, type ValidationResult } from '../../utils/plugins/validatePlugin.js'
 import { pluginValidateHandler } from './plugins.js'
 
 // Execute the actual printer without importing unrelated marketplace services.
@@ -207,7 +207,7 @@ test.each(['declared', 'undeclared', 'broken-types', 'foreign-write'])(
     const exits: number[] = []
     const forbidden = () => { throw new Error('plugin loading forbidden') }
     const bindings = {
-      validateManifest, validatePluginContents, resolveForeignModStateDeclarations,
+      forDisplay, validateManifest, validatePluginContents, resolveForeignModStateDeclarations,
       listPluginProvides, formatPluginProvides, formatPluginHosts,
       directoryProfileFails, formatDirectoryReport, lintPluginForDirectory, PROFILE_NEEDS_PLUGIN_FOLDER, formatInstallAdvice, installAdvice,
       dirname, basename, plural, figures,
