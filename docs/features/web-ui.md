@@ -174,7 +174,7 @@ Status、Files、Agents 一直在；Workflow、Terminals、Monitor、Background 
 | Terminals | Terminal 工具开的终端，每个终端是一个抽屉，可以同时展开几个；彩色屏幕每秒刷新，下面的输入框回车把一行发进终端，Ctrl+C 按钮发中断，行上的“停止”结束它 |
 | Monitor | Monitor 任务和最近的事件 |
 | Background Tasks | 后台 shell、终端、Monitor 等任务的命令、状态、时长和最后一行输出，可以停止 |
-| Mod 面板 | 启用的 [Mod](mods.md) 用 `$.ui.open` 打开的每个面板各占一个页签，排在 Files 和 Workspace Files 之后，页签名是面板标题；面板关闭后页签消失，选着它时回到 Status。面板上的“Open on canvas”把它作为一个页签放进中间栏（和文件预览并列，切换页签时 Mod 保留自己的状态） |
+| Mod 面板 | 启用的 [Mod](mods.md) 用 `$.ui.open` 打开的每个面板各占一个页签，排在所有内置页签（含 Mods 状态汇总）之后，页签名是面板标题；面板关闭后页签消失，选着它时回到 Status。面板上的“Open on canvas”把它作为一个页签放进中间栏（和文件预览并列，切换页签时 Mod 保留自己的状态） |
 | Mods | 有 Mod 写了状态条目时出现，列出这些条目 |
 
 Mod 画在终端里的东西在网页里也有对应位置：输入框上方的状态条（band）、输入框上方的 toast、对话里被 `ui.render` hook 改写的消息行、输入框的改写 / 补全 / 装饰，以及 Mod 自己的斜杠命令。Mod 用的终端颜色（red、gray 等）跟随当前配色和浅色 / 深色，输入框里的装饰和面板里的颜色一致。Mod 的 Client 代码在独立来源的沙箱 iframe + Worker 里运行，不能联网，不能 `eval`，卡住 2 秒就被停止。

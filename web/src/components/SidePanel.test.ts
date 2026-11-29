@@ -226,7 +226,7 @@ describe('Tmux in the chat details sidebar', () => {
     }
   })
 
-  it('gives each Mod pane its own tab after Files and Workspace Files', async () => {
+  it('gives each Mod pane its own tab after every built-in tab', async () => {
     const react = await import('react')
     ;(globalThis as { React?: unknown }).React ??= react
     const { renderToStaticMarkup } = await import('react-dom/server')
@@ -246,8 +246,8 @@ describe('Tmux in the chat details sidebar', () => {
     }))
     const html = render('mod:notes')
     const labels = [...html.matchAll(/role="tab"[^>]*>([^<]+)/g)].map(m => m[1])
-    expect(labels.filter(x => x !== 'workspaceFilesTab').slice(0, 4)).toEqual(['Status', 'Files', 'GitHub', 'Notes'])
-    expect(labels.indexOf('workspaceFilesTab')).toBeLessThan(labels.indexOf('GitHub'))
+    expect(labels.slice(-2)).toEqual(['GitHub', 'Notes'])
+    expect(labels.indexOf('Agents')).toBeLessThan(labels.indexOf('GitHub'))
     expect(labels).not.toContain('Mods')
     expect(html).toMatch(/aria-selected="true"[^>]*>Notes/)
     expect(html).toContain('<span class="mono mod-plugin">notes</span>')

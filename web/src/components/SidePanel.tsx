@@ -619,7 +619,6 @@ export function SidePanel({
       { id: 'status', label: 'Status' },
       { id: 'files', label: 'Files', count: files },
       { id: 'workspace', label: t('workspaceFilesTab') },
-      ...chat.mods.panes.map(x => ({ id: `mod:${x.id}` as const, label: x.title })),
       { id: 'agents', label: 'Agents', count: agents },
       { id: 'workflow', label: 'Workflow' },
       { id: 'terminals', label: 'Terminals', count: terminals.length },
@@ -631,12 +630,12 @@ export function SidePanel({
     x =>
       x.id === 'workspace' ? workspaceTreeSupported : (
         ['status', 'files', 'agents', baseTab].includes(x.id) ||
-        x.id.startsWith('mod:') ||
         used.includes(x.id as Pane) ||
         (x.id === 'mods' && Object.keys(chat.mods.status).length > 0)
       ),
   )
   if (tmux) tabs.push({ id: 'tmux', label: tmux.name })
+  tabs.push(...chat.mods.panes.map(x => ({ id: `mod:${x.id}` as const, label: x.title })))
   return (
     <DetailPanel t={t} open={open} onClose={onClose}>
       <DetailTabs
