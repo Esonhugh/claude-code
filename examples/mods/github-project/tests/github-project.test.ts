@@ -35,6 +35,7 @@ describe('github-project', () => {
         pull(2, 'Fix', 'OPEN', ['https://github.com/example/project/issues/1'], true),
         pull(3, 'Chore', 'MERGED', ['https://github.com/other/repo/issues/4']),
         { ...pull(7, 'fix: titled (#5)', 'MERGED'), body: 'Also closes #6.' },
+        pull(8, 'Case', 'MERGED', ['https://github.com/Example/PROJECT/issues/5']),
       ])),
     })
     await $.session.start({ surface: 'desktop', isInteractive: true, cwd: '/work' } as any)
@@ -46,7 +47,7 @@ describe('github-project', () => {
         '|---|---|---|---|',
         '| [#1](https://github.com/example/project/issues/1) | \\<fixture\\> \\| a\\_b | [#2](https://github.com/example/project/pull/2) draft | open |',
         '| [#4](https://github.com/example/project/issues/4) | Lonely | — | closed |',
-        '| [#5](https://github.com/example/project/issues/5) | Titled | [#7](https://github.com/example/project/pull/7) merged | closed |',
+        '| [#5](https://github.com/example/project/issues/5) | Titled | [#7](https://github.com/example/project/pull/7) merged, [#8](https://github.com/example/project/pull/8) merged | closed |',
         '| [#6](https://github.com/example/project/issues/6) | Body | [#7](https://github.com/example/project/pull/7) merged | open |',
       ].join('\n'),
       [
@@ -86,13 +87,13 @@ describe('github-project', () => {
   test('the configured origin is read, not the one rewritten by url.<base>.insteadOf', async ($, on) => {
     const w = world(on, {
       'git remote': ok('https://mirror.example.com/proxy/github.com/example/project.git\n'),
-      'git config': ok('https://github.com/example/project.git\n'),
+      'git config': ok('https://github.com/example/project.git\nhttps://gitlab.com/example/mirror.git\n'),
       'gh pr': ok('[]'),
     })
     await $.session.start({ surface: 'desktop', isInteractive: true, cwd: '/work' } as any)
     const ui = await $.ui.mount({ plugin: 'github-project', surface: 'desktop', component: 'Pane', requestId: 'github-project', props: PANE_PROPS } as any)
     expect(w.opened.length).toBeGreaterThan(0)
-    expect(w.ran).toContainEqual(['git', 'config', '--get', 'remote.origin.url'])
+    expect(w.ran).toContainEqual(['git', 'config', '--get-all', 'remote.origin.url'])
     await ui.unmount()
   })
 

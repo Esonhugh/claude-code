@@ -39,8 +39,9 @@ async function refresh($) {
 async function detect($) {
   const cwd = await $.session.cwd();
   // The configured URL: `git remote get-url` applies url.<base>.insteadOf and may hide github.com.
-  const origin = await $.process.run(["git", "config", "--get", "remote.origin.url"], { cwd }).catch(() => undefined);
-  const repo = origin?.exitCode === 0 ? repositoryOf(origin.stdout) : undefined;
+  // With several URLs Git fetches from the first.
+  const origin = await $.process.run(["git", "config", "--get-all", "remote.origin.url"], { cwd }).catch(() => undefined);
+  const repo = origin?.exitCode === 0 ? repositoryOf(origin.stdout.split("\n")[0]) : undefined;
   if (!repo) return undefined; // not a GitHub project: no pane
   view = { repo, loading: true };
   await $.ui.open({ id: PANE, title: "GitHub" });
@@ -114,8 +115,9 @@ function tables(issues, pulls) {
 // `Closes #12` in the body count too. Only issues of this repository: a pull request may close issues elsewhere.
 const CLOSING = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)\b/gi;
 function closes(row, issuePrefix) {
+  // GitHub names are case-insensitive, and the origin may spell them differently from the API.
   const linked = (Array.isArray(row.closingIssuesReferences) ? row.closingIssuesReferences : []).flatMap(ref =>
-    Number.isInteger(ref?.number) && ref.url === `${issuePrefix}${ref.number}` ? [ref.number] : [],
+    Number.isInteger(ref?.number) && typeof ref.url === "string" && ref.url.toLowerCase() === `${issuePrefix}${ref.number}`.toLowerCase() ? [ref.number] : [],
   );
   const titled = [...row.title.matchAll(/\(#(\d+)\)/g)].map(m => Number(m[1]));
   const body = typeof row.body === "string" ? [...row.body.matchAll(CLOSING)].map(m => Number(m[1])) : [];
