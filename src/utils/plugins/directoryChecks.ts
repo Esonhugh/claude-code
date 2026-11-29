@@ -444,8 +444,9 @@ async function connections(root: string, manifest: Record<string, unknown>, find
   for (const inline of Array.isArray(manifest.hooks) ? manifest.hooks : [manifest.hooks])
     if (isObject(inline)) hooksFiles.push({ file: MANIFEST, value: { hooks: inline } })
   for (const { file, field } of filesOf(manifest.hooks)) {
-    if (climbs(file)) {
-      findings.push(finding('PATH_TRAVERSAL', MANIFEST, `hooks${field}`, `Path contains ".." which could be a path traversal attempt: ${clip(file, 200)}`))
+    // Official 2.1.329 checks hooks paths for a plain "..", names them hooks[i] even for a string, and gives no fix.
+    if (file.includes('..')) {
+      findings.push({ ...finding('PATH_TRAVERSAL', MANIFEST, `hooks${field || '[0]'}`, `Path contains ".." which could be a path traversal attempt: ${file}`), fix: null })
       continue
     }
     hooksFiles.push({ file: file.replace(/^\.\//, ''), value: await readConfig(root, file, 'hooks', findings) })
