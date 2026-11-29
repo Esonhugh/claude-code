@@ -624,17 +624,16 @@ export function SidePanel({
       { id: 'terminals', label: 'Terminals', count: terminals.length },
       { id: 'monitor', label: 'Monitor', count: monitors.length },
       { id: 'bg', label: 'Background Tasks', count: background.length },
-      { id: 'mods', label: 'Mods' },
     ] satisfies { id: SideTab; label: string; count?: number }[]
   ).filter(
     x =>
       x.id === 'workspace' ? workspaceTreeSupported : (
         ['status', 'files', 'agents', baseTab].includes(x.id) ||
-        used.includes(x.id as Pane) ||
-        (x.id === 'mods' && Object.keys(chat.mods.status).length > 0)
+        used.includes(x.id as Pane)
       ),
   )
   if (tmux) tabs.push({ id: 'tmux', label: tmux.name })
+  if (Object.keys(chat.mods.status).length > 0 || baseTab === 'mods') tabs.push({ id: 'mods', label: 'Mods' })
   tabs.push(...chat.mods.panes.map(x => ({ id: `mod:${x.id}` as const, label: x.title })))
   return (
     <DetailPanel t={t} open={open} onClose={onClose}>
