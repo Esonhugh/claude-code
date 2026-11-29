@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import { accountText, connectionRows, peerAddress } from './SidePanel'
+import type { TmuxSelection } from '../tmux'
 import type { T } from './ui'
 
 describe('accountText', () => {
@@ -115,6 +116,7 @@ describe('Status compact button', () => {
         onModsRequest: async () => ({}),
         onModCanvas: () => {},
         onCompact: () => {},
+        onCloseTmux: () => {},
         onClose: () => {},
       }),
     )
@@ -144,5 +146,115 @@ describe('usageRows', () => {
       },
     })
     expect(rows.map(([label]) => label)).toEqual(expect.arrayContaining(['quota5hLabel', 'quotaWeekLabel']))
+  })
+})
+
+describe('Tmux in the chat details sidebar', () => {
+  const render = async (tmuxSelection?: TmuxSelection) => {
+    const react = await import('react')
+    ;(globalThis as { React?: unknown }).React ??= react
+    const { renderToStaticMarkup } = await import('react-dom/server')
+    const { SidePanel } = await import('./SidePanel')
+    const { initialState, reduce } = await import('../protocol')
+    const state = reduce(initialState, {
+      type: 'assistant', message: { id: 'a1', content: [
+        { type: 'tool_use', name: 'Read', id: 'read', input: { file_path: '/fixture/note.txt' } },
+        { type: 'tool_use', name: 'Tmux', id: 'capture', input: { action: 'capture-pane', target: 'pane-a' } },
+      ] },
+    })
+    const chat = reduce(state, {
+      type: 'user', message: { content: [
+        { type: 'tool_result', tool_use_id: 'capture', content: JSON.stringify({ text: '<b>one</b>\r\ntwo', exitCode: 0 }) },
+      ] },
+    })
+    const nop = () => {}
+    return renderToStaticMarkup(react.createElement(SidePanel, {
+      t: (key => key) as T, open: true, tab: 'files', setTab: nop, sessionId: 's1',
+      currentFile: '/fixture/note.txt', chat: { ...chat, mode: 'readonly', start: 0 }, title: 'chat', models: [], statusText: 'idle',
+      agentsView: { kind: 'tree' }, setAgentsView: nop, setWorkflowId: nop, onOpenFile: nop, onStopTask: nop,
+      onSendTask: async () => {}, agentInput: { tools: {} as never, models: [] } as never,
+      onRequest: async () => ({}), onModsRequest: async () => ({}), onModCanvas: nop, onCloseTmux: nop, onClose: nop,
+      tmuxSelection,
+    }))
+  }
+
+  it('shows the selected snapshot in the existing shell and preserves the Files tab', async () => {
+    const html = await render({ sessionId: 's1', toolUseId: 'capture' })
+    expect(html).toContain('class="side open"')
+    expect(html).toMatch(/aria-selected="true"[^>]*>Tmux<\/button>/)
+    expect(html).toMatch(/aria-selected="false"[^>]*>Files/)
+    expect(html).toContain('&lt;b&gt;one&lt;/b&gt;\ntwo</pre>')
+    expect(html).toContain('tmuxResultJson')
+    expect(html).not.toContain('class="filelist"')
+  })
+
+  it('shows the launch command and working directory of a new-session call', async () => {
+    const react = await import('react')
+    ;(globalThis as { React?: unknown }).React ??= react
+    const { renderToStaticMarkup } = await import('react-dom/server')
+    const { SidePanel } = await import('./SidePanel')
+    const { initialState, reduce } = await import('../protocol')
+    const chat = reduce(reduce(initialState, {
+      type: 'assistant', message: { id: 'a1', content: [
+        { type: 'tool_use', name: 'Tmux', id: 'start', input: { action: 'new-session', command: 'bun', args: ['run', 'dev'], cwd: '/fixture/app' } },
+      ] },
+    }), {
+      type: 'user', message: { content: [
+        { type: 'tool_result', tool_use_id: 'start', content: JSON.stringify({ sessionId: 'pane-b', preview: 'ready' }) },
+      ] },
+    })
+    const nop = () => {}
+    const html = renderToStaticMarkup(react.createElement(SidePanel, {
+      t: (key => key) as T, open: true, tab: 'files', setTab: nop, sessionId: 's1',
+      chat: { ...chat, mode: 'readonly', start: 0 }, title: 'chat', models: [], statusText: 'idle',
+      agentsView: { kind: 'tree' }, setAgentsView: nop, setWorkflowId: nop, onOpenFile: nop, onStopTask: nop,
+      onSendTask: async () => {}, agentInput: { tools: {} as never, models: [] } as never,
+      onRequest: async () => ({}), onModsRequest: async () => ({}), onModCanvas: nop, onCloseTmux: nop, onClose: nop,
+      tmuxSelection: { sessionId: 's1', toolUseId: 'start' },
+    }))
+    expect(html).toContain('new-session · pane-b')
+    expect(html).toContain('bun run dev\ncwd: /fixture/app</pre>')
+    expect(html).toContain('ready</pre>')
+  })
+
+  it('restores the real Files pane without a matching session and tool selection', async () => {
+    for (const selection of [undefined, { sessionId: 'old', toolUseId: 'capture' }, { sessionId: 's1', toolUseId: 'read' }]) {
+      const html = await render(selection)
+      expect(html).toMatch(/aria-selected="true"[^>]*>Files/)
+      expect(html).toContain('note.txt')
+      expect(html).not.toContain('tmux-details')
+    }
+  })
+
+  it('gives each Mod pane its own tab after every built-in tab', async () => {
+    const react = await import('react')
+    ;(globalThis as { React?: unknown }).React ??= react
+    const { renderToStaticMarkup } = await import('react-dom/server')
+    const { SidePanel } = await import('./SidePanel')
+    const { initialState } = await import('../protocol')
+    const nop = () => {}
+    const mods = { ...initialState.mods, panes: [
+      { id: 'github-project', title: 'GitHub', plugin: 'github-project' },
+      { id: 'notes', title: 'Notes', plugin: 'notes' },
+    ] }
+    const render = (tab: string) => renderToStaticMarkup(react.createElement(SidePanel, {
+      t: (key => key) as T, open: true, tab: tab as never, setTab: nop, sessionId: 's1',
+      chat: { ...initialState, mods, mode: 'readonly', start: 0 }, title: 'chat', models: [], statusText: 'idle',
+      agentsView: { kind: 'tree' }, setAgentsView: nop, setWorkflowId: nop, onOpenFile: nop, onStopTask: nop,
+      onSendTask: async () => {}, agentInput: { tools: {} as never, models: [] } as never,
+      onRequest: async () => ({}), onModsRequest: async () => ({}), onModCanvas: nop, onCloseTmux: nop, onClose: nop,
+    }))
+    const html = render('mod:notes')
+    const labels = [...html.matchAll(/role="tab"[^>]*>([^<]+)/g)].map(m => m[1])
+    expect(labels.slice(-2)).toEqual(['GitHub', 'Notes'])
+    expect(labels.indexOf('Agents')).toBeLessThan(labels.indexOf('GitHub'))
+    expect(labels).not.toContain('Mods')
+    expect(html).toMatch(/aria-selected="true"[^>]*>Notes/)
+    expect(html).toContain('<span class="mono mod-plugin">notes</span>')
+    // Unselected Mod panes stay mounted but hidden, so a Mod client keeps its state across tab switches.
+    expect(html).toMatch(/<div hidden="">\s*<section class="mods-tab mod-pane"><header><b>GitHub</)
+    expect(html).not.toMatch(/<div hidden="">\s*<section class="mods-tab mod-pane"><header><b>Notes</)
+    expect(render('files')).toMatch(/<div hidden="">\s*<section class="mods-tab mod-pane"><header><b>Notes</)
+    expect(render('mod:gone')).toMatch(/aria-selected="true"[^>]*>Status/)
   })
 })
