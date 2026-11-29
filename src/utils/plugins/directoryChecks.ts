@@ -15,8 +15,9 @@ const RULES = {
   PRIVACY_URL_MISSING: { title: 'No privacy policy URL', severity: 'warning', fix: 'Set `privacyPolicyUrl` in plugin.json.' },
   LISTING_URL_SCHEME: { title: 'Listing link or icon path not accepted', severity: 'warning', fix: null },
   PATH_TRAVERSAL: { title: 'Path climbs out of the plugin', severity: 'error', fix: 'Reference the file by its plain plugin-relative path (./servers.json).' },
+  MANIFEST_INVALID_JSON: { title: null, severity: 'error', fix: null },
   ARCHIVE_OS_METADATA_FILE: { title: 'macOS or Windows system file in the plugin', severity: 'warning', fix: null },
-} satisfies Record<string, { title: string; severity: Severity; fix: string | null }>
+} satisfies Record<string, { title: string | null; severity: Severity; fix: string | null }>
 
 type RuleCode = keyof typeof RULES
 
@@ -311,7 +312,7 @@ async function readJson(root: string, file: string): Promise<unknown> {
   const read = await readPluginFile(root, file, README_MAX_BYTES)
   if (!read.bytes) return undefined
   try {
-    return JSON.parse(read.bytes.toString('utf-8'))
+    return JSON.parse(read.bytes.toString('utf-8').replace(/^\uFEFF/, ''))
   } catch {
     return undefined
   }
@@ -334,7 +335,8 @@ async function connections(root: string, manifest: Record<string, unknown>, find
   let remote = false
   const moduleFiles: string[] = []
   const servers = mcpConfigs(await readJson(root, '.mcp.json'))
-  if (isObject(manifest.mcpServers)) servers.push(...mcpConfigs(manifest.mcpServers))
+  for (const inline of Array.isArray(manifest.mcpServers) ? manifest.mcpServers : [manifest.mcpServers])
+    if (isObject(inline)) servers.push(...mcpConfigs(inline))
   for (const { file, field } of filesOf(manifest.mcpServers)) {
     if (climbs(file)) {
       findings.push(finding('PATH_TRAVERSAL', MANIFEST, `mcpServers${field}`, `Path contains ".." which could be a path traversal attempt: ${clip(file, 200)}`))
@@ -348,7 +350,8 @@ async function connections(root: string, manifest: Record<string, unknown>, find
   }
 
   const hooksFiles: { file: string; value: unknown }[] = [{ file: 'hooks/hooks.json', value: await readJson(root, 'hooks/hooks.json') }]
-  if (isObject(manifest.hooks)) hooksFiles.push({ file: MANIFEST, value: manifest.hooks })
+  for (const inline of Array.isArray(manifest.hooks) ? manifest.hooks : [manifest.hooks])
+    if (isObject(inline)) hooksFiles.push({ file: MANIFEST, value: { hooks: inline } })
   for (const { file, field } of filesOf(manifest.hooks)) {
     if (climbs(file)) {
       findings.push(finding('PATH_TRAVERSAL', MANIFEST, `hooks${field}`, `Path contains ".." which could be a path traversal attempt: ${clip(file, 200)}`))
@@ -461,6 +464,9 @@ export async function lintPluginForDirectory(pluginRoot: string): Promise<Direct
   const manifest = await readJson(root, MANIFEST)
   if (!isObject(manifest)) return null
   const findings: DirectoryFinding[] = []
+  const manifestBytes = (await readPluginFile(root, MANIFEST, README_MAX_BYTES)).bytes
+  if (manifestBytes?.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])))
+    findings.push({ ...finding('MANIFEST_INVALID_JSON', MANIFEST, 'json', 'Invalid JSON syntax: JSON Parse error: Unrecognized token (UTF-8 BOM at start of file)'), fix: 'Re-save the file as UTF-8 without a byte-order mark (BOM); the JSON itself may be fine.' })
   const notes: string[] = []
   const claudePlugin = await readdir(path.join(root, '.claude-plugin'), { withFileTypes: true }).catch(() => [])
   if (claudePlugin.some(entry => entry.name === 'marketplace.json' && entry.isFile())) notes.push(MARKETPLACE_NOTE)

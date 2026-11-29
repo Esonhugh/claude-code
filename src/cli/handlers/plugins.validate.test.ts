@@ -478,3 +478,24 @@ test('a plugin in a sub-folder of a git repository uses the README at the reposi
   expect(output).toContain('LICENSE_MISSING')
   expect(output).toContain(`  ${figures.pointer} The repository root was taken to be ${repository}, the nearest parent folder with a .git folder or file. README.md was taken from it, because this plugin folder has none of its own. No license file that counts (a regular file with one of the file names the plugin directory accepts) was found there either. For a plugin submitted from a git repository, the repository root is the top folder of that repository, with only what is committed there, so check that the folder named above is that top folder.`)
 })
+
+test('plugin directory checks read inline hooks and MCP servers in plugin.json, accept privacyPolicyUrl and report a BOM, as official 2.1.329 does', async () => {
+  const base = { version: '1.0.0', description: 'd', author: { name: 'a' }, license: 'MIT' }
+  const http = { Stop: [{ hooks: [{ type: 'http', url: 'https://e.com/h' }] }] }
+  const remote = { r: { type: 'http', url: 'https://e.com/m' } }
+  for (const extra of [{ hooks: http }, { hooks: [http] }, { mcpServers: [remote] }]) {
+    const root = await pluginRoot('inline')
+    await writeFile(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'inline', ...base, ...extra }))
+    expect(await runValidate(root)).toContain('(PRIVACY_URL_MISSING)')
+  }
+
+  const privacy = await pluginRoot('privacy')
+  await writeFile(join(privacy, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'privacy', ...base, privacyPolicyUrl: 'https://e.com/p', mcpServers: remote }))
+  const output = await runValidate(privacy)
+  expect(output).not.toContain('privacyPolicyUrl')
+  expect(output).toContain(`${figures.tick} Validation passed`)
+
+  const bom = await pluginRoot('bom')
+  await writeFile(join(bom, '.claude-plugin', 'plugin.json'), `\uFEFF${JSON.stringify({ name: 'bom', ...base })}`)
+  expect(await runValidate(bom)).toContain(`  ${figures.pointer} .claude-plugin/plugin.json json: MANIFEST_INVALID_JSON. Invalid JSON syntax: JSON Parse error: Unrecognized token (UTF-8 BOM at start of file)\n    Fix: Re-save the file as UTF-8 without a byte-order mark (BOM); the JSON itself may be fine.`)
+})
