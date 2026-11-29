@@ -2,6 +2,7 @@ import { createHash } from 'crypto'
 import type { Dirent, Stats } from 'fs'
 import { lstat, readdir, readFile, realpath, stat } from 'fs/promises'
 import * as path from 'path'
+import { validRange } from 'semver'
 import { z } from 'zod/v4'
 import { engineFormNotes, engineFormSpelling } from '../../services/mods/engineForm.js'
 import { coreNouns, loadModDeclaration } from '../../services/mods/loader.js'
@@ -134,6 +135,7 @@ function unknownFieldMessage(key: string, known: Set<string>, marketplaceOnly?: 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
+const UNSAFE_ENGINE_RANGE = /[\p{Cc}\u200E\u200F\u202A-\u202E\u2066-\u2069]/u
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
 
 // Official 2.1.329 shows every validation line this way: invisible characters dropped,
@@ -169,7 +171,11 @@ export function forDisplay(result: ValidationResult, filePathMax?: number): Vali
   }
 }
 
-function checkManifestFields(raw: Record<string, unknown>, warnings: ValidationWarning[]): void {
+function checkManifestFields(
+  raw: Record<string, unknown>,
+  errors: ValidationError[],
+  warnings: ValidationWarning[],
+): void {
   for (const key of Object.keys(raw)) {
     if (key === 'capabilities') {
       warnings.push({
@@ -212,6 +218,59 @@ function checkManifestFields(raw: Record<string, unknown>, warnings: ValidationW
     warnings.push({
       path: 'engines',
       message: `'engines' must be an object such as { "claude-code": ">=2.1.0" }; got ${jsonKind(raw.engines)}. It will be ignored at load time.`,
+    })
+  } else if (isPlainObject(raw.engines) && Object.hasOwn(raw.engines, 'claude-code')) {
+    const range = raw.engines['claude-code']
+    if (
+      typeof range !== 'string' ||
+      range.length > 256 ||
+      UNSAFE_ENGINE_RANGE.test(range) ||
+      validRange(range) === null
+    ) {
+      errors.push({
+        path: 'engines.claude-code',
+        message: `Must be a version range such as ">=2.1.0"; got ${typeof range === 'string' ? `"${displayText(range, 100)}"` : jsonKind(range)}. It will be ignored at load time.`,
+      })
+    }
+  }
+}
+
+const BINARY_BASENAME = /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9_-])?$/
+const BINARY_SHA256 = /^[0-9a-f]{64}$/
+const MAX_INSTALLED_BINARIES = 64
+const MAX_FETCHED_BINARIES = 16
+
+function checkBinaries(binaries: unknown, warnings: ValidationWarning[]): void {
+  if (binaries === undefined) return
+  if (!isPlainObject(binaries)) {
+    warnings.push({
+      path: 'binaries',
+      message: `'binaries' must be an object mapping basenames to { sha256 }; got ${jsonKind(binaries)}. It will be ignored at install time.`,
+    })
+    return
+  }
+  let valid = 0
+  for (const [name, entry] of Object.entries(binaries)) {
+    if (BINARY_BASENAME.test(name) && isRecord(entry) && typeof entry.sha256 === 'string' && BINARY_SHA256.test(entry.sha256)) {
+      valid++
+      continue
+    }
+    warnings.push({
+      path: `binaries.${name}`,
+      message: `Invalid binaries entry; it will be ignored at install time. The basename must match ${String(BINARY_BASENAME)} (lowercase, no leading or trailing dot) and the value must be an object with a 64-character lowercase-hex 'sha256'.`,
+    })
+  }
+  if (valid > MAX_INSTALLED_BINARIES) {
+    warnings.push({
+      path: 'binaries',
+      message: `${valid} valid binaries entries declared, but the install hook processes at most ${MAX_INSTALLED_BINARIES}; the rest are dropped entirely.`,
+    })
+  }
+  const installed = Math.min(valid, MAX_INSTALLED_BINARIES)
+  if (installed > MAX_FETCHED_BINARIES) {
+    warnings.push({
+      path: 'binaries',
+      message: `${installed} valid binaries entries declared, but only the first ${MAX_FETCHED_BINARIES} are fetched at install time; the rest are ignored. Reduce the count or split across plugins.`,
     })
   }
 }
@@ -612,14 +671,9 @@ export async function validatePluginManifest(
     const raw = parsed as Record<string, unknown>
     await checkComponentPaths(raw, pluginRoot, errors)
     checkServerNetworks(raw.mcpServers, '', warnings)
-    checkManifestFields(raw, warnings)
+    checkManifestFields(raw, errors, warnings)
     checkNetwork(raw.network, 'network', warnings)
-    if (raw.binaries !== undefined && !isPlainObject(raw.binaries)) {
-      warnings.push({
-        path: 'binaries',
-        message: `'binaries' must be an object mapping basenames to { sha256 }; got ${jsonKind(raw.binaries)}. It will be ignored at install time.`,
-      })
-    }
+    checkBinaries(raw.binaries, warnings)
   }
 
   // Check for common issues and add warnings
