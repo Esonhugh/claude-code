@@ -176,6 +176,13 @@ describe('shell and skill cards', () => {
     expect(withOptions).not.toContain('Description')
   })
 
+  it('strips terminal formatting from Bash and Skill previews', async () => {
+    const bash = await render([call('Bash', { command: '\u001b[0m\n\u001b[31mprintf first\u001b[0m' })])
+    expect(bash).toContain('<span class="tcmd">printf first</span>')
+    const skill = await render([call('Skill', { skill: 'test:fixture', args: '\u001b[31m--check\u001b[0m' })])
+    expect(skill).toContain('<span class="tcmd">test:fixture --check</span>')
+  })
+
   it('keeps partial Bash input generic until the completed input arrives', async () => {
     const events = [
       stream({ type: 'message_start', message: { id: 'a1' } }),

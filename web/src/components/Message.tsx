@@ -367,8 +367,8 @@ function ToolCard({ block, t }: { block: Extract<Block, { kind: 'tool' }>; t: T 
   const bashInput = typeof command === 'string' && (description === undefined || typeof description === 'string')
   const skillInput = typeof skill === 'string' && !!skill.trim() && (args === undefined || typeof args === 'string')
   const bashDescription = bashInput ? description?.trim() : undefined
-  const bashSummary = bashInput ? command.split('\n').find(line => line.trim()) : undefined
-  const skillSummary = skillInput ? `${skill} ${args ?? ''}`.replace(/\s+/g, ' ').trim() : undefined
+  const bashSummary = bashInput ? stripAnsi(command).split('\n').find(line => line.trim()) ?? '' : undefined
+  const skillSummary = skillInput ? stripAnsi(`${skill} ${args ?? ''}`).replace(/\s+/g, ' ').trim() : undefined
   const extraInput = bashInput ? bashOptions : skillInput ? skillOptions : undefined
   const card = (
     <details
