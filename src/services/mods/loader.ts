@@ -1805,13 +1805,21 @@ async function readModDeclaration(input: ModLoadInput): Promise<ModDeclaration> 
   function importFail(from: string, specifier: string, reason: string): never {
     throw new ModLoadError(`cannot import "${specifier}" (from ${relative(root, from).split(sep).join('/') || from}): ${reason}`)
   }
-  async function load(path: string) {
+  // Official 2.1.329 words a hooks module entrypoint it cannot read as `<plugin>: <path>: no such file` and the like.
+  async function load(path: string, entry = false) {
     if (seen.has(path)) return
     if (!within(root, path)) fail(path, 'path is outside plugin root')
-    const actual = await realpath(path)
-    if (!within(rootReal, actual)) fail(path, 'realpath is outside plugin root')
+    let actual: string
+    try {
+      actual = await realpath(path)
+    } catch (error) {
+      if (!entry) throw error
+      const code = (error as NodeJS.ErrnoException)?.code ?? 'EIO'
+      fail(path, code === 'EMFILE' || code === 'ENFILE' ? `not read, no file descriptor free (${code})` : 'no such file')
+    }
+    if (!within(rootReal, actual)) fail(path, entry ? `${actual} resolves outside the plugin's folder` : 'realpath is outside plugin root')
     if (!esmModuleExtensions.includes(extname(path))) fail(path, 'only TS/JS ESM files are supported')
-    if (!(await stat(actual)).isFile()) fail(path, 'module must be a regular file')
+    if (!(await stat(actual)).isFile()) fail(path, entry ? 'not a regular file' : 'module must be a regular file')
     if (seen.size >= 4096) fail(root, 'module graph exceeds 4096 files')
     seen.add(path)
     const file = await open(actual, 'r')
@@ -1903,7 +1911,7 @@ async function readModDeclaration(input: ModLoadInput): Promise<ModDeclaration> 
       await load(to)
     }
   }
-  for (const path of entrypoints) await load(path)
+  for (const path of entrypoints) await load(path, true)
   const hookPaths = new Set(seen)
   const declarations = [...clientDeclarations]
   clientDeclarations.length = 0

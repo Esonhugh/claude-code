@@ -1362,7 +1362,7 @@ test('enforces lexical and realpath containment for entrypoints and relative imp
   await symlink(outside.entrypoints[0]!, join(input.pluginRoot, 'escape.ts'))
   await symlink(join(input.pluginRoot, 'inside.ts'), join(input.pluginRoot, 'safe.ts'))
   await expect(loadModDeclaration(input)).rejects.toThrow('realpath is outside')
-  await expect(loadModDeclaration({ ...input, entrypoints: [join(input.pluginRoot, 'escape.ts')] })).rejects.toThrow('realpath is outside')
+  await expect(loadModDeclaration({ ...input, entrypoints: [join(input.pluginRoot, 'escape.ts')] })).rejects.toThrow("resolves outside the plugin's folder")
   await expect(loadModDeclaration({ ...input, entrypoints: outside.entrypoints })).rejects.toThrow('outside plugin root')
   await expect(loadModDeclaration({ ...input, entrypoints: ['inside.ts'] })).rejects.toThrow('absolute')
   expect((await loadModDeclaration({ ...input, entrypoints: [join(input.pluginRoot, 'safe.ts')] })).modules).toHaveLength(1)
