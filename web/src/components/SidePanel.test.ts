@@ -225,4 +225,33 @@ describe('Tmux in the chat details sidebar', () => {
       expect(html).not.toContain('tmux-details')
     }
   })
+
+  it('gives each Mod pane its own tab after Files and Workspace Files', async () => {
+    const react = await import('react')
+    ;(globalThis as { React?: unknown }).React ??= react
+    const { renderToStaticMarkup } = await import('react-dom/server')
+    const { SidePanel } = await import('./SidePanel')
+    const { initialState } = await import('../protocol')
+    const nop = () => {}
+    const mods = { ...initialState.mods, panes: [
+      { id: 'github-project', title: 'GitHub', plugin: 'github-project' },
+      { id: 'notes', title: 'Notes', plugin: 'notes' },
+    ] }
+    const render = (tab: string) => renderToStaticMarkup(react.createElement(SidePanel, {
+      t: (key => key) as T, open: true, tab: tab as never, setTab: nop, sessionId: 's1',
+      chat: { ...initialState, mods, mode: 'readonly', start: 0 }, title: 'chat', models: [], statusText: 'idle',
+      agentsView: { kind: 'tree' }, setAgentsView: nop, setWorkflowId: nop, onOpenFile: nop, onStopTask: nop,
+      onSendTask: async () => {}, agentInput: { tools: {} as never, models: [] } as never,
+      onRequest: async () => ({}), onModsRequest: async () => ({}), onModCanvas: nop, onCloseTmux: nop, onClose: nop,
+    }))
+    const html = render('mod:notes')
+    const labels = [...html.matchAll(/role="tab"[^>]*>([^<]+)/g)].map(m => m[1])
+    expect(labels.filter(x => x !== 'workspaceFilesTab').slice(0, 4)).toEqual(['Status', 'Files', 'GitHub', 'Notes'])
+    expect(labels.indexOf('workspaceFilesTab')).toBeLessThan(labels.indexOf('GitHub'))
+    expect(labels).not.toContain('Mods')
+    expect(html).toMatch(/aria-selected="true"[^>]*>Notes/)
+    expect(html).toContain('<span class="mono mod-plugin">notes</span>')
+    expect(html).not.toContain('<span class="mono mod-plugin">github-project</span>')
+    expect(render('mod:gone')).toMatch(/aria-selected="true"[^>]*>Status/)
+  })
 })
