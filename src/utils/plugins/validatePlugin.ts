@@ -152,7 +152,11 @@ function unknownFieldMessage(key: string, known: Set<string>, marketplaceOnly?: 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
-const UNSAFE_ENGINE_RANGE = /[\p{Cc}\u200E\u200F\u202A-\u202E\u2066-\u2069]/u
+const UNSAFE_TEXT = /[\p{Cc}\u200E\u200F\u202A-\u202E\u2066-\u2069]/u
+const safePluginName = (name: z.ZodString) =>
+  name.refine(value => !UNSAFE_TEXT.test(value), {
+    message: 'Plugin name cannot contain control or bidirectional-formatting characters',
+  })
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
 
 // Official 2.1.329 shows every validation line this way: invisible characters dropped,
@@ -245,7 +249,7 @@ function checkEngines(engines: unknown, at: string, errors: ValidationError[], w
     if (
       typeof range !== 'string' ||
       range.length > 256 ||
-      UNSAFE_ENGINE_RANGE.test(range) ||
+      UNSAFE_TEXT.test(range) ||
       validRange(range) === null
     ) {
       errors.push({
@@ -929,7 +933,10 @@ export async function validatePluginManifest(
     }
   }
 
-  const result = PluginManifestSchema().extend({ experimental: ExperimentalComponentsSchema }).safeParse(parsed)
+  const manifestSchema = PluginManifestSchema()
+  const result = manifestSchema
+    .extend({ name: safePluginName(manifestSchema.shape.name), experimental: ExperimentalComponentsSchema })
+    .safeParse(parsed)
 
   if (!result.success) {
     errors.push(...formatZodErrors(result.error))
@@ -1143,7 +1150,20 @@ export async function validateMarketplaceManifest(
   const result = PluginMarketplaceSchema()
     .extend({
       plugins: z.array(
-        PluginMarketplaceEntrySchema().extend({ experimental: ExperimentalComponentsSchema, relevance: RelevanceSchema }),
+        PluginMarketplaceEntrySchema().extend({
+          name: safePluginName(PluginMarketplaceEntrySchema().shape.name),
+          headers: z.record(z.string(), z.string()).optional(),
+          headersHelper: z
+            .string()
+            .max(500, 'headersHelper must not be longer than the install consent UI can display')
+            .refine(helper => !/[^\x20-\x7E]| {4,}/.test(helper), {
+              message:
+                'headersHelper must be printable ASCII (letters, digits, punctuation, single spaces) with no runs of 4 or more spaces',
+            })
+            .optional(),
+          experimental: ExperimentalComponentsSchema,
+          relevance: RelevanceSchema,
+        }),
       ),
       renames: z.record(z.string(), z.string().nullable()).optional(),
     })
@@ -1197,6 +1217,15 @@ export async function validateMarketplaceManifest(
           errors.push({
             path: `plugins[${i}].name`,
             message: `Duplicate plugin name "${plugin.name}" found in marketplace`,
+          })
+        }
+        const { headers, headersHelper } = (resolved as { plugins: Record<string, unknown>[] }).plugins[i]!
+        const hasHelper = typeof headersHelper === 'string' && headersHelper !== ''
+        const archive = isUnsupportedPluginSource(plugin.source) && plugin.source.sourceType === 'archive'
+        if ((headers !== undefined || hasHelper) && !archive) {
+          warnings.push({
+            path: `plugins[${i}].${hasHelper ? 'headersHelper' : 'headers'}`,
+            message: `Plugin "${plugin.name}" sets headers/headersHelper, which only apply to "archive" sources; they have no effect on this entry.`,
           })
         }
       })
