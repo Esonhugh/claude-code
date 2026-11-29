@@ -20,8 +20,8 @@ export function register(on) {
 
   on("ui.render", { component: "Pane", requestId: PANE }, ($, e, next) => {
     if (!view) return next(e);
-    const { Box, Text, Link, Button } = $.ui.resolve(e);
-    return pane({ Box, Text, Link, Button }, view, () => void refresh($));
+    const { Box, Text, Markdown, Button } = $.ui.resolve(e);
+    return pane({ Box, Text, Markdown, Button }, view, () => void refresh($));
   });
 }
 
@@ -60,14 +60,14 @@ async function read($, cwd, repo) {
       env: GH_ENV,
       timeoutMs: 10_000,
     }).catch(() => undefined);
-  const [issues, pulls] = await Promise.all([gh("issue", "number,title,state,url"), gh("pr", "number,title,state,url,isDraft")]);
+  const [issues, pulls] = await Promise.all([gh("issue", "number,title,state,url"), gh("pr", "number,title,body,state,url,isDraft,closingIssuesReferences")]);
   if (pulls === undefined) return { error: "gh is not installed or did not answer." };
   if (pulls.exitCode !== 0) return { error: "gh could not read this repository. Run `gh auth status` to check the login." };
   // A repository with Issues turned off fails the issue query; its pull requests still show.
-  return { issues: rows(issues?.exitCode === 0 ? issues.stdout : "[]"), pulls: rows(pulls.stdout) };
+  return { issues: rows(issues?.exitCode === 0 ? issues.stdout : "[]"), pulls: rows(pulls.stdout, `https://github.com/${repo}/issues/`) };
 }
 
-function rows(text) {
+function rows(text, issuePrefix) {
   let list;
   try {
     list = JSON.parse(text);
@@ -77,23 +77,53 @@ function rows(text) {
   if (!Array.isArray(list)) return [];
   return list.slice(0, LIMIT).flatMap(row =>
     Number.isInteger(row?.number) && typeof row.title === "string" && typeof row.url === "string" && row.url.startsWith("https://github.com/")
-      ? [{ number: row.number, title: row.title, url: row.url, state: row.isDraft ? "draft" : String(row.state ?? "").toLowerCase() }]
+      ? [{
+          number: row.number,
+          title: row.title,
+          url: row.url,
+          state: row.isDraft ? "draft" : String(row.state ?? "").toLowerCase(),
+          closes: issuePrefix ? closes(row, issuePrefix) : [],
+        }]
       : [],
   );
 }
 
-export function pane({ Box, Text, Link, Button }, view, onRefresh) {
-  const section = (title, list) =>
-    Box({
-      key: title,
-      flexDirection: "column",
-      children: [
-        Text({ bold: true, children: title }),
-        ...(list.length
-          ? list.map(row => Box({ key: row.url, children: [Link({ href: row.url, label: `#${row.number} ${row.title} · ${row.state}` })] }))
-          : [Text({ dimColor: true, children: "None" })]),
-      ],
-    });
+const cell = text => String(text).replace(/\s+/g, " ").trim().replace(/[\\`*_[\]<>|]/g, "\\$&");
+const ref = row => `[#${row.number}](${encodeURI(row.url)})`;
+const table = (head, lines) => [`| ${head.join(" | ")} |`, `|${head.map(() => "---").join("|")}|`, ...lines.map(line => `| ${line.join(" | ")} |`)].join("\n");
+
+/** One row per issue with the pull requests that close it, then the pull requests that close none of them. */
+function tables(issues, pulls) {
+  const closing = number => pulls.filter(pr => pr.closes.includes(number));
+  const listed = new Set(issues.flatMap(issue => closing(issue.number)));
+  const rest = pulls.filter(pr => !listed.has(pr));
+  return [
+    ...(issues.length
+      ? [table(["Issue", "Title", "Pull requests", "State"], issues.map(issue => [
+          ref(issue),
+          cell(issue.title),
+          closing(issue.number).map(pr => `${ref(pr)} ${pr.state}`).join(", ") || "—",
+          issue.state,
+        ]))]
+      : []),
+    ...(rest.length ? [table(["Pull request", "Title", "State"], rest.map(pr => [ref(pr), cell(pr.title), pr.state]))] : []),
+  ];
+}
+
+// GitHub links closing issues only for pull requests into the default branch, so `(#12)` in the title and
+// `Closes #12` in the body count too. Only issues of this repository: a pull request may close issues elsewhere.
+const CLOSING = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)\b/gi;
+function closes(row, issuePrefix) {
+  const linked = (Array.isArray(row.closingIssuesReferences) ? row.closingIssuesReferences : []).flatMap(ref =>
+    Number.isInteger(ref?.number) && ref.url === `${issuePrefix}${ref.number}` ? [ref.number] : [],
+  );
+  const titled = [...row.title.matchAll(/\(#(\d+)\)/g)].map(m => Number(m[1]));
+  const body = typeof row.body === "string" ? [...row.body.matchAll(CLOSING)].map(m => Number(m[1])) : [];
+  return [...new Set([...linked, ...titled, ...body])];
+}
+
+export function pane({ Box, Text, Markdown, Button }, view, onRefresh) {
+  const found = view.loading || view.error ? [] : tables(view.issues, view.pulls);
   return Box({
     flexDirection: "column",
     gap: 1,
@@ -103,7 +133,9 @@ export function pane({ Box, Text, Link, Button }, view, onRefresh) {
         ? [Text({ dimColor: true, children: "Loading…" })]
         : view.error
           ? [Text({ color: "red", children: view.error })]
-          : [section("Issues", view.issues), section("Pull requests", view.pulls)]),
+          : found.length
+            ? found.map((text, i) => Markdown({ key: `table-${i}`, text }))
+            : [Text({ dimColor: true, children: "No issues or pull requests." })]),
     ],
   });
 }

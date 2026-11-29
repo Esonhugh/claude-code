@@ -155,7 +155,7 @@ Claude 要跑 `rm -r`、`git reset --hard`、`git clean`、`git push --force` �
 ### 其他
 
 - `replay-theater`：回放会话；
-- `github-project`：会话目录的 `origin` 在 github.com 上时，打开一个 GitHub 面板，用本机的 `gh` 列出最近的 issue 和 PR（只读）；不是 GitHub 项目就不打开。网页里它是详情面板中的一个页签；`gh` 未安装或未登录时面板里提示 `gh auth status`；
+- `github-project`：会话目录的 `origin` 在 github.com 上时，打开一个 GitHub 面板，用本机的 `gh` 读最近的 issue 和 PR（只读），画成对照表：每行一个 issue，列出关闭它的 PR 和状态（按 GitHub 的关闭关联、标题里的 `(#N)` 和正文里的 `Closes #N` 认定）；不关闭任何已列 issue 的 PR 另列一张表；不是 GitHub 项目就不打开。网页里它是详情面板中的一个页签；`gh` 未安装或未登录时面板里提示 `gh auth status`；
 - `mods-test-lab`：覆盖各种能力的测试用 Mod。
 
 ## 常用事件与能力

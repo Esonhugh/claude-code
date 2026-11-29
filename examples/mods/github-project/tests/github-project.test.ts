@@ -24,19 +24,40 @@ function world(on: any, answers: Record<string, unknown>, delayMs = 0) {
 }
 
 describe('github-project', () => {
-  test('a GitHub repository gets a pane with its issues and pull requests, read with gh', async ($, on) => {
+  test('a GitHub repository gets a table of its issues with the pull requests that close them, read with gh', async ($, on) => {
+    const issue = (number: number, title: string, state: string) => ({ number, title, state, url: `https://github.com/example/project/issues/${number}` })
+    const pull = (number: number, title: string, state: string, closes: string[] = [], isDraft = false) =>
+      ({ number, title, state, isDraft, url: `https://github.com/example/project/pull/${number}`, closingIssuesReferences: closes.map(url => ({ number: Number(url.split('/').pop()), url })) })
     const w = world(on, {
       'git config': ok('git@github.com:example/project.git\n'),
-      'gh issue': ok(JSON.stringify([{ number: 1, title: '<fixture>', state: 'OPEN', url: 'https://github.com/example/project/issues/1' }])),
-      'gh pr': ok(JSON.stringify([{ number: 2, title: 'Fix', state: 'OPEN', isDraft: true, url: 'https://github.com/example/project/pull/2' }])),
+      'gh issue': ok(JSON.stringify([issue(1, '<fixture> | a_b', 'OPEN'), issue(4, 'Lonely', 'CLOSED'), issue(5, 'Titled', 'CLOSED'), issue(6, 'Body', 'OPEN')])),
+      'gh pr': ok(JSON.stringify([
+        pull(2, 'Fix', 'OPEN', ['https://github.com/example/project/issues/1'], true),
+        pull(3, 'Chore', 'MERGED', ['https://github.com/other/repo/issues/4']),
+        { ...pull(7, 'fix: titled (#5)', 'MERGED'), body: 'Also closes #6.' },
+      ])),
     })
     await $.session.start({ surface: 'desktop', isInteractive: true, cwd: '/work' } as any)
     const ui = await $.ui.mount({ plugin: 'github-project', surface: 'desktop', component: 'Pane', requestId: 'github-project', props: PANE_PROPS } as any)
-    expect((await ui.find({ type: 'Link', text: /#2 Fix · draft/ }))?.props.href).toBe('https://github.com/example/project/pull/2')
-    expect((await ui.find({ type: 'Link', text: /#1 <fixture> · open/ }))?.props.href).toBe('https://github.com/example/project/issues/1')
+    const tables = (await ui.findAll({ type: 'Markdown' })).map((node: any) => node.props.text)
+    expect(tables).toEqual([
+      [
+        '| Issue | Title | Pull requests | State |',
+        '|---|---|---|---|',
+        '| [#1](https://github.com/example/project/issues/1) | \\<fixture\\> \\| a\\_b | [#2](https://github.com/example/project/pull/2) draft | open |',
+        '| [#4](https://github.com/example/project/issues/4) | Lonely | — | closed |',
+        '| [#5](https://github.com/example/project/issues/5) | Titled | [#7](https://github.com/example/project/pull/7) merged | closed |',
+        '| [#6](https://github.com/example/project/issues/6) | Body | [#7](https://github.com/example/project/pull/7) merged | open |',
+      ].join('\n'),
+      [
+        '| Pull request | Title | State |',
+        '|---|---|---|',
+        '| [#3](https://github.com/example/project/pull/3) | Chore | merged |',
+      ].join('\n'),
+    ])
     expect(w.opened.length).toBeGreaterThan(0)
     expect(w.opened.every((e: any) => e.id === 'github-project' && e.title === 'GitHub')).toBe(true)
-    expect(w.ran.find(argv => argv[0] === 'gh' && argv[1] === 'pr')).toEqual(['gh', 'pr', 'list', '--repo', 'example/project', '--state', 'all', '--limit', '12', '--json', 'number,title,state,url,isDraft'])
+    expect(w.ran.find(argv => argv[0] === 'gh' && argv[1] === 'pr')).toEqual(['gh', 'pr', 'list', '--repo', 'example/project', '--state', 'all', '--limit', '12', '--json', 'number,title,body,state,url,isDraft,closingIssuesReferences'])
     await ui.unmount()
   })
 
