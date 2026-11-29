@@ -272,8 +272,9 @@ export function getPluginAffectingSettingsSnapshot(): string {
     // Decides which same-named plugin keeps its hooks (see loadPluginHooks).
     policyEnabledPlugins: sortKeys(policy?.enabledPlugins),
     extraKnownMarketplaces: sortKeys(merged.extraKnownMarketplaces),
-    strictKnownMarketplaces: policy?.strictKnownMarketplaces ?? [],
-    blockedMarketplaces: policy?.blockedMarketplaces ?? [],
+    // null and [] differ: an empty allowlist turns off the .claude/skills plugin scan.
+    strictKnownMarketplaces: policy?.strictKnownMarketplaces ?? null,
+    blockedMarketplaces: policy?.blockedMarketplaces ?? null,
   })
 }
 
