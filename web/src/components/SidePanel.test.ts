@@ -188,6 +188,35 @@ describe('Tmux in the chat details sidebar', () => {
     expect(html).not.toContain('class="filelist"')
   })
 
+  it('shows the launch command and working directory of a new-session call', async () => {
+    const react = await import('react')
+    ;(globalThis as { React?: unknown }).React ??= react
+    const { renderToStaticMarkup } = await import('react-dom/server')
+    const { SidePanel } = await import('./SidePanel')
+    const { initialState, reduce } = await import('../protocol')
+    const chat = reduce(reduce(initialState, {
+      type: 'assistant', message: { id: 'a1', content: [
+        { type: 'tool_use', name: 'Tmux', id: 'start', input: { action: 'new-session', command: 'bun', args: ['run', 'dev'], cwd: '/fixture/app' } },
+      ] },
+    }), {
+      type: 'user', message: { content: [
+        { type: 'tool_result', tool_use_id: 'start', content: JSON.stringify({ sessionId: 'pane-b', preview: 'ready' }) },
+      ] },
+    })
+    const nop = () => {}
+    const html = renderToStaticMarkup(react.createElement(SidePanel, {
+      t: (key => key) as T, open: true, tab: 'files', setTab: nop, sessionId: 's1',
+      chat: { ...chat, mode: 'readonly', start: 0 }, title: 'chat', models: [], statusText: 'idle',
+      agentsView: { kind: 'tree' }, setAgentsView: nop, setWorkflowId: nop, onOpenFile: nop, onStopTask: nop,
+      onSendTask: async () => {}, agentInput: { tools: {} as never, models: [] } as never,
+      onRequest: async () => ({}), onModsRequest: async () => ({}), onModCanvas: nop, onCloseTmux: nop, onClose: nop,
+      tmuxSelection: { sessionId: 's1', toolUseId: 'start' },
+    }))
+    expect(html).toContain('new-session · pane-b')
+    expect(html).toContain('bun run dev\ncwd: /fixture/app</pre>')
+    expect(html).toContain('ready</pre>')
+  })
+
   it('restores the real Files pane without a matching session and tool selection', async () => {
     for (const selection of [undefined, { sessionId: 'old', toolUseId: 'capture' }, { sessionId: 's1', toolUseId: 'read' }]) {
       const html = await render(selection)

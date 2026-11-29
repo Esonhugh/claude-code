@@ -159,8 +159,9 @@ export async function readProjectGithub(cwd: string, signal?: AbortSignal): Prom
     }
     const [owner, repo] = slug.split('/') as [string, string]
     const [issues, pulls] = await Promise.all([
+      // A repository with Issues disabled fails this query; its pull requests still show.
       run(gh, ['issue', 'list', '--repo', `github.com/${slug}`, '--state', 'all', '--limit', String(ROW_LIMIT),
-        '--json', 'number,title,state,url,stateReason'], options),
+        '--json', 'number,title,state,url,stateReason'], options).catch(() => ({ stdout: '[]' })),
       run(gh, ['api', 'graphql', '--hostname', 'github.com', '-f', `query=${PULL_QUERY}`, '-f', `owner=${owner}`,
         '-f', `repo=${repo}`, '-F', `limit=${ROW_LIMIT}`, '-F', `refs=${REFERENCE_LIMIT}`], options),
     ])

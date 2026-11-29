@@ -61,7 +61,15 @@ export function tmuxCall(block: Tool) {
     if (input?.enter === true) keys.push('Enter')
   }
   const sentInput = safeText || keys.length ? { text: safeText, keys } : undefined
+  const clean = (value: unknown) => {
+    const text = string(value)
+    return text && string(stripAnsi(text).replace(/[\p{Cc}\p{Bidi_Control}]/gu, ''))
+  }
+  const args = Array.isArray(input?.args) ? input.args.map(clean).filter(arg => arg !== undefined) : []
+  const command = action === 'new-session' ? [clean(input?.command), ...args].filter(Boolean).join(' ') || undefined : undefined
+  const launch = command || (action === 'new-session' && clean(input?.cwd))
+    ? { command, cwd: action === 'new-session' ? clean(input?.cwd) : undefined } : undefined
   const firstLine = safeText?.split('\n', 1)[0]?.trim()
   const inputSummary = [firstLine, ...keys].filter(Boolean).join(' · ') || undefined
-  return { action, target, status, snapshot: snapshot && string(stripAnsi(snapshot)), text: text && stripAnsi(text), json, sentInput, inputSummary }
+  return { action, target, status, snapshot: snapshot && string(stripAnsi(snapshot)), text: text && stripAnsi(text), json, sentInput, inputSummary, launch }
 }

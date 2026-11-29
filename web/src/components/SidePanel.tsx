@@ -696,13 +696,19 @@ export function SidePanel({
 }
 
 function TmuxDetails({ block, t, onClose }: { block: Extract<Block, { kind: 'tool' }>; t: T; onClose: () => void }) {
-  const { action, target, status, snapshot, text, json, sentInput } = tmuxCall(block)
+  const { action, target, status, snapshot, text, json, sentInput, launch } = tmuxCall(block)
   return (
     <section className="tmux-details" data-tool-use-id={block.id}>
       <header>
         <b>{[action ?? block.name, target].filter(Boolean).join(' · ')}</b>
         <button className="btn" type="button" onClick={onClose}>{t('close')}</button>
       </header>
+      {launch && (
+        <>
+          <div>{t('toolInput')}</div>
+          <pre className="tmux-input" tabIndex={0}>{[launch.command, launch.cwd && `cwd: ${launch.cwd}`].filter(Boolean).join('\n')}</pre>
+        </>
+      )}
       {sentInput && (
         <>
           <div>{t(status === 'sent' ? 'tmuxSentInput' : 'toolInput')}</div>

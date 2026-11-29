@@ -62,6 +62,14 @@ fi
   })
 })
 
+test('keeps pull requests when the repository has Issues disabled', async () => {
+  const graph = { data: { repository: { nameWithOwner: 'fake/demo', pullRequests: { nodes: [] } } } }
+  await fixture(`if [ "$1" = issue ]; then echo 'the repository has disabled issues' >&2; exit 1; else printf '%s' '${JSON.stringify(graph)}'; fi`,
+    'https://github.com/fake/demo', async root => {
+      expect(await readProjectGithub(root)).toEqual({ status: 'ok', issues: [], pulls: [] })
+    })
+})
+
 test('rejects an issue stateReason with the wrong JSON type', async () => {
   const graph = { data: { repository: { nameWithOwner: 'fake/demo', pullRequests: { nodes: [] } } } }
   const issues = [{ number: 1, title: 'Issue', state: 'CLOSED', stateReason: false, url: 'https://github.com/fake/demo/issues/1' }]
