@@ -2206,17 +2206,27 @@ export function createModUi({
           }
         }
         for (const pane of prepared) active.set(pane.id, pane)
-        for (const pane of prepared) {
+        // Opened after the candidates were drawn: commit them like opens on an active owner.
+        const late = [...(candidates.get(owner)?.values() ?? [])].filter(pane => {
+          if (replacements.has(pane.id)) return false
+          const current = active.get(pane.id)
+          return !current || current.owner === owner || current.owner === replacedOwner
+        })
+        for (const pane of late) active.set(pane.id, pane)
+        for (const pane of [...prepared, ...late]) {
           if (pane.requestedFocus && pane.visible) focusRequestedId = pane.id
           delete pane.requestedFocus
         }
-        const preferred = prepared.find(pane => pane.focused)
+        const preferred = [...prepared, ...late].find(pane => pane.focused)
         reconcileShown(preferred)
         candidates.delete(owner)
         activeOwners.add(owner)
         if (replacedOwner !== undefined) activeOwners.delete(replacedOwner)
-        if (removed.length > 0 || prepared.length > 0) publish()
-        return Promise.all(removed.map(pane => releaseLease(pane).catch(() => {}))).then(() => {})
+        if (removed.length > 0 || prepared.length > 0 || late.length > 0) publish()
+        return Promise.all([
+          ...removed.map(pane => releaseLease(pane).catch(() => {})),
+          ...late.filter(pane => pane.visible && !pane.presentation.headless).map(pane => redraw(pane).catch(() => {})),
+        ]).then(() => {})
       }
     },
 

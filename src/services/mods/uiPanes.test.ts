@@ -154,3 +154,13 @@ test('a pending person focus receipt cannot claim the replacement pane even with
     pending.resolve(); await redraw; await ui.dispose()
   }
 })
+
+test('a pane opened after prepareCommit but before publish is committed and drawn',async()=>{
+ const ui=uiFixture(),owner={plugin:'one'}
+ const publish=await ui.prepareCommit(owner)
+ await ui.open(owner,{id:'late',title:'Late'},{kind:'plugin'},wide)
+ await publish()
+ expect(ui.panes(owner)).toEqual([{id:'late',title:'Late',isShown:true,isFocused:false,isPlaced:true}])
+ expect(ui.getSnapshot().map(p=>[p.id,p.tree])).toEqual([['late',{type:'Text',children:['pane']}]])
+ await ui.dispose()
+})
