@@ -495,9 +495,13 @@ export function createReplExecutor({ onAbortEval }: { onAbortEval?: (id: number)
             const end = endLate
             endLate = undefined
             // The context answers in order: what the script logs on this reply comes first.
-            // No answer in time while another script runs means it holds the context: ask again.
+            // No answer in time means a script holds the context: ask again, up to this
+            // script's timeout unless another script is still running.
+            const until = Date.now() + timeoutMs
             const drained = (): Promise<void> =>
-              scriptGlobalNames().then(names => (names === undefined && worker === target && live.size > 0 ? drained() : undefined))
+              scriptGlobalNames().then(names =>
+                names === undefined && worker === target && (live.size > 0 || Date.now() < until) ? drained() : undefined,
+              )
             void drained().then(() => {
               active.delete(id)
               end()

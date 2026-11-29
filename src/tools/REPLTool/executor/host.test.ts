@@ -225,6 +225,20 @@ describe('REPL executor', () => {
     expect((await busy).value).toBe('busy')
   }, 10_000)
 
+  test('a late callback busy past the globals reply alone still logs', async () => {
+    const late: string[] = []
+    const { run } = setup({
+      callTool: async () => {
+        await sleep(20)
+        return 'slow'
+      },
+      onLateLog: text => late.push(text),
+    })
+    const first = await run("void Read({}).then(v => { const until = Date.now() + 1500; while (Date.now() < until) {}; self.log('late:' + v) }); 'early'")
+    await first.leftRunning
+    expect(late).toEqual(['late:slow'])
+  }, 10_000)
+
   test('a late callback stuck in a loop still ends the late phase', async () => {
     const tool = Promise.withResolvers<string>()
     const { run } = setup({ callTool: () => tool.promise, onLateLog: () => {} })
