@@ -802,3 +802,40 @@ test('checks every component path plugin.json names like official 2.1.329', asyn
   ])
   expect(result.errors.filter(e => e.path === 'types')).toHaveLength(1)
 })
+
+test('warns on plugin.json fields Claude Code does not read like official 2.1.329, instead of failing', async () => {
+  const root = await pluginRoot()
+  await writeFile(
+    join(root, '.claude-plugin', 'plugin.json'),
+    JSON.stringify({
+      name: 'mk', version: '1.0.0', description: 'd', author: { name: 'a' },
+      icon: './i.png', privacyPolicyUrl: 'https://x.example/p', capabilities: {}, evals: 1, syntaxHighlighting: 1,
+      screenshots: [], classification: 'x', supportUrl: 'https://x.example/s', comands: './c', user_config: {},
+      category: 'x', relevance: 1, headers: {}, main: 'x', $id: 'x', monitors: [], themes: [], workflows: [],
+      experimental: { evals: './e', outputStyles: './o', monitorz: 1 }, metadata: 3, network: { hosts: [] }, engines: 'x', binaries: 3,
+    }),
+  )
+  const result = await validatePluginManifest(join(root, '.claude-plugin', 'plugin.json'))
+  expect(result.errors).toEqual([])
+  const ignored = 'Claude Code ignores unrecognized fields at load time'
+  const marketplace = (key: string) => `${key}: Field '${key}' belongs in the marketplace entry (marketplace.json), not plugin.json. It's harmless here but unused — Claude Code ignores it at load time.`
+  const experimental = (key: string) => `${key}: '${key}' is an experimental component; declare it under 'experimental.${key}' instead of at the top level. Top-level still loads for now but will be removed in a future release.`
+  expect(result.warnings.map(w => `${w.path}: ${w.message}`)).toEqual([
+    "capabilities: 'capabilities' is no longer read: what a hooks module hooks and calls on $ is read from its source and listed under its hooks.json below. Delete the field.",
+    "evals: Unknown field 'evals'. Claude Code ignores it at load time.",
+    "syntaxHighlighting: Unknown field 'syntaxHighlighting'. Claude Code ignores it at load time.",
+    `comands: Unknown field 'comands' — did you mean 'commands'? ${ignored}, so this field has no effect.`,
+    "user_config: Field 'user_config' is the cross-tool spelling of Claude Code's 'userConfig'. Rename it to 'userConfig' for Claude Code to read it (the option shapes differ slightly — re-run validate after renaming to check). As-is, Claude Code ignores it at load time.",
+    marketplace('category'),
+    marketplace('relevance'),
+    marketplace('headers'),
+    `main: Unknown field 'main' (commonly seen in an npm package.json). ${ignored}, so it's safe to keep.`,
+    `$id: Unknown field '$id' (commonly seen in a JSON Schema document). ${ignored}, so it's safe to keep.`,
+    experimental('monitors'),
+    experimental('themes'),
+    `experimental.monitorz: Unknown field 'monitorz' — did you mean 'monitors'? ${ignored}, so this field has no effect.`,
+    "metadata: 'metadata' must be a free-form object; got number. It will be ignored at load time.",
+    `engines: 'engines' must be an object such as { "claude-code": ">=2.1.0" }; got string. It will be ignored at load time.`,
+    "binaries: 'binaries' must be an object mapping basenames to { sha256 }; got number. It will be ignored at install time.",
+  ])
+})

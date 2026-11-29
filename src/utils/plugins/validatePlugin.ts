@@ -51,7 +51,135 @@ const MARKETPLACE_ONLY_MANIFEST_FIELDS = new Set([
   'tags',
   'strict',
   'id',
+  'relevance',
+  'headers',
+  'headersHelper',
 ])
+
+const KNOWN_MANIFEST_FIELDS = new Set([
+  '$schema', 'name', 'displayName', 'version', 'description', 'author', 'homepage', 'repository', 'license', 'keywords',
+  'defaultEnabled', 'dependencies', 'metadata', 'engines', 'network', 'hooks', 'commands', 'agents', 'skills', 'outputStyles',
+  'themes', 'workflows', 'channels', 'mcpServers', 'lspServers', 'monitors', 'settings', 'types', 'userConfig', 'binaries',
+  'experimental', 'icon', 'screenshots', 'classification', 'privacyPolicyUrl', 'privacy_policy', 'privacyPolicy', 'supportUrl',
+  'support', 'bugs', 'termsOfServiceUrl', 'terms_of_service', 'documentationUrl', 'docs',
+])
+
+const EXPERIMENTAL_MANIFEST_FIELDS = new Set(['themes', 'monitors', 'outputStyles', 'evals', 'syntaxHighlighting'])
+
+const CROSS_TOOL_FIELD_SPELLINGS = new Map([['user_config', 'userConfig']])
+
+const FOREIGN_MANIFEST_FIELDS = new Map([
+  ...['publisher', 'categories', 'icon', 'contributes', 'activationEvents', 'preview'].map(k => [k, 'a VS Code/Cursor extension manifest'] as const),
+  ...['main', 'type', 'files', 'bin', 'scripts', 'private', 'bugs', 'contributors'].map(k => [k, 'an npm package.json'] as const),
+  ...['dxt_version', 'mcpb_version', 'user_config', 'compatibility'].map(k => [k, 'an MCPB/DXT manifest'] as const),
+  ...['server', 'tools', 'prompts', 'resources'].map(k => [k, 'an MCP server manifest'] as const),
+  ...['logo', 'readme', 'changelog', 'support', 'privacy_policy', 'privacy_policies', 'terms_of_service', '_comment'].map(
+    k => [k, 'manifests across many tools'] as const,
+  ),
+  ...['$id', '$comment'].map(k => [k, 'a JSON Schema document'] as const),
+])
+
+// Optimal string alignment distance, giving up past `max` like official 2.1.329.
+function fieldDistance(a: string, b: string, max: number): number {
+  if (Math.abs(a.length - b.length) > max) return max + 1
+  let before: number[] = []
+  let previous = Array.from({ length: b.length + 1 }, (_, j) => j)
+  for (let i = 1; i <= a.length; i++) {
+    const current = [i]
+    for (let j = 1; j <= b.length; j++) {
+      current[j] = Math.min(previous[j]! + 1, current[j - 1]! + 1, previous[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1))
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) current[j] = Math.min(current[j]!, before[j - 2]! + 1)
+    }
+    before = previous
+    previous = current
+  }
+  return previous[b.length]!
+}
+
+function unknownFieldMessage(key: string, known: Set<string>, marketplaceOnly?: Set<string>): string {
+  if (marketplaceOnly?.has(key)) {
+    return `Field '${key}' belongs in the marketplace entry (marketplace.json), not plugin.json. It's harmless here but unused — Claude Code ignores it at load time.`
+  }
+  if (!FOREIGN_MANIFEST_FIELDS.has(key)) {
+    const max = key.length <= 3 ? 1 : 2
+    let best: string | undefined
+    let bestDistance = max + 1
+    for (const candidate of known) {
+      if (Math.abs(candidate.length - key.length) > max) continue
+      if (candidate.toLowerCase() === key.toLowerCase()) {
+        best = candidate
+        break
+      }
+      const distance = fieldDistance(key, candidate, max)
+      if (distance < bestDistance) {
+        bestDistance = distance
+        best = candidate
+      }
+    }
+    if (best) {
+      return `Unknown field '${key}' — did you mean '${best}'? Claude Code ignores unrecognized fields at load time, so this field has no effect.`
+    }
+  }
+  const spelling = CROSS_TOOL_FIELD_SPELLINGS.get(key)
+  if (spelling && known.has(spelling)) {
+    return `Field '${key}' is the cross-tool spelling of Claude Code's '${spelling}'. Rename it to '${spelling}' for Claude Code to read it (the option shapes differ slightly — re-run validate after renaming to check). As-is, Claude Code ignores it at load time.`
+  }
+  const source = FOREIGN_MANIFEST_FIELDS.get(key)
+  if (source) {
+    return `Unknown field '${key}' (commonly seen in ${source}). Claude Code ignores unrecognized fields at load time, so it's safe to keep.`
+  }
+  return `Unknown field '${key}'. Claude Code ignores it at load time.`
+}
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+function checkManifestFields(raw: Record<string, unknown>, warnings: ValidationWarning[]): void {
+  for (const key of Object.keys(raw)) {
+    if (key === 'capabilities') {
+      warnings.push({
+        path: key,
+        message: "'capabilities' is no longer read: what a hooks module hooks and calls on $ is read from its source and listed under its hooks.json below. Delete the field.",
+      })
+    } else if (!KNOWN_MANIFEST_FIELDS.has(key)) {
+      warnings.push({ path: key, message: unknownFieldMessage(key, KNOWN_MANIFEST_FIELDS, MARKETPLACE_ONLY_MANIFEST_FIELDS) })
+    }
+  }
+  for (const key of ['monitors', 'themes']) {
+    if (raw[key] !== undefined) {
+      warnings.push({
+        path: key,
+        message: `'${key}' is an experimental component; declare it under 'experimental.${key}' instead of at the top level. Top-level still loads for now but will be removed in a future release.`,
+      })
+    }
+  }
+  if (raw.experimental !== undefined) {
+    if (!isPlainObject(raw.experimental)) {
+      warnings.push({
+        path: 'experimental',
+        message: `'experimental' must be an object containing component declarations; got ${jsonKind(raw.experimental)}. It will be ignored at load time.`,
+      })
+    } else {
+      for (const key of Object.keys(raw.experimental)) {
+        if (!EXPERIMENTAL_MANIFEST_FIELDS.has(key)) {
+          warnings.push({ path: `experimental.${key}`, message: unknownFieldMessage(key, EXPERIMENTAL_MANIFEST_FIELDS) })
+        }
+      }
+    }
+  }
+  if (raw.metadata !== undefined && !isPlainObject(raw.metadata)) {
+    warnings.push({
+      path: 'metadata',
+      message: `'metadata' must be a free-form object; got ${jsonKind(raw.metadata)}. It will be ignored at load time.`,
+    })
+  }
+  if (raw.engines !== undefined && !isPlainObject(raw.engines)) {
+    warnings.push({
+      path: 'engines',
+      message: `'engines' must be an object such as { "claude-code": ">=2.1.0" }; got ${jsonKind(raw.engines)}. It will be ignored at load time.`,
+    })
+  }
+}
 
 export type ValidationResult = {
   success: boolean
@@ -435,39 +563,7 @@ export async function validatePluginManifest(
     }
   }
 
-  // Surface marketplace-only fields as a warning BEFORE validation flags
-  // them. `claude plugin validate` is a developer tool — authors running it
-  // want to know these fields don't belong here. But it's a warning, not an
-  // error: the plugin loads fine at runtime (the base schema strips unknown
-  // keys). We strip them here so the .strict() call below doesn't double-
-  // report them as unrecognized-key errors on top of the targeted warnings.
-  let toValidate = parsed
-  if (typeof parsed === 'object' && parsed !== null) {
-    const obj = parsed as Record<string, unknown>
-    const strayKeys = Object.keys(obj).filter(k =>
-      MARKETPLACE_ONLY_MANIFEST_FIELDS.has(k),
-    )
-    if (strayKeys.length > 0) {
-      const stripped = { ...obj }
-      for (const key of strayKeys) {
-        delete stripped[key]
-        warnings.push({
-          path: key,
-          message:
-            `Field '${key}' belongs in the marketplace entry (marketplace.json), ` +
-            `not plugin.json. It's harmless here but unused — Claude Code ` +
-            `ignores it at load time.`,
-        })
-      }
-      toValidate = stripped
-    }
-  }
-
-  // Validate against schema (post-strip, so marketplace fields don't fail it).
-  // We call .strict() locally here even though the base schema is lenient —
-  // the runtime load path silently strips unknown keys for resilience, but
-  // this is a developer tool and authors running it want typo feedback.
-  const result = PluginManifestSchema().strict().safeParse(toValidate)
+  const result = PluginManifestSchema().safeParse(parsed)
 
   if (!result.success) {
     errors.push(...formatZodErrors(result.error))
@@ -481,7 +577,14 @@ export async function validatePluginManifest(
     const raw = parsed as Record<string, unknown>
     await checkComponentPaths(raw, pluginRoot, errors)
     checkServerNetworks(raw.mcpServers, '', warnings)
+    checkManifestFields(raw, warnings)
     checkNetwork(raw.network, 'network', warnings)
+    if (raw.binaries !== undefined && !isPlainObject(raw.binaries)) {
+      warnings.push({
+        path: 'binaries',
+        message: `'binaries' must be an object mapping basenames to { sha256 }; got ${jsonKind(raw.binaries)}. It will be ignored at install time.`,
+      })
+    }
   }
 
   // Check for common issues and add warnings
