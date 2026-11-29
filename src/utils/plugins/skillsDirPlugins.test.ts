@@ -4,11 +4,19 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { getOriginalCwd, setOriginalCwd } from '../../bootstrap/state.js'
 import * as config from '../config.js'
+import * as helpers from './marketplaceHelpers.js'
 import { createPluginFromPath, mergePluginSources } from './pluginLoader.js'
 import { countUntrustedProjectSkillsDirPlugins, loadSkillsDirPlugins, skillsDirScopeOf } from './skillsDirPlugins.js'
 
 let trusted = false
+let strict: Array<{ source: string }> | null = null
+let blocked: Array<{ source: string }> | null = null
 mock.module('../config.js', () => ({ ...config, checkHasTrustDialogAccepted: () => trusted }))
+mock.module('./marketplaceHelpers.js', () => ({
+  ...helpers,
+  getStrictKnownMarketplaces: () => strict,
+  getBlockedMarketplaces: () => blocked,
+}))
 
 let directory: string
 let cwd: string
@@ -19,6 +27,8 @@ beforeEach(async () => {
   process.env.CLAUDE_CONFIG_DIR = join(directory, 'config')
   setOriginalCwd(join(directory, 'project'))
   trusted = false
+  strict = null
+  blocked = null
 })
 afterEach(async () => {
   if (configDir === undefined) delete process.env.CLAUDE_CONFIG_DIR
@@ -73,4 +83,30 @@ test('an installed or session-only plugin keeps its name over a skills-directory
     `Not loaded \u2014 the name "a" is already taken by a session-only plugin (--plugin-dir / --plugin-url), which takes precedence. Give the plugin at ${a!.path} a different "name" (in plugin.json or SKILL.md frontmatter) to load this copy.`,
     `Not loaded \u2014 the name "b" is already taken by an installed plugin (b@market), which takes precedence. Give the plugin at ${b!.path} a different "name" (in plugin.json or SKILL.md frontmatter) to load this copy.`,
   ])
+})
+
+test('managed settings turn the scan off unless strictKnownMarketplaces lists {"source":"skills-dir"}', async () => {
+  await folder(join(directory, 'config/skills'), 'demo', { name: 'demo' })
+  const names = async () => (await loadSkillsDirPlugins(createPluginFromPath, {})).plugins.map(p => p.name)
+  const cases: Array<[typeof strict, typeof blocked, string[]]> = [
+    [[], null, []],
+    [null, [{ source: 'skills-dir' }], []],
+    [[{ source: 'skills-dir' }], null, ['demo']],
+    [null, [{ source: 'github' }], ['demo']],
+  ]
+  for (const [s, b, expected] of cases) {
+    strict = s
+    blocked = b
+    expect(await names()).toEqual(expected)
+  }
+})
+
+test("a folder's own SKILL.md stays a plain skill; the plugin's skills come from skills/", async () => {
+  const user = join(directory, 'config/skills')
+  await folder(user, 'demo', { name: 'demo', skills: ['./'] })
+  await mkdir(join(user, 'demo/skills/example'), { recursive: true })
+  await writeFile(join(user, 'demo/skills/example/SKILL.md'), '---\nname: example\ndescription: x\n---\n')
+  const [plugin] = (await loadSkillsDirPlugins(createPluginFromPath, {})).plugins
+  expect(plugin!.skillsPaths).toBeUndefined()
+  expect(plugin!.skillsPath).toBe(join(user, 'demo/skills'))
 })

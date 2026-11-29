@@ -258,6 +258,9 @@ const MarketplaceNameSchema = lazySchema(() =>
       message:
         'Marketplace name "inline" is reserved for --plugin-dir session plugins',
     })
+    .refine(name => name.toLowerCase() !== 'skills-dir', {
+      message: 'Marketplace name "skills-dir" is reserved for .claude/skills/ plugins',
+    })
     .refine(name => name.toLowerCase() !== 'builtin', {
       message: 'Marketplace name "builtin" is reserved for built-in plugins',
     }),
@@ -1053,6 +1056,11 @@ export const MarketplaceSourceSchema = lazySchema(() =>
         .string()
         .describe('Local directory containing .claude-plugin/marketplace.json'),
     }),
+    z
+      .object({ source: z.literal('skills-dir') })
+      .describe(
+        'Policy-list sentinel for the ~/.claude/skills/ auto-load (@skills-dir plugins). In strictKnownMarketplaces: opt the scan back in (any allowlist blocks it by default). In blockedMarketplaces: turn the scan off without otherwise restricting marketplaces.',
+      ),
     z.object({
       source: z.literal('hostPattern'),
       hostPattern: z

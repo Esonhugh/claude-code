@@ -1,10 +1,12 @@
 import { readdir } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { join, resolve } from 'path'
 import { getOriginalCwd } from '../../bootstrap/state.js'
 import type { LoadedPlugin, PluginError } from '../../types/plugin.js'
 import { getClaudeConfigHomeDir } from '../envUtils.js'
 import { errorMessage } from '../errors.js'
 import { pathExists } from '../file.js'
+import { getBlockedMarketplaces, getStrictKnownMarketplaces } from './marketplaceHelpers.js'
 
 export const SKILLS_DIR_MARKETPLACE = 'skills-dir'
 export type SkillsDirScope = 'user' | 'project'
@@ -25,6 +27,20 @@ async function pluginFolders(root: string): Promise<string[]> {
   return folders.sort()
 }
 
+/** `{"source":"skills-dir"}` in blockedMarketplaces turns the scan off; any strictKnownMarketplaces must list it. */
+export function isSkillsDirAllowedByPolicy(): boolean {
+  if (getBlockedMarketplaces()?.some(s => s.source === SKILLS_DIR_MARKETPLACE)) return false
+  const strict = getStrictKnownMarketplaces()
+  return strict === null || strict.some(s => s.source === SKILLS_DIR_MARKETPLACE)
+}
+
+export function skillsDirBlockedMessage(): string {
+  const home = homedir()
+  const root = resolve(getClaudeConfigHomeDir(), 'skills')
+  const shown = root.startsWith(`${home}/`) ? `~${root.slice(home.length)}` : root
+  return `Plugins from ${shown}/ are blocked by your organization's managed settings (strictKnownMarketplaces or blockedMarketplaces). Ask your administrator to add {"source":"skills-dir"} to strictKnownMarketplaces, or remove it from blockedMarketplaces.`
+}
+
 function roots(): Array<{ root: string; scope: SkillsDirScope }> {
   const user = resolve(getClaudeConfigHomeDir(), 'skills')
   const project = resolve(getOriginalCwd(), '.claude', 'skills')
@@ -34,7 +50,7 @@ function roots(): Array<{ root: string; scope: SkillsDirScope }> {
 /** Project folders not loaded because the workspace is not trusted. */
 export async function countUntrustedProjectSkillsDirPlugins(): Promise<number> {
   const { checkHasTrustDialogAccepted } = await import('../config.js')
-  if (checkHasTrustDialogAccepted()) return 0
+  if (checkHasTrustDialogAccepted() || !isSkillsDirAllowedByPolicy()) return 0
   const project = roots().find(r => r.scope === 'project')
   return project ? (await pluginFolders(project.root)).length : 0
 }
@@ -61,6 +77,7 @@ export async function loadSkillsDirPlugins(
   const { checkHasTrustDialogAccepted } = await import('../config.js')
   const byName = new Map<string, LoadedPlugin>()
   const errors: PluginError[] = []
+  if (!isSkillsDirAllowedByPolicy()) return { plugins: [], errors }
   for (const { root, scope } of roots()) {
     if (scope === 'project' && !checkHasTrustDialogAccepted()) continue
     for (const dir of await pluginFolders(root)) {
@@ -86,6 +103,10 @@ export async function loadSkillsDirPlugins(
           })
           continue
         }
+        // The folder's own SKILL.md is already a user or project skill; the plugin adds skills/.
+        plugin.skillsPaths = plugin.skillsPaths?.filter(path => resolve(dir, path) !== dir)
+        if (!plugin.skillsPaths?.length) delete plugin.skillsPaths
+        if (!plugin.skillsPath && (await pathExists(join(dir, 'skills')))) plugin.skillsPath = join(dir, 'skills')
         plugin.source = `${plugin.name}@${SKILLS_DIR_MARKETPLACE}`
         plugin.repository = plugin.source
         const explicit = enabledPlugins?.[plugin.source]

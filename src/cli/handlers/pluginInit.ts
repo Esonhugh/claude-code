@@ -5,6 +5,7 @@ import { dirname, join } from 'path'
 import { getClaudeConfigHomeDir } from '../../utils/envUtils.js'
 import { execFileNoThrow } from '../../utils/execFileNoThrow.js'
 import { pathExists } from '../../utils/file.js'
+import { isSkillsDirAllowedByPolicy, skillsDirBlockedMessage } from '../../utils/plugins/skillsDirPlugins.js'
 import { validatePluginManifest } from '../../utils/plugins/validatePlugin.js'
 import { plural } from '../../utils/stringUtils.js'
 import { cliError, cliOk } from '../exit.js'
@@ -228,6 +229,7 @@ export async function pluginInitHandler(name: string, options: PluginInitOptions
     components.add(component as Component)
   }
 
+  if (!isSkillsDirAllowedByPolicy()) cliError(`${figures.cross} ${skillsDirBlockedMessage()}`)
   const root = join(getClaudeConfigHomeDir(), 'skills', name)
   if (!options.force && (await pathExists(join(root, '.claude-plugin'))))
     cliError(`${figures.cross} ${join(root, '.claude-plugin')} already exists. Use --force to overwrite.`)
