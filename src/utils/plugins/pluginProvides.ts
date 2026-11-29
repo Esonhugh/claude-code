@@ -252,8 +252,14 @@ const matches = (pattern: string, event: string) => {
 
 type Declared = { server?: string; hosts: string[] }[]
 
-// The "Hosts" lines official 2.1.329 prints under the listing (its jYr and ze).
-function hostLines(provides: PluginProvides, uses: Uses | null, declared: Declared): string[] {
+export type PluginHosts = {
+  named: { host: string; sources: Record<string, string>[] }[]
+  unread: Part[]
+  declared: { plugin: boolean; servers: string[] }
+}
+
+// The hosts official 2.1.329 reports for a plugin's parts (its KYr).
+function pluginHosts(provides: PluginProvides, uses: Uses | null, declared: Declared): PluginHosts {
   const modules = provides.modules as { path: string }[]
   const hookList = provides.hooks as { event: string; type: string; url?: string; matcher?: string }[]
   const servers = provides.mcpServers as { name: string; type: string; target: string }[]
@@ -261,12 +267,14 @@ function hostLines(provides: PluginProvides, uses: Uses | null, declared: Declar
   // A module names the hosts its literal URLs reach; each other URL call, and each hook on one, is a part whose host is not read.
   const urlHosts = uses?.hosts ?? { named: [], unread: (uses?.calls ?? []).filter(call => URL_CALLS.includes(call)) }
   const urlUses = [...urlHosts.named, ...[...urlHosts.unread, ...(uses?.events ?? []).filter(event => URL_CALLS.some(name => matches(event, name)))].map(() => undefined)]
-  const reached: { host?: string; declared: boolean; part?: Part }[] = [
-    ...modules.flatMap(({ path }) => urlUses.map(host => ({ host, declared: false, part: { kind: 'modules', name: path, reason: 'url' as const } }))),
-    ...hookList.flatMap(hook => hook.type === 'http' ? [{ host: urlHost(hook.url ?? ''), declared: false, part: { kind: 'hooks', name: hook.event, reason: 'url' as const } }] : []),
+  const reached: { host?: string; source: Record<string, string>; part?: Part }[] = [
+    ...modules.flatMap(({ path }) => urlUses.map(host => ({ host, source: { type: 'module', path }, part: { kind: 'modules', name: path, reason: 'url' as const } }))),
+    ...hookList.flatMap(hook => hook.type === 'http'
+      ? [{ host: urlHost(hook.url ?? ''), source: { type: 'hook', event: hook.event, ...(hook.matcher !== undefined && { matcher: hook.matcher }) }, part: { kind: 'hooks', name: hook.event, reason: 'url' as const } }]
+      : []),
     ...servers.filter(({ type, target }) => type === 'mcpb' ? !target.startsWith('./') : type !== 'stdio')
-      .map(({ name, target }) => ({ host: urlHost(target), declared: false, part: { kind: 'mcpServers', name, reason: 'url' as const } })),
-    ...declared.flatMap(({ hosts }) => hosts.map(host => ({ host, declared: true }))),
+      .map(({ name, target }) => ({ host: urlHost(target), source: { type: 'mcp', name }, part: { kind: 'mcpServers', name, reason: 'url' as const } })),
+    ...declared.flatMap(({ hosts, server }) => hosts.map(host => ({ host, source: { type: 'declared', ...(server !== undefined && { server }) } }))),
   ]
   const process: [string, string[]][] = [
     ['modules', reaches ? modules.map(({ path }) => path) : []],
@@ -282,12 +290,21 @@ function hostLines(provides: PluginProvides, uses: Uses | null, declared: Declar
     ...(uses === null ? modules.map(({ path }) => ({ kind: 'modules', name: path, reason: 'unlisted' as const })) : []),
   ])
   const hosts = [...new Set(reached.flatMap(({ host }) => host ?? []))].sort()
+  return {
+    named: hosts.map(host => ({ host, sources: uniqueByJson(reached.filter(entry => entry.host === host).map(entry => entry.source)) })),
+    unread,
+    declared: { plugin: declared.some(({ server }) => server === undefined), servers: [...new Set(declared.flatMap(({ server }) => server ?? []))] },
+  }
+}
+
+/** The "Hosts" lines official 2.1.329 prints under the listing (its ze). */
+export function formatPluginHosts({ named, unread, declared }: PluginHosts): string[] {
   const counts = new Map<string, number>()
   for (const { kind } of uniqueByJson(unread.map(({ kind, name }) => `${kind} ${name}`)).map(key => ({ kind: key.split(' ')[0]! }))) counts.set(kind, (counts.get(kind) ?? 0) + 1)
   const lines: [string, string[]][] = [
-    ['Hosts', hosts.map(host => reached.filter(entry => entry.host === host).every(entry => entry.declared) ? `${host} (declared)` : host)],
+    ['Hosts', named.map(({ host, sources }) => sources.every(source => source.type === 'declared') ? `${host} (declared)` : host)],
     ['Hosts not read for', [...counts].map(([kind, count]) => `${kind} (${count})`)],
-    ['Hosts not declared', declared.length === 0 && unread.some(({ kind, reason }) => reason === 'process' && kind !== 'skills' && kind !== 'commands')
+    ['Hosts not declared', !declared.plugin && declared.servers.length === 0 && unread.some(({ kind, reason }) => reason === 'process' && kind !== 'skills' && kind !== 'commands')
       ? ['list what these parts reach under "network.hosts" in plugin.json'] : []],
   ]
   return lines.flatMap(([label, values]) => values.length === 0 ? [] : [`${label}: ${values.join(', ')}`])
@@ -298,7 +315,7 @@ function hostLines(provides: PluginProvides, uses: Uses | null, declared: Declar
  * part of it could not be read. `results` are the folder's validation results,
  * whose hooks entries carry each module's scan.
  */
-export async function listPluginProvides(pluginRoot: string, results: readonly ValidationResult[]): Promise<{ provides: PluginProvides; hosts: string[] } | null> {
+export async function listPluginProvides(pluginRoot: string, results: readonly ValidationResult[]): Promise<{ provides: PluginProvides; hosts: PluginHosts } | null> {
   try {
     const plugin = await readComponents(pluginRoot)
     const listed = async (kind: string, list: () => Entry[] | Promise<Entry[]>) => {
@@ -329,7 +346,7 @@ export async function listPluginProvides(pluginRoot: string, results: readonly V
       skills: skillList, commands: commandList, agents: agentList, outputStyles: styleList,
     }
     const scanned = results.flatMap(result => result.modules ?? []).find(module => first !== undefined && module.path === modulePath(plugin, first))
-    return { provides, hosts: hostLines(provides, scanned ?? null, declared) }
+    return { provides, hosts: pluginHosts(provides, scanned ?? null, declared) }
   } catch (error) {
     logForDebugging(`Could not list what the plugin provides: ${errorMessage(error)}`, { level: 'error' })
     return null

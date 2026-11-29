@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as pluginLoader from './pluginLoader.js'
-import { formatPluginProvides, listPluginProvides } from './pluginProvides.js'
+import { formatPluginHosts, formatPluginProvides, listPluginProvides } from './pluginProvides.js'
 import { validatePluginContents } from './validatePlugin.js'
 
 const roots: string[] = []
@@ -59,7 +59,7 @@ test('lists parts and the hosts they reach like official, without the plugin loa
       'agents: pv:ag1',
       'outputStyles: pv:st1',
     ])
-    expect(listing!.hosts).toEqual([
+    expect(formatPluginHosts(listing!.hosts)).toEqual([
       'Hosts: hooks.example.com:8443, mcp.example.com',
       'Hosts not read for: modules (1), hooks (2), mcpServers (2), lspServers (1), skills (1), commands (1)',
       'Hosts not declared: list what these parts reach under "network.hosts" in plugin.json',
@@ -84,7 +84,7 @@ test('a module names the hosts its literal URLs reach like official', async () =
     ].join('\n'),
   })
   const listing = await listPluginProvides(root, await validatePluginContents(root))
-  expect(listing!.hosts).toEqual([
+  expect(formatPluginHosts(listing!.hosts)).toEqual([
     'Hosts: b.example.com, c.example.com:8443, s.example.com, snd.example.com, t.example.com',
     'Hosts not read for: modules (1)',
   ])
@@ -102,7 +102,7 @@ test('the hosts plugin.json and its stdio servers declare are listed as declared
   })
   const listing = await listPluginProvides(root, await validatePluginContents(root))
   expect(formatPluginProvides(listing!.provides)).toContain('mcpServers: s1 stdio node ["s.js"]')
-  expect(listing!.hosts).toEqual([
+  expect(formatPluginHosts(listing!.hosts)).toEqual([
     'Hosts: mcp.example.com (declared)',
     'Hosts not read for: mcpServers (1), modules (1)',
   ])
@@ -112,7 +112,7 @@ test('a plugin of markdown parts alone reaches no host it names', async () => {
   const root = await plugin({ 'skills/sk1/SKILL.md': markdown('sk1'), 'commands/cmd1.md': markdown() })
   const listing = await listPluginProvides(root, [])
   expect(formatPluginProvides(listing!.provides)).toEqual(['skills: pv:sk1', 'commands: pv:cmd1'])
-  expect(listing!.hosts).toEqual(['Hosts not read for: skills (1), commands (1)'])
+  expect(formatPluginHosts(listing!.hosts)).toEqual(['Hosts not read for: skills (1), commands (1)'])
 })
 
 test('an unreadable hooks file leaves the listing out', async () => {

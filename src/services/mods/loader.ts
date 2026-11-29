@@ -842,6 +842,21 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
     return Object.fromEntries(node.properties.map((property: Node) => [String(property.key.name ?? property.key.value), matcherValue(property.value, scope, seen)]))
   }
 
+  // Official 2.1.329's JSON form of a hook's matcher (its yFl): null where the scan cannot read a part.
+  function matcherJson(node: Node, scope: Scope, seen = new Set<Binding>()): unknown {
+    const value = diagnosticNode(node, scope, seen)
+    if (!value) return null
+    node = value.node; scope = value.scope; seen = value.seen
+    if (node.type === 'Literal') {
+      if (node.regex) return { regex: node.regex.pattern, flags: node.regex.flags }
+      return node.bigint !== undefined || (typeof node.value === 'number' && !Number.isFinite(node.value)) ? null : { is: node.value }
+    }
+    if (node.type === 'TemplateLiteral' && node.expressions.length === 0 && node.quasis[0]?.value.cooked != null) return { is: node.quasis[0].value.cooked }
+    if (node.type === 'ArrayExpression') return { anyOf: node.elements.map((item: Node | null) => item === null ? null : matcherJson(item, scope, seen)) }
+    if (node.type !== 'ObjectExpression' || node.properties.some((property: Node) => property.type !== 'Property' || property.computed)) return null
+    return { has: Object.fromEntries(node.properties.map((property: Node) => [String(property.key.name ?? property.key.value), matcherJson(property.value, scope, seen)])) }
+  }
+
   function diagnosticMatcher(node: Node, scope: Scope, seen = new Set<Binding>()): string {
     const value = diagnosticNode(node, scope, seen)
     if (!value) return '?'
@@ -1620,7 +1635,15 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
     ...renderMatcherFindings([...registrationDescriptions.values()].flatMap(({ event, matcher, scope, handler }) => event === 'ui.render' && matcher !== undefined
       ? [{ registration: `${event}${diagnosticMatcher(matcher, scope)}`, matcher: matcherValue(matcher, scope), reachesNext: handler === undefined || hookReachesNext(handler) }]
       : [])),
+    hooks: [...registrationDescriptions.values()].map(({ event, matcher, scope, hasCatch }) => ({
+      pattern: event,
+      matcher: matcher === undefined ? { has: {} } : matcherJson(matcher, scope),
+      defaultKeys: defaultMatcherKeys(event, matcher, scope),
+      isGate: isGate(event),
+      hasCatch,
+    })),
     gates: [...registrationDescriptions.values()].filter(({ event }) => isGate(event)).map(({ event, matcher, scope, hasCatch }) => ({
+      pattern: event,
       registration: matcher === undefined ? event : `${event}${diagnosticMatcher(matcher, scope)}`,
       hasCatch,
     })),

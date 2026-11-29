@@ -88,7 +88,9 @@ export type ModDeclaration = {
     registrations: readonly string[]
     helperCalls: Readonly<Record<string, readonly string[]>>
     /** Registrations on an event a hook can refuse, and whether each has a .catch. */
-    gates?: readonly { registration: string; hasCatch: boolean }[]
+    gates?: readonly { pattern: string; registration: string; hasCatch: boolean }[]
+    /** Read for validate --json: each registration as official 2.1.329 lists it. */
+    hooks?: readonly { pattern: string; matcher: unknown; defaultKeys: readonly string[]; isGate: boolean; hasCatch: boolean }[]
     /** Read for validate only: the engine.create hook in its one form, or where it leaves it. */
     engineForm?: EngineForm & { at?: string }
     /** Read for validate only: a refusal of a spelling official 2.1.329 loads, which this loader refuses. */

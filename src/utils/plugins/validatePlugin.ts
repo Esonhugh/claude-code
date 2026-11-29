@@ -52,6 +52,9 @@ export type ValidationResult = {
   notes?: string[]
   /** Each hooks module scanned, by its path from the plugin root, for the provides listing. */
   modules?: { path: string; calls: readonly string[]; events: readonly string[]; hosts?: { named: readonly string[]; unread: readonly string[] } }[]
+  /** Read for --json: official 2.1.329's record of each hooks module, and of its gating hooks. */
+  moduleReports?: Record<string, unknown>[] | null
+  gatingHooks?: { module: string; pattern: string; hook: string; hasCatch: boolean }[]
   filePath: string
   fileType: 'plugin' | 'marketplace' | 'skill' | 'agent' | 'command' | 'hooks'
 }
@@ -905,6 +908,7 @@ async function validateHooksJson(
       warnings: [],
       filePath,
       fileType: 'hooks',
+      moduleReports: null,
     }
   }
 
@@ -925,6 +929,7 @@ async function validateHooksJson(
       warnings: [],
       filePath,
       fileType: 'hooks',
+      moduleReports: null,
     }
   }
 
@@ -936,6 +941,7 @@ async function validateHooksJson(
       warnings: [],
       filePath,
       fileType: 'hooks',
+      moduleReports: null,
     }
   }
 
@@ -943,6 +949,9 @@ async function validateHooksJson(
   const warnings: ValidationWarning[] = []
   const notes: string[] = []
   const scanned: NonNullable<ValidationResult['modules']> = []
+  const moduleReports: NonNullable<ValidationResult['moduleReports']> = []
+  const gatingHooks: NonNullable<ValidationResult['gatingHooks']> = []
+  let unread = false
   // Official 2.1.329 names the plugin by its directory in a module's refusals and owns state by the manifest name.
   const directory = path.basename(pluginRoot)
   let owner = directory
@@ -967,6 +976,24 @@ async function validateHooksJson(
         entrypoints: [resolved],
       })
       scanned.push({ path: path.relative(pluginRoot, resolved).split(path.sep).join('/'), calls: declaration.calls, events: declaration.events, ...(declaration.hosts && { hosts: declaration.hosts }) })
+      moduleReports.push({
+        module: modulePath,
+        uses: {
+          events: declaration.events,
+          calls: declaration.calls,
+          env: declaration.env ?? { reads: [], writes: [] },
+          state: declaration.state ?? { reads: [], writes: [] },
+          hosts: declaration.hosts ?? { named: [], unread: [] },
+        },
+        hooks: declaration.validation?.hooks ?? [],
+        nextTo: declaration.nextTiers,
+        telemetry: declaration.validation?.telemetry ?? [],
+        clients: (declaration.clients ?? []).map(({ module }) => module),
+        breaksPromptCache: false,
+        nouns: { adds: [], addsUnlessThere: [], withholds: [], replaces: [] },
+        shaders: [],
+      })
+      gatingHooks.push(...(declaration.validation?.gates ?? []).map(({ pattern, registration, hasCatch }) => ({ module: modulePath, pattern, hook: registration, hasCatch })))
       const form = declaration.validation?.engineForm
       const calls = [
         ...declaration.calls.map(call => {
@@ -1054,6 +1081,7 @@ async function validateHooksJson(
       }
       if (declaration.wasm?.isMadeAtRunTime) notes.push(`${modulePath} wasm: bytes made at run time`)
     } catch (error) {
+      if (!moduleReports.some(report => report.module === modulePath)) unread = true
       errors.push({
         path: `modules.${modulePath}`,
         message: errorMessage(error),
@@ -1067,6 +1095,8 @@ async function validateHooksJson(
     warnings,
     ...(notes.length ? { notes } : {}),
     ...(scanned.length ? { modules: scanned } : {}),
+    moduleReports: unread ? null : moduleReports,
+    ...(gatingHooks.length ? { gatingHooks } : {}),
     filePath,
     fileType: 'hooks',
   }
