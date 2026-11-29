@@ -170,6 +170,10 @@ echo '{"region":"eu"}' | claude plugin configure demo@mk --values-stdin
 - 敏感选项存进系统的安全存储（macOS 钥匙串等），其他选项写进用户设置的 `pluginConfigs`。报错信息里如果出现了你传入的敏感值，会换成 `…`。
 - 带 `--json` 时，保存成功输出 `saved`，被拒绝时输出 `refused`（含选项名和原因）。
 
+**从模板新建插件：`claude plugin init <名字>`（别名 `new`）。** 在 `~/.claude/skills/<名字>/` 生成 `.claude-plugin/plugin.json` 和 `SKILL.md`，下次启动自动以 `<名字>@skills-dir` 加载，或运行 `/reload-plugins` 立即加载。`--with skills agents hooks mcp lsp output-style channel` 额外生成对应组件的样例；`--author`、`--author-email` 默认取 git 的 `user.name`、`user.email`；`--description` 写进清单。目标已有 `.claude-plugin/` 时需要 `--force`，其余已存在的文件默认保留。名字含空格、路径分隔符或 `..` 时拒绝，不是 kebab-case 只给警告。模板与官方 2.1.329 逐字节相同。
+
+**skills 目录插件（`<名字>@skills-dir`）。** `~/.claude/skills/<名字>/` 和 `./.claude/skills/<名字>/` 里带 `.claude-plugin/plugin.json` 的文件夹会作为插件自动加载，不用安装；只有 `SKILL.md` 的文件夹仍按普通 skill 处理。项目级的要在信任当前工作区后才加载，未信任时 `claude plugin list` 会提示跳过了几个。用 `claude plugin disable|enable|details <名字>@skills-dir` 管理，删除文件夹即卸载。已安装的插件或 `--plugin-dir` 加载的插件和它同名时，它不加载，`plugin list` 里显示原因。文件夹自己的 `SKILL.md` 仍是普通 skill，插件另外提供的 skill 放在 `skills/` 下。组织可以在托管设置里管住这个扫描：`blockedMarketplaces` 里写 `{"source":"skills-dir"}` 就关闭；设了 `strictKnownMarketplaces` 时默认也关闭，要在其中加上 `{"source":"skills-dir"}` 才开启。关闭时 `plugin init` 会报错。`skills-dir` 不能用作 marketplace 名。
+
 **发布插件时打 git tag：`claude plugin tag [路径]`。** 在插件目录（默认当前目录）运行，会创建一个带注释的 tag，名字是 `<插件名>--v<版本号>`，指向 `HEAD`：
 
 ```bash
@@ -226,6 +230,7 @@ claude --plugin-url https://example.com/my-plugin.zip   # 下载 zip，只对本
 | `claude plugin validate <路径>` | 检查插件或 marketplace 清单写得对不对 |
 | `claude plugin details <名字>` | 列出插件里的 skill、agent、hook、MCP / LSP server，估算 token 占用 |
 | `claude plugin configure <名字>@<市场> [--json] [--values-stdin]` | 查看插件选项和设置状态；`--values-stdin` 从标准输入保存 |
+| `claude plugin init\|new <名字> [--with <组件...>] [--author <名字>] [--author-email <邮箱>] [--description <文字>] [-f]` | 在 `~/.claude/skills/<名字>/` 生成插件模板，作为 `<名字>@skills-dir` 自动加载 |
 | `claude plugin tag [路径] [--dry-run] [-f] [-m <消息>] [--push] [--remote <名字>]` | 校验清单后创建 `<名字>--v<版本>` git tag |
 | `claude plugin prune [--dry-run] [-s <范围>] [-y]` | 移除不再被需要的自动安装依赖（别名 `autoremove`） |
 | `claude plugin uninstall <插件> --prune [-y]` | 卸载并清理不再需要的自动安装依赖 |

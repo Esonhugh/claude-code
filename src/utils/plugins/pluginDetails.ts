@@ -190,11 +190,12 @@ export async function getPluginInventory(
   }
   // A marketplace entry can declare hooks and servers for a plugin whose own
   // files declare none.
+  const local = marketplace === 'inline' || marketplace === 'skills-dir'
   const entry =
-    marketplace && marketplace !== 'inline'
+    marketplace && !local
       ? (await getPluginById(`${name || plugin.name}@${marketplace}`))?.entry
       : undefined
-  if (!entry && marketplace !== 'inline') {
+  if (!entry && !local) {
     throw new Error(
       `Plugin ${name || plugin.name} not found in marketplace ${marketplace}`,
     )

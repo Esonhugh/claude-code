@@ -83,6 +83,7 @@ export function isLoadedSessionOnlyPlugin(plugin:LoadedPlugin): boolean {
   return sessionOnlyPluginIdentities.get(plugin) === sessionOnlyCoordinates(plugin)
 }
 import { logForDebugging } from '../debug.js'
+import { loadSkillsDirPlugins } from './skillsDirPlugins.js'
 import { isEnvTruthy, isSafeMode } from '../envUtils.js'
 import {
   errorMessage,
@@ -2170,6 +2171,8 @@ async function loadPluginsFromMarketplaces({
     marketplacePluginEntries.map(async ([pluginId, enabledValue]) => {
       const { name: pluginName, marketplace: marketplaceName } =
         parsePluginIdentifier(pluginId)
+      // A skills-directory plugin's enabled flag; the plugin itself loads from its folder.
+      if (marketplaceName === 'skills-dir') return null
 
       const refusal = marketplaceRefusals.get(marketplaceName!)
       if (refusal) {
@@ -3438,6 +3441,7 @@ export async function loadSessionOnlyPlugins(
 export function mergePluginSources(sources: {
   session: LoadedPlugin[]
   marketplace: LoadedPlugin[]
+  skillsDir?: LoadedPlugin[]
   builtin: LoadedPlugin[]
   managedNames?: Set<string> | null
 }): { plugins: LoadedPlugin[]; errors: PluginError[] } {
@@ -3484,11 +3488,27 @@ export function mergePluginSources(sources: {
     }
     return true
   })
-  // Session first, then non-overridden marketplace, then builtin.
+  // Session and installed plugins take a name before a skills-directory copy.
+  const taken = new Map<string, string>([
+    ...marketplacePlugins.map(p => [p.name, `an installed plugin (${p.source})`] as const),
+    ...sessionPlugins.map(p => [p.name, 'a session-only plugin (--plugin-dir / --plugin-url)'] as const),
+  ])
+  const skillsDirPlugins = (sources.skillsDir ?? []).filter(p => {
+    const holder = taken.get(p.name)
+    if (!holder) return true
+    errors.push({
+      type: 'generic-error',
+      source: p.source,
+      plugin: p.name,
+      error: `Not loaded \u2014 the name "${p.name}" is already taken by ${holder}, which takes precedence. Give the plugin at ${p.path} a different "name" (in plugin.json or SKILL.md frontmatter) to load this copy.`,
+    })
+    return false
+  })
+  // Session first, then non-overridden marketplace, then skills-directory, then builtin.
   // Downstream first-match consumers see session plugins before
   // installed ones for any that slipped past the name filter.
   return {
-    plugins: [...sessionPlugins, ...marketplacePlugins, ...sources.builtin.filter(plugin => !inlineDiff || !isCanonicalDiffPlugin(plugin))],
+    plugins: [...sessionPlugins, ...marketplacePlugins, ...skillsDirPlugins, ...sources.builtin.filter(plugin => !inlineDiff || !isCanonicalDiffPlugin(plugin))],
     errors,
   }
 }
@@ -3645,11 +3665,14 @@ async function assemblePluginLoadResult(
   }
   const inlinePlugins = restricted || safeMode ? [] : configuredInlinePlugins
   const pluginUrls = restricted || safeMode ? [] : configuredPluginUrls
-  const [marketplaceResult, sessionResult] = await Promise.all([
+  const [marketplaceResult, sessionResult, skillsDirResult] = await Promise.all([
     safeMode ? Promise.resolve({ plugins: [], errors: [] }) : marketplaceLoader(),
     inlinePlugins.length + pluginUrls.length > 0
       ? loadSessionOnlyPlugins(inlinePlugins, undefined, contractOnly, noMcpPaths, pluginUrls)
       : Promise.resolve({ plugins: [], errors: [] }),
+    safeMode
+      ? Promise.resolve({ plugins: [], errors: [] })
+      : loadSkillsDirPlugins(createPluginFromPath, getSettings_DEPRECATED().enabledPlugins, contractOnly),
   ])
   // 3. Load built-in plugins that ship with the CLI
   const builtinErrors: PluginError[] = []
@@ -3690,12 +3713,14 @@ async function assemblePluginLoadResult(
   const { plugins: allPlugins, errors: mergeErrors } = mergePluginSources({
     session: sessionResult.plugins,
     marketplace: marketplaceResult.plugins,
+    skillsDir: skillsDirResult.plugins,
     builtin: [...builtinResult.enabled, ...builtinResult.disabled],
     managedNames: getManagedPluginNames(),
   })
   const allErrors = [
     ...marketplaceResult.errors,
     ...sessionResult.errors,
+    ...skillsDirResult.errors,
     ...mergeErrors,
   ]
 

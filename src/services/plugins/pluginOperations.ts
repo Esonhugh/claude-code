@@ -877,6 +877,11 @@ export async function setPluginEnabledOp(
         (candidate.source === plugin || candidate.name === plugin),
     )
   }
+  // A skills-directory plugin is named by its full id, like an installed one.
+  if (!inlinePlugin && plugin.endsWith('@skills-dir')) {
+    const loaded = await loadAllPluginsCacheOnly()
+    inlinePlugin = [...loaded.enabled, ...loaded.disabled].find(candidate => candidate.source === plugin)
+  }
   const found = findPluginInSettings(inlinePlugin?.source ?? plugin)
 
   if (scope) {
@@ -1055,7 +1060,7 @@ export async function setPluginEnabledOp(
       : ''
   return {
     success: true,
-    message: `Successfully ${operation}d plugin: ${pluginName} (scope: ${resolvedScope})${depWarn}${alsoNote}`,
+    message: `Successfully ${operation}d plugin: ${pluginName}${pluginId.endsWith('@skills-dir') ? '' : ` (scope: ${resolvedScope})`}${depWarn}${alsoNote}`,
     pluginId,
     pluginName,
     scope: resolvedScope,

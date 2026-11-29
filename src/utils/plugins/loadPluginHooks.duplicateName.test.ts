@@ -27,7 +27,7 @@ if (!process.env.PLUGIN_HOOKS_DUPLICATE_NAME_TEST_CHILD) {
       new Response(child.stderr).text(),
     ])
     console.log(stdout, stderr)
-    expect(stderr).toMatch(/(?:^|\n) 2 pass(?:\n|$)/)
+    expect(stderr).toMatch(/(?:^|\n) 3 pass(?:\n|$)/)
     expect(code).toBe(0)
   }, 30000)
 } else {
@@ -65,11 +65,12 @@ if (!process.env.PLUGIN_HOOKS_DUPLICATE_NAME_TEST_CHILD) {
     }),
   }))
   const policyEnabled: Record<string, boolean> = { 'org@mkt2': true }
+  const policy: Record<string, unknown> = { enabledPlugins: policyEnabled }
   const settings = await import('../settings/settings.js')
   mock.module('../settings/settings.js', () => ({
     ...settings,
     getSettingsForSource: (source: string) =>
-      source === 'policySettings' ? { enabledPlugins: policyEnabled } : null,
+      source === 'policySettings' ? policy : null,
   }))
   const state = await import('../../bootstrap/state.js')
   const { getPluginAffectingSettingsSnapshot, loadPluginHooks } = await import(
@@ -90,6 +91,12 @@ if (!process.env.PLUGIN_HOOKS_DUPLICATE_NAME_TEST_CHILD) {
   test('child: the hot reload snapshot changes when the organization enables a plugin a user already enabled', () => {
     const before = getPluginAffectingSettingsSnapshot()
     policyEnabled['demo@mkt2'] = true
+    expect(getPluginAffectingSettingsSnapshot()).not.toBe(before)
+  })
+
+  test('child: the hot reload snapshot changes when the organization sets an empty strictKnownMarketplaces', () => {
+    const before = getPluginAffectingSettingsSnapshot()
+    policy.strictKnownMarketplaces = []
     expect(getPluginAffectingSettingsSnapshot()).not.toBe(before)
   })
 }

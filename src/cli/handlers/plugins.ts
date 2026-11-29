@@ -5,6 +5,7 @@
 /* eslint-disable custom-rules/no-process-exit -- CLI subcommand handlers intentionally exit */
 import figures from 'figures'
 import { readFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { basename, dirname, join, relative } from 'path'
 import { setUseCoworkPlugins } from '../../bootstrap/state.js'
 import {
@@ -100,6 +101,13 @@ import {
 } from '../../utils/plugins/validatePlugin.js'
 import { jsonParse, jsonStringify } from '../../utils/slowOperations.js'
 import { plural } from '../../utils/stringUtils.js'
+import {
+  countUntrustedProjectSkillsDirPlugins,
+  isSkillsDirPlugin,
+  SKILLS_DIR_MARKETPLACE,
+  skillsDirScopeOf,
+  untrustedProjectSkillsDirNote,
+} from '../../utils/plugins/skillsDirPlugins.js'
 import { cliError, cliOk } from '../exit.js'
 
 // Re-export for main.tsx to reference in option definitions
@@ -697,6 +705,15 @@ export async function pluginListHandler(options: {
   const inlineLoadErrors = loadErrors.filter(
     e => e.source.endsWith('@inline') || e.source.startsWith('inline['),
   )
+  const skillsDirPlugins = allLoadedPlugins.filter(isSkillsDirPlugin)
+  const skillsDirErrors = loadErrors.filter(e => e.source.endsWith(`@${SKILLS_DIR_MARKETPLACE}`))
+  const untrustedSkillsDir = await countUntrustedProjectSkillsDirPlugins()
+  const home = homedir()
+  const cwd = process.cwd()
+  const tildePath = (path: string) =>
+    path.startsWith(`${cwd}/`) ? `./${path.slice(cwd.length + 1)}`
+    : path.startsWith(`${home}/`) ? `~${path.slice(home.length)}`
+    : path
   // Create a map of plugin source to loaded plugin for quick lookup
   const loadedPluginMap = new Map(allLoadedPlugins.map(p => [p.source, p]))
 
@@ -737,6 +754,7 @@ export async function pluginListHandler(options: {
       mcpServers?: Record<string, unknown>
       errors?: string[]
       notes?: string[]
+      noteDetails?: Array<{ type: string }>
       projectEnabled?: boolean
     }> = []
 
@@ -814,6 +832,28 @@ export async function pluginListHandler(options: {
         mcpServers:
           servers && Object.keys(servers).length > 0 ? servers : undefined,
         errors: pErrors.length > 0 ? pErrors : undefined,
+      })
+    }
+    for (const p of skillsDirPlugins) {
+      const pErrors = skillsDirErrors.filter(e => e.source === p.source).map(getPluginErrorMessage)
+      plugins.push({
+        id: p.source,
+        version: p.manifest.version ?? 'unknown',
+        scope: skillsDirScopeOf(p),
+        enabled: p.enabled !== false,
+        installPath: p.path,
+        errors: pErrors.length > 0 ? pErrors : undefined,
+      })
+    }
+    if (untrustedSkillsDir > 0) {
+      plugins.push({
+        id: `(suppressed)@${SKILLS_DIR_MARKETPLACE}`,
+        version: 'unknown',
+        scope: 'project',
+        enabled: false,
+        installPath: '',
+        notes: [untrustedProjectSkillsDirNote(untrustedSkillsDir)],
+        noteDetails: [{ type: 'project-scope-suppressed-untrusted' }],
       })
     }
     // Path-level inline failures (--plugin-dir /nonexistent): no LoadedPlugin
@@ -896,7 +936,7 @@ export async function pluginListHandler(options: {
       ? `Note: your organization replaced a plugin marketplace with one of the same name, so the options and secrets stored for ${setAsideIds.join(', ')} were set aside. They stay until you choose: \`claude plugin restore-set-aside <plugin>\` gives them to the plugin now under that id, and adding --discard deletes them.`
       : null,
   ].filter((note): note is string => note !== null)
-  if (pluginIds.length === 0 && inlinePlugins.length === 0) {
+  if (pluginIds.length === 0 && inlinePlugins.length === 0 && skillsDirPlugins.length === 0 && untrustedSkillsDir === 0) {
     // inlineLoadErrors can exist with zero inline plugins (e.g. --plugin-dir
     // points at a nonexistent path). Don't early-exit over them — fall
     // through to the session section so the failure is visible.
@@ -1003,6 +1043,29 @@ export async function pluginListHandler(options: {
         `  ${figures.pointer} ${e.source}: ${figures.cross} ${getPluginErrorMessage(e)}\n`,
       )
     }
+  }
+
+  if (skillsDirPlugins.length > 0 || untrustedSkillsDir > 0) {
+    const lines = ['Skills-directory plugins (.claude/skills/*):', '']
+    if (untrustedSkillsDir > 0) lines.push(`  ${figures.warning} ${untrustedProjectSkillsDirNote(untrustedSkillsDir)}`, '')
+    for (const p of skillsDirPlugins) {
+      const pErrors = skillsDirErrors.filter(e => e.source === p.source)
+      const status =
+        p.enabled === false ? `${figures.cross} disabled`
+        : pErrors.length > 0 ? `${figures.cross} loaded with errors`
+        : `${figures.tick} loaded`
+      lines.push(
+        `  ${figures.pointer} ${p.source}`,
+        `    Version: ${p.manifest.version ?? 'unknown'}`,
+        `    Scope: ${skillsDirScopeOf(p)}`,
+        `    Path: ${tildePath(p.path)}`,
+        `    Status: ${status}`,
+        ...pErrors.map(e => `    Error: ${getPluginErrorMessage(e)}`),
+        '',
+      )
+    }
+    // biome-ignore lint/suspicious/noConsole:: intentional console output
+    console.log(lines.join('\n'))
   }
 
   cliOk()
