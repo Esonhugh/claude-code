@@ -201,6 +201,8 @@ Location: /tmp/claude-0/mcpw/.mcp.json
 - 只对协商到 MCP `2026-07-28` 及以后版本的连接发送 `skills/list`、`skills/get`，旧协议连接不发。
 - 和官方 2.1.332 一样，每个条目必须带文件清单 `resources: [{ uri, digest: "sha256:<hex>", size }]`。名字要是小写 kebab-case 并和 URI 最后一段相同；最多 512 个文件，总计不超过 16 MiB，`SKILL.md` 不超过 1 MiB。目录 URI 不能含 `$` 或 `"`。`resources: "dynamic"` 和没有清单的条目不加载。
 - 读到的 `SKILL.md` 大小和 sha256 必须与清单一致，frontmatter 必须与列表里的一致，否则不加载。
+- 和官方 2.1.332 一样，加载 `skills/list` 列出的 skill 前会用 `skills/get` 再取一次当前条目，frontmatter 或文件清单（uri/digest/size）与列表不同、或取不到时不加载。
+- 名字取 URI 最后一段的原文，不做百分号解码；URI 必须已经是规范形式，含非 ASCII 字符（零宽字符、全角字符、组合附加符等会被 Unicode normalization 改写的字符）时不加载。
 - Codex Apps 托管的 skills 不受这个开关影响。
 
 ## 说明

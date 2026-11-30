@@ -65,6 +65,7 @@ const SkillsGetResultSchema = z.object({
 type SkillResource = {
   uri: string
   digest: string
+  size: number
 }
 
 type SkillDescriptor = {
@@ -76,6 +77,7 @@ type SkillDescriptor = {
   size?: number
   frontmatter?: Record<string, unknown>
   resources?: SkillResource[]
+  fromSkillsGet?: boolean
 }
 
 export type McpSkillUriReference = {
@@ -190,14 +192,7 @@ function skillPathFromUri(uri: string): string | null {
 
 function skillNameFromUri(uri: string): string | null {
   const skillPath = skillPathFromUri(uri)
-  const skillSegment = skillPath?.split('/').at(-1)
-  if (!skillSegment) return null
-
-  try {
-    return decodeURIComponent(skillSegment)
-  } catch {
-    return null
-  }
+  return skillPath?.split('/').at(-1) || null
 }
 
 function validatedSkillResourceUri(value: unknown): string | null {
@@ -297,7 +292,7 @@ function validatedSkillResources(
       return null
     }
     seenUris.add(resource.uri)
-    validated.push({ uri: resource.uri, digest })
+    validated.push({ uri: resource.uri, digest, size: resource.size })
     totalBytes += resource.size
     if (resource.uri === skillUri) skillMdSize = resource.size
   }
@@ -475,7 +470,8 @@ async function getSkillDescriptorByUri(
     )
     const parsedEntry = SkillsListEntrySchema.safeParse(result.skill)
     if (!parsedEntry.success || parsedEntry.data.uri !== uri) return null
-    return descriptorFromSkillEntry(parsedEntry.data, client.name)
+    const descriptor = descriptorFromSkillEntry(parsedEntry.data, client.name)
+    return descriptor && { ...descriptor, fromSkillsGet: true }
   } catch (error) {
     logForDebugging(
       `[mcp-skills] Failed to get skill ${uri} from ${client.name}: ${error}`,
@@ -753,11 +749,26 @@ function buildLazySkillCommand(
   }
 }
 
+async function confirmListedSkill(
+  client: ConnectedMCPServer,
+  listed: SkillDescriptor,
+): Promise<void> {
+  const current = await getSkillDescriptorByUri(client, listed.resourceUri)
+  if (!current) throw new Error('MCP skill is no longer served')
+  if (
+    !isDeepStrictEqual(current.frontmatter, listed.frontmatter) ||
+    !isDeepStrictEqual(current.resources, listed.resources)
+  ) {
+    throw new Error('MCP skill changed since it was listed')
+  }
+}
+
 async function buildEagerSkillCommand(
   client: ConnectedMCPServer,
   descriptor: SkillDescriptor,
 ): Promise<Command | null> {
   try {
+    if (!descriptor.fromSkillsGet) await confirmListedSkill(client, descriptor)
     const cached = descriptor.resources || descriptor.digest
       ? await readMcpSkillDiskCache(client.name, descriptor)
       : null
