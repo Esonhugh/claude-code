@@ -906,9 +906,13 @@ const MessagesImpl = ({
         if (tr && 'tool_use_id' in tr) {
           const tu = lookups.toolUseByToolUseID.get(tr.tool_use_id)
           const tool = tu && findToolByName(tools, tu.name)
-          const extracted = tool?.extractSearchText?.(
-            msg.toolUseResult as never,
-          )
+          const parsed = tool?.outputSchema?.safeParse(msg.toolUseResult)
+          const extracted =
+            parsed === undefined || parsed.success
+              ? tool?.extractSearchText?.(
+                  (parsed?.data ?? msg.toolUseResult) as never,
+                )
+              : undefined
           // undefined = tool didn't implement → keep heuristic. Empty
           // string = tool says "nothing to index" → respect that.
           if (extracted !== undefined) text = extracted
