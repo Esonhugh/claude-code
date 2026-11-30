@@ -1811,8 +1811,9 @@ async function readComponentFile(file: string): Promise<{ kind: 'ok'; content: s
   return { kind: 'ok', content: await readFile(file, { encoding: 'utf-8' }) }
 }
 
-function directoryWarning(filePath: string, fileType: ValidationResult['fileType'], message: string): ValidationResult {
-  return { success: true, errors: [], warnings: [{ path: 'directory', message }], filePath, fileType, moduleReports: null }
+// Official 2.1.329 leaves modules null in --json for the warnings about links it did not follow, and [] for the rest.
+function directoryWarning(filePath: string, fileType: ValidationResult['fileType'], message: string, link = true): ValidationResult {
+  return { success: true, errors: [], warnings: [{ path: 'directory', message }], filePath, fileType, ...(link && { moduleReports: null }) }
 }
 
 async function componentDirectories(root: string) {
@@ -1862,9 +1863,9 @@ async function validateComponents(
     if (links > 0)
       results.push(directoryWarning(dir, type, `${links} ${plural(links, 'entry', 'entries')} here ${links === 1 ? 'is' : 'are'} ${links === 1 ? 'a symlink' : 'symlinks'} and ${links === 1 ? 'was' : 'were'} not read — components are read without following symlinks. ${follow}`))
     if (notRegular > 0)
-      results.push(directoryWarning(dir, type, `${notRegular} ${plural(notRegular, 'component')} here ${notRegular === 1 ? 'was' : 'were'} not read — the path is not a regular file (a symlink, a FIFO, a directory). ${scope === 'plugin' ? 'A FIFO or a directory is never read. ' : ''}${follow}`))
+      results.push(directoryWarning(dir, type, `${notRegular} ${plural(notRegular, 'component')} here ${notRegular === 1 ? 'was' : 'were'} not read — the path is not a regular file (a symlink, a FIFO, a directory). ${scope === 'plugin' ? 'A FIFO or a directory is never read. ' : ''}${follow}`, false))
     if (tooLarge > 0)
-      results.push(directoryWarning(dir, type, `${tooLarge} ${plural(tooLarge, 'file')} here ${tooLarge === 1 ? 'is' : 'are'} larger than ${JSON_FILE_CAP} bytes and ${tooLarge === 1 ? 'was' : 'were'} not validated.`))
+      results.push(directoryWarning(dir, type, `${tooLarge} ${plural(tooLarge, 'file')} here ${tooLarge === 1 ? 'is' : 'are'} larger than ${JSON_FILE_CAP} bytes and ${tooLarge === 1 ? 'was' : 'were'} not validated.`, false))
   }
   return { results, scanned, skipped }
 }

@@ -827,6 +827,13 @@ test('a directory with no manifest validates its components like official 2.1.32
 
   expect(JSON.parse((await runValidate(join(base, 'linked'), { json: true })).replace(/\nexit=\d$/, '')).contents[0].modules).toBeNull()
 
+  await put('regular/real/SKILL.md', '---\ndescription: d\n---\n')
+  await mkdir(join(base, 'regular', 'skills', 's'), { recursive: true })
+  await symlink('../../real/SKILL.md', join(base, 'regular', 'skills', 's', 'SKILL.md'))
+  const regular = JSON.parse((await runValidate(join(base, 'regular'), { json: true })).replace(/\nexit=\d$/, '')).contents[0]
+  expect(regular.warnings[0].message.startsWith('1 component here was not read — the path is not a regular file')).toBe(true)
+  expect(regular.modules).toEqual([])
+
   await mkdir(join(base, 'marked', '.claude-plugin'), { recursive: true })
   await put('marked/agents/a.md', 'no fm\n')
   const marked = await runValidate(join(base, 'marked'))
