@@ -1810,6 +1810,8 @@ const foldName = (name: string) =>
 
 // Official 2.1.329 walks each file hooks code loads from the plugin root, comparing every name on the way by
 // letter case and Unicode form, so a path macOS or Windows would open differently from Linux is reported.
+const pathParts = path.sep === '\\' ? /[\\/]+/ : /\/+/
+
 async function walkCase(
   root: string,
   listed: Map<string, Map<string, Dirent[]> | null | undefined>,
@@ -1818,7 +1820,7 @@ async function walkCase(
 ): Promise<CaseWalk> {
   const top = await realpath(root).catch(() => path.resolve(root))
   const walk: CaseWalk = { files: [], folders: [] }
-  const queue = [{ dir: top, ahead: path.relative(root, target).split(/\/+/).filter(Boolean) }]
+  const queue = [{ dir: top, ahead: path.relative(root, target).split(pathParts).filter(Boolean) }]
   const seen = new Set<string>()
   let links = 0
   let followed: string | undefined
@@ -1867,7 +1869,7 @@ async function walkCase(
         walk.unsure ??= { at: spelled, why: 'link' }
       else if (mode === 'follow') {
         followed = spelled
-        queue.push({ dir, ahead: [...link.split(/\/+/).filter(part => part !== '' && part !== '.'), ...rest] })
+        queue.push({ dir, ahead: [...link.split(pathParts).filter(part => part !== '' && part !== '.'), ...rest] })
       }
     }
   }
