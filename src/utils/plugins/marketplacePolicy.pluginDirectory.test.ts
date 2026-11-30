@@ -1,18 +1,25 @@
 import { expect, mock, test } from 'bun:test'
-import { mkdtempSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as settings from '../settings/settings.js'
 import { SettingsSchema } from '../settings/types.js'
 
+const config = mkdtempSync(join(tmpdir(), 'mkt-policy-config-'))
+mkdirSync(config, { recursive: true })
+writeFileSync(join(config, 'settings.json'), JSON.stringify({ enabledPlugins: { 'x@gone': true } }))
+process.env.CLAUDE_CONFIG_DIR = config
+
 let policy: Record<string, unknown> = {}
+const { getSettingsForSource } = settings
 mock.module('../settings/settings.js', () => ({
   ...settings,
   getSettingsForSource: (source: string) =>
-    source === 'policySettings' ? policy : settings.getSettingsForSource(source as never),
+    source === 'policySettings' ? policy : getSettingsForSource(source as never),
 }))
 const { addMarketplaceSource } = await import('./marketplaceManager.js')
 const { formatSourceForDisplay } = await import('./marketplaceHelpers.js')
+const { clearPluginCache, loadAllPluginsCacheOnly } = await import('./pluginLoader.js')
 
 // Managed settings written for official 2.1.329 may list the built-in
 // Directory sentinel; the rest of the list must still be enforced.
@@ -40,4 +47,15 @@ test.each([
 
 test('skills-dir is shown by name', () => {
   expect(formatSourceForDisplay({ source: 'skills-dir' })).toBe('skills-dir')
+})
+
+test.each([
+  [[{ source: 'pluginDirectory' }], false],
+  [[{ source: 'skills-dir' }], false],
+  [[{ source: 'github', repo: 'q/q' }], true],
+])('a blocklist of %j refuses a plugin of an unknown marketplace: %p', async (blockedMarketplaces, refused) => {
+  policy = { blockedMarketplaces }
+  clearPluginCache()
+  const { errors } = await loadAllPluginsCacheOnly()
+  expect(errors.some(e => e.type === 'marketplace-blocked-by-policy')).toBe(refused)
 })
