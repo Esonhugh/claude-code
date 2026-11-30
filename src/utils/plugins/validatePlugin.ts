@@ -1146,14 +1146,6 @@ export async function validateMarketplaceManifest(
         PluginMarketplaceEntrySchema().extend({
           name: safePluginName(PluginMarketplaceEntrySchema().shape.name),
           headers: z.record(z.string(), z.string()).optional(),
-          headersHelper: z
-            .string()
-            .max(500, 'headersHelper must not be longer than the install consent UI can display')
-            .refine(helper => !/[^\x20-\x7E]| {4,}/.test(helper), {
-              message:
-                'headersHelper must be printable ASCII (letters, digits, punctuation, single spaces) with no runs of 4 or more spaces',
-            })
-            .optional(),
           experimental: ExperimentalComponentsSchema,
           relevance: RelevanceSchema,
         }),
