@@ -1657,7 +1657,9 @@ export async function pluginUpdateHandler(
     }),
   })
 
-  let scope: (typeof VALID_UPDATE_SCOPES)[number] | undefined
+  let scope: (typeof VALID_UPDATE_SCOPES)[number] | undefined = options.cowork
+    ? 'user'
+    : undefined
   if (options.scope) {
     if (
       !VALID_UPDATE_SCOPES.includes(
@@ -1670,7 +1672,7 @@ export async function pluginUpdateHandler(
     }
     scope = options.scope as (typeof VALID_UPDATE_SCOPES)[number]
   }
-  if (options.cowork && scope !== undefined && scope !== 'user') {
+  if (options.cowork && scope !== 'user') {
     cliError('--cowork can only be used with user scope')
   }
 
