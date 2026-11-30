@@ -8,6 +8,10 @@ import { gitClone } from './marketplaceManager.js'
 test.each([
   ['git@example.invalid:x/y.git', 'example.invalid'],
   ['git@GitHub.com:x/y.git', 'GitHub'],
+  ['git@www.example.invalid:x/y.git', 'www.example.invalid'],
+  ['git@[::1]:x/y.git', '[::1]'],
+  ['git@Mixed.Example.invalid:x/y.git', 'mixed.example.invalid'],
+  ['git@www.github.com:x/y.git', 'GitHub'],
 ])('an SSH clone failure of %s names %s', async (url, host) => {
   const dir = mkdtempSync(join(tmpdir(), 'ssh-host-'))
   const sshCommand = process.env.GIT_SSH_COMMAND

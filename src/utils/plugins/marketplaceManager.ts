@@ -909,11 +909,12 @@ function extractSshHost(gitUrl: string): string | null {
 }
 
 function sshKeysHost(gitUrl: string): string {
-  const host = extractHostFromSource({ source: 'git', url: gitUrl })
-    ?.toLowerCase()
-    .replace(/^(?:www\.)+/, '')
+  const host = (
+    gitUrl.match(/^[^@]+@(\[[^\]]*\]|[^:]+):/)?.[1] ??
+    extractHostFromSource({ source: 'git', url: gitUrl })
+  )?.toLowerCase()
   if (!host) return 'your git host'
-  return host === 'github.com' ? 'GitHub' : host
+  return host.replace(/^(?:www\.)+/, '') === 'github.com' ? 'GitHub' : host
 }
 
 /**
