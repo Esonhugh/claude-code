@@ -1720,7 +1720,7 @@ async function validateHooksJson(
   // Official 2.1.329 checks every spelling a module names, then every file it tried to load, and lists the
   // errors of the later findings first.
   const listed = new Map<string, Map<string, Dirent[]> | null | undefined>()
-  const findings = trace.specifiers.map(windowsAlias)
+  const findings = trace.specifiers.map(specifier => windowsAlias('modules', specifier))
   for (const file of [...trace.tried].sort()) findings.push(caseFinding(await walkCase(pluginRoot, listed, file, 'follow')))
   const reported = new Set<string>()
   for (const finding of findings) {
@@ -1803,7 +1803,7 @@ type CaseWalk = {
   clash?: { at: string; others: string[] }
   unsure?: { at: string; why: 'link' | 'unlisted' }
 }
-type CaseFinding = { errors: ValidationError[]; warnings: ValidationWarning[] }
+type CaseFinding = { at: string; errors: ValidationError[]; warnings: ValidationWarning[] }
 
 const foldName = (name: string) =>
   name.replace(/[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g, '').replace(/\u1e9e/g, '\xDF').normalize('NFD').toUpperCase().toLowerCase()
@@ -1876,30 +1876,33 @@ async function walkCase(
   return walk
 }
 
-function caseFinding(walk: CaseWalk): CaseFinding | undefined {
+function caseFinding(walk: CaseWalk, warningPath = 'modules'): CaseFinding | undefined {
   const finding = walk.clash !== undefined && (walk.files.length > 0 || walk.unsure !== undefined) ? walk.clash : walk.unsure
   if (finding === undefined) return undefined
   const at = displayText(finding.at, 200) || '.'
   if ('why' in finding) {
     const where = finding.why === 'link' ? `${at} is a link that was not followed to its end` : `The directory ${at} could not be listed`
     return {
+      at: finding.at,
       errors: [],
-      warnings: [{ path: 'modules', message: `${where}, so names on the way were not compared by letter case. On macOS or Windows hooks code there can load without being listed here.` }],
+      warnings: [{ path: warningPath, message: `${where}, so names on the way were not compared by letter case. On macOS or Windows hooks code there can load without being listed here.` }],
     }
   }
   const [spelled, ...others] = [path.basename(finding.at), ...finding.others].map(
     name => `"${displayText(JSON.stringify(name).slice(1, -1).replace(/[^\x20-\x7e]/g, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`), 100)}"`,
   )
   return {
+    at: finding.at,
     errors: [{ path: at, message: `${others.join(', ')} and ${spelled} differ only by letter case or Unicode form. macOS or Windows can open one for the other and Linux does not, so hooks can load that are not listed here. Rename so that ${spelled} is the one spelling, or the names are unalike.` }],
     warnings: [],
   }
 }
 
-function windowsAlias(spelled: string): CaseFinding | undefined {
+function windowsAlias(field: string, spelled: string): CaseFinding | undefined {
   if (!/[\\:]|~\d|(^|\/)(?!\.\.?(\/|$))[^/]*[. ](\/|$)/.test(spelled)) return undefined
   return {
-    errors: [{ path: `modules.${displayText(spelled, 200)}`, message: 'Windows can open this path as another file, so hooks can load that are not listed here. Spell it without a backslash, a colon, a name ending in a dot or a space, or a short name such as NAME~1.' }],
+    at: spelled,
+    errors: [{ path: `${field}.${displayText(spelled, 200)}`, message: 'Windows can open this path as another file, so hooks can load that are not listed here. Spell it without a backslash, a colon, a name ending in a dot or a space, or a short name such as NAME~1.' }],
     warnings: [],
   }
 }
@@ -1963,8 +1966,14 @@ export async function validatePluginContents(
   } catch {
     // The manifest's own result reports an unreadable plugin.json.
   }
+  const caseListing = new Map<string, Map<string, Dirent[]> | null | undefined>()
   for (const entry of Array.isArray(listed) ? listed : [listed]) {
     if (typeof entry !== 'string') continue
+    const alias = windowsAlias('hooks', entry)
+    if (alias) {
+      results.push({ success: false, errors: alias.errors, warnings: [], filePath: path.join(pluginDir, displayText(entry, 128)), fileType: 'hooks', moduleReports: null })
+      continue
+    }
     const resolved = path.resolve(pluginDir, entry)
     const relative = path.relative(pluginDir, resolved)
     if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) continue
@@ -1972,6 +1981,19 @@ export async function validatePluginContents(
   }
   const namingModules: string[] = []
   for (const hooksFile of hooksFiles) {
+    // Official 2.1.329 compares each name on the way to a hooks file by letter case and skips the file on a clash.
+    const finding = caseFinding(await walkCase(pluginDir, caseListing, hooksFile, 'stop'), 'directory')
+    if (finding) {
+      results.push({
+        success: finding.errors.length === 0,
+        errors: finding.errors,
+        warnings: finding.warnings,
+        filePath: path.join(pluginDir, displayText(finding.at, 200)),
+        fileType: 'hooks',
+        moduleReports: null,
+      })
+      if (finding.errors.length > 0) continue
+    }
     const hooksResult = await validateHooksJson(hooksFile, pluginDir, foreignDeclarations, namingModules)
     if (
       hooksResult.errors.length > 0 ||
