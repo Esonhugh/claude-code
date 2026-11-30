@@ -1025,7 +1025,8 @@ export async function validatePluginManifest(
         )
       }
     } catch (error) {
-      errors.push({ path: 'types', message: errorMessage(error) })
+      const messages = error instanceof AggregateError ? error.errors.map(errorMessage) : [errorMessage(error)]
+      errors.push(...messages.map(message => ({ path: 'types', message })))
     }
   } else if (types === undefined && result.success) {
     try {
