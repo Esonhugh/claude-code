@@ -272,6 +272,48 @@ describe('hooks module author validation', () => {
     ])
   })
 
+  test('checks the plugin.json path and the hooks paths it lists by letter case, and does not read a linked plugin.json, like official 2.1.329', async () => {
+    const rename = (others: string, spelled: string) => `${others} and ${spelled} differ only by letter case or Unicode form. macOS or Windows can open one for the other and Linux does not, so hooks can load that are not listed here. Rename so that ${spelled} is the one spelling, or the names are unalike.`
+    const hooksResults = async (root: string) => (await validatePluginContents(root))
+      .filter(result => result.fileType === 'hooks')
+      .map(({ filePath, errors, warnings }) => ({ file: filePath, errors, warnings }))
+    const hooks = JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo hi' }] }] } })
+
+    const manifestClash = await pluginRoot()
+    await writeFile(join(manifestClash, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'cases', hooks: './h.json' }))
+    await writeFile(join(manifestClash, '.claude-plugin', 'PLUGIN.json'), JSON.stringify({ name: 'other' }))
+    await writeFile(join(manifestClash, 'h.json'), JSON.stringify({ hooks: { Stop: 1 } }))
+    expect(await hooksResults(manifestClash)).toEqual([
+      { file: join(manifestClash, '.claude-plugin', 'plugin.json'), errors: [{ path: '.claude-plugin/plugin.json', message: rename('"PLUGIN.json"', '"plugin.json"') }], warnings: [] },
+    ])
+
+    const folderClash = await pluginRoot()
+    await mkdir(join(folderClash, '.Claude-Plugin'))
+    await writeFile(join(folderClash, '.Claude-Plugin', 'plugin.json'), JSON.stringify({ name: 'other' }))
+    expect(await hooksResults(folderClash)).toEqual([
+      { file: join(folderClash, '.claude-plugin'), errors: [{ path: '.claude-plugin', message: rename('".Claude-Plugin"', '".claude-plugin"') }], warnings: [] },
+    ])
+
+    const linked = await pluginRoot()
+    await writeFile(join(linked, 'real.json'), JSON.stringify({ name: 'linked', hooks: './h.json' }))
+    await rm(join(linked, '.claude-plugin', 'plugin.json'), { force: true })
+    await symlink('../real.json', join(linked, '.claude-plugin', 'plugin.json'))
+    await writeFile(join(linked, 'h.json'), hooks)
+    expect(await hooksResults(linked)).toEqual([{
+      file: join(linked, '.claude-plugin', 'plugin.json'),
+      errors: [],
+      warnings: [{ path: 'directory', message: 'plugin.json was not read for the hooks files it names: it is a link (a symlink or a Windows junction) or in a linked directory, is not a regular file, could not be opened, or is over 1048576 bytes. The plugin loader can still read it, so a hooks module named through it loads without being listed here. Validate a copy of the plugin that holds the real file.' }],
+    }])
+
+    const parent = await mkdtemp(join(tmpdir(), 'plugin-case-'))
+    const escape = join(parent, 'Plug')
+    await mkdir(join(escape, '.claude-plugin'), { recursive: true })
+    await writeFile(join(escape, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'escape', hooks: '../plug/h.json' }))
+    expect(await hooksResults(escape)).toEqual([
+      { file: escape, errors: [{ path: 'Plug', message: rename('"plug"', '"Plug"') }], warnings: [] },
+    ])
+  })
+
   test('reads, hashes and compiles each listed .wasm file as the official build does', async () => {
     const head = [0, 97, 115, 109, 1, 0, 0, 0]
     // (func (export "answer") (result i32) i32.const 42)
