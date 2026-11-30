@@ -1793,7 +1793,8 @@ async function readModDeclaration(input: ModLoadInput): Promise<ModDeclaration> 
     for (const candidate of candidates) {
       try {
         const metadata = await stat(candidate)
-        if (metadata.isFile()) return candidate
+        // Official 2.1.329 skips a candidate that is a link out of the plugin's folder, as if no file were there.
+        if (metadata.isFile() && (description !== 'relative import' || within(rootReal, await realpath(candidate)))) return candidate
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT' && (error as NodeJS.ErrnoException).code !== 'ENOTDIR') throw error
       }
