@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { parseModTypeContract, validateModStateReferences } from './typeContract.js'
+import { checkModTypeContract, parseModTypeContract, validateModStateReferences } from './typeContract.js'
 
 describe('Mod type contracts', () => {
   test('has no runtime imports, including the TypeScript compiler', async () => {
@@ -60,15 +60,13 @@ describe('Mod type contracts', () => {
         interface PluginState { 'owner-name': { additional: true } }
       }
     `)).toEqual({
-      nouns: ['quoted-noun', 'run', 'import', '12', '16', '1.5'],
-      state: [{ plugin: 'owner-name', keys: ['escaped-key', 'nested', 'generic', 'method', 'template', 'additional'] }],
+      nouns: ['quoted-noun', 'Nested', 'run', 'import', '12', '0x10'],
+      state: [{ plugin: 'union', keys: ['ignored'] }, { plugin: 'owner-name', keys: ['additional'] }],
     })
   })
 
   test.each([
     `declare module 'claude-code' { interface EngineInterface<T> {} }`,
-    `declare module 'claude-code' { interface PluginState extends Other {} }`,
-    `declare module 'claude-code' { type Hidden = string }`,
     `declare module 'claude-code' { declare const hidden: string }`,
     `declare module 'claude-code' { module 'other' {} }`,
     `export type Good = string; declare const hidden: string`,
@@ -83,8 +81,8 @@ describe('Mod type contracts', () => {
     expect(() => parseModTypeContract(source)).toThrow()
   })
 
-  test('keeps conditional type branches and punctuation-like quoted names out of boundaries', () => {
-    expect(parseModTypeContract(`
+  test('refuses an unexported top-level type word like official 2.1.329, even as an alias name', () => {
+    expect(checkModTypeContract(`
       export type type = string
       export type Alias = type
       declare module 'claude-code' {
@@ -101,7 +99,10 @@ describe('Mod type contracts', () => {
           next: true
         } }
       }
-    `)).toEqual({ nouns: [',', ';', 'conditional', 'next'], state: [{ plugin: 'owner', keys: ['conditional', 'next'] }] })
+    `).problems).toEqual([
+      "line 2: a top-level `type` without `export` would be global in a dependent's program; export it",
+      "line 3: a top-level `type` without `export` would be global in a dependent's program; export it",
+    ])
   })
 
   test('names the line and column of a parse error and drops invisible characters from it, as official does', () => {
@@ -113,10 +114,30 @@ describe('Mod type contracts', () => {
     )
   })
 
-  test('allows an empty contract and type-only exports without augmentation', () => {
+  test('allows an empty contract, and accepts what official 2.1.329 does not refuse', () => {
     expect(parseModTypeContract('')).toEqual({ nouns: [], state: [] })
-    expect(parseModTypeContract('export {}; export type Value<T> = T extends string ? { ok: T } : never'))
-      .toEqual({ nouns: [], state: [] })
+    expect(parseModTypeContract(`declare module 'claude-code' { interface PluginState extends Other {} }`)).toEqual({ nouns: [], state: [] })
+    expect(parseModTypeContract(`declare module 'claude-code' { type Hidden = string }`)).toEqual({ nouns: [], state: [] })
+    expect(checkModTypeContract('export {}; export type Value<T> = T extends string ? { ok: T } : never').problems).toEqual([
+      'line 1: `export` at the top level is followed by `type` or `interface`: a contract exports types and nothing else',
+    ])
+  })
+
+  test('lists every problem of a contract like official 2.1.329', () => {
+    expect(checkModTypeContract('export const x = 1\n').problems).toEqual([
+      'line 1: `export` at the top level is followed by `type` or `interface`: a contract exports types and nothing else',
+      'line 1: `const` declares something that runs; a contract holds types only',
+      'the contract holds code that would run (`export const x = 1;`); a contract is types only',
+    ])
+    const outside = 'reaches outside the file; the contract must be self-contained (no import, export \u2026 from, require or reference)'
+    expect(checkModTypeContract('/// <reference types="node" />\nimport type { X } from "./x"\nexport type { Y } from "./y"\n').problems).toEqual([
+      `line 1: a triple-slash reference ${outside}`,
+      `line 2: \`import\` ${outside}`,
+      `line 3: \`from './y'\` ${outside}`,
+    ])
+    expect(checkModTypeContract("declare global { interface W { a: 1 } }\ndeclare module \"other\" { interface Z {} }\ntype Loose = string\ninterface Bare {}\ndeclare module \"claude-code\" {\n  namespace N {}\n  interface EngineInterface extends Foo { a(): void }\n  interface\n  PluginState { pu36: { a: string } }\n}\n").problems).toEqual([
+      'does not parse as TypeScript: Expected ";" but found "{" (line 9, column 15); Unexpected } (line 10, column 1)',
+    ])
   })
 
   test('extracts EngineInterface and PluginState declarations', () => {
