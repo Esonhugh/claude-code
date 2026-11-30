@@ -5,6 +5,7 @@ import { cp, mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { strToU8, zipSync } from 'fflate'
+import * as settings from '../settings/settings.js'
 import { escapeShownCommand, installFromArchive } from './archiveInstall.js'
 
 // Official 2.1.329 NQa/uTi: download the zip (5 redirects, every hop under the
@@ -231,4 +232,36 @@ test('a shown command escapes hidden characters like official ut', () => {
   expect(escapeShownCommand('echo {}')).toEqual({ text: 'echo {}', escaped: false })
   expect(escapeShownCommand('a\\b')).toEqual({ text: 'a\\\\b', escaped: false })
   expect(escapeShownCommand('ok\u001b[2Kcurl x\u200b')).toEqual({ text: 'ok\\u{1b}[2Kcurl x\\u{200b}', escaped: true })
+})
+
+// Official 2.1.329 Tot/lj/Pur: managed disableCommandPluginSources (or, unset,
+// allowManagedHooksOnly) refuses a marketplace-declared helper unless the
+// managed settings declare that marketplace.
+const LOCKDOWN = `"p" fetches its archive through a marketplace-declared headersHelper command, and your organization's managed settings disable marketplace-declared commands (disableCommandPluginSources / allowManagedHooksOnly). The plugin was not installed or updated and the command was not run; ask your admin to allow it or to declare the marketplace in managed settings.`
+const MKT = { source: 'url', url: 'https://mkt.example.com/marketplace.json' } as const
+test.each([
+  [{ disableCommandPluginSources: true }, LOCKDOWN],
+  [{ allowManagedHooksOnly: true }, LOCKDOWN],
+  [{ disableCommandPluginSources: true, extraKnownMarketplaces: { other: { source: { source: 'github', repo: 'o/r' } } } }, LOCKDOWN],
+  [{ allowManagedHooksOnly: true, disableCommandPluginSources: false }, undefined],
+  [{ disableCommandPluginSources: true, extraKnownMarketplaces: { anyname: { source: MKT } } }, undefined],
+])('managed policy %j gates a marketplace helper like official Tot', async (policy, refusal) => {
+  const spy = spyOn(settings, 'getSettingsForSource').mockImplementation(
+    source => (source === 'policySettings' ? policy : null) as never,
+  )
+  try {
+    const run = install(
+      { strict: false, headersHelper: 'echo {}' },
+      { consentedHelper: { command: 'echo {}', archiveUrl: URL_ }, marketplaceSource: MKT, marketplaceName: 'mkt' },
+    )
+    if (refusal) {
+      await expect(run).rejects.toThrow(refusal)
+      expect(sent).toEqual([])
+    } else {
+      await run
+      expect(sent.length).toBe(1)
+    }
+  } finally {
+    spy.mockRestore()
+  }
 })

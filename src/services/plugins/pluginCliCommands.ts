@@ -44,7 +44,7 @@ import {
   VALID_INSTALLABLE_SCOPES,
   VALID_UPDATE_SCOPES,
 } from './pluginOperations.js'
-import { displayUrl, escapeShownCommand } from '../../utils/plugins/archiveInstall.js'
+import { displayUrl, escapeShownCommand, PluginRefusalError } from '../../utils/plugins/archiveInstall.js'
 
 export { VALID_INSTALLABLE_SCOPES, VALID_UPDATE_SCOPES }
 
@@ -74,7 +74,10 @@ function handlePluginCommandError(
     : command === 'disable-all'
       ? 'disable all plugins'
       : `${command} plugins`
-  const message = `${figures.cross} Failed to ${operation}: ${errorMessage(error)}`
+  const message =
+    error instanceof PluginRefusalError && (command === 'install' || command === 'update')
+      ? error.message
+      : `${figures.cross} Failed to ${operation}: ${errorMessage(error)}`
   if (progress) {
     progress.fail(message)
   } else {

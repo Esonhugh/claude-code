@@ -1430,6 +1430,14 @@ export const SettingsSchema = lazySchema(() =>
             'Only applies to User, Project, and Local memory types (Managed/policy files cannot be excluded). ' +
             'Examples: "/home/user/monorepo/AGENTS.md", "**/AGENTS.md", "**/code/CLAUDE.md", "**/some-dir/.claude/rules/**"',
         ),
+      disableCommandPluginSources: z
+        .boolean()
+        .optional()
+        .describe(
+          'Controls the `command` plugin source, whose plugin directory is produced by running a marketplace-declared command on this machine. true: command-sourced plugins are never installed, updated, or re-resolved (the command never runs). false: explicitly allowed. ' +
+            'Unset: follows allowManagedHooksOnly \u2014 an org that restricts hook execution to managed ' +
+            'settings gets command sources disabled too. Only honored from managed settings.',
+        ),
       disableSideloadFlags: z
         .boolean()
         .optional()
