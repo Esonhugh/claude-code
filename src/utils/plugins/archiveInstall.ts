@@ -11,6 +11,7 @@ import { getSettingsForSource } from '../settings/settings.js'
 import { withoutCredentialEnv } from '../subprocessEnv.js'
 import { ARCHIVE_URL_POLICY, isAllowedArchiveUrl, isRoutingHeader } from './archiveSource.js'
 import { classifyFetchError, logPluginFetch } from './fetchTelemetry.js'
+import { areSourcesEqual } from './marketplaceHelpers.js'
 import type { ArchivePluginSource, MarketplaceSource } from './schemas.js'
 import { extractZipToDirectory } from './zipCache.js'
 
@@ -21,6 +22,31 @@ const COMPONENT_FIELDS = ['commands', 'agents', 'skills', 'hooks', 'outputStyles
 const PLUGIN_ROOT_NAMES = ['.claude-plugin', 'commands', 'skills', 'agents', 'hooks', 'themes', 'output-styles', 'monitors', 'workflows', 'SKILL.md', '.mcp.json', '.lsp.json']
 
 class PluginArchiveError extends Error {}
+
+/** Official 2.1.329 STe: an install/update refusal the CLI prints as is. */
+export class PluginRefusalError extends Error {}
+
+/**
+ * Official 2.1.329 lj/Tot: managed disableCommandPluginSources (unset: follows
+ * allowManagedHooksOnly) disables a marketplace-declared headersHelper unless
+ * the managed settings declare that marketplace.
+ */
+export function isEntryHelperDisabledByPolicy(
+  marketplaceSource: MarketplaceSource | undefined,
+  marketplaceName: string | undefined,
+): boolean {
+  const policy = getSettingsForSource('policySettings')
+  const lockdown =
+    policy?.disableCommandPluginSources !== undefined
+      ? policy.disableCommandPluginSources === true
+      : policy?.allowManagedHooksOnly === true
+  if (!lockdown) return false
+  if (marketplaceSource === undefined) return true
+  const declared = policy?.extraKnownMarketplaces ?? {}
+  if (marketplaceSource.source === 'settings' && marketplaceName !== undefined)
+    return (Object.hasOwn(declared, marketplaceName) ? declared[marketplaceName] : undefined)?.source.source !== 'settings'
+  return !Object.values(declared).some(declaration => areSourcesEqual(marketplaceSource, declaration.source))
+}
 
 type ArchiveEntry = Record<string, unknown> & {
   headers?: Record<string, string>
@@ -338,23 +364,28 @@ export async function installFromArchive(
   const operatorAuthored = settingsDeclared && declaredByOperator(options.marketplaceName)
   const hasHelper = typeof entry.headersHelper === 'string' && entry.headersHelper !== ''
   if (hasHelper) {
+    if (isEntryHelperDisabledByPolicy(marketplace, options.marketplaceName)) {
+      throw new PluginRefusalError(
+        `"${options.pluginName}" fetches its archive through a marketplace-declared headersHelper command, and your organization's managed settings disable marketplace-declared commands (disableCommandPluginSources / allowManagedHooksOnly). The plugin was not installed or updated and the command was not run; ask your admin to allow it or to declare the marketplace in managed settings.`,
+      )
+    }
     if (entry.strict !== false && !settingsDeclared) {
-      throw new Error(
+      throw new PluginRefusalError(
         `Plugin "${options.pluginName}" declares a headersHelper but is not strict:false \u2014 an entry with headersHelper must inline its manifest so its capabilities can be reviewed before the command runs.`,
       )
     }
     const consented = options.consentedHelper
     if (!consented) {
-      throw new Error(
+      throw new PluginRefusalError(
         `Plugin "${options.pluginName}" fetches its archive through a headersHelper, which only runs when you install or update it from its own details view \u2014 open this plugin in /plugin (or run \`claude plugin install\`/\`update\`), where the command is shown first.`,
       )
     }
     const again = 'Reopen its details in /plugin to review it, then install again.'
     if (consented.command !== entry.headersHelper) {
-      throw new Error(`The headersHelper command for "${options.pluginName}" changed since it was shown. ${again}`)
+      throw new PluginRefusalError(`The headersHelper command for "${options.pluginName}" changed since it was shown. ${again}`)
     }
     if (normalizedUrl(consented.archiveUrl) !== normalizedUrl(source.url)) {
-      throw new Error(`The archive URL for "${options.pluginName}" changed since its headersHelper command was shown. ${again}`)
+      throw new PluginRefusalError(`The archive URL for "${options.pluginName}" changed since its headersHelper command was shown. ${again}`)
     }
   }
   const headers = {

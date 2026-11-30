@@ -50,6 +50,7 @@ import {
   loadKnownMarketplacesConfig,
   loadKnownMarketplacesConfigSafe,
 } from '../../utils/plugins/marketplaceManager.js'
+import { isEntryHelperDisabledByPolicy } from '../../utils/plugins/archiveInstall.js'
 import { deletePluginDataDir } from '../../utils/plugins/pluginDirectories.js'
 import { getPluginIdsForDataCleanup } from '../../utils/plugins/pluginFolderCollision.js'
 import {
@@ -388,10 +389,9 @@ async function entryHelperOf(
     command === ''
   )
     return undefined
-  if (entry.strict !== false) {
-    const known = await loadKnownMarketplacesConfigSafe()
-    if (known[marketplaceName]?.source.source !== 'settings') return undefined
-  }
+  const known = await loadKnownMarketplacesConfigSafe()
+  if (entry.strict !== false && known[marketplaceName]?.source.source !== 'settings') return undefined
+  if (isEntryHelperDisabledByPolicy(known[marketplaceName]?.source, marketplaceName)) return undefined
   return { command, archiveUrl: entry.source.url }
 }
 

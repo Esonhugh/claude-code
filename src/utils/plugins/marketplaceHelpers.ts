@@ -188,7 +188,7 @@ export function getPluginTrustMessage(): string | undefined {
  * Compare two MarketplaceSource objects for equality.
  * Sources are equal if they have the same type and all relevant fields match.
  */
-function areSourcesEqual(a: MarketplaceSource, b: MarketplaceSource): boolean {
+export function areSourcesEqual(a: MarketplaceSource, b: MarketplaceSource): boolean {
   if (a.source !== b.source) return false
 
   switch (a.source) {
