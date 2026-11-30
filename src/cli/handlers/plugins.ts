@@ -118,7 +118,7 @@ import {
   skillsDirScopeOf,
   untrustedProjectSkillsDirNote,
 } from '../../utils/plugins/skillsDirPlugins.js'
-import { cliError, cliOk } from '../exit.js'
+import { cliError, cliOk, cliSuccess } from '../exit.js'
 import { writeToStdout } from '../../utils/process.js'
 
 // Re-export for main.tsx to reference in option definitions
@@ -1257,9 +1257,11 @@ export async function marketplaceAddHandler(
     })
 
     cliOk(
-      alreadyMaterialized
-        ? `${figures.tick} Marketplace '${name}' already on disk — declared in ${scope} settings`
-        : `${figures.tick} Successfully added marketplace: ${name} (declared in ${scope} settings)`,
+      cliSuccess(
+        alreadyMaterialized
+          ? `Marketplace '${name}' already on disk — declared in ${scope} settings`
+          : `Successfully added marketplace: ${name} (declared in ${scope} settings)`,
+      ),
     )
   } catch (error) {
     handleMarketplaceError(error, 'add marketplace')
@@ -1360,7 +1362,7 @@ export async function marketplaceRemoveHandler(
           ]
         : []
     cliOk(
-      [`${figures.tick} Successfully removed marketplace: ${name}`, ...uninstalled].join('\n'),
+      [cliSuccess(`Successfully removed marketplace: ${name}`), ...uninstalled].join('\n'),
     )
   } catch (error) {
     handleMarketplaceError(error, 'remove marketplace')
@@ -1390,7 +1392,7 @@ export async function marketplaceUpdateHandler(
           name as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
       })
 
-      cliOk(`${figures.tick} Successfully updated marketplace: ${name}`)
+      cliOk(cliSuccess(`Successfully updated marketplace: ${name}`))
     } else {
       const config = await loadKnownMarketplacesConfig()
       const marketplaceNames = Object.keys(config)
@@ -1424,7 +1426,9 @@ export async function marketplaceUpdateHandler(
       }
 
       cliOk(
-        `${figures.tick} Successfully updated ${marketplaceNames.length} marketplace(s)`,
+        cliSuccess(
+          `Successfully updated ${marketplaceNames.length} ${plural(marketplaceNames.length, 'marketplace')}`,
+        ),
       )
     }
   } catch (error) {
