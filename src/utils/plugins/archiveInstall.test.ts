@@ -166,8 +166,25 @@ test('a settings marketplace headersHelper entry does not need strict:false', as
       marketplaceSource: { source: 'settings', name: 'inline-mkt', plugins: [] } as never,
       copyDir: async () => {},
     }),
-  ).rejects.toThrow('does not run yet')
+  ).rejects.toThrow('which only runs when you install or update it from its own details view')
   expect(sent).toHaveLength(0)
+})
+
+test('a consented headersHelper runs and its output overlays the entry headers like official Cn', async () => {
+  const command = `printf '{"X-Tok":"%s|%s","X-Entry":"h"}' "$CLAUDE_CODE_PLUGIN_NAME" "$CLAUDE_CODE_PLUGIN_ARCHIVE_URL"`
+  await install({ strict: false, headers: { 'X-Entry': 'e' }, headersHelper: command }, { consentedHelper: { command, archiveUrl: URL_ } })
+  expect(sent[0]!.config.headers).toMatchObject({ 'X-Tok': `p|${URL_}`, 'X-Entry': 'h' })
+
+  await expect(
+    install({ strict: false, headersHelper: 'exit 3' }, { consentedHelper: { command: 'exit 3', archiveUrl: URL_ } }),
+  ).rejects.toThrow('plugin headersHelper for "p" failed (exec_failed)')
+  await expect(
+    install({ strict: false, headersHelper: 'echo [1]' }, { consentedHelper: { command: 'echo [1]', archiveUrl: URL_ } }),
+  ).rejects.toThrow('plugin headersHelper for "p" failed (non_object)')
+  await expect(
+    install({ strict: false, headersHelper: command }, { consentedHelper: { command: 'other', archiveUrl: URL_ } }),
+  ).rejects.toThrow(`The headersHelper command for "p" changed since it was shown.`)
+  expect(sent).toHaveLength(1)
 })
 
 test('an archive with no version is versioned by its sha256 like official tge', async () => {
