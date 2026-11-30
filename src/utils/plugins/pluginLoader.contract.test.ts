@@ -371,10 +371,10 @@ if (!process.env.P7_CONTRACT_TEST_CHILD) {
     expect(dropped.plugins[0]?.hooksConfig).toEqual({ SessionStart: [{ hooks: [ok] }] })
     write(join(path, 'hooks/hooks.json'), { hooks: { PreToolUse: {}, SessionStart: [{ hooks: [ok] }] } })
     const refused = await loader.loadSessionOnlyPlugins([path], {})
-    expect(refused.errors.map(e => (e as { reason?: string }).reason)).toEqual([
-      expect.stringContaining('hooks.PreToolUse: must be an array of matchers; received an object — a PreToolUse/PermissionRequest hook that cannot be loaded'),
+    expect(refused.plugins).toEqual([])
+    expect(refused.errors).toEqual([
+      expect.objectContaining({ type: 'generic-error', error: expect.stringContaining('hooks.PreToolUse: must be an array of matchers; received an object — a PreToolUse/PermissionRequest hook that cannot be loaded') }),
     ])
-    expect(refused.plugins[0]?.hooksConfig).toBeUndefined()
   })
 
   test('local discovery shares manifest fallback and strict conflict rules', async () => {

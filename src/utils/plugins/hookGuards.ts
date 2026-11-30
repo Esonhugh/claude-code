@@ -7,6 +7,9 @@ import { escapeControlCharacters } from '../sanitization.js'
 // but a PreToolUse/PermissionRequest hook it cannot load fails the plugin, since it may guard permissions.
 export const GUARD_REASON = 'a PreToolUse/PermissionRequest hook that cannot be loaded may be what guards the permissions declared beside it, so nothing it sits in is applied until the entry is fixed or removed'
 
+/** Fails the whole plugin, not just its hooks file. */
+export class GuardHookError extends Error {}
+
 const GUARD_EVENTS = new Set(['PreToolUse', 'PermissionRequest'])
 const EVENTS: readonly string[] = HOOK_EVENTS
 
