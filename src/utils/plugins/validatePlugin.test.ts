@@ -755,6 +755,27 @@ describe('official 2.1.318 manifest fields', () => {
     ])
   })
 
+  test('drops escape sequences from an archive routing header name like official 2.1.329', async () => {
+    const root = await pluginRoot()
+    await writeFile(join(root, '.claude-plugin', 'marketplace.json'), JSON.stringify({
+      name: 'ae',
+      owner: { name: 'o' },
+      description: 'd',
+      plugins: [{
+        name: 'c',
+        source: { source: 'archive', url: 'https://e.com/a.zip', sha256: 'a'.repeat(64) },
+        headers: { 'x-forwarded-\u001b[31mRED\u0007\u202e': 'v' },
+        headersHelper: 'h',
+        strict: false,
+      }],
+    }))
+    const result = forDisplay(await validateMarketplaceManifest(join(root, '.claude-plugin', 'marketplace.json')))
+    expect(result.warnings).toEqual([{
+      path: 'plugins[0].headers.x-forwarded-RED',
+      message: 'Header "x-forwarded-RED" is a request-routing/identity header that catalog entries may not set; Claude Code drops it at download time.',
+    }])
+  })
+
   test.each([
     'http://e.com/a.zip',
     'https://localhost/a.zip',

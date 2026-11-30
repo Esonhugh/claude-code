@@ -3,6 +3,7 @@ import { constants as fsConstants, type Dirent, type Stats } from 'fs'
 import { lstat, open, readdir, readFile, readlink, realpath, stat } from 'fs/promises'
 import * as path from 'path'
 import { validRange } from 'semver'
+import stripAnsi from 'strip-ansi'
 import { z } from 'zod/v4'
 import { engineFormNotes, engineFormSpelling } from '../../services/mods/engineForm.js'
 import { coreNouns, loadModDeclaration } from '../../services/mods/loader.js'
@@ -1233,9 +1234,10 @@ export async function validateMarketplaceManifest(
         }
         for (const header of archive ? Object.keys((headers as Record<string, string> | undefined) ?? {}) : []) {
           if (isRoutingHeader(header)) {
+            const shown = stripAnsi(header)
             warnings.push({
-              path: `plugins[${i}].headers.${header}`,
-              message: `Header "${header}" is a request-routing/identity header that catalog entries may not set; Claude Code drops it at download time.`,
+              path: `plugins[${i}].headers.${shown}`,
+              message: `Header "${shown}" is a request-routing/identity header that catalog entries may not set; Claude Code drops it at download time.`,
             })
           }
         }
