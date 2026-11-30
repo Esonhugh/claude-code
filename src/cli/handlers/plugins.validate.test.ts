@@ -769,3 +769,70 @@ test('hooks.json drops hook entries official 2.1.329 ignores and refuses guard h
   await writeFile(join(root, 'hooks', 'hooks.json'), JSON.stringify({ hooks: {}, PreToolUse: [{ hooks: [] }] }))
   expect(await runValidate(root)).toContain('hooks: PreToolUse/PermissionRequest is declared at the top level, outside the "hooks" object — a PreToolUse/PermissionRequest hook')
 })
+
+test('a directory with no manifest validates its components like official 2.1.329', async () => {
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'components-')))
+  fixtureRoots.push(base)
+  const put = async (file: string, text: string) => {
+    await mkdir(dirname(join(base, file)), { recursive: true })
+    await writeFile(join(base, file), text)
+  }
+  const noFrontmatter = `${figures.pointer} frontmatter: No frontmatter block found. Add YAML frontmatter between --- delimiters at the top of the file to set description and other metadata.`
+
+  await put('tree/skills/s/SKILL.md', '---\ndescription: d\n---\nx\n')
+  await put('tree/skills/s2/SKILL.md', '---\ndescription: d\nshell: zsh\n---\nx\n')
+  await put('tree/agents/a.md', 'no fm\n')
+  await put('tree/commands/c.md', '---\ndescription: d\nmetadata: [1]\n---\n')
+  const tree = await runValidate(join(base, 'tree'))
+  expect(tree.startsWith(`Validating components in: ${join(base, 'tree')}\n`)).toBe(true)
+  expect(tree).toContain(`Validating skill: ${join(base, 'tree', 'skills', 's2', 'SKILL.md')}\n`)
+  expect(tree).toContain(`${figures.pointer} shell: shell must be 'bash' or 'powershell', got 'zsh'.`)
+  expect(tree).toContain(`Validating agent: ${join(base, 'tree', 'agents', 'a.md')}\n`)
+  expect(tree).toContain(noFrontmatter)
+  expect(tree).toContain(`${figures.pointer} metadata: 'metadata' must be a mapping (key: value pairs); got array. It is dropped at load time.`)
+  expect(tree).toContain(`${figures.pointer} .claude-plugin/plugin.json file: MANIFEST_NOT_FOUND. No .claude-plugin/plugin.json. This folder holds a skills tree (skills/<name>/SKILL.md), which Claude Code loads without a manifest, so the directory accepts it as a plugin; anything else in it (agents/, commands/, hooks/, …) is validated and loads with it.\n    Fix: Add .claude-plugin/plugin.json to choose the plugin's name, description and version yourself.`)
+  expect(tree).toContain('No repository root was found for this folder (the search looks for a .git folder or file in it and in up to 32 parents, and stops at a .git of any other kind), so the name the directory would list it under is not known. The directory\'s rules for that name (MANIFEST_NAME_FORMAT, MANIFEST_NAME_NOT_KEBAB and IDENTIFIER_NON_ASCII) were not checked. Submitted as a sub-folder under its present name, "tree", none of them would apply.')
+  expect(tree.endsWith(`${figures.cross} Validation failed\nexit=1`)).toBe(true)
+
+  const json = JSON.parse((await runValidate(join(base, 'tree'), { json: true })).replace(/\nexit=\d$/, ''))
+  expect(json).toMatchObject({ success: false, target: join(base, 'tree'), manifest: null, provides: null, hosts: null, advice: [], directory: { incomplete: true } })
+  expect(json.contents.map((r: { type: string }) => r.type)).toEqual(['skill', 'agent', 'command'])
+  expect(json.contents[0].modules).toEqual([])
+
+  await put('loose/commands/c.md', '---\nbad: [\n---\nx\n')
+  const loose = await runValidate(join(base, 'loose', 'commands'))
+  expect(loose).toContain(`${figures.warning} Found 1 warning:\n\n  ${figures.pointer} description: No description in frontmatter.`)
+  expect(loose).not.toContain('frontmatter:')
+
+  await put('proj/.claude/skills/x/SKILL.md', '---\nname: x\n---\n')
+  await put('proj/.claude/agents/a.md', 'no fm\n')
+  await put('proj/agents/a.md', 'no fm\n')
+  const claude = await runValidate(join(base, 'proj', '.claude'))
+  expect(claude).toBe(`Validating components in: ${join(base, 'proj', '.claude')}\n\nValidating skill: ${join(base, 'proj', '.claude', 'skills', 'x', 'SKILL.md')}\n\n${figures.warning} Found 1 warning:\n\n  ${figures.pointer} description: No description in frontmatter. A description helps users and Claude understand when to use this skill.\n\n${figures.tick} Validation passed with warnings\n\nexit=0`)
+  expect(await runValidate(join(base, 'proj', '.claude'), { profile: 'directory' })).toContain("--profile directory needs a plugin folder, and this is a project's .claude folder, which nobody submits to the plugin directory. None of its rules were checked.")
+  const project = await runValidate(join(base, 'proj'))
+  expect(project).toContain(`Validating skill: ${join(base, 'proj', '.claude', 'skills', 'x', 'SKILL.md')}`)
+  expect(project).not.toContain(join(base, 'proj', 'agents'))
+  expect(project).not.toContain('Plugin directory checks')
+
+  await put('only/skills/y/SKILL.md', '---\nshell: 3\n---\n')
+  const skills = await runValidate(join(base, 'only', 'skills'))
+  expect(skills.startsWith(`Validating components in: ${join(base, 'only', 'skills')}\n`)).toBe(true)
+  expect(skills).toContain(`${figures.pointer} shell: shell must be a string, got number.`)
+
+  await put('linked/skills/s/SKILL.md', '---\ndescription: d\n---\n')
+  await mkdir(join(base, 'linked', 'real'))
+  await symlink('../real', join(base, 'linked', 'skills', 'l'))
+  expect(await runValidate(join(base, 'linked'))).toContain(`Validating skill: ${join(base, 'linked', 'skills')}\n\n${figures.warning} Found 1 warning:\n\n  ${figures.pointer} directory: 1 entry here is a symlink and was not read — components are read without following symlinks. A session started with --plugin-dir on this plugin follows a symlink here.`)
+
+  expect(JSON.parse((await runValidate(join(base, 'linked'), { json: true })).replace(/\nexit=\d$/, '')).contents[0].modules).toBeNull()
+
+  await mkdir(join(base, 'marked', '.claude-plugin'), { recursive: true })
+  await put('marked/agents/a.md', 'no fm\n')
+  const marked = await runValidate(join(base, 'marked'))
+  expect(marked).toContain(noFrontmatter)
+  expect(marked).not.toContain('Plugin directory checks')
+
+  await put('plain/agents/a.md', 'no fm\n')
+  expect(await runValidate(join(base, 'plain'))).toContain('directory: No manifest found in directory. Expected .claude-plugin/marketplace.json or .claude-plugin/plugin.json')
+})

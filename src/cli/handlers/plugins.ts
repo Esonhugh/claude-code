@@ -106,6 +106,7 @@ import {
   forDisplay,
   validateManifest,
   validatePluginContents,
+  validateComponentsDirectory,
   validatePluginManifest,
 } from '../../utils/plugins/validatePlugin.js'
 import { jsonParse, jsonStringify } from '../../utils/slowOperations.js'
@@ -503,12 +504,18 @@ export async function pluginValidateHandler(
   try {
     // Official 2.1.329 clips the manifest it was pointed at twice, so a long path ends in `… [+12 chars]`.
     const result = forDisplay(forDisplay(await validateManifest(manifestPath)))
-    log(`Validating ${result.fileType} manifest: ${result.filePath}\n`)
-    print(result)
+    // Official 2.1.329 validates the components of a directory that has no manifest.
+    const components = result.errors[0]?.code === 'NO_MANIFEST' ? await validateComponentsDirectory(manifestPath) : null
+    if (components) {
+      log(`Validating components in: ${result.filePath}\n`)
+    } else {
+      log(`Validating ${result.fileType} manifest: ${result.filePath}\n`)
+      print(result)
+    }
 
     // A plugin folder may also hold the marketplace that lists it. Validate
     // the plugin itself too, as official does.
-    let pluginResult = result.fileType === 'plugin' ? result : undefined
+    let pluginResult = result.fileType === 'plugin' && !components ? result : undefined
     if (result.fileType === 'marketplace') {
       const siblingPath = join(dirname(result.filePath), 'plugin.json')
       if (await pathExists(siblingPath)) {
@@ -522,7 +529,11 @@ export async function pluginValidateHandler(
     // also validate the plugin's content files (skills, agents, commands,
     // hooks). Works whether the user passed a directory or the plugin.json
     // path directly.
-    let contentResults: ValidationResult[] = []
+    let contentResults: ValidationResult[] = (components ?? []).map(r => forDisplay(r, 256))
+    for (const r of contentResults) {
+      log(`Validating ${r.fileType}: ${r.filePath}\n`)
+      print(r)
+    }
     let pluginRoot: string | undefined
     if (pluginResult) {
       const manifestDir = dirname(pluginResult.filePath)
@@ -587,10 +598,11 @@ export async function pluginValidateHandler(
     }
 
     // Official 2.1.329 runs the plugin directory's checks on every plugin folder; --profile directory makes them fail the run.
-    const directory = pluginRoot ? await lintPluginForDirectory(pluginRoot) : null
-    if (pluginRoot && directory)
-      log(formatDirectoryReport(pluginRoot, directory, options.profile === 'directory' ? null : 'this command with --profile directory').join('\n'))
-    const adviceItems = await installAdvice(manifestPath, result, pluginResult && pluginResult !== result ? [pluginResult, ...contentResults] : contentResults)
+    const directoryRoot = pluginRoot ?? (components && basename(result.filePath) !== '.claude' ? result.filePath : undefined)
+    const directory = directoryRoot ? await lintPluginForDirectory(directoryRoot) : null
+    if (directoryRoot && directory)
+      log(formatDirectoryReport(directoryRoot, directory, options.profile === 'directory' ? null : 'this command with --profile directory').join('\n'))
+    const adviceItems = await installAdvice(manifestPath, components ? undefined : result, pluginResult && pluginResult !== result ? [pluginResult, ...contentResults] : contentResults)
     const advice = formatInstallAdvice(adviceItems)
     if (advice.length) log(advice.join('\n'))
     let directoryFailure: { reason: string; note?: string } | undefined
@@ -603,7 +615,9 @@ export async function pluginValidateHandler(
             }
           : {
               reason: '--profile directory needs a plugin folder',
-              note: result.fileType === 'marketplace'
+              note: components && basename(result.filePath) === '.claude'
+                ? "--profile directory needs a plugin folder, and this is a project's .claude folder, which nobody submits to the plugin directory. None of its rules were checked."
+                : result.fileType === 'marketplace'
                 ? `${PROFILE_NEEDS_PLUGIN_FOLDER}, and this target was validated as a marketplace. To check a plugin in it, pass that plugin's folder or its .claude-plugin/plugin.json. None of the plugin directory's rules were checked.`
                 : `${PROFILE_NEEDS_PLUGIN_FOLDER}. None of the plugin directory's rules were checked.`,
             }
@@ -627,11 +641,11 @@ export async function pluginValidateHandler(
     if (directoryFailure?.note) log(`${directoryFailure.note}\n`)
 
     const allSuccess =
-      result.success &&
+      (components !== null || result.success) &&
       (pluginResult?.success ?? true) &&
       contentResults.every(r => r.success)
     const hasWarnings =
-      result.warnings.length > 0 ||
+      (!components && result.warnings.length > 0) ||
       (pluginResult?.warnings.length ?? 0) > 0 ||
       contentResults.some(r => r.warnings.length > 0)
 
@@ -653,7 +667,7 @@ export async function pluginValidateHandler(
         success: passed && !directoryFailure,
         strict: options.strict === true,
         target: result.filePath,
-        manifest: toJson(result),
+        manifest: components ? null : toJson(result),
         contents: [...(pluginResult && pluginResult !== result ? [pluginResult] : []), ...contentResults].map(toJson),
         provides: provides
           ? { modules: provides.modules, hooks: provides.hooks, mcpServers: provides.mcpServers, lspServers: provides.lspServers, monitors: [], skills: provides.skills, commands: provides.commands, agents: provides.agents, outputStyles: provides.outputStyles, themes: [], workflows: [], bin: [] }

@@ -1331,13 +1331,16 @@ function validateComponentFile(
   filePath: string,
   content: string,
   fileType: 'skill' | 'agent' | 'command',
+  scope: ComponentScope = 'plugin',
 ): ValidationResult {
   const errors: ValidationError[] = []
   const warnings: ValidationWarning[] = []
+  // Official 2.1.329: a project agent with no frontmatter is a co-located reference document, not an agent.
+  const projectAgent = scope === 'project' && fileType === 'agent'
 
   const match = content.match(FRONTMATTER_REGEX)
   if (!match) {
-    warnings.push({
+    if (!projectAgent) warnings.push({
       path: 'frontmatter',
       message:
         'No frontmatter block found. Add YAML frontmatter between --- delimiters ' +
@@ -1351,20 +1354,12 @@ function validateComponentFile(
   let parseError: unknown
   try {
     parsed = parseYaml(frontmatterText)
-  } catch (e) {
-    parseError = e
-    // The runtime loader retries with special characters quoted; report
-    // what it actually does instead of a load failure that never happens.
+  } catch {
+    // Official 2.1.329 retries with special characters quoted and leading tabs indented, and says nothing when that loads.
     try {
-      parsed = parseYaml(quoteProblematicValues(frontmatterText))
-      warnings.push({
-        path: 'frontmatter',
-        message:
-          `YAML frontmatter is not valid YAML (${errorMessage(e)}). It loads ` +
-          `only because Claude Code quotes values with special characters; ` +
-          `quote them yourself to be safe.`,
-      })
-    } catch {
+      parsed = parseYaml(quoteProblematicValues(frontmatterText).replace(/^\t+/gm, tabs => '  '.repeat(tabs.length)))
+    } catch (e) {
+      parseError = e
       parsed = undefined
     }
   }
@@ -1372,24 +1367,27 @@ function validateComponentFile(
     errors.push({
       path: 'frontmatter',
       message:
-        `YAML frontmatter failed to parse: ${errorMessage(parseError)}. ` +
-        `At runtime this ${fileType} loads with empty metadata (all frontmatter ` +
-        `fields silently dropped).`,
+        `YAML frontmatter failed to parse: ${displayText(errorMessage(parseError), 200)}. ` +
+        (fileType !== 'agent'
+          ? `At runtime this ${fileType} loads with empty metadata (all frontmatter fields silently dropped).`
+          : scope === 'project'
+            ? 'At runtime this agent does not load at all — with no frontmatter name it is treated as a co-located reference document and skipped.'
+            : 'At runtime this agent loads with its name taken from the filename and every other frontmatter field silently dropped.'),
     })
     return { success: false, errors, warnings, filePath, fileType }
   }
 
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+  if (parsed !== null && (typeof parsed !== 'object' || Array.isArray(parsed))) {
     errors.push({
       path: 'frontmatter',
       message:
         'Frontmatter must be a YAML mapping (key: value pairs), got ' +
-        `${Array.isArray(parsed) ? 'an array' : parsed === null ? 'null' : typeof parsed}.`,
+        `${Array.isArray(parsed) ? 'an array' : typeof parsed}.`,
     })
     return { success: false, errors, warnings, filePath, fileType }
   }
 
-  const fm = parsed as Record<string, unknown>
+  const fm = (parsed ?? {}) as Record<string, unknown>
 
   // description: must be scalar. coerceDescriptionToString logs+drops arrays/objects at runtime.
   if (fm.description !== undefined) {
@@ -1407,7 +1405,7 @@ function validateComponentFile(
           `At runtime this value is dropped.`,
       })
     }
-  } else {
+  } else if (!projectAgent || typeof fm.name === 'string') {
     warnings.push({
       path: 'description',
       message:
@@ -1445,9 +1443,16 @@ function validateComponentFile(
     }
   }
 
+  if ((fileType === 'skill' || fileType === 'command') && fm.metadata != null && !isRecord(fm.metadata)) {
+    warnings.push({
+      path: 'metadata',
+      message: `'metadata' must be a mapping (key: value pairs); got ${Array.isArray(fm.metadata) ? 'array' : typeof fm.metadata}. It is dropped at load time.`,
+    })
+  }
+
   // shell: 'bash' | 'powershell' (controls !`cmd` block routing)
   const sh = fm.shell
-  if (sh !== undefined && sh !== null) {
+  if ((fileType === 'skill' || fileType === 'command') && sh !== undefined && sh !== null) {
     if (typeof sh !== 'string') {
       errors.push({
         path: 'shell',
@@ -1460,7 +1465,7 @@ function validateComponentFile(
       if (normalized !== 'bash' && normalized !== 'powershell') {
         errors.push({
           path: 'shell',
-          message: `shell must be 'bash' or 'powershell', got '${sh}'.`,
+          message: `shell must be 'bash' or 'powershell', got '${displayText(sh, 64)}'.`,
         })
       }
     }
@@ -1759,40 +1764,157 @@ async function validateHooksJson(
  * avoid a stat per entry. Returns absolute paths so error messages stay
  * readable.
  */
-async function collectMarkdown(
-  dir: string,
-  isSkillsDir: boolean,
-): Promise<string[]> {
+type ComponentScope = 'plugin' | 'project'
+type ComponentType = 'skill' | 'agent' | 'command'
+const COMPONENT_DIRS: [string, ComponentType][] = [['skills', 'skill'], ['agents', 'agent'], ['commands', 'command']]
+const NO_MANIFEST = 'NO_MANIFEST'
+const LINKED_TARGET = 'LINKED_TARGET'
+
+// Official 2.1.329 lists component files without following links, counting the links it skips.
+async function listComponentFiles(dir: string, isSkillsDir: boolean): Promise<{ files: string[]; skippedSymlinks: number }> {
   let entries: Dirent[]
   try {
     entries = await readdir(dir, { withFileTypes: true })
   } catch (e: unknown) {
     const code = getErrnoCode(e)
-    if (code === 'ENOENT' || code === 'ENOTDIR') return []
+    if (code === 'ENOENT' || code === 'ENOTDIR') return { files: [], skippedSymlinks: 0 }
     throw e
   }
-
-  // Skills use <name>/SKILL.md — only descend one level, only collect SKILL.md.
-  // Matches the runtime loader: single .md files in skills/ are NOT loaded,
-  // and subdirectories of a skill dir aren't scanned. Paths are speculative
-  // (the subdir may lack SKILL.md); the caller handles ENOENT.
+  let skippedSymlinks = entries.filter(entry => entry.isSymbolicLink()).length
   if (isSkillsDir) {
-    return entries
-      .filter(e => e.isDirectory())
-      .map(e => path.join(dir, e.name, 'SKILL.md'))
+    return { files: entries.filter(entry => entry.isDirectory()).map(entry => path.join(dir, entry.name, 'SKILL.md')), skippedSymlinks }
   }
-
-  // Commands/agents: recurse and collect all .md files.
-  const out: string[] = []
+  const files: string[] = []
   for (const entry of entries) {
     const full = path.join(dir, entry.name)
     if (entry.isDirectory()) {
-      out.push(...(await collectMarkdown(full, false)))
+      const nested = await listComponentFiles(full, false)
+      files.push(...nested.files)
+      skippedSymlinks += nested.skippedSymlinks
     } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) {
-      out.push(full)
+      files.push(full)
     }
   }
-  return out
+  return { files, skippedSymlinks }
+}
+
+async function readComponentFile(file: string): Promise<{ kind: 'ok'; content: string } | { kind: 'absent' | 'refused' | 'too-large' }> {
+  let stats: Stats
+  try {
+    stats = await lstat(file)
+  } catch (e: unknown) {
+    if (['ENOENT', 'ENOTDIR'].includes(getErrnoCode(e) ?? '')) return { kind: 'absent' }
+    throw e
+  }
+  if (!stats.isFile()) return { kind: 'refused' }
+  if (stats.size > JSON_FILE_CAP) return { kind: 'too-large' }
+  return { kind: 'ok', content: await readFile(file, { encoding: 'utf-8' }) }
+}
+
+function directoryWarning(filePath: string, fileType: ValidationResult['fileType'], message: string): ValidationResult {
+  return { success: true, errors: [], warnings: [{ path: 'directory', message }], filePath, fileType, moduleReports: null }
+}
+
+async function componentDirectories(root: string) {
+  const dirs = COMPONENT_DIRS.map(([name, type]) => [type, path.join(root, name)] as [ComponentType, string])
+  const kinds = await Promise.all(dirs.map(([, dir]) => plainDirectory(root, dir)))
+  return { dirs: dirs.filter((_, i) => kinds[i] === 'ok'), refused: dirs.filter((_, i) => kinds[i] === 'refused') }
+}
+
+async function validateComponents(
+  { dirs, refused }: { dirs: [ComponentType, string][]; refused: [ComponentType, string][] },
+  scope: ComponentScope,
+): Promise<{ results: ValidationResult[]; scanned: number; skipped: number }> {
+  const results: ValidationResult[] = []
+  let scanned = 0
+  let skipped = refused.length
+  for (const [type, dir] of refused)
+    results.push(directoryWarning(dir, type, scope === 'plugin'
+      ? "This directory is a symlink, so the validator read nothing in it. An installed plugin loads it only if it points inside the plugin's installed folder, or, for a plugin read in place from a local marketplace folder, inside that folder; a project's .claude/skills plugin, only if it points inside the folder holding that .claude. Otherwise replace the link with a copy of the folder. To check its files, validate the folder it points to."
+      : 'This directory is a symlink and nothing in it was read — component directories are read without following symlinks. A session loading this project does follow it, so validate the real directory separately.'))
+  for (const [type, dir] of dirs) {
+    const counted = scope === 'project' || type === 'skill'
+    const listing = await listComponentFiles(dir, type === 'skill')
+    const links = counted ? listing.skippedSymlinks : 0
+    let notRegular = 0
+    let tooLarge = 0
+    for (const file of listing.files) {
+      let read: Awaited<ReturnType<typeof readComponentFile>>
+      try {
+        read = await readComponentFile(file)
+      } catch (e: unknown) {
+        results.push({ success: false, errors: [{ path: 'file', message: `Failed to read: ${displayText(errorMessage(e), 200)}` }], warnings: [], filePath: file, fileType: type })
+        continue
+      }
+      if (read.kind !== 'ok') {
+        if (read.kind === 'refused' && counted) notRegular++
+        else if (read.kind === 'too-large') tooLarge++
+        continue
+      }
+      scanned++
+      const result = validateComponentFile(file, read.content, type, scope)
+      if (result.errors.length > 0 || result.warnings.length > 0) results.push(result)
+    }
+    skipped += links + notRegular + tooLarge
+    const follow = scope === 'plugin'
+      ? "A session started with --plugin-dir on this plugin follows a symlink here. An installed plugin follows one only if it points inside the plugin's installed folder, or, for a plugin read in place from a local marketplace folder, inside that folder; a project's .claude/skills plugin, only if it points inside the folder holding that .claude. To check what a symlink points to, validate that path."
+      : 'A session loading this directory does follow them, so validate the real paths separately.'
+    if (links > 0)
+      results.push(directoryWarning(dir, type, `${links} ${plural(links, 'entry', 'entries')} here ${links === 1 ? 'is' : 'are'} ${links === 1 ? 'a symlink' : 'symlinks'} and ${links === 1 ? 'was' : 'were'} not read — components are read without following symlinks. ${follow}`))
+    if (notRegular > 0)
+      results.push(directoryWarning(dir, type, `${notRegular} ${plural(notRegular, 'component')} here ${notRegular === 1 ? 'was' : 'were'} not read — the path is not a regular file (a symlink, a FIFO, a directory). ${scope === 'plugin' ? 'A FIFO or a directory is never read. ' : ''}${follow}`))
+    if (tooLarge > 0)
+      results.push(directoryWarning(dir, type, `${tooLarge} ${plural(tooLarge, 'file')} here ${tooLarge === 1 ? 'is' : 'are'} larger than ${JSON_FILE_CAP} bytes and ${tooLarge === 1 ? 'was' : 'were'} not validated.`))
+  }
+  return { results, scanned, skipped }
+}
+
+async function realDirectory(dir: string): Promise<boolean> {
+  return lstat(dir).then(stats => stats.isDirectory(), () => false)
+}
+
+// Official 2.1.329 reads a folder's top-level components only when a .claude-plugin directory or a skills tree marks it as a plugin checkout.
+async function marksPluginCheckout(dir: string): Promise<boolean> {
+  if ((await plainDirectory(dir, path.join(dir, '.claude-plugin'))) === 'ok') return true
+  const skills = path.join(dir, 'skills')
+  const kind = await plainDirectory(dir, skills)
+  if (kind !== 'ok') return kind === 'refused'
+  for (const file of (await listComponentFiles(skills, true)).files) {
+    const found = await stat(file).then(() => true, (e: unknown) => !['ENOENT', 'ENOTDIR'].includes(getErrnoCode(e) ?? ''))
+    if (found) return true
+  }
+  return false
+}
+
+/**
+ * Validate the skills, agents and commands of a directory with no manifest, like official 2.1.329: a directory
+ * named skills, agents or commands validates its own; a .claude directory the ones inside it; any other directory
+ * the ones under its .claude, plus its top-level ones when it is a plugin checkout. Null when there is nothing to validate.
+ */
+export async function validateComponentsDirectory(target: string): Promise<ValidationResult[] | null> {
+  const dir = path.resolve(target)
+  const own = COMPONENT_DIRS.find(([name]) => name === path.basename(dir))?.[1]
+  if (own) {
+    const why = path.basename(path.dirname(dir)) === '.claude' && !(await realDirectory(path.dirname(dir)))
+      ? 'The enclosing .claude directory is a link (a symlink or a Windows junction).'
+      : !(await realDirectory(dir)) ? 'This path is a link (a symlink or a Windows junction).' : undefined
+    if (why)
+      return [{ success: false, errors: [{ path: 'directory', code: LINKED_TARGET, message: `${why} Component directories are read without following links, so nothing here was validated. Pass the real directory instead.` }], warnings: [], filePath: dir, fileType: own }]
+    return (await validateComponents({ dirs: [[own, dir]], refused: [] }, 'project')).results
+  }
+  const claudeDir = path.join(dir, '.claude')
+  const isClaude = path.basename(dir) === '.claude'
+  const [claudeKind, marked] = await Promise.all([plainDirectory(dir, claudeDir), isClaude ? false : marksPluginCheckout(dir)])
+  const none = { dirs: [], refused: [] }
+  const [top, project] = await Promise.all([
+    validateComponents(isClaude || marked ? await componentDirectories(dir) : none, isClaude ? 'project' : 'plugin'),
+    validateComponents(claudeKind === 'ok' ? await componentDirectories(claudeDir) : none, 'project'),
+  ])
+  const results = [...top.results, ...project.results]
+  if (claudeKind === 'refused')
+    results.push(directoryWarning(claudeDir, 'plugin', 'This directory is a link (a symlink or a Windows junction) and nothing in it was read — .claude is read without following links. A session loading this project does follow it, so validate the real directory separately.'))
+  if (marked) results.push(...(await validatePluginHooks(dir)))
+  return top.scanned + project.scanned + top.skipped + project.skipped > 0 || results.length > 0 ? results : null
 }
 
 /**
@@ -1934,41 +2056,18 @@ export async function validatePluginContents(
   pluginDir: string,
   foreignDeclarations?: readonly ModStateDeclaration[],
 ): Promise<ValidationResult[]> {
+  const results = (await validateComponents(await componentDirectories(pluginDir), 'plugin')).results
+  results.push(...(await validatePluginHooks(pluginDir, foreignDeclarations)))
+  results.push(...(await validateMcpServerFiles(pluginDir)))
+  return results
+}
+
+/** The hooks files of a plugin folder, validated like official 2.1.329. */
+async function validatePluginHooks(
+  pluginDir: string,
+  foreignDeclarations?: readonly ModStateDeclaration[],
+): Promise<ValidationResult[]> {
   const results: ValidationResult[] = []
-
-  const dirs: Array<['skill' | 'agent' | 'command', string]> = [
-    ['skill', path.join(pluginDir, 'skills')],
-    ['agent', path.join(pluginDir, 'agents')],
-    ['command', path.join(pluginDir, 'commands')],
-  ]
-
-  for (const [fileType, dir] of dirs) {
-    const files = await collectMarkdown(dir, fileType === 'skill')
-    for (const filePath of files) {
-      let content: string
-      try {
-        content = await readFile(filePath, { encoding: 'utf-8' })
-      } catch (e: unknown) {
-        // ENOENT is expected for speculative skill paths (subdirs without SKILL.md)
-        if (isENOENT(e)) continue
-        results.push({
-          success: false,
-          errors: [
-            { path: 'file', message: `Failed to read: ${errorMessage(e)}` },
-          ],
-          warnings: [],
-          filePath,
-          fileType,
-        })
-        continue
-      }
-      const r = validateComponentFile(filePath, content, fileType)
-      if (r.errors.length > 0 || r.warnings.length > 0) {
-        results.push(r)
-      }
-    }
-  }
-
   // Official 2.1.329 validates hooks/hooks.json and each hooks file plugin.json names inside the plugin. It compares
   // the plugin.json path by letter case and reads plugin.json without following links before taking that list.
   const hooksFiles = [path.join(pluginDir, 'hooks', 'hooks.json')]
@@ -2089,8 +2188,6 @@ export async function validatePluginContents(
       fileType: 'hooks',
     })
   }
-
-  results.push(...(await validateMcpServerFiles(pluginDir)))
 
   return results
 }
@@ -2519,6 +2616,7 @@ export async function validateManifest(
       errors: [
         {
           path: 'directory',
+          code: NO_MANIFEST,
           message: `No manifest found in directory. Expected .claude-plugin/marketplace.json or .claude-plugin/plugin.json`,
         },
       ],

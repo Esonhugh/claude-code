@@ -16,6 +16,9 @@ const RULES = {
   PRIVACY_URL_MISSING: { title: 'No privacy policy URL', severity: 'warning', fix: 'Set `privacyPolicyUrl` in plugin.json.' },
   LISTING_URL_SCHEME: { title: 'Listing link or icon path not accepted', severity: 'warning', fix: null },
   PATH_TRAVERSAL: { title: 'Path climbs out of the plugin', severity: 'error', fix: 'Reference the file by its plain plugin-relative path (./servers.json).' },
+  MANIFEST_NOT_FOUND: { title: null, severity: 'info', fix: "Add .claude-plugin/plugin.json to choose the plugin's name, description and version yourself." },
+  MANIFEST_NAME_FORMAT: { title: null, severity: 'error', fix: 'Add .claude-plugin/plugin.json with a valid "name", or rename the folder.' },
+  MANIFEST_NAME_NOT_KEBAB: { title: null, severity: 'warning', fix: 'Add .claude-plugin/plugin.json with a kebab-case "name", or rename the folder.' },
   IDENTIFIER_NON_ASCII: { title: null, severity: 'error', fix: null },
   MCPJSON_UNPARSEABLE: { title: null, severity: 'error', fix: null },
   MCP_FILE_UNREAD: { title: null, severity: 'error', fix: null },
@@ -591,16 +594,64 @@ async function repositoryRoot(root: string): Promise<string | undefined> {
   return undefined
 }
 
+const NAME_RULES = 'MANIFEST_NAME_FORMAT, MANIFEST_NAME_NOT_KEBAB and IDENTIFIER_NON_ASCII'
+
+// Official 2.1.329: a folder with no plugin.json is a plugin when it holds a skills/<name>/SKILL.md, links not followed.
+async function holdsSkillsTree(root: string): Promise<boolean> {
+  const list = (dir: string) => readdir(dir, { withFileTypes: true }).catch(() => undefined)
+  const plain = (dir: string) => lstat(dir).then(stats => stats.isDirectory(), () => false)
+  if (!(await plain(root))) return false
+  const entries = await list(root)
+  if (entries === undefined || entries.some(entry => entry.name === 'plugin.json')) return false
+  const claudePlugin = entries.find(entry => entry.name === '.claude-plugin')
+  if (claudePlugin !== undefined) {
+    const inside = claudePlugin.isDirectory() ? await list(path.join(root, '.claude-plugin')) : undefined
+    if (inside === undefined || inside.some(entry => entry.name === 'plugin.json' || entry.name === 'marketplace.json')) return false
+  }
+  if (!entries.some(entry => entry.name === 'skills' && entry.isDirectory())) return false
+  const skills = ((await list(path.join(root, 'skills'))) ?? []).toSorted((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+  for (const skill of skills.slice(0, MAX_ENTRIES)) {
+    if (!skill.isDirectory()) continue
+    if ((await list(path.join(root, 'skills', skill.name)))?.some(entry => entry.name === 'SKILL.md' && entry.isFile())) return true
+  }
+  return false
+}
+
+// The findings for the name a plugin with no plugin.json is listed under.
+function derivedNameFindings(name: string): DirectoryFinding[] {
+  if (name === '') return []
+  const findings: DirectoryFinding[] = []
+  if (name.includes(' '))
+    findings.push(finding('MANIFEST_NAME_FORMAT', '', '', `There is no plugin.json, so ${quoted(name)} (the folder or repository name) stands in for the plugin name, and it is not a valid one: Plugin name cannot contain spaces. Use kebab-case (e.g., "my-plugin")`))
+  else if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(name))
+    findings.push(finding('MANIFEST_NAME_NOT_KEBAB', '', '', `There is no plugin.json, so ${quoted(name)} stands in for the plugin name, and it is not kebab-case. Claude Code accepts it, but the Claude.ai marketplace sync requires kebab-case (lowercase letters, digits, and hyphens only, e.g., "my-plugin").`))
+  if (/[^\x20-\x7E]/.test(name))
+    findings.push(finding('IDENTIFIER_NON_ASCII', '', '', `Plugin name ${quoted(name)} contains non-ASCII characters; directory names must be printable ASCII.`))
+  return findings
+}
+
 /** The plugin directory's checks for a plugin folder, or null when its manifest is not a readable JSON object. */
 export async function lintPluginForDirectory(pluginRoot: string): Promise<DirectoryReport | null> {
   const root = path.resolve(pluginRoot)
-  const manifest = await readJson(root, MANIFEST)
-  if (!isObject(manifest)) return null
+  const written = await readJson(root, MANIFEST)
   const findings: DirectoryFinding[] = []
-  if (await startsWithBom(root, MANIFEST))
-    findings.push({ ...finding('MANIFEST_INVALID_JSON', MANIFEST, 'json', bomError), fix: bomFix })
-  if (typeof manifest.name === 'string' && /[^\x20-\x7E]/.test(manifest.name))
-    findings.push(finding('IDENTIFIER_NON_ASCII', MANIFEST, 'name', `Plugin name ${quoted(manifest.name)} contains non-ASCII characters; directory names must be printable ASCII.`))
+  let manifest: Record<string, unknown>
+  // The name the directory lists a plugin with no plugin.json under: the folder's, below a repository root.
+  let derivedName: string | undefined
+  if (isObject(written)) {
+    manifest = written
+    if (await startsWithBom(root, MANIFEST))
+      findings.push({ ...finding('MANIFEST_INVALID_JSON', MANIFEST, 'json', bomError), fix: bomFix })
+    if (typeof manifest.name === 'string' && /[^\x20-\x7E]/.test(manifest.name))
+      findings.push(finding('IDENTIFIER_NON_ASCII', MANIFEST, 'name', `Plugin name ${quoted(manifest.name)} contains non-ASCII characters; directory names must be printable ASCII.`))
+  } else if (await holdsSkillsTree(root)) {
+    derivedName = (await repositoryRoot(root)) ? path.basename(root) : ''
+    manifest = derivedName === '' ? {} : { name: derivedName }
+    findings.push(finding('MANIFEST_NOT_FOUND', MANIFEST, 'file', `No .claude-plugin/plugin.json. This folder holds a skills tree (skills/<name>/SKILL.md), which Claude Code loads without a manifest, so the directory accepts it as a plugin; anything else in it (agents/, commands/, hooks/, …) is validated and loads with it.${derivedName === '' ? '' : ` It is listed as ${quoted(derivedName)}, the name of its folder, repository or marketplace entry.`}`))
+    findings.push(...derivedNameFindings(derivedName))
+  } else {
+    return null
+  }
   if (await startsWithBom(root, '.mcp.json'))
     findings.push({ ...finding('MCPJSON_UNPARSEABLE', '.mcp.json', 'json', `${bomError}. The loader skips this file, so none of its servers are configured.`), fix: `${bomFix} Until then every server in this file is ignored.` })
   const notes: string[] = []
@@ -609,18 +660,30 @@ export async function lintPluginForDirectory(pluginRoot: string): Promise<Direct
 
   const ownLicense = manifestString(manifest, 'license') !== '' || (await licenseFile(root)) !== undefined
   let readme = await readReadme(root, README_FILES, false)
-  const repository = !readme || !ownLicense ? await repositoryRoot(root) : undefined
+  const repository = !readme || !ownLicense || derivedName !== undefined ? await repositoryRoot(root) : undefined
   if (!readme && repository) readme = await readReadme(repository, REPOSITORY_README_FILES, true)
   const repositoryLicense = !ownLicense && repository ? await licenseFile(repository) : undefined
   if (repository) {
     const used = [...(readme?.fromRepositoryRoot ? [readme.file] : []), ...(repositoryLicense ? [repositoryLicense] : [])]
     const notFound = [...(readme ? [] : ['README']), ...(!ownLicense && !repositoryLicense ? ['license file'] : [])]
     const parts = [
+      ...(derivedName === undefined ? [] : [`Because this folder is below a repository root, the directory lists it under the last part of its path, ${quoted(path.basename(root))}. To change the name, rename the folder or add .claude-plugin/plugin.json with a "name".`]),
       ...(used.length === 0 ? [] : [`${clip(used.join(' and '), 300)} ${used.length === 1 ? 'was' : 'were'} taken from it, because this plugin folder has none of its own.`]),
       ...(notFound.length === 0 ? [] : [`No ${notFound.join(' or ')} that counts (a regular file with one of the file names the plugin directory accepts) was found there either.`]),
     ]
     if (parts.length > 0)
       notes.push(`The repository root was taken to be ${clip(repository, 4096)}, the nearest parent folder with a .git folder or file. ${parts.join(' ')} For a plugin submitted from a git repository, the repository root is the top folder of that repository, with only what is committed there, so check that the folder named above is that top folder.`)
+  } else if (derivedName !== undefined) {
+    const unchecked = ` The directory's rules for that name (${NAME_RULES}) were not checked.`
+    const git = await lstat(path.join(root, '.git')).catch(() => undefined)
+    if (git?.isDirectory() || git?.isFile()) {
+      notes.push(`This folder holds a .git entry, so it is its own repository root, and the directory lists it under the repository's name, which this command cannot know.${unchecked} Check that the repository's name is lowercase letters, digits and single hyphens.`)
+    } else {
+      const name = path.basename(root)
+      const drawn = derivedNameFindings(name)
+      const listed = drawn.map(f => `${f.code}: ${f.message}`).join('; ')
+      notes.push(`No repository root was found for this folder (the search looks for a .git folder or file in it and in up to ${MAX_DEPTH} parents, and stops at a .git of any other kind), so the name the directory would list it under is not known.${unchecked} Submitted as a sub-folder under its present name, ${quoted(name)}, ${drawn.length === 0 ? 'none of them would apply.' : `it would draw: ${listed.endsWith('.') ? listed : `${listed}.`} Rename the folder, or add .claude-plugin/plugin.json with a valid "name".`}`)
+    }
   }
 
   const readmeName = readme?.fromRepositoryRoot ? 'The repository-root README (this plugin folder has none of its own)' : 'README'
@@ -692,7 +755,7 @@ export async function lintPluginForDirectory(pluginRoot: string): Promise<Direct
     findings: unique.toSorted((a, b) => rank(a) - rank(b)),
     notes,
     undecided,
-    incomplete: undecided.length > 0 || system.notSearched || reach.moduleFiles.length > 0,
+    incomplete: undecided.length > 0 || system.notSearched || reach.moduleFiles.length > 0 || derivedName === '',
   }
 }
 
