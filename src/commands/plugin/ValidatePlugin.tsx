@@ -4,7 +4,7 @@ import { useEffect } from 'react'
 import { Box, Text } from '../../ink.js'
 import { errorMessage } from '../../utils/errors.js'
 import { logError } from '../../utils/log.js'
-import { validateManifest } from '../../utils/plugins/validatePlugin.js'
+import { type ValidationResult, validateComponentsDirectory, validateManifest } from '../../utils/plugins/validatePlugin.js'
 import { plural } from '../../utils/stringUtils.js'
 
 type Props = {
@@ -19,13 +19,22 @@ export function ValidatePlugin({ onComplete, path }: Props): React.ReactNode {
       if (!path) {
         onComplete(
           'Usage: /plugin validate <path>\n\n' +
-            'Validate a plugin or marketplace manifest file or directory.\n\n' +
+            'Validate a plugin or marketplace manifest, or the skills, agents,\n' +
+            'and commands in a directory.\n\n' +
             'Examples:\n' +
             '  /plugin validate .claude-plugin/plugin.json\n' +
             '  /plugin validate /path/to/plugin-directory\n' +
+            '  /plugin validate .claude/skills\n' +
+            '  /plugin validate .claude\n' +
             '  /plugin validate .\n\n' +
-            'When given a directory, automatically validates .claude-plugin/marketplace.json\n' +
-            'or .claude-plugin/plugin.json (prefers marketplace if both exist).\n\n' +
+            'When given a directory, validates .claude-plugin/marketplace.json\n' +
+            'or .claude-plugin/plugin.json (both, and the plugin, if both exist).\n' +
+            'With no manifest, the components are validated instead: a directory\n' +
+            'named skills, agents, or commands validates its own; a directory\n' +
+            'named .claude validates the ones inside it; any other directory\n' +
+            'validates the ones under .claude, plus its top-level ones if a\n' +
+            '.claude-plugin directory or a skills/<name>/SKILL.md marks it as a\n' +
+            'plugin checkout.\n\n' +
             'Or from the command line:\n' +
             '  claude plugin validate <path>',
         )
@@ -33,33 +42,34 @@ export function ValidatePlugin({ onComplete, path }: Props): React.ReactNode {
       }
 
       try {
-        const result = await validateManifest(path)
-
-        let output = ''
-
-        // Add header
-        output += `Validating ${result.fileType} manifest: ${result.filePath}\n\n`
-
-        // Show errors
-        if (result.errors.length > 0) {
-          output += `${figures.cross} Found ${result.errors.length} ${plural(result.errors.length, 'error')}:\n\n`
-
-          result.errors.forEach(error => {
-            output += `  ${figures.pointer} ${error.path}: ${error.message}\n`
-          })
-
-          output += '\n'
+        const manifest = await validateManifest(path)
+        const components = manifest.errors[0]?.code === 'NO_MANIFEST' ? await validateComponentsDirectory(path) : null
+        const shown: ValidationResult[] = components ?? [manifest]
+        const result = {
+          success: shown.every(r => r.success),
+          warnings: shown.flatMap(r => r.warnings),
         }
 
-        // Show warnings
-        if (result.warnings.length > 0) {
-          output += `${figures.warning} Found ${result.warnings.length} ${plural(result.warnings.length, 'warning')}:\n\n`
+        let output = components
+          ? `Validating components in: ${manifest.filePath}\n\n`
+          : `Validating ${manifest.fileType} manifest: ${manifest.filePath}\n\n`
 
-          result.warnings.forEach(warning => {
-            output += `  ${figures.pointer} ${warning.path}: ${warning.message}\n`
-          })
-
-          output += '\n'
+        for (const shownResult of shown) {
+          if (components) output += `Validating ${shownResult.fileType}: ${shownResult.filePath}\n\n`
+          if (shownResult.errors.length > 0) {
+            output += `${figures.cross} Found ${shownResult.errors.length} ${plural(shownResult.errors.length, 'error')}:\n\n`
+            shownResult.errors.forEach(error => {
+              output += `  ${figures.pointer} ${error.path}: ${error.message}\n`
+            })
+            output += '\n'
+          }
+          if (shownResult.warnings.length > 0) {
+            output += `${figures.warning} Found ${shownResult.warnings.length} ${plural(shownResult.warnings.length, 'warning')}:\n\n`
+            shownResult.warnings.forEach(warning => {
+              output += `  ${figures.pointer} ${warning.path}: ${warning.message}\n`
+            })
+            output += '\n'
+          }
         }
 
         // Show success or failure
