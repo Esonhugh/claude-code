@@ -738,3 +738,17 @@ test('a hooks or MCP file the directory checks cannot use leaves its rules undec
   expect(report.directory.failure).toBe('--profile directory: the plugin directory would refuse a submission of this plugin; also, plugin directory rules could not be decided, because MCP or hooks files were not checked or could not be used: HOOKS_JSON_INVALID, HOOKS_SCHEMA_INVALID')
   expect(report.directory.notes.at(-1)).toBe('--profile directory fails this run because one or more rules could not be decided. The notes under "About these checks" (directory.notes in --json) name the files and say what to do.')
 })
+
+test('an MCP file plugin.json lists that starts with a BOM gets MCPJSON_UNPARSEABLE, like official 2.1.329', async () => {
+  const root = await pluginRoot('listed-mcp-bom')
+  await writeFile(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'listed-mcp-bom', mcpServers: './m.json' }))
+  await writeFile(join(root, 'm.json'), `\uFEFF${JSON.stringify({ mcpServers: { a: { command: 'x' } } })}`)
+  const report = JSON.parse((await runValidate(root, { profile: 'directory', json: true })).replace(/exit=1$/, ''))
+  expect(report.directory.findings.find((f: { code: string }) => f.code === 'MCPJSON_UNPARSEABLE')).toMatchObject({
+    file: 'm.json',
+    field: 'json',
+    message: 'Invalid JSON syntax: JSON Parse error: Unrecognized token (UTF-8 BOM at start of file). The loader skips this file, so none of its servers are configured.',
+    fix: 'Re-save the file as UTF-8 without a byte-order mark (BOM); the JSON itself may be fine. Until then every server in this file is ignored.',
+  })
+  expect(report.directory.undecided).toEqual([])
+})

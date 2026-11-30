@@ -449,6 +449,8 @@ async function connections(root: string, manifest: Record<string, unknown>, find
     }
     // Official reads only ./*.json entries here; .mcpb and .dxt bundles are not MCP config files.
     if (!file.startsWith('./') || !file.endsWith('.json')) continue
+    if (await startsWithBom(root, file))
+      findings.push({ ...finding('MCPJSON_UNPARSEABLE', file.replace(/^\.\//, ''), 'json', `${bomError}. The loader skips this file, so none of its servers are configured.`), fix: `${bomFix} Until then every server in this file is ignored.` })
     servers.push(...mcpConfigs(mcpShape(file.replace(/^\.\//, ''), await readConfig(root, file, 'mcp', findings, unusable), findings)))
   }
   for (const server of servers) {
