@@ -41,6 +41,7 @@ import {
   isUnsupportedPluginSource,
   resolveBareSourceNames,
   resolvePluginRoot,
+  resolvePluginRename,
 } from './schemas.js'
 
 /**
@@ -314,26 +315,6 @@ function reservedNameFinding(name: string): { severity: 'error' | 'warning'; mes
     return { severity: 'warning', message: `Plugin name "${name}" reads as one of Anthropic's own. Name it for what it does.` }
   }
   return undefined
-}
-
-const MAX_RENAME_CHAIN = 16
-
-function resolveRename(
-  from: string,
-  renames: Record<string, string | null>,
-  names: Set<string>,
-): { kind: 'renamed'; to: string } | { kind: 'removed' } | { kind: 'unresolved'; reason: string } {
-  const seen = new Set<string>()
-  let name = from
-  for (let depth = 0; depth < MAX_RENAME_CHAIN; depth++) {
-    if (seen.has(name)) return { kind: 'unresolved', reason: 'cycle' }
-    seen.add(name)
-    const next = Object.hasOwn(renames, name) ? renames[name] : undefined
-    if (next === undefined) return names.has(name) ? { kind: 'renamed', to: name } : { kind: 'unresolved', reason: 'target-missing' }
-    if (next === null) return { kind: 'removed' }
-    name = next
-  }
-  return { kind: 'unresolved', reason: 'chain-too-deep' }
 }
 
 function checkMarketplaceFields(raw: Record<string, unknown>, errors: ValidationError[], warnings: ValidationWarning[]): void {
@@ -1185,7 +1166,7 @@ export async function validateMarketplaceManifest(
   if (result.success && result.data.renames) {
     const names = new Set(result.data.plugins.map(plugin => plugin.name))
     for (const from of Object.keys(result.data.renames)) {
-      const rename = resolveRename(from, result.data.renames, names)
+      const rename = resolvePluginRename(from, result.data.renames, names)
       if (rename.kind === 'unresolved') {
         errors.push({
           path: `renames.${from}`,

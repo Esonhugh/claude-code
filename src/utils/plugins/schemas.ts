@@ -1524,10 +1524,31 @@ export const PluginMarketplaceSchema = lazySchema(() =>
       .optional()
       .catch(undefined)
       .describe(
-        'Append-only map of old plugin name to current name (or null when removed). Accepted for compatibility; this build does not follow it.',
+        'Append-only map of old plugin name to current name (or null when removed). Installed and enabled plugins under an old name move to the current one.',
       ),
   }),
 )
+
+// Follows a marketplace's renames chain for an old plugin name, as official 2.1.329 does.
+const MAX_RENAME_CHAIN = 16
+
+export function resolvePluginRename(
+  from: string,
+  renames: Record<string, string | null>,
+  names: Set<string>,
+): { kind: 'renamed'; to: string } | { kind: 'removed' } | { kind: 'unresolved'; reason: string } {
+  const seen = new Set<string>()
+  let name = from
+  for (let depth = 0; depth < MAX_RENAME_CHAIN; depth++) {
+    if (seen.has(name)) return { kind: 'unresolved', reason: 'cycle' }
+    seen.add(name)
+    const next = Object.hasOwn(renames, name) ? renames[name] : undefined
+    if (next === undefined) return names.has(name) ? { kind: 'renamed', to: name } : { kind: 'unresolved', reason: 'target-missing' }
+    if (next === null) return { kind: 'removed' }
+    name = next
+  }
+  return { kind: 'unresolved', reason: 'chain-too-deep' }
+}
 
 const BARE_SOURCE_NAME = /^[A-Za-z0-9][-A-Za-z0-9._]*$/
 

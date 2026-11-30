@@ -103,6 +103,7 @@ import {
   getSettings_DEPRECATED,
   getSettingsForSource,
   getSettingsWithErrors,
+  updateSettingsForSource,
 } from '../settings/settings.js'
 import {
   clearPluginSettingsBase,
@@ -123,6 +124,7 @@ import {
   getInstalledPluginsFilePath,
   isInstallationRelevantToCurrentProject,
   readInstalledPluginsForContractValidation,
+  removeRenamedPluginInstallations,
 } from './installedPluginsManager.js'
 import { getInPlaceEscapeError, getInPlacePluginSource, getManagedPluginNames, getMarketplaceDeclarationRefusal } from './managedPlugins.js'
 import { areSideloadFlagsDisabled, getSideloadFlagsError } from './sideloadPolicy.js'
@@ -150,6 +152,7 @@ import {
   type CommandMetadata,
   PluginHooksSchema,
   PluginIdSchema,
+  resolvePluginRename,
   PluginManifestSchema,
   type PluginMarketplaceEntry,
   type PluginSource,
@@ -2041,6 +2044,35 @@ function mergeHooksSettings(
  * and loadAllPluginsCacheOnly is which loader runs — discovery and policy
  * are identical.
  */
+function migrateRenamedPluginsInSettings(
+  renamedPlugins: readonly { oldId: string; newId: string | null }[],
+): void {
+  for (const source of ['userSettings', 'projectSettings', 'localSettings'] as const) {
+    const settings = getSettingsForSource(source)
+    const enabled = settings?.enabledPlugins
+    const configs = settings?.pluginConfigs
+    if (!enabled && !configs) continue
+    const enabledUpdates: Record<string, unknown> = {}
+    const configUpdates: Record<string, unknown> = {}
+    for (const { oldId, newId } of renamedPlugins) {
+      if (enabled && oldId in enabled) {
+        enabledUpdates[oldId] = undefined
+        if (newId !== null && !(newId in enabled) && !(newId in enabledUpdates)) enabledUpdates[newId] = enabled[oldId]
+      }
+      if (configs && oldId in configs) {
+        configUpdates[oldId] = undefined
+        if (newId !== null && !(newId in configs) && !(newId in configUpdates)) configUpdates[newId] = configs[oldId]
+      }
+    }
+    if (!Object.keys(enabledUpdates).length && !Object.keys(configUpdates).length) continue
+    const { error } = updateSettingsForSource(source, {
+      ...(Object.keys(enabledUpdates).length > 0 && { enabledPlugins: enabledUpdates as typeof enabled }),
+      ...(Object.keys(configUpdates).length > 0 && { pluginConfigs: configUpdates as typeof configs }),
+    })
+    if (error) logForDebugging(`migrateRenamedPluginsInSettings: failed to update ${source}: ${error.message}`, { level: 'warn' })
+  }
+}
+
 async function loadPluginsFromMarketplaces({
   cacheOnly,
   contractOnly = false,
@@ -2076,7 +2108,7 @@ async function loadPluginsFromMarketplaces({
   }
 
   // Filter to plugin@marketplace format and validate
-  const marketplacePluginEntries = Object.entries(enabledPlugins).filter(
+  const enabledEntries = Object.entries(enabledPlugins).filter(
     ([key, value]) => {
       // Check if it's in plugin@marketplace format (includes both enabled and disabled)
       const isValidFormat = PluginIdSchema().safeParse(key).success
@@ -2126,7 +2158,7 @@ async function loadPluginsFromMarketplaces({
   // hot path — with N plugins across M marketplaces, the old per-plugin
   // getPluginByIdCacheOnly() did 2N config reads + N catalog reads; this does M.
   const uniqueMarketplaces = new Set(
-    marketplacePluginEntries
+    enabledEntries
       .map(([pluginId]) => parsePluginIdentifier(pluginId).marketplace)
       .filter((m): m is string => !!m),
   )
@@ -2167,6 +2199,39 @@ async function loadPluginsFromMarketplaces({
       }
     }),
   )
+
+  // Like official 2.1.329, an enabled plugin its marketplace renamed loads under the new name.
+  const renamedPlugins: { oldId: string; newId: string | null }[] = []
+  const enabledIds = new Set(enabledEntries.map(([pluginId]) => pluginId))
+  const marketplacePluginEntries = enabledEntries.flatMap(([pluginId, enabledValue]) => {
+    const { name, marketplace } = parsePluginIdentifier(pluginId)
+    const catalog = marketplace ? marketplaceCatalogs.get(marketplace) : null
+    if (!marketplace || !catalog?.renames || enabledValue === false) return [[pluginId, enabledValue] as const]
+    const names = new Set(catalog.plugins.map(plugin => plugin.name))
+    if (names.has(name) || !Object.hasOwn(catalog.renames, name)) return [[pluginId, enabledValue] as const]
+    const rename = resolvePluginRename(name, catalog.renames, names)
+    if (rename.kind === 'unresolved') {
+      logForDebugging(`Plugin "${pluginId}" has a renames entry but it does not resolve (${rename.reason}); falling through to plugin-not-found`, { level: 'warn' })
+      return [[pluginId, enabledValue] as const]
+    }
+    const newId = rename.kind === 'renamed' ? `${rename.to}@${marketplace}` : null
+    if (newId !== null && !PluginIdSchema().safeParse(newId).success) {
+      logForDebugging(`Plugin "${pluginId}" rename target "${newId}" is not a valid PluginIdSchema id; falling through to plugin-not-found`, { level: 'warn' })
+      return [[pluginId, enabledValue] as const]
+    }
+    renamedPlugins.push({ oldId: pluginId, newId })
+    if (newId === null || enabledIds.has(newId)) return []
+    enabledIds.add(newId)
+    return [[newId, enabledValue] as const]
+  })
+  if (!contractOnly && renamedPlugins.length > 0) {
+    try {
+      removeRenamedPluginInstallations(renamedPlugins.filter(({ newId }) => newId !== null))
+    } catch (error) {
+      logForDebugging(`renamePluginInstallations failed: ${errorMessage(error)}`, { level: 'warn' })
+    }
+    migrateRenamedPluginsInSettings(renamedPlugins)
+  }
 
   // Look up installed versions once so the first-pass ZIP cache check
   // can hit even when the marketplace entry omits `version`.
