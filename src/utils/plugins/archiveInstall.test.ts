@@ -1,0 +1,140 @@
+import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test'
+import axios from 'axios'
+import { createHash } from 'node:crypto'
+import { cp, mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { strToU8, zipSync } from 'fflate'
+import { installFromArchive } from './archiveInstall.js'
+
+// Official 2.1.329 NQa/uTi: download the zip (5 redirects, every hop under the
+// archive URL policy), verify sha256, extract, strip one wrapper directory,
+// require plugin-shaped content, then copy the root to the cache path.
+const URL_ = 'https://cdn.example.com/p.zip'
+let dir: string
+let sent: { url: string; config: Record<string, any> }[]
+let body: Uint8Array
+
+function zip(files: Record<string, string>): Uint8Array {
+  return zipSync(Object.fromEntries(Object.entries(files).map(([k, v]) => [k, strToU8(v)])))
+}
+const plugin = zip({
+  'wrap/.claude-plugin/plugin.json': '{"name":"p"}',
+  'wrap/commands/hi.md': 'hi',
+  '__MACOSX/._wrap': 'x',
+})
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'archive-'))
+  sent = []
+  body = plugin
+  spyOn(axios, 'get').mockImplementation((async (url: string, config: Record<string, any>) => {
+    sent.push({ url, config })
+    return { data: body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength) }
+  }) as never)
+})
+afterEach(async () => {
+  ;(axios.get as unknown as { mockRestore(): void }).mockRestore()
+  await rm(dir, { recursive: true, force: true })
+})
+
+function install(entry: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) {
+  return installFromArchive({ source: 'archive', url: URL_, ...extra } as never, join(dir, 'out'), {
+    pluginName: 'p',
+    entry,
+    copyDir: (src, dest) => cp(src, dest, { recursive: true }),
+    ...extra,
+  } as never)
+}
+
+test('installs the wrapped plugin root and returns the archive sha256', async () => {
+  const sha = await install()
+  expect(sha).toBe(createHash('sha256').update(plugin).digest('hex'))
+  expect(await readFile(join(dir, 'out', '.claude-plugin', 'plugin.json'), 'utf8')).toBe('{"name":"p"}')
+  expect(await readFile(join(dir, 'out', 'commands', 'hi.md'), 'utf8')).toBe('hi')
+  await expect(stat(join(dir, 'out_x'))).rejects.toThrow()
+  expect(sent[0]!.config).toMatchObject({ maxRedirects: 5, maxContentLength: 268435456, timeout: 120000, responseType: 'arraybuffer' })
+})
+
+test('sends entry headers but drops routing and malformed ones', async () => {
+  await install({ headers: { 'X-Token': 't', Host: 'evil', 'Bad Name': 'v', 'X-Nl': 'a\nb' } })
+  expect(sent[0]!.config.headers).toEqual({ 'X-Token': 't', 'User-Agent': 'Claude-Code-Plugin-Manager' })
+})
+
+test('forwards url marketplace headers only to an archive on the same origin', async () => {
+  const marketplaceSource = { source: 'url', url: 'https://cdn.example.com/m.json', headers: { Authorization: 'm' } }
+  await install({ headers: { 'X-E': 'e' } }, { marketplaceSource })
+  expect(sent[0]!.config.headers).toEqual({ Authorization: 'm', 'X-E': 'e', 'User-Agent': 'Claude-Code-Plugin-Manager' })
+  await rm(join(dir, 'out'), { recursive: true, force: true })
+  await install({}, { marketplaceSource: { ...marketplaceSource, url: 'https://other.example.com/m.json' } })
+  expect(sent[1]!.config.headers).toEqual({ 'User-Agent': 'Claude-Code-Plugin-Manager' })
+})
+
+test('every redirect hop must satisfy the policy and a cross-origin hop drops inherited headers', async () => {
+  await install({ headers: { 'X-Token': 't' } })
+  const redirect = sent[0]!.config.beforeRedirect as (options: Record<string, any>) => void
+  expect(() => redirect({ href: 'http://169.254.169.254/latest', headers: {} })).toThrow(
+    'Plugin archive redirected to a disallowed URL and was refused \u2014 every hop must satisfy the archive URL policy (use https:// and must not point at a loopback, link-local, or cloud-metadata host): http://169.254.169.254/latest',
+  )
+  const same = { href: 'https://cdn.example.com/other.zip', headers: { 'X-Token': 't', 'User-Agent': 'u' } }
+  redirect(same)
+  expect(same.headers).toEqual({ 'X-Token': 't', 'User-Agent': 'u' })
+  const cross = { href: 'https://s3.example.net/p.zip', headers: { 'x-token': 't', 'User-Agent': 'u' } as Record<string, string> }
+  redirect(cross)
+  expect(cross.headers).toEqual({ 'User-Agent': 'u' })
+})
+
+test('refuses an archive whose sha256 does not match', async () => {
+  const want = 'a'.repeat(64)
+  const got = createHash('sha256').update(plugin).digest('hex')
+  await expect(install({}, { sha256: want.toUpperCase() })).rejects.toThrow(
+    `Plugin archive integrity check failed for ${URL_}: expected sha256 ${want}, got ${got}. The archive was not installed. Verify the sha256 in the marketplace entry, or that the URL serves the intended file.`,
+  )
+})
+
+test('refuses an empty archive and one without a plugin-shaped root', async () => {
+  body = zip({ '__MACOSX/._x': 'x', '.DS_Store': 'x' })
+  await expect(install()).rejects.toThrow(
+    `Plugin archive from ${URL_} contained no plugin files. The archive was not installed. Verify the URL serves a zip of the plugin contents.`,
+  )
+  body = zip({ 'a/readme.md': 'x', 'b/readme.md': 'x' })
+  await expect(install()).rejects.toThrow(
+    `Plugin archive from ${URL_} has no plugin content at its root (expected .claude-plugin/ or a commands/, skills/, agents/, hooks/, themes/, output-styles/, monitors/, workflows/, SKILL.md, .mcp.json, or .lsp.json at the top level, optionally inside a single wrapper directory). The archive was not installed.`,
+  )
+})
+
+test('an entry that declares components needs those paths in the archive', async () => {
+  body = zip({ 'w/tools/x.md': 'x' })
+  await install({ commands: ['./tools/x.md'] })
+  expect(await readFile(join(dir, 'out', 'tools', 'x.md'), 'utf8')).toBe('x')
+  await rm(join(dir, 'out'), { recursive: true, force: true })
+  await expect(install({ commands: ['./missing/y.md'] })).rejects.toThrow(
+    `Plugin archive from ${URL_} does not contain the component paths its marketplace entry declares (e.g. missing/y.md). The archive was not installed.`,
+  )
+  await expect(install({ commands: ['../up.md'] })).rejects.toThrow(
+    `Plugin archive from ${URL_} was not installed: its marketplace entry declares only unsafe or malformed component paths. Fix the entry.`,
+  )
+})
+
+test('refuses an archive URL outside the policy before downloading', async () => {
+  await expect(
+    installFromArchive({ source: 'archive', url: 'https://127.0.0.1/p.zip' } as never, join(dir, 'out'), {
+      pluginName: 'p',
+      copyDir: async () => {},
+    }),
+  ).rejects.toThrow(
+    'Archive URLs must use https:// and must not point at a loopback, link-local, or cloud-metadata host: https://127.0.0.1/p.zip',
+  )
+  expect(sent).toHaveLength(0)
+})
+
+test('a marketplace entry keeps its archive headers and headersHelper', async () => {
+  const { PluginMarketplaceEntrySchema } = await import('./schemas.js')
+  const parsed = PluginMarketplaceEntrySchema().parse({
+    name: 'p',
+    source: { source: 'archive', url: URL_ },
+    headers: { 'X-Token': 't' },
+    headersHelper: 'print-headers',
+  })
+  expect(parsed).toMatchObject({ headers: { 'X-Token': 't' }, headersHelper: 'print-headers' })
+})

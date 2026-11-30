@@ -45,6 +45,7 @@ import {
   symlink,
 } from 'fs/promises'
 import { publishDirectory } from './stagingDirectory.js'
+import { installFromArchive } from './archiveInstall.js'
 import {
   expandSessionPluginPaths,
   fetchSessionPluginUrl,
@@ -970,6 +971,8 @@ export async function cachePlugin(
     // commandSourceConsentKey) and the plugin it is for, for the refusal text.
     commandSourceConsent?: string
     pluginId?: string
+    // For an `archive` source: the marketplace entry, for its headers.
+    entry?: PluginMarketplaceEntry
   },
 ): Promise<{
   path: string
@@ -1029,10 +1032,22 @@ export async function cachePlugin(
             copyDir,
           }))
           break
-        case 'archive':
-          throw new Error(
-            'Plugin source type "archive" is not supported by this version of Claude Code',
-          )
+        case 'archive': {
+          const marketplaceName = options?.pluginId
+            ? parsePluginIdentifier(options.pluginId).marketplace
+            : undefined
+          const known = marketplaceName
+            ? await loadKnownMarketplacesConfig().catch(() => undefined)
+            : undefined
+          await installFromArchive(source, tempPath, {
+            pluginName: options?.entry?.name ?? options?.manifest?.name ?? 'This plugin',
+            entry: options?.entry,
+            marketplaceSource: marketplaceName ? known?.[marketplaceName]?.source : undefined,
+            marketplaceName,
+            copyDir,
+          })
+          break
+        }
         case 'unsupported':
           throw new Error(
             source.error !== undefined
@@ -2741,6 +2756,7 @@ async function loadPluginFromMarketplaceEntry(
             manifest: { name: entry.name },
             commandSourceConsent: installedSourceCommand,
             pluginId,
+            entry,
           })
 
           // If the pre-clone version was deterministic (source.sha /

@@ -333,7 +333,7 @@ export async function extractZipToDirectory(
   zipPath: string,
   targetDir: string,
   capturedBytes?: Buffer,
-): Promise<void> {
+): Promise<string[]> {
   const zipBuf = capturedBytes ?? await getFsImplementation().readFileBytes(zipPath)
   const files = await unzipFile(zipBuf)
   // fflate doesn't surface external_attr — parse the central directory so
@@ -363,6 +363,7 @@ export async function extractZipToDirectory(
   logForDebugging(
     `Extracted ZIP to ${targetDir}: ${Object.keys(files).length} entries`,
   )
+  return Object.keys(files).filter(relPath => !relPath.endsWith('/'))
 }
 
 /**

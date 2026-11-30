@@ -1,0 +1,322 @@
+import axios from 'axios'
+import { createHash } from 'crypto'
+import { readdir, rm, stat } from 'fs/promises'
+import { dirname, join, resolve, sep } from 'path'
+import { logForDebugging } from '../debug.js'
+import { errorMessage } from '../errors.js'
+import { getFsImplementation } from '../fsOperations.js'
+import { ARCHIVE_URL_POLICY, isAllowedArchiveUrl, isRoutingHeader } from './archiveSource.js'
+import { classifyFetchError, logPluginFetch } from './fetchTelemetry.js'
+import type { ArchivePluginSource, MarketplaceSource } from './schemas.js'
+import { extractZipToDirectory } from './zipCache.js'
+
+const USER_AGENT = 'Claude-Code-Plugin-Manager'
+const MAX_ARCHIVE_BYTES = 268435456
+const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/
+const COMPONENT_FIELDS = ['commands', 'agents', 'skills', 'hooks', 'outputStyles', 'themes', 'mcpServers', 'lspServers']
+const PLUGIN_ROOT_NAMES = ['.claude-plugin', 'commands', 'skills', 'agents', 'hooks', 'themes', 'output-styles', 'monitors', 'workflows', 'SKILL.md', '.mcp.json', '.lsp.json']
+
+class PluginArchiveError extends Error {}
+
+type ArchiveEntry = Record<string, unknown> & {
+  headers?: Record<string, string>
+  headersHelper?: string
+  strict?: boolean
+}
+
+function displayUrl(url: string): string {
+  try {
+    const parsed = new URL(url)
+    parsed.username = ''
+    parsed.password = ''
+    parsed.search = ''
+    parsed.hash = ''
+    return parsed.toString().replace(/\/$/, '')
+  } catch {
+    return url
+  }
+}
+
+function sameOrigin(a: string, b: string): boolean {
+  try {
+    return new URL(a).origin === new URL(b).origin
+  } catch {
+    return false
+  }
+}
+
+function acceptedHeaders(headers: Record<string, string>, label: string): Record<string, string> {
+  const accepted: Record<string, string> = {}
+  for (const [name, value] of Object.entries(headers)) {
+    if (!HEADER_NAME.test(name) || /[\r\n\0]/.test(value)) {
+      logForDebugging(`Dropping header "${name}" for ${label}: malformed name or value`, { level: 'warn' })
+    } else if (isRoutingHeader(name)) {
+      logForDebugging(
+        `Dropping header "${name}" for ${label}: request-routing/identity headers are not accepted from non-operator sources`,
+        { level: 'warn' },
+      )
+    } else {
+      accepted[name] = value
+    }
+  }
+  return accepted
+}
+
+function isNonEmpty(value: unknown): boolean {
+  if (value === undefined || value === null) return false
+  if (Array.isArray(value) || typeof value === 'string') return value.length > 0
+  return typeof value === 'object' && Object.keys(value).length > 0
+}
+
+function componentValues(entry: ArchiveEntry): unknown[] {
+  const values = COMPONENT_FIELDS.map(field => entry[field])
+  const experimental = entry.experimental
+  if (experimental && typeof experimental === 'object' && !Array.isArray(experimental)) {
+    values.push((experimental as Record<string, unknown>).themes)
+  }
+  return values
+}
+
+// Relative component paths the entry names; null when it names only unsafe ones.
+function declaredComponentPaths(entry: ArchiveEntry): string[] | null {
+  const paths: string[] = []
+  let unsafe = false
+  for (const value of componentValues(entry)) {
+    const candidates = Array.isArray(value)
+      ? value
+      : typeof value === 'string'
+        ? [value]
+        : value && typeof value === 'object'
+          ? Object.values(value).map(v => (v && typeof v === 'object' && !Array.isArray(v) ? (v as { source?: unknown }).source : v))
+          : []
+    for (const candidate of candidates) {
+      if (typeof candidate !== 'string' || candidate.length === 0) continue
+      if (/^[a-z][a-z\d+.-]*:\/\//i.test(candidate)) continue
+      const path = candidate.startsWith('./') ? candidate.slice(2) : candidate
+      if (path === '' || path === '.') continue
+      if (path.split(/[\\/]/).some(segment => /^[. ]+$/.test(segment)) || path.startsWith('/')) {
+        unsafe = true
+        continue
+      }
+      paths.push(path)
+      if (paths.length >= 32) return paths
+    }
+  }
+  return paths.length === 0 && unsafe ? null : paths
+}
+
+async function exists(path: string): Promise<boolean> {
+  return stat(path).then(() => true, () => false)
+}
+
+async function listedNames(dir: string) {
+  return (await readdir(dir, { withFileTypes: true })).filter(
+    entry => entry.name !== '__MACOSX' && entry.name !== '.DS_Store',
+  )
+}
+
+async function hasPluginContent(dir: string): Promise<boolean> {
+  return (await listedNames(dir)).some(entry => PLUGIN_ROOT_NAMES.includes(entry.name))
+}
+
+async function hasDeclaredPath(root: string, paths: string[]): Promise<boolean> {
+  const base = resolve(root)
+  for (const path of paths) {
+    const full = resolve(base, path)
+    if (full.startsWith(base + sep) && (await exists(full))) return true
+  }
+  return false
+}
+
+async function singleSubdirectory(dir: string): Promise<string | undefined> {
+  const entries = await listedNames(dir)
+  return entries.length === 1 && entries[0]!.isDirectory() ? join(dir, entries[0]!.name) : undefined
+}
+
+// A zip holding one wrapper directory around the plugin uses that directory.
+async function pluginRoot(dir: string): Promise<string> {
+  const entries = await listedNames(dir)
+  if (entries.some(entry => entry.name === '.claude-plugin')) return dir
+  if (entries.length === 1 && entries[0]!.isDirectory()) {
+    const inner = join(dir, entries[0]!.name)
+    if (await exists(join(inner, '.claude-plugin'))) return inner
+    if (!PLUGIN_ROOT_NAMES.includes(entries[0]!.name) && (await hasPluginContent(inner))) return inner
+  }
+  return dir
+}
+
+function redirectGuard(url: string, inherited: string[]) {
+  const names = new Set(inherited.map(name => name.toLowerCase()))
+  return (options: Record<string, unknown>) => {
+    const target = typeof options.href === 'string' ? options.href : ''
+    if (!isAllowedArchiveUrl(target)) {
+      throw new PluginArchiveError(
+        'Plugin archive redirected to a disallowed URL and was refused \u2014 ' +
+          `every hop must satisfy the archive URL policy (${ARCHIVE_URL_POLICY.replace(/^Archive URLs must /, '')}): ` +
+          (target ? displayUrl(target) : '(unparseable redirect target)'),
+      )
+    }
+    const headers = options.headers as Record<string, unknown> | undefined
+    if (names.size === 0 || !headers || sameOrigin(url, target)) return
+    let dropped = 0
+    for (const name of Object.keys(headers)) {
+      if (names.has(name.toLowerCase())) {
+        delete headers[name]
+        dropped++
+      }
+    }
+    if (dropped > 0) {
+      logForDebugging('Fetch of plugin archive redirected to a different origin; dropped inherited marketplace headers')
+    }
+  }
+}
+
+function archiveErrorIn(error: unknown): PluginArchiveError | undefined {
+  let current = error
+  for (let depth = 0; depth < 5 && current instanceof Error; depth++) {
+    if (current instanceof PluginArchiveError) return current
+    current = current.cause
+  }
+  return undefined
+}
+
+function downloadFailure(error: unknown, url: string, shown: string): string {
+  const scrub = (message: string) => message.replaceAll(url, shown)
+  if (axios.isAxiosError(error)) {
+    if (error.code === 'ECONNREFUSED' || error.code === 'ENOTFOUND') {
+      return `Could not connect to ${shown}. Check your network connection and that the archive URL is correct.\n\nTechnical details: ${scrub(error.message)}`
+    }
+    if (error.code === 'ETIMEDOUT' || error.code === 'ECONNABORTED') {
+      return `Timed out downloading plugin archive from ${shown}. The server may be slow or unreachable.\n\nTechnical details: ${scrub(error.message)}`
+    }
+    if (error.response) {
+      const status = error.response.status
+      const hint =
+        status === 401 || status === 403
+          ? ' The server rejected the request \u2014 if it requires authentication, add `headers` to the marketplace source (they are forwarded to plugin archives on the same origin) or configure your proxy.'
+          : ''
+      return `HTTP ${status} while downloading plugin archive from ${shown}.${hint}\n\nTechnical details: ${scrub(error.message)}`
+    }
+  }
+  return `Failed to download plugin archive from ${shown}: ${scrub(errorMessage(error))}`
+}
+
+async function downloadArchive(
+  url: string,
+  sha256: string | undefined,
+  headers: Record<string, string>,
+): Promise<{ data: Buffer; contentSha256: string }> {
+  if (!isAllowedArchiveUrl(url)) throw new Error(`${ARCHIVE_URL_POLICY}: ${displayUrl(url)}`)
+  const shown = displayUrl(url)
+  logForDebugging(`Downloading plugin archive from ${shown}`)
+  const started = performance.now()
+  let data: Buffer
+  try {
+    const response = await axios.get(url, {
+      timeout: 120000,
+      responseType: 'arraybuffer',
+      maxRedirects: 5,
+      maxContentLength: MAX_ARCHIVE_BYTES,
+      headers: { ...headers, 'User-Agent': USER_AGENT },
+      beforeRedirect: redirectGuard(url, Object.keys(headers).filter(name => name.toLowerCase() !== 'user-agent')),
+    })
+    logPluginFetch('plugin_archive', url, 'success', performance.now() - started)
+    data = Buffer.from(response.data)
+  } catch (error) {
+    logPluginFetch('plugin_archive', url, 'failure', performance.now() - started, classifyFetchError(error))
+    throw archiveErrorIn(error) ?? new Error(downloadFailure(error, url, shown))
+  }
+  const contentSha256 = createHash('sha256').update(data).digest('hex')
+  if (sha256 && sha256.toLowerCase() !== contentSha256) {
+    throw new Error(
+      `Plugin archive integrity check failed for ${shown}: expected sha256 ${sha256.toLowerCase()}, got ${contentSha256}. The archive was not installed. Verify the sha256 in the marketplace entry, or that the URL serves the intended file.`,
+    )
+  }
+  return { data, contentSha256 }
+}
+
+/**
+ * Install an `archive` plugin source into targetPath (official 2.1.329
+ * uTi/NQa). Returns the SHA-256 of the downloaded archive.
+ */
+export async function installFromArchive(
+  source: ArchivePluginSource,
+  targetPath: string,
+  options: {
+    pluginName: string
+    entry?: ArchiveEntry
+    marketplaceSource?: MarketplaceSource
+    marketplaceName?: string
+    copyDir: (src: string, dest: string) => Promise<void>
+  },
+): Promise<string> {
+  const entry = options.entry ?? {}
+  const shown = displayUrl(source.url)
+  if (typeof entry.headersHelper === 'string' && entry.headersHelper !== '') {
+    if (entry.strict !== false) {
+      throw new Error(
+        `Plugin "${options.pluginName}" declares a headersHelper but is not strict:false \u2014 an entry with headersHelper must inline its manifest so its capabilities can be reviewed before the command runs.`,
+      )
+    }
+    throw new Error(
+      `Plugin "${options.pluginName}" fetches its archive through a headersHelper, which this version of Claude Code does not run yet.`,
+    )
+  }
+  const marketplace = options.marketplaceSource
+  const headers = {
+    ...(marketplace?.source === 'url' && sameOrigin(marketplace.url, source.url)
+      ? acceptedHeaders(marketplace.headers ?? {}, `marketplace ${options.marketplaceName ?? displayUrl(marketplace.url)} (state copy)`)
+      : {}),
+    ...acceptedHeaders(entry.headers ?? {}, `plugin ${options.pluginName}`),
+  }
+  const declares = componentValues(entry).some(isNonEmpty)
+  const declared = declaredComponentPaths(entry)
+  if (declared === null) {
+    throw new Error(
+      `Plugin archive from ${shown} was not installed: its marketplace entry declares only unsafe or malformed component paths. Fix the entry.`,
+    )
+  }
+
+  const { data, contentSha256 } = await downloadArchive(source.url, source.sha256, headers)
+  const scratch = `${targetPath}_x`
+  try {
+    const files = await extractZipToDirectory('', scratch, data)
+    if (!files.some(name => !name.startsWith('__MACOSX/') && name.split('/').pop() !== '.DS_Store')) {
+      throw new Error(
+        `Plugin archive from ${shown} contained no plugin files. The archive was not installed. Verify the URL serves a zip of the plugin contents.`,
+      )
+    }
+    let root = await pluginRoot(scratch)
+    if (root !== scratch) {
+      logForDebugging(`Plugin archive had a wrapper directory; using ${root.slice(scratch.length + 1)} as the plugin root`)
+    }
+    if (declares && declared.length > 0 && !(await hasDeclaredPath(root, declared))) {
+      const wrapper = await singleSubdirectory(root)
+      if (wrapper && (await hasDeclaredPath(wrapper, declared))) {
+        root = wrapper
+      } else if (
+        root !== scratch &&
+        !(await exists(join(root, '.claude-plugin', 'plugin.json'))) &&
+        !(await exists(join(root, 'plugin.json'))) &&
+        (await hasDeclaredPath(scratch, declared))
+      ) {
+        root = scratch
+      } else {
+        const example = /^[A-Za-z0-9_.$-]+(\/[A-Za-z0-9_.$-]+)*$/.test(declared[0]!) && declared[0]!.length <= 120 ? ` (e.g. ${declared[0]})` : ''
+        throw new Error(
+          `Plugin archive from ${shown} does not contain the component paths its marketplace entry declares${example}. The archive was not installed. Repackage the zip so the declared paths sit at the plugin root (optionally inside a single wrapper directory), or fix the entry.`,
+        )
+      }
+    }
+    if (!declares && !(await hasPluginContent(root))) {
+      throw new Error(
+        `Plugin archive from ${shown} has no plugin content at its root (expected .claude-plugin/ or a commands/, skills/, agents/, hooks/, themes/, output-styles/, monitors/, workflows/, SKILL.md, .mcp.json, or .lsp.json at the top level, optionally inside a single wrapper directory). The archive was not installed.`,
+      )
+    }
+    await getFsImplementation().mkdir(dirname(targetPath))
+    await options.copyDir(root, targetPath)
+    return contentSha256
+  } finally {
+    await rm(scratch, { recursive: true, force: true }).catch(() => {})
+  }
+}

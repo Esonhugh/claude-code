@@ -1277,6 +1277,7 @@ async function performPluginUpdate({
       manifest: { name: entry.name },
       commandSourceConsent,
       pluginId,
+      entry,
     })
     sourcePath = cacheResult.path
     shouldCleanupSource = true

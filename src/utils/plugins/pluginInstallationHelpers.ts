@@ -167,6 +167,7 @@ export async function cacheAndRegisterPlugin(
     keepTemporary: true,
     commandSourceConsent,
     pluginId,
+    entry,
   })
   const errors: unknown[] = []
   let finalPath: string | undefined
