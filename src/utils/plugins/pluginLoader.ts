@@ -83,6 +83,7 @@ export function isLoadedSessionOnlyPlugin(plugin:LoadedPlugin): boolean {
   return sessionOnlyPluginIdentities.get(plugin) === sessionOnlyCoordinates(plugin)
 }
 import { logForDebugging } from '../debug.js'
+import { declaresGuardOutsideHooks, GUARD_REASON, mentionsGuard, sanitizePluginHooks } from './hookGuards.js'
 import { loadSkillsDirPlugins } from './skillsDirPlugins.js'
 import { isEnvTruthy, isSafeMode } from '../envUtils.js'
 import {
@@ -1340,8 +1341,24 @@ async function loadPluginHooks(
 
   const content = await readFile(hooksConfigPath, { encoding: 'utf-8' })
   const rawHooksConfig = jsonParse(stripBOM(content))
+  if (declaresGuardOutsideHooks(rawHooksConfig))
+    throw new Error(`hooks.json declares PreToolUse/PermissionRequest at its top level, outside the "hooks" object — ${GUARD_REASON}`)
+  const declared = isRecord(rawHooksConfig) && 'hooks' in rawHooksConfig ? rawHooksConfig.hooks : undefined
+  if (declared !== null && declared !== undefined && !isRecord(declared))
+    throw new Error(`hooks: must be an object mapping event names to matcher arrays — ${GUARD_REASON}`)
+  if (isRecord(rawHooksConfig) && 'hooks' in rawHooksConfig) {
+    const { notes, unloadableGuards } = sanitizePluginHooks(declared)
+    for (const note of notes) logForDebugging(`Plugin ${pluginName}: ${note}`, { level: 'warn' })
+    if (unloadableGuards.length > 0) throw new Error(`${unloadableGuards.join('; ')} — ${GUARD_REASON}`)
+  }
 
-  const validatedPluginHooks = PluginHooksSchema().parse(rawHooksConfig)
+  let validatedPluginHooks
+  try {
+    validatedPluginHooks = PluginHooksSchema().parse(rawHooksConfig)
+  } catch (error) {
+    if (mentionsGuard(declared) || mentionsGuard(rawHooksConfig)) throw new Error(`${errorMessage(error)} — ${GUARD_REASON}`)
+    throw error
+  }
   return {
     hooks: validatedPluginHooks.hooks as HooksSettings | undefined,
     modules: validatedPluginHooks.modules,

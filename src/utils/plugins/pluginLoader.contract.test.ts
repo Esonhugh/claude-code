@@ -361,6 +361,22 @@ if (!process.env.P7_CONTRACT_TEST_CHILD) {
     expect(snapshot(root)).toEqual(before)
   })
 
+  test('hooks.json drops broken non-guard hooks and refuses a broken guard hook (#1595)', async () => {
+    const path = plugin('guards')
+    mkdirSync(join(path, 'hooks'))
+    const ok = { type: 'command' as const, command: 'true' }
+    write(join(path, 'hooks/hooks.json'), { hooks: { Stop: {}, Nope: [], SessionStart: [{ hooks: [ok, { type: 'x' }] }] } })
+    const dropped = await loader.loadSessionOnlyPlugins([path], {})
+    expect(dropped.errors).toEqual([])
+    expect(dropped.plugins[0]?.hooksConfig).toEqual({ SessionStart: [{ hooks: [ok] }] })
+    write(join(path, 'hooks/hooks.json'), { hooks: { PreToolUse: {}, SessionStart: [{ hooks: [ok] }] } })
+    const refused = await loader.loadSessionOnlyPlugins([path], {})
+    expect(refused.errors.map(e => (e as { reason?: string }).reason)).toEqual([
+      expect.stringContaining('hooks.PreToolUse: must be an array of matchers; received an object — a PreToolUse/PermissionRequest hook that cannot be loaded'),
+    ])
+    expect(refused.plugins[0]?.hooksConfig).toBeUndefined()
+  })
+
   test('local discovery shares manifest fallback and strict conflict rules', async () => {
     unlinkSync(installedPath)
     unlinkSync(join(catalogPlugin, '.claude-plugin/plugin.json'))

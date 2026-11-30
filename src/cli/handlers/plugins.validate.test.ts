@@ -386,7 +386,7 @@ test('a folder with both marketplace.json and plugin.json validates the plugin a
     name: 'm', owner: { name: 'x' }, description: 'd', plugins: [{ name: 'both', source: './' }],
   }))
   await mkdir(join(root, 'hooks'))
-  await writeFile(join(root, 'hooks', 'hooks.json'), JSON.stringify({ hooks: { Stop: 'not-an-array' } }))
+  await writeFile(join(root, 'hooks', 'hooks.json'), JSON.stringify({ hooks: { PreToolUse: 'not-an-array' } }))
   const output = await runValidate(root)
   expect(output).toContain('Validating marketplace manifest')
   expect(output).toContain(`Validating plugin: ${join(root, '.claude-plugin', 'plugin.json')}\n`)
@@ -751,4 +751,21 @@ test('an MCP file plugin.json lists that starts with a BOM gets MCPJSON_UNPARSEA
     fix: 'Re-save the file as UTF-8 without a byte-order mark (BOM); the JSON itself may be fine. Until then every server in this file is ignored.',
   })
   expect(report.directory.undecided).toEqual([])
+})
+
+test('hooks.json drops hook entries official 2.1.329 ignores and refuses guard hooks it cannot load (#1595)', async () => {
+  const root = await pluginRoot('guards')
+  await writeFile(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'guards' }))
+  await mkdir(join(root, 'hooks'), { recursive: true })
+  await writeFile(join(root, 'hooks', 'hooks.json'), JSON.stringify({ hooks: { PostToolUse: {}, Nope: [], Stop: [{ hooks: [{ type: 'x' }] }] } }))
+  const ignored = await runValidate(root)
+  expect(ignored).toContain('hooks: hooks.PostToolUse: must be an array of matchers; received an object; entry ignored at runtime')
+  expect(ignored).toContain('hooks: hooks.Nope: unknown hook event; entry ignored at runtime')
+  expect(ignored).toContain('hooks: hooks.Stop.0.hooks.0: Unknown hook type "x"; entry ignored at runtime')
+
+  await writeFile(join(root, 'hooks', 'hooks.json'), JSON.stringify({ hooks: { PreToolUse: {} } }))
+  expect(await runValidate(root)).toContain('hooks: hooks.PreToolUse: must be an array of matchers; received an object — a PreToolUse/PermissionRequest hook that cannot be loaded may be what guards the permissions declared beside it, so nothing it sits in is applied until the entry is fixed or removed')
+
+  await writeFile(join(root, 'hooks', 'hooks.json'), JSON.stringify({ hooks: {}, PreToolUse: [{ hooks: [] }] }))
+  expect(await runValidate(root)).toContain('hooks: PreToolUse/PermissionRequest is declared at the top level, outside the "hooks" object — a PreToolUse/PermissionRequest hook')
 })

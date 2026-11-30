@@ -29,6 +29,7 @@ import { stripBOM } from '../jsonRead.js'
 import { jsonParse } from '../slowOperations.js'
 import { plural } from '../stringUtils.js'
 import { parseYaml } from '../yaml.js'
+import { declaresGuardOutsideHooks, GUARD_REASON, sanitizePluginHooks } from './hookGuards.js'
 import { networkHost } from './pluginProvides.js'
 import {
   PluginHooksSchema,
@@ -1536,12 +1537,32 @@ async function validateHooksJson(
     }
   }
 
+  if (declaresGuardOutsideHooks(parsed))
+    return {
+      success: false,
+      errors: [{ path: 'hooks', message: `PreToolUse/PermissionRequest is declared at the top level, outside the "hooks" object — ${GUARD_REASON}` }],
+      warnings: [],
+      filePath,
+      fileType: 'hooks',
+      moduleReports: null,
+    }
+  const sanitized = parsed && typeof parsed === 'object' && 'hooks' in parsed ? sanitizePluginHooks(parsed.hooks) : { notes: [], unloadableGuards: [] }
+  const runtimeNotes = sanitized.notes.map(note => ({ path: 'hooks', message: `${note} at runtime` }))
+  if (sanitized.unloadableGuards.length > 0)
+    return {
+      success: false,
+      errors: sanitized.unloadableGuards.map(guard => ({ path: 'hooks', message: `${guard} — ${GUARD_REASON}` })),
+      warnings: runtimeNotes,
+      filePath,
+      fileType: 'hooks',
+      moduleReports: null,
+    }
   const result = PluginHooksSchema().safeParse(parsed)
   if (!result.success) {
     return {
       success: false,
       errors: formatZodErrors(result.error),
-      warnings: [],
+      warnings: runtimeNotes,
       filePath,
       fileType: 'hooks',
       moduleReports: null,
@@ -1549,7 +1570,7 @@ async function validateHooksJson(
   }
 
   const errors: ValidationError[] = []
-  const warnings: ValidationWarning[] = []
+  const warnings: ValidationWarning[] = [...runtimeNotes]
   const notes: string[] = []
   const scanned: NonNullable<ValidationResult['modules']> = []
   const moduleReports: NonNullable<ValidationResult['moduleReports']> = []
