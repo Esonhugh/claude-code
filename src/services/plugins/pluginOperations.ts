@@ -51,6 +51,7 @@ import {
   loadKnownMarketplacesConfigSafe,
 } from '../../utils/plugins/marketplaceManager.js'
 import { isEntryHelperDisabledByPolicy } from '../../utils/plugins/archiveInstall.js'
+import { waitForRemoteManagedSettingsToLoad } from '../remoteManagedSettings/index.js'
 import { deletePluginDataDir } from '../../utils/plugins/pluginDirectories.js'
 import { getPluginIdsForDataCleanup } from '../../utils/plugins/pluginFolderCollision.js'
 import {
@@ -391,6 +392,7 @@ async function entryHelperOf(
     return undefined
   const known = await loadKnownMarketplacesConfigSafe()
   if (entry.strict !== false && known[marketplaceName]?.source.source !== 'settings') return undefined
+  await waitForRemoteManagedSettingsToLoad()
   if (isEntryHelperDisabledByPolicy(known[marketplaceName]?.source, marketplaceName)) return undefined
   return { command, archiveUrl: entry.source.url }
 }
