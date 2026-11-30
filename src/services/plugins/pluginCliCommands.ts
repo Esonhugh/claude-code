@@ -64,6 +64,7 @@ function handlePluginCommandError(
   error: unknown,
   command: PluginCliCommand,
   plugin?: string,
+  progress?: Progress,
 ): never {
   logError(error)
   const operation = plugin
@@ -71,10 +72,13 @@ function handlePluginCommandError(
     : command === 'disable-all'
       ? 'disable all plugins'
       : `${command} plugins`
-  // biome-ignore lint/suspicious/noConsole:: intentional console output
-  console.error(
-    `${figures.cross} Failed to ${operation}: ${errorMessage(error)}`,
-  )
+  const message = `${figures.cross} Failed to ${operation}: ${errorMessage(error)}`
+  if (progress) {
+    progress.fail(message)
+  } else {
+    // biome-ignore lint/suspicious/noConsole:: intentional console output
+    console.error(message)
+  }
   const telemetryFields = plugin
     ? (() => {
         const { name, marketplace } = parsePluginIdentifier(plugin)
@@ -154,11 +158,10 @@ export async function installPlugin(
         return confirmCommandSourceInTerminal(id, source, yes)
       },
     })
-    progress?.end()
-
     if (!result.success) {
       throw new Error(result.message)
     }
+    progress?.end()
 
     // biome-ignore lint/suspicious/noConsole:: intentional console output
     console.log(cliSuccess(result.message))
@@ -187,8 +190,7 @@ export async function installPlugin(
     // eslint-disable-next-line custom-rules/no-process-exit
     process.exit(0)
   } catch (error) {
-    progress?.end()
-    handlePluginCommandError(error, 'install', plugin)
+    handlePluginCommandError(error, 'install', plugin, progress)
   }
 }
 

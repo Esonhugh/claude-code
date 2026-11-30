@@ -908,6 +908,14 @@ function extractSshHost(gitUrl: string): string | null {
   return match?.[1] ?? null
 }
 
+function sshKeysHost(gitUrl: string): string {
+  const host = extractHostFromSource({ source: 'git', url: gitUrl })
+    ?.toLowerCase()
+    .replace(/^(?:www\.)+/, '')
+  if (!host) return 'your git host'
+  return host === 'github.com' ? 'GitHub' : host
+}
+
 /**
  * Git clone operation (exported for testing)
  *
@@ -1069,7 +1077,7 @@ export async function gitClone(
     ) {
       return {
         ...result,
-        stderr: `SSH authentication failed. Please ensure your SSH keys are configured for GitHub, or use an HTTPS URL instead.\n\nOriginal error: ${result.stderr}`,
+        stderr: `SSH authentication failed. Please ensure your SSH keys are configured for ${sshKeysHost(gitUrl)}, or use an HTTPS URL instead.\n\nOriginal error: ${result.stderr}`,
       }
     }
 
