@@ -1,3 +1,4 @@
+import { execFileSync } from 'child_process'
 import { resetSettingsCache } from '../../utils/settings/settingsCache.js'
 import { beforeEach, afterEach, expect, spyOn, test } from 'bun:test'
 import { mkdir, mkdtemp, writeFile, realpath, rm, symlink } from 'node:fs/promises'
@@ -860,4 +861,8 @@ test('a directory with no manifest validates the hooks of the plugin folders und
   const linked = await runValidate(join(base, 'linked'))
   expect(linked).toContain(`${noManifest}Validating hooks: ${join(base, 'linked', 'p', '.claude-plugin', 'plugin.json')}\n\n${figures.warning} Found 1 warning:\n\n  ${figures.pointer} directory: plugin.json was not read for the hooks files it names`)
   expect(linked.endsWith(`${figures.cross} Validation failed\nexit=1`)).toBe(true)
+
+  await mkdir(join(base, 'fifo', 'c', '.claude-plugin'), { recursive: true })
+  execFileSync('mkfifo', [join(base, 'fifo', 'c', '.claude-plugin', 'plugin.json')])
+  expect(await runValidate(join(base, 'fifo'))).toContain(`Validating hooks: ${join(base, 'fifo', 'c', '.claude-plugin', 'plugin.json')}\n\n${figures.warning} Found 1 warning:\n\n  ${figures.pointer} directory: plugin.json was not read for the hooks files it names`)
 })

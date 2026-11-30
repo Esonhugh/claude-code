@@ -1926,7 +1926,7 @@ const PLUGIN_ENTRIES = ['.claude-plugin', ...COMPONENT_FOLDERS, 'SKILL.md', '.mc
 
 async function probeFile(file: string): Promise<'there' | 'absent' | 'unsure'> {
   try {
-    await (await open(file, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0))).close()
+    await (await open(file, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0))).close()
     return 'there'
   } catch (e) {
     return ['ENOENT', 'ENOTDIR'].includes(getErrnoCode(e) ?? '') ? 'absent' : 'unsure'
