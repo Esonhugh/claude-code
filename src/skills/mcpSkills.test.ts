@@ -64,6 +64,26 @@ function connectedClient(
 ): ConnectedMCPServer {
   const pluginRuntime = serverName === CODEX_APPS_PLUGIN_RUNTIME_SERVER_NAME
   client.getNegotiatedProtocolVersion ??= () => '2026-07-28'
+  const request = client.request
+  if (request) {
+    client.request = async input => {
+      const result = await request(input)
+      if (
+        input.method !== 'skills/get' ||
+        typeof result !== 'object' ||
+        result === null ||
+        !('skills' in result) ||
+        !Array.isArray(result.skills)
+      ) {
+        return result
+      }
+      return {
+        skill: result.skills.find(
+          (entry: { uri?: unknown }) => entry.uri === input.params?.uri,
+        ),
+      }
+    }
+  }
   const config = trusted
     ? markHostOwnedCodexAppsConfig(
         {
@@ -526,7 +546,7 @@ describe('fetchMcpSkillsForClient', () => {
       {
         async request(request) {
           requests.push(request)
-          assert.equal(request.method, 'skills/list')
+          assert.ok(['skills/list', 'skills/get'].includes(request.method))
           return {
             skills: [
               {
@@ -569,7 +589,10 @@ describe('fetchMcpSkillsForClient', () => {
     )
     const [skill] = await fetchMcpSkillsForClient(client)
 
-    assert.equal(requests.length, 1)
+    assert.deepEqual(
+      requests.map(request => request.method),
+      ['skills/list', 'skills/get'],
+    )
     assert.deepEqual(readUris, ['skill://git-workflow/SKILL.md'])
     assert.equal(skill?.name, 'community_skills:git-workflow')
     if (skill?.type === 'prompt') {
@@ -1461,7 +1484,7 @@ description: Support refunds
     const client = connectedClient(
       {
         async request(request) {
-          assert.equal(request.method, 'skills/list')
+          assert.ok(['skills/list', 'skills/get'].includes(request.method))
           return {
             skills: Object.entries(markdownByUri).map(([uri, markdown]) => ({
               uri,
@@ -1513,7 +1536,7 @@ description: Nested skill
     const client = connectedClient(
       {
         async request(request) {
-          assert.equal(request.method, 'skills/list')
+          assert.ok(['skills/list', 'skills/get'].includes(request.method))
           return {
             skills: [
               {
@@ -1573,8 +1596,11 @@ description: Skill ${page}
       {
         async request(request) {
           requests.push(request)
-          assert.equal(request.method, 'skills/list')
-          const page = requests.length
+          assert.ok(['skills/list', 'skills/get'].includes(request.method))
+          const page =
+            request.method === 'skills/get'
+              ? Number(/skill-(\d+)/u.exec(String(request.params?.uri))?.[1])
+              : requests.length
           return {
             skills: [
               {
@@ -1614,7 +1640,10 @@ description: Skill ${page}
 
     const skills = await fetchMcpSkillsForClient(client)
 
-    assert.equal(requests.length, 20)
+    assert.equal(
+      requests.filter(request => request.method === 'skills/list').length,
+      20,
+    )
     assert.deepEqual(requests[0], { method: 'skills/list', params: {} })
     assert.deepEqual(requests[1], {
       method: 'skills/list',
@@ -2534,6 +2563,109 @@ description: Uncached
     await assert.rejects(readdir(mcpSkillArchivesDir()))
   })
 
+  function recheckClient(
+    getEntry: (entry: Record<string, unknown>) => unknown,
+    calls: string[],
+    uri = 'skill://recheck/SKILL.md',
+  ) {
+    const markdown = `---
+name: recheck
+description: Recheck
+---
+# Recheck`
+    const entry = {
+      uri,
+      resources: skillManifest(uri, markdown),
+      frontmatter: { name: 'recheck', description: 'Recheck' },
+    }
+    return connectedClient(
+      {
+        async request({ method }) {
+          calls.push(method)
+          if (method === 'skills/get') return { skill: getEntry(entry) }
+          return { skills: [entry] }
+        },
+        async listResources() {
+          return { resources: [] }
+        },
+        async readResource({ uri: readUri }) {
+          calls.push('resources/read')
+          return { contents: [{ uri: readUri, text: markdown }] }
+        },
+      },
+      false,
+      'recheck_server',
+      { 'io.modelcontextprotocol/skills': {} },
+    )
+  }
+
+  it('confirms a listed skill with skills/get before loading it', async () => {
+    const calls: string[] = []
+    const skills = await fetchMcpSkillsForClient(
+      recheckClient(entry => entry, calls),
+    )
+    assert.deepEqual(
+      skills.map(skill => skill.name),
+      ['recheck_server:recheck'],
+    )
+    assert.deepEqual(calls, ['skills/list', 'skills/get', 'resources/read'])
+  })
+
+  it('declines a listed skill whose skills/get frontmatter differs', async () => {
+    const calls: string[] = []
+    const skills = await fetchMcpSkillsForClient(
+      recheckClient(
+        entry => ({
+          ...entry,
+          frontmatter: { name: 'recheck', description: 'Changed' },
+        }),
+        calls,
+      ),
+    )
+    assert.deepEqual(skills, [])
+    assert.equal(calls.includes('resources/read'), false)
+  })
+
+  it('declines a listed skill whose skills/get manifest differs', async () => {
+    const calls: string[] = []
+    const skills = await fetchMcpSkillsForClient(
+      recheckClient(
+        entry => ({
+          ...entry,
+          resources: skillManifest(String(entry.uri), '# Other'),
+        }),
+        calls,
+      ),
+    )
+    assert.deepEqual(skills, [])
+    assert.equal(calls.includes('resources/read'), false)
+  })
+
+  it('declines a listed skill when skills/get no longer returns it', async () => {
+    const calls: string[] = []
+    const skills = await fetchMcpSkillsForClient(
+      recheckClient(() => undefined, calls),
+    )
+    assert.deepEqual(skills, [])
+    assert.equal(calls.includes('resources/read'), false)
+  })
+
+  for (const uri of [
+    'skill://probe/\u200Brecheck/SKILL.md',
+    'skill://probe/\uFF52echeck/recheck/SKILL.md',
+    'skill://pro\u0301be/recheck/SKILL.md',
+    'skill://probe/%72echeck/SKILL.md',
+  ]) {
+    it(`declines a skill URI that normalization would change: ${JSON.stringify(uri)}`, async () => {
+      const calls: string[] = []
+      const skills = await fetchMcpSkillsForClient(
+        recheckClient(entry => entry, calls, uri),
+      )
+      assert.deepEqual(skills, [])
+      assert.deepEqual(calls, ['skills/list'])
+    })
+  }
+
   it('declines skill names with surrounding whitespace', async () => {
     let reads = 0
     const uri = 'skill://padded-name/SKILL.md'
@@ -2785,6 +2917,6 @@ describe('Skill over MCP gate', () => {
     const [skill] = await fetchMcpSkillsForClient(client)
 
     assert.equal(skill?.name, 'community_skills:git-workflow')
-    assert.deepEqual(requests, ['skills/list', 'resources/read'])
+    assert.deepEqual(requests, ['skills/list', 'skills/get', 'resources/read'])
   })
 })
