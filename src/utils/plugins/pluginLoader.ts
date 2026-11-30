@@ -1039,13 +1039,15 @@ export async function cachePlugin(
           const known = marketplaceName
             ? await loadKnownMarketplacesConfig().catch(() => undefined)
             : undefined
-          await installFromArchive(source, tempPath, {
+          contentVersion = (await installFromArchive(source, tempPath, {
             pluginName: options?.entry?.name ?? options?.manifest?.name ?? 'This plugin',
             entry: options?.entry,
             marketplaceSource: marketplaceName ? known?.[marketplaceName]?.source : undefined,
             marketplaceName,
             copyDir,
-          })
+          }))
+            .toLowerCase()
+            .substring(0, 12)
           break
         }
         case 'unsupported':

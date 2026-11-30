@@ -90,6 +90,12 @@ export async function calculatePluginVersion(
     return shortSha
   }
 
+  if (typeof source === 'object' && source.source === 'archive' && source.sha256) {
+    const v = source.sha256.toLowerCase().substring(0, 12)
+    logForDebugging(`Using archive sha256 version for ${pluginId}: ${v} (pinned)`)
+    return v
+  }
+
   // 4. Try to get git SHA from install path
   if (installPath) {
     const sha = await getGitCommitSha(installPath)
