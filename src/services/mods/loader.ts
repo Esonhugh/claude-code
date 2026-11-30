@@ -1707,6 +1707,8 @@ type ModLoadInput = {
   options?: ModInput
   fingerprintOptions?: ModInput
   tier?: ModTier
+  /** Validate's record of the files official 2.1.329 tries for each relative import, and the specifiers it reads. */
+  trace?: { tried: Set<string>; specifiers: string[] }
 }
 
 export async function loadModDeclaration(input: ModLoadInput): Promise<ModDeclaration> {
@@ -1775,6 +1777,22 @@ async function readModDeclaration(input: ModLoadInput): Promise<ModDeclaration> 
   }
   let bytes = 0
   async function resolveModule(from: string, specifier: string, description: string): Promise<string> {
+    const trace = input.trace
+    if (description !== 'relative import' || !trace) return findModule(from, specifier, description)
+    trace.specifiers.push(specifier)
+    const base = ['.', '..', './', '../'].includes(specifier) ? resolve(from, '..', specifier, 'index') : resolve(from, '..', specifier)
+    const tried = [base]
+    for (const [written, emitted] of [['.js', ['.ts', '.tsx']], ['.jsx', ['.tsx']], ['.mjs', ['.mts']], ['.cjs', ['.cts']]] as const)
+      if (base.endsWith(written)) tried.push(...emitted.map(extension => base.slice(0, -written.length) + extension))
+    for (const extension of ['.ts', '.tsx', '.jsx', '.js', '.mjs', '.cjs', '.mts', '.cts']) tried.push(base + extension, `${base}${sep}index${extension}`)
+    let found: string | undefined
+    try {
+      return found = await findModule(from, specifier, description)
+    } finally {
+      for (const file of tried.slice(0, found === undefined ? tried.length : tried.indexOf(found) + 1 || tried.length)) trace.tried.add(file)
+    }
+  }
+  async function findModule(from: string, specifier: string, description: string): Promise<string> {
     if (specifier !== '.' && specifier !== '..' && !specifier.startsWith('./') && !specifier.startsWith('../')) {
       fail(from, `${description} must be relative: ${specifier}`)
     }
@@ -1894,6 +1912,13 @@ async function readModDeclaration(input: ModLoadInput): Promise<ModDeclaration> 
       return node.type === 'AwaitExpression' || (node.type === 'ForOfStatement' && node.await) || children(node).some(hasTopLevelAwait)
     }
     if (hasTopLevelAwait(program)) awaits.add(path)
+    // Official 2.1.329 resolves every import of a file together, so validate records the files each one tries even
+    // when a sibling import fails.
+    const specifiers = program.body.flatMap(statement =>
+      ['ImportDeclaration', 'ExportNamedDeclaration', 'ExportAllDeclaration'].includes(statement.type) && statement.source ? [statement.source.value as string] : [])
+      .filter(specifier => specifier !== 'claude-code')
+    if (input.trace && specifiers.every(specifier => specifier === '.' || specifier === '..' || specifier.startsWith('./') || specifier.startsWith('../')))
+      await Promise.allSettled(specifiers.map(specifier => resolveModule(path, specifier, 'relative import')))
     for (const statement of program.body) {
       if (!['ImportDeclaration', 'ExportNamedDeclaration', 'ExportAllDeclaration'].includes(statement.type) || !statement.source) continue
       const specifier = statement.source.value as string
