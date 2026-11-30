@@ -8,6 +8,7 @@
  */
 import figures from 'figures'
 import { cliSuccess } from '../../cli/exit.js'
+import { type Progress, startProgress } from '../../cli/progress.js'
 import { createInterface } from 'readline/promises'
 import { errorMessage } from '../../utils/errors.js'
 import { gracefulShutdown } from '../../utils/gracefulShutdown.js'
@@ -144,19 +145,16 @@ export async function installPlugin(
   scope: InstallableScope = 'user',
   { yes = false }: { yes?: boolean } = {},
 ): Promise<void> {
+  let progress: Progress | undefined
   try {
-    // Off a terminal, official 2.1.329 leaves the progress line unended, so the result follows it.
-    if (process.stdout.isTTY) {
-      // biome-ignore lint/suspicious/noConsole:: intentional console output
-      console.log(`Installing plugin "${plugin}"...`)
-    } else {
-      writeToStdout(`Installing plugin "${plugin}"...`)
-    }
-
+    progress = await startProgress(`Installing plugin "${plugin}"...`)
     const result = await installPluginOp(plugin, scope, {
-      confirmCommandSource: (id, source) =>
-        confirmCommandSourceInTerminal(id, source, yes),
+      confirmCommandSource: (id, source) => {
+        progress?.end()
+        return confirmCommandSourceInTerminal(id, source, yes)
+      },
     })
+    progress?.end()
 
     if (!result.success) {
       throw new Error(result.message)
@@ -189,6 +187,7 @@ export async function installPlugin(
     // eslint-disable-next-line custom-rules/no-process-exit
     process.exit(0)
   } catch (error) {
+    progress?.end()
     handlePluginCommandError(error, 'install', plugin)
   }
 }

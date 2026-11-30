@@ -119,7 +119,7 @@ import {
   untrustedProjectSkillsDirNote,
 } from '../../utils/plugins/skillsDirPlugins.js'
 import { cliError, cliOk, cliSuccess } from '../exit.js'
-import { writeToStdout } from '../../utils/process.js'
+import { type Progress, startProgress } from '../progress.js'
 
 // Re-export for main.tsx to reference in option definitions
 export { VALID_INSTALLABLE_SCOPES, VALID_UPDATE_SCOPES }
@@ -1187,6 +1187,7 @@ export async function marketplaceAddHandler(
   options: { cowork?: boolean; sparse?: string[]; scope?: string },
 ): Promise<void> {
   if (options.cowork) setUseCoworkPlugins(true)
+  let progress: Progress | undefined
   try {
     const parsed = await parseMarketplaceInput(source)
 
@@ -1227,19 +1228,10 @@ export async function marketplaceAddHandler(
       }
     }
 
-    // Off a terminal, official 2.1.329 leaves the progress line unended, so the result follows it.
-    if (process.stdout.isTTY) {
-      // biome-ignore lint/suspicious/noConsole:: intentional console output
-      console.log('Adding marketplace…')
-    } else {
-      writeToStdout('Adding marketplace…')
-    }
-
+    progress = await startProgress('Adding marketplace…')
     const { name, alreadyMaterialized, resolvedSource } =
-      await addMarketplaceSource(marketplaceSource, message => {
-        // biome-ignore lint/suspicious/noConsole:: intentional console output
-        console.log(message)
-      })
+      await addMarketplaceSource(marketplaceSource, message => progress?.log(message))
+    progress?.end()
 
     // Write intent to settings at the requested scope
     saveMarketplaceToSettings(name, { source: resolvedSource }, settingSource)
@@ -1264,6 +1256,7 @@ export async function marketplaceAddHandler(
       ),
     )
   } catch (error) {
+    progress?.end()
     handleMarketplaceError(error, 'add marketplace')
   }
 }
@@ -1375,15 +1368,12 @@ export async function marketplaceUpdateHandler(
   options: { cowork?: boolean },
 ): Promise<void> {
   if (options.cowork) setUseCoworkPlugins(true)
+  let progress: Progress | undefined
   try {
     if (name) {
-      // biome-ignore lint/suspicious/noConsole:: intentional console output
-      console.log(`Updating marketplace: ${name}...`)
-
-      await refreshMarketplace(name, message => {
-        // biome-ignore lint/suspicious/noConsole:: intentional console output
-        console.log(message)
-      })
+      progress = await startProgress(`Updating marketplace: ${name}...`)
+      await refreshMarketplace(name, message => progress?.log(message))
+      progress?.end()
 
       clearAllCaches()
 
@@ -1401,10 +1391,9 @@ export async function marketplaceUpdateHandler(
         cliOk('No marketplaces configured')
       }
 
-      // biome-ignore lint/suspicious/noConsole:: intentional console output
-      console.log(`Updating ${marketplaceNames.length} marketplace(s)...`)
-
+      progress = await startProgress('Updating marketplaces...')
       const failed = await refreshAllMarketplaces()
+      progress?.end()
       clearAllCaches()
 
       logEvent('tengu_marketplace_updated_all', {
@@ -1432,6 +1421,7 @@ export async function marketplaceUpdateHandler(
       )
     }
   } catch (error) {
+    progress?.end()
     handleMarketplaceError(error, 'update marketplace(s)')
   }
 }
