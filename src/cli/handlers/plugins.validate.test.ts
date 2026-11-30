@@ -843,3 +843,21 @@ test('a directory with no manifest validates its components like official 2.1.32
   await put('plain/agents/a.md', 'no fm\n')
   expect(await runValidate(join(base, 'plain'))).toContain('directory: No manifest found in directory. Expected .claude-plugin/marketplace.json or .claude-plugin/plugin.json')
 })
+
+test('a directory with no manifest validates the hooks of the plugin folders under it like official 2.1.329', async () => {
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'collection-')))
+  fixtureRoots.push(base)
+  const noManifest = `${figures.cross} Found 1 error:\n\n  ${figures.pointer} directory: No manifest found in directory. Expected .claude-plugin/marketplace.json or .claude-plugin/plugin.json\n\n`
+
+  await mkdir(join(base, 'cased', 'Plug', '.claude-plugin'), { recursive: true })
+  await writeFile(join(base, 'cased', 'Plug', '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'p', hooks: '../plug/h.json' }))
+  expect(await runValidate(join(base, 'cased'))).toBe(`Validating plugin manifest: ${join(base, 'cased')}\n\n${noManifest}Validating hooks: ${join(base, 'cased', 'Plug')}\n\n${figures.cross} Found 1 error:\n\n  ${figures.pointer} Plug: "plug" and "Plug" differ only by letter case or Unicode form. macOS or Windows can open one for the other and Linux does not, so hooks can load that are not listed here. Rename so that "Plug" is the one spelling, or the names are unalike.\n\n${figures.cross} Validation failed\nexit=1`)
+
+  await mkdir(join(base, 'linked', 'p'), { recursive: true })
+  await mkdir(join(base, 'linked', 'real'), { recursive: true })
+  await writeFile(join(base, 'linked', 'real', 'plugin.json'), JSON.stringify({ name: 'p' }))
+  await symlink('../real', join(base, 'linked', 'p', '.claude-plugin'))
+  const linked = await runValidate(join(base, 'linked'))
+  expect(linked).toContain(`${noManifest}Validating hooks: ${join(base, 'linked', 'p', '.claude-plugin', 'plugin.json')}\n\n${figures.warning} Found 1 warning:\n\n  ${figures.pointer} directory: plugin.json was not read for the hooks files it names`)
+  expect(linked.endsWith(`${figures.cross} Validation failed\nexit=1`)).toBe(true)
+})

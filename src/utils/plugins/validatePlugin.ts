@@ -1,6 +1,6 @@
 import { createHash } from 'crypto'
-import type { Dirent, Stats } from 'fs'
-import { lstat, readdir, readFile, readlink, realpath, stat } from 'fs/promises'
+import { constants as fsConstants, type Dirent, type Stats } from 'fs'
+import { lstat, open, readdir, readFile, readlink, realpath, stat } from 'fs/promises'
 import * as path from 'path'
 import { validRange } from 'semver'
 import { z } from 'zod/v4'
@@ -1892,7 +1892,7 @@ async function marksPluginCheckout(dir: string): Promise<boolean> {
  * named skills, agents or commands validates its own; a .claude directory the ones inside it; any other directory
  * the ones under its .claude, plus its top-level ones when it is a plugin checkout. Null when there is nothing to validate.
  */
-export async function validateComponentsDirectory(target: string): Promise<ValidationResult[] | null> {
+export async function validateComponentsDirectory(target: string): Promise<{ components: boolean; results: ValidationResult[] } | null> {
   const dir = path.resolve(target)
   const own = COMPONENT_DIRS.find(([name]) => name === path.basename(dir))?.[1]
   if (own) {
@@ -1900,8 +1900,9 @@ export async function validateComponentsDirectory(target: string): Promise<Valid
       ? 'The enclosing .claude directory is a link (a symlink or a Windows junction).'
       : !(await realDirectory(dir)) ? 'This path is a link (a symlink or a Windows junction).' : undefined
     if (why)
-      return [{ success: false, errors: [{ path: 'directory', code: LINKED_TARGET, message: `${why} Component directories are read without following links, so nothing here was validated. Pass the real directory instead.` }], warnings: [], filePath: dir, fileType: own }]
-    return (await validateComponents({ dirs: [[own, dir]], refused: [] }, 'project')).results
+      return { components: true, results: [{ success: false, errors: [{ path: 'directory', code: LINKED_TARGET, message: `${why} Component directories are read without following links, so nothing here was validated. Pass the real directory instead.` }], warnings: [], filePath: dir, fileType: own }] }
+    const ownResults = (await validateComponents({ dirs: [[own, dir]], refused: [] }, 'project')).results
+    return withFolderHooks(dir, ownResults)
   }
   const claudeDir = path.join(dir, '.claude')
   const isClaude = path.basename(dir) === '.claude'
@@ -1914,8 +1915,136 @@ export async function validateComponentsDirectory(target: string): Promise<Valid
   const results = [...top.results, ...project.results]
   if (claudeKind === 'refused')
     results.push(directoryWarning(claudeDir, 'plugin', 'This directory is a link (a symlink or a Windows junction) and nothing in it was read — .claude is read without following links. A session loading this project does follow it, so validate the real directory separately.'))
-  if (marked) results.push(...(await validatePluginHooks(dir)))
-  return top.scanned + project.scanned + top.skipped + project.skipped > 0 || results.length > 0 ? results : null
+  const components = top.scanned + project.scanned + top.skipped + project.skipped > 0 || results.length > 0 ? results : null
+  return withFolderHooks(dir, components)
+}
+
+const PLUGIN_MANIFEST = path.join('.claude-plugin', 'plugin.json')
+const MARKETPLACE_MANIFEST = path.join('.claude-plugin', 'marketplace.json')
+const COMPONENT_FOLDERS = ['commands', 'skills', 'agents', 'hooks', 'themes', 'output-styles', 'monitors', 'workflows']
+const PLUGIN_ENTRIES = ['.claude-plugin', ...COMPONENT_FOLDERS, 'SKILL.md', '.mcp.json', '.lsp.json']
+
+async function probeFile(file: string): Promise<'there' | 'absent' | 'unsure'> {
+  try {
+    await (await open(file, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0))).close()
+    return 'there'
+  } catch (e) {
+    return ['ENOENT', 'ENOTDIR'].includes(getErrnoCode(e) ?? '') ? 'absent' : 'unsure'
+  }
+}
+
+async function throughLink(root: string, relative: string): Promise<boolean> {
+  let current = root
+  for (const part of relative.split(path.sep).filter(Boolean)) {
+    current = path.join(current, part)
+    const stats = await lstat(current).catch(() => undefined)
+    if (!stats) return false
+    if (stats.isSymbolicLink()) return true
+  }
+  return false
+}
+
+// Official 2.1.329 reads hooks in a folder with no manifest and in the plugin folders it holds: the children of a
+// collection, or every child when the folder's own plugin marker clashes by letter case.
+async function hooksFolders(dir: string, listing: Map<string, Map<string, Dirent[]> | null | undefined>): Promise<string[]> {
+  const children = (await readdir(dir).catch(() => [] as string[])).filter(name => !name.startsWith('.'))
+  const probes = [PLUGIN_MANIFEST, MARKETPLACE_MANIFEST, ...children.map(child => path.join(child, PLUGIN_MANIFEST))]
+  if ((await Promise.all(probes.map(probe => throughLink(dir, probe)))).some(Boolean)) return [dir, ...children.map(child => path.join(dir, child))]
+  let entries: Dirent[]
+  try {
+    entries = await readdir(dir, { withFileTypes: true })
+  } catch {
+    return [dir]
+  }
+  const marketRoot = entries.some(entry => entry.name === '.claude-plugin') &&
+    (await probeFile(path.join(dir, PLUGIN_MANIFEST))) === 'absent' &&
+    (await probeFile(path.join(dir, MARKETPLACE_MANIFEST))) === 'there'
+  const considered = marketRoot ? entries.filter(entry => entry.name !== '.claude-plugin') : entries
+  let names = considered.map(entry => entry.name).filter(name => PLUGIN_ENTRIES.includes(name))
+  if (names.includes('.mcp.json') && await lstat(path.join(dir, '.mcp.json')).then(stats => stats.isFile() && stats.size === 0, (e: unknown) => isENOENT(e)))
+    names = names.filter(name => name !== '.mcp.json')
+  let marker = names.find(name => !COMPONENT_FOLDERS.includes(name))
+  if (marker === undefined) {
+    const kinds = await Promise.all(names.map(name => probeFile(path.join(dir, name, PLUGIN_MANIFEST))))
+    marker = names.find((_, i) => kinds[i] === 'absent')
+  }
+  const found: string[] = []
+  let everyChild = true
+  if (marker !== undefined) {
+    const walk = await walkCase(dir, listing, path.join(dir, marker, PLUGIN_MANIFEST), 'follow')
+    everyChild = (walk.clash ?? walk.unsure) !== undefined
+  } else {
+    const folders = considered.filter(entry => entry.isDirectory() || entry.isSymbolicLink()).map(entry => entry.name).filter(name => !name.startsWith('.')).sort()
+    const kinds = await Promise.all(folders.map(name => probeFile(path.join(dir, name, PLUGIN_MANIFEST))))
+    found.push(...folders.filter((_, i) => kinds[i] !== 'absent'))
+  }
+  if (everyChild) {
+    const top = await realpath(dir).catch(() => path.resolve(dir))
+    for (const child of children) {
+      const folder = path.join(dir, child)
+      const own = await walkCase(folder, listing, path.join(folder, PLUGIN_MANIFEST), 'follow')
+      const real = path.resolve(top, await realpath(folder).catch(() => child))
+      const inside = real.startsWith(top + path.sep)
+        ? await walkCase(dir, listing, path.join(dir, path.relative(top, real), PLUGIN_MANIFEST), 'follow')
+        : own
+      if ([inside, own].some(walk => walk.files.length > 0 || walk.unsure)) found.push(child)
+    }
+  }
+  return [dir, ...found.map(child => path.join(dir, child))]
+}
+
+async function withFolderHooks(dir: string, components: ValidationResult[] | null): Promise<{ components: boolean; results: ValidationResult[] } | null> {
+  const listing = new Map<string, Map<string, Dirent[]> | null | undefined>()
+  const folders = await hooksFolders(dir, listing)
+  for (const skills of [path.join(dir, '.claude', 'skills'), path.join(dir, 'skills'), ...(path.basename(dir) === 'skills' ? [dir] : [])]) {
+    const walk = await walkCase(dir, listing, skills, 'stop')
+    const read = [...((await plainDirectory(dir, skills)) === 'ok' ? [skills] : []), ...(walk.clash ? walk.folders : [])]
+    const lists = await Promise.all(read.map(folder => readdir(folder, { withFileTypes: true }).catch(() => undefined)))
+    if (walk.unsure || read.length === 0 || lists.includes(undefined)) folders.push(skills)
+    for (const entry of lists.flatMap(list => list ?? [])) {
+      if (entry.isFile()) continue
+      const skill = path.join(skills, entry.name)
+      const marker = path.join(skill, '.claude-plugin')
+      const markerWalk = await walkCase(dir, listing, marker, 'stop')
+      if (markerWalk.unsure || markerWalk.files.length + markerWalk.folders.length > 0 || (await plainDirectory(skills, marker)) !== 'absent') folders.push(skill)
+    }
+  }
+  const results = [...(components ?? [])]
+  for (const hooks of await validateFolderHooks(dir, folders, listing)) {
+    const at = path.basename(hooks.filePath) === 'SKILL.md' ? path.dirname(hooks.filePath) : hooks.filePath
+    // Official 2.1.329 folds a link warning on a folder it already validated as a component into that component.
+    const shown = hooks.warnings[0]?.path === 'directory' && folders.includes(at)
+      ? components?.find(result => [hooks.filePath, at, path.dirname(at)].includes(result.filePath))
+      : undefined
+    if (shown) shown.moduleReports = null
+    else results.push(hooks)
+  }
+  return components || results.length > 0 ? { components: components !== null, results } : null
+}
+
+// Official 2.1.329 validates the hooks of each folder, comparing every name from the root by letter case.
+async function validateFolderHooks(
+  root: string,
+  folders: string[],
+  listing: Map<string, Map<string, Dirent[]> | null | undefined>,
+): Promise<ValidationResult[]> {
+  const results: ValidationResult[] = []
+  for (const folder of [...new Set(folders)]) {
+    const walk = await walkCase(root, listing, folder, 'stop')
+    const kind = await plainDirectory(root, folder)
+    const finding = caseFinding(walk, 'directory', false)
+    if (finding)
+      results.push({ success: finding.errors.length === 0, errors: finding.errors, warnings: finding.warnings, filePath: path.join(root, displayText(finding.at, 200)), fileType: 'hooks', moduleReports: null })
+    if (kind === 'ok' || (walk.clash && !walk.unsure && kind !== 'refused'))
+      results.push(...(await validatePluginHooks(folder, undefined, { root, listing })))
+    else if (kind === 'refused')
+      results.push(directoryWarning(folder, 'hooks', 'This path was not read for hooks files: it is or goes through a link (a symlink or a Windows junction), or could not be opened. The plugin loader can still take it as a plugin, so a hooks module there loads without being listed here. Validate the real directory separately.'))
+  }
+  const seen = new Set<string>()
+  return results.filter(result => {
+    const key = JSON.stringify([result.filePath, result.errors, result.warnings])
+    return seen.has(key) ? false : (seen.add(key), true)
+  })
 }
 
 /**
@@ -2067,15 +2196,17 @@ export async function validatePluginContents(
 async function validatePluginHooks(
   pluginDir: string,
   foreignDeclarations?: readonly ModStateDeclaration[],
+  context?: { root: string; listing: Map<string, Map<string, Dirent[]> | null | undefined> },
 ): Promise<ValidationResult[]> {
   const results: ValidationResult[] = []
   // Official 2.1.329 validates hooks/hooks.json and each hooks file plugin.json names inside the plugin. It compares
   // the plugin.json path by letter case and reads plugin.json without following links before taking that list.
   const hooksFiles = [path.join(pluginDir, 'hooks', 'hooks.json')]
-  const caseListing = new Map<string, Map<string, Dirent[]> | null | undefined>()
+  const caseListing = context?.listing ?? new Map<string, Map<string, Dirent[]> | null | undefined>()
+  const caseRoot = context?.root ?? pluginDir
   const manifestDir = path.join(pluginDir, '.claude-plugin')
   const manifestPath = path.join(manifestDir, 'plugin.json')
-  const manifestWalk = await walkCase(pluginDir, caseListing, manifestPath, 'stop')
+  const manifestWalk = await walkCase(caseRoot, caseListing, manifestPath, 'stop')
   const clashAt = manifestWalk.clash?.at ?? ''
   const manifestFinding = caseFinding(
     manifestWalk,
@@ -2087,7 +2218,7 @@ async function validatePluginHooks(
       success: manifestFinding.errors.length === 0,
       errors: manifestFinding.errors,
       warnings: manifestFinding.warnings,
-      filePath: path.join(pluginDir, displayText(manifestFinding.at, 200)),
+      filePath: path.join(caseRoot, displayText(manifestFinding.at, 200)),
       fileType: 'hooks',
       moduleReports: null,
     })
@@ -2156,13 +2287,13 @@ async function validatePluginHooks(
   const namingModules: string[] = []
   for (const hooksFile of hooksFiles) {
     // Official 2.1.329 compares each name on the way to a hooks file by letter case and skips the file on a clash.
-    const finding = caseFinding(await walkCase(pluginDir, caseListing, hooksFile, 'stop'), 'directory')
+    const finding = caseFinding(await walkCase(caseRoot, caseListing, hooksFile, 'stop'), 'directory')
     if (finding) {
       results.push({
         success: finding.errors.length === 0,
         errors: finding.errors,
         warnings: finding.warnings,
-        filePath: path.join(pluginDir, displayText(finding.at, 200)),
+        filePath: path.join(caseRoot, displayText(finding.at, 200)),
         fileType: 'hooks',
         moduleReports: null,
       })
