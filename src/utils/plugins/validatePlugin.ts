@@ -1883,8 +1883,12 @@ async function walkCase(
   return walk
 }
 
-function caseFinding(walk: CaseWalk, warningPath = 'modules'): CaseFinding | undefined {
-  const finding = walk.clash !== undefined && (walk.files.length > 0 || walk.unsure !== undefined) ? walk.clash : walk.unsure
+function caseFinding(
+  walk: CaseWalk,
+  warningPath = 'modules',
+  reportClash = walk.files.length > 0 || walk.unsure !== undefined,
+): CaseFinding | undefined {
+  const finding = walk.clash !== undefined && reportClash ? walk.clash : walk.unsure
   if (finding === undefined) return undefined
   const at = displayText(finding.at, 200) || '.'
   if ('why' in finding) {
@@ -1964,16 +1968,61 @@ export async function validatePluginContents(
     }
   }
 
-  // Official 2.1.329 validates hooks/hooks.json and each hooks file plugin.json names inside the plugin.
+  // Official 2.1.329 validates hooks/hooks.json and each hooks file plugin.json names inside the plugin. It compares
+  // the plugin.json path by letter case and reads plugin.json without following links before taking that list.
   const hooksFiles = [path.join(pluginDir, 'hooks', 'hooks.json')]
-  let listed: unknown
-  try {
-    const manifest = jsonParse(stripBOM(await readFile(path.join(pluginDir, '.claude-plugin', 'plugin.json'), 'utf-8')))
-    if (isRecord(manifest)) listed = manifest.hooks
-  } catch {
-    // The manifest's own result reports an unreadable plugin.json.
-  }
   const caseListing = new Map<string, Map<string, Dirent[]> | null | undefined>()
+  const manifestDir = path.join(pluginDir, '.claude-plugin')
+  const manifestPath = path.join(manifestDir, 'plugin.json')
+  const manifestWalk = await walkCase(pluginDir, caseListing, manifestPath, 'stop')
+  const clashAt = manifestWalk.clash?.at ?? ''
+  const manifestFinding = caseFinding(
+    manifestWalk,
+    'directory',
+    [clashAt, path.dirname(clashAt)].some(at => foldName(path.basename(at)) === '.claude-plugin') || manifestWalk.unsure !== undefined,
+  )
+  if (manifestFinding) {
+    results.push({
+      success: manifestFinding.errors.length === 0,
+      errors: manifestFinding.errors,
+      warnings: manifestFinding.warnings,
+      filePath: path.join(pluginDir, displayText(manifestFinding.at, 200)),
+      fileType: 'hooks',
+      moduleReports: null,
+    })
+  }
+  let listed: unknown
+  if (!manifestFinding?.errors.length) {
+    let manifest: string | null | undefined
+    try {
+      if ((await plainDirectory(pluginDir, manifestDir)) !== 'refused') {
+        const stats = await lstat(manifestPath)
+        if (stats.isFile() && stats.size <= JSON_FILE_CAP) manifest = await readFile(manifestPath, 'utf-8')
+      }
+    } catch (e) {
+      if (['ENOENT', 'ENOTDIR'].includes(getErrnoCode(e) ?? '')) manifest = null
+    }
+    if (manifest === undefined) {
+      results.push({
+        success: true,
+        errors: [],
+        warnings: [{
+          path: 'directory',
+          message: `plugin.json was not read for the hooks files it names: it is a link (a symlink or a Windows junction) or in a linked directory, is not a regular file, could not be opened, or is over ${JSON_FILE_CAP} bytes. The plugin loader can still read it, so a hooks module named through it loads without being listed here. Validate a copy of the plugin that holds the real file.`,
+        }],
+        filePath: manifestPath,
+        fileType: 'hooks',
+        moduleReports: null,
+      })
+    } else if (manifest !== null) {
+      try {
+        const parsed = jsonParse(stripBOM(manifest))
+        if (isRecord(parsed)) listed = parsed.hooks
+      } catch {
+        // The manifest's own result reports an unparseable plugin.json.
+      }
+    }
+  }
   for (const entry of Array.isArray(listed) ? listed : [listed]) {
     if (typeof entry !== 'string') continue
     const alias = windowsAlias('hooks', entry)
@@ -1982,6 +2031,23 @@ export async function validatePluginContents(
       continue
     }
     const resolved = path.resolve(pluginDir, entry)
+    const rootPrefix = path.resolve(pluginDir) + path.sep
+    if (!resolved.startsWith(rootPrefix) && foldName(resolved).startsWith(foldName(rootPrefix))) {
+      // The path leaves the plugin only by spelling a folder on the way with other letter case.
+      const rootParts = rootPrefix.split(path.sep)
+      const parts = resolved.split(path.sep)
+      const index = rootParts.findIndex((part, i) => part !== parts[i])
+      const finding = caseFinding({ files: [], folders: [], clash: { at: rootParts[index] ?? '', others: parts.slice(index, index + 1) } }, 'directory', true)!
+      results.push({
+        success: false,
+        errors: finding.errors,
+        warnings: [],
+        filePath: path.join(rootParts.slice(0, index).join(path.sep) + path.sep, displayText(finding.at, 200)),
+        fileType: 'hooks',
+        moduleReports: null,
+      })
+      continue
+    }
     const relative = path.relative(pluginDir, resolved)
     if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) continue
     if (!hooksFiles.some(file => path.resolve(file) === resolved)) hooksFiles.push(resolved)
