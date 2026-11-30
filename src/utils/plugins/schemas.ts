@@ -373,6 +373,7 @@ const PluginManifestMetadataSchema = lazySchema(() =>
  */
 export const PluginHooksSchema = lazySchema(() =>
   z.object({
+    $schema: z.string().optional().catch(undefined),
     description: z
       .string()
       .optional()
@@ -384,8 +385,9 @@ export const PluginHooksSchema = lazySchema(() =>
         'The hooks provided by the plugin, in the same format as the one used for settings',
       ),
     modules: z.array(z.string()).max(1, 'hooks.json `modules` names one hooks module per plugin; a second entry is refused').optional(),
+    surface: z.never({ error: 'hooks.json `surface` is gone: name the module in the Client element, `Client({ module: "./board.tsx", key })`, a path relative to the file that builds it' }).optional(),
   }).refine(value => value.hooks !== undefined || (value.modules?.length ?? 0) > 0, {
-    message: "hooks.json must have 'hooks' (the hook matchers) or 'modules' (hooks modules), or both",
+    message: 'hooks.json must have `hooks` (the hook matchers) or `modules` (hooks modules), or both',
   }),
 )
 
