@@ -505,7 +505,8 @@ export async function pluginValidateHandler(
     // Official 2.1.329 clips the manifest it was pointed at twice, so a long path ends in `… [+12 chars]`.
     const result = forDisplay(forDisplay(await validateManifest(manifestPath)))
     // Official 2.1.329 validates the components of a directory that has no manifest.
-    const components = result.errors[0]?.code === 'NO_MANIFEST' ? await validateComponentsDirectory(manifestPath) : null
+    const found = result.errors[0]?.code === 'NO_MANIFEST' ? await validateComponentsDirectory(manifestPath) : null
+    const components = found?.components ? found.results : null
     if (components) {
       log(`Validating components in: ${result.filePath}\n`)
     } else {
@@ -529,7 +530,7 @@ export async function pluginValidateHandler(
     // also validate the plugin's content files (skills, agents, commands,
     // hooks). Works whether the user passed a directory or the plugin.json
     // path directly.
-    let contentResults: ValidationResult[] = (components ?? []).map(r => forDisplay(r, 256))
+    let contentResults: ValidationResult[] = (found?.results ?? []).map(r => forDisplay(r, 256))
     for (const r of contentResults) {
       log(`Validating ${r.fileType}: ${r.filePath}\n`)
       print(r)

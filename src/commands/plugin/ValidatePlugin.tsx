@@ -43,8 +43,9 @@ export function ValidatePlugin({ onComplete, path }: Props): React.ReactNode {
 
       try {
         const manifest = await validateManifest(path)
-        const components = manifest.errors[0]?.code === 'NO_MANIFEST' ? await validateComponentsDirectory(path) : null
-        const shown: ValidationResult[] = components ?? [manifest]
+        const found = manifest.errors[0]?.code === 'NO_MANIFEST' ? await validateComponentsDirectory(path) : null
+        const components = found?.components ? found.results : null
+        const shown: ValidationResult[] = components ?? [manifest, ...(found?.results ?? [])]
         const result = {
           success: shown.every(r => r.success),
           warnings: shown.flatMap(r => r.warnings),
@@ -55,7 +56,7 @@ export function ValidatePlugin({ onComplete, path }: Props): React.ReactNode {
           : `Validating ${manifest.fileType} manifest: ${manifest.filePath}\n\n`
 
         for (const shownResult of shown) {
-          if (components) output += `Validating ${shownResult.fileType}: ${shownResult.filePath}\n\n`
+          if (shownResult !== manifest) output += `Validating ${shownResult.fileType}: ${shownResult.filePath}\n\n`
           if (shownResult.errors.length > 0) {
             output += `${figures.cross} Found ${shownResult.errors.length} ${plural(shownResult.errors.length, 'error')}:\n\n`
             shownResult.errors.forEach(error => {
