@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { afterEach, beforeEach, describe, it } from 'node:test'
+import { describe, it } from 'node:test'
 import { ProtocolErrorCode, ProtocolError } from '@modelcontextprotocol/client'
 import { CODEX_APPS_PLUGIN_RUNTIME_MCP_URL } from '../../services/apps/types.js'
 import { markHostOwnedCodexAppsConfig } from '../../services/apps/trust.js'
@@ -19,20 +19,6 @@ import { isAutoModeAllowlistedTool } from '../../utils/permissions/classifierDec
 import { createStreamlinedTransformer } from '../../utils/streamlinedTransform.js'
 import { READ_MCP_RESOURCE_DIR_TOOL_NAME } from './prompt.js'
 import { ReadMcpResourceDirTool } from './ReadMcpResourceDirTool.js'
-
-const originalSkillOverMcp = process.env.CLAUDE_CODE_EXPERIMENTAL_SKILL_OVER_MCP
-
-beforeEach(() => {
-  process.env.CLAUDE_CODE_EXPERIMENTAL_SKILL_OVER_MCP = '1'
-})
-
-afterEach(() => {
-  if (originalSkillOverMcp === undefined) {
-    delete process.env.CLAUDE_CODE_EXPERIMENTAL_SKILL_OVER_MCP
-  } else {
-    process.env.CLAUDE_CODE_EXPERIMENTAL_SKILL_OVER_MCP = originalSkillOverMcp
-  }
-})
 
 function connectedServer({
   name = 'demo',
@@ -105,13 +91,6 @@ describe('MCP directory read helper', () => {
       serverDeclaresDirectoryRead({
         extensions: { [MCP_SKILLS_EXTENSION]: { directoryRead: 'true' } },
       } as never),
-      false,
-    )
-    delete process.env.CLAUDE_CODE_EXPERIMENTAL_SKILL_OVER_MCP
-    assert.equal(
-      serverDeclaresDirectoryRead({
-        extensions: { [MCP_SKILLS_EXTENSION]: { directoryRead: true } },
-      }),
       false,
     )
   })

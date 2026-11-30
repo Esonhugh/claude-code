@@ -59,7 +59,6 @@ export function serverDeclaresDirectoryRead(
 ): boolean {
   const extension = capabilities?.extensions?.[MCP_SKILLS_EXTENSION]
   return (
-    isSkillOverMcpEnabled() &&
     extension !== null &&
     typeof extension === 'object' &&
     'directoryRead' in extension &&
