@@ -37,6 +37,7 @@ import {
   resolveEnableClosure,
 } from '../../utils/plugins/dependencyResolver.js'
 import {
+  isInstallationRelevantToCurrentProject,
   loadInstalledPluginsFromDisk,
   loadInstalledPluginsV2,
   markPluginInstallationManual,
@@ -1152,7 +1153,7 @@ export async function disableAllPluginsOp(): Promise<PluginOperationResult> {
  */
 export async function updatePluginOp(
   plugin: string,
-  scope: PluginScope,
+  scope: PluginScope | undefined,
   // Without a confirmation, only the command recorded at install is re-run.
   { confirmCommandSource }: CommandSourceConfirmation = {},
 ): Promise<PluginUpdateResult> {
@@ -1191,6 +1192,15 @@ export async function updatePluginOp(
       pluginId,
       scope,
     }
+  }
+
+  if (scope === undefined) {
+    const relevant = installations.filter(isInstallationRelevantToCurrentProject)
+    const pool = relevant.length > 0 ? relevant : installations
+    scope =
+      (['local', 'project', 'user'] as const).find(s =>
+        pool.some(inst => inst.scope === s),
+      ) ?? 'managed'
   }
 
   // Determine projectPath based on scope
