@@ -253,7 +253,7 @@ export async function installFromArchive(
   const entry = options.entry ?? {}
   const shown = displayUrl(source.url)
   if (typeof entry.headersHelper === 'string' && entry.headersHelper !== '') {
-    if (entry.strict !== false) {
+    if (entry.strict !== false && options.marketplaceSource?.source !== 'settings') {
       throw new Error(
         `Plugin "${options.pluginName}" declares a headersHelper but is not strict:false \u2014 an entry with headersHelper must inline its manifest so its capabilities can be reviewed before the command runs.`,
       )

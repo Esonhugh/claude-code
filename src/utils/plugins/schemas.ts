@@ -1387,6 +1387,16 @@ const SettingsMarketplacePluginSchema = lazySchema(() =>
       description: z.string().optional(),
       version: z.string().optional(),
       strict: z.boolean().optional(),
+      headers: z
+        .record(z.string(), z.string())
+        .optional()
+        .describe("HTTP headers sent when downloading this entry's `archive` source."),
+      headersHelper: z
+        .string()
+        .optional()
+        .describe(
+          "Command that prints a JSON object of HTTP headers for downloading this entry's `archive` source. Runs only when a user explicitly installs or updates this plugin. Unlike a catalog entry, an entry written here does not need `strict: false`: it is declared in a settings file, which has no manifest fields to inline. A declaration in project settings is not operator-authored, so request-routing and client-identity header names are still filtered there. Use an absolute path.",
+        ),
     })
     .refine(p => typeof p.source !== 'string', {
       message:

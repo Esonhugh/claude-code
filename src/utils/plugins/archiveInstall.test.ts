@@ -138,3 +138,34 @@ test('a marketplace entry keeps its archive headers and headersHelper', async ()
   })
   expect(parsed).toMatchObject({ headers: { 'X-Token': 't' }, headersHelper: 'print-headers' })
 })
+
+test('a settings marketplace entry keeps its archive headers and headersHelper', async () => {
+  const { MarketplaceSourceSchema } = await import('./schemas.js')
+  const parsed = MarketplaceSourceSchema().parse({
+    source: 'settings',
+    name: 'inline-mkt',
+    plugins: [
+      {
+        name: 'p',
+        source: { source: 'archive', url: URL_ },
+        headers: { 'X-Token': 't' },
+        headersHelper: '/bin/print-headers',
+      },
+    ],
+  })
+  expect(parsed).toMatchObject({
+    plugins: [{ headers: { 'X-Token': 't' }, headersHelper: '/bin/print-headers' }],
+  })
+})
+
+test('a settings marketplace headersHelper entry does not need strict:false', async () => {
+  await expect(
+    installFromArchive({ source: 'archive', url: URL_ } as never, join(dir, 'out'), {
+      pluginName: 'p',
+      entry: { headersHelper: '/bin/print-headers' },
+      marketplaceSource: { source: 'settings', name: 'inline-mkt', plugins: [] } as never,
+      copyDir: async () => {},
+    }),
+  ).rejects.toThrow('does not run yet')
+  expect(sent).toHaveLength(0)
+})
