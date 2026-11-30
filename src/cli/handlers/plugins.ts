@@ -127,9 +127,16 @@ export { VALID_INSTALLABLE_SCOPES, VALID_UPDATE_SCOPES }
 /**
  * Helper function to handle marketplace command errors consistently.
  */
-export function handleMarketplaceError(error: unknown, action: string): never {
+export function handleMarketplaceError(
+  error: unknown,
+  action: string,
+  progress?: Progress,
+): never {
   logError(error)
-  cliError(`${figures.cross} Failed to ${action}: ${errorMessage(error)}`)
+  const message = `${figures.cross} Failed to ${action}: ${errorMessage(error)}`
+  if (!progress) cliError(message)
+  progress.fail(message)
+  cliError()
 }
 
 function printValidationResult(result: ValidationResult): void {
@@ -1256,8 +1263,7 @@ export async function marketplaceAddHandler(
       ),
     )
   } catch (error) {
-    progress?.end()
-    handleMarketplaceError(error, 'add marketplace')
+    handleMarketplaceError(error, 'add marketplace', progress)
   }
 }
 
@@ -1421,8 +1427,7 @@ export async function marketplaceUpdateHandler(
       )
     }
   } catch (error) {
-    progress?.end()
-    handleMarketplaceError(error, 'update marketplace(s)')
+    handleMarketplaceError(error, 'update marketplace(s)', progress)
   }
 }
 
