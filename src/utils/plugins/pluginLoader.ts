@@ -943,6 +943,9 @@ export function generateTemporaryCacheNameForPlugin(
       case 'git-subdir':
         prefix = 'subdir'
         break
+      case 'archive':
+        prefix = 'archive'
+        break
       case 'command':
         prefix = 'command'
         break
@@ -1026,6 +1029,10 @@ export async function cachePlugin(
             copyDir,
           }))
           break
+        case 'archive':
+          throw new Error(
+            'Plugin source type "archive" is not supported by this version of Claude Code',
+          )
         case 'unsupported':
           throw new Error(
             source.error !== undefined

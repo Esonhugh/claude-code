@@ -693,7 +693,7 @@ describe('official 2.1.318 manifest fields', () => {
     await writeFile(join(root, '.claude-plugin', 'marketplace.json'), JSON.stringify({
       name: 'market',
       owner: { name: 'owner' },
-      plugins: [{ name: 'packed', source: { source: 'archive', url: 'https://example.com/p.zip' } }],
+      plugins: [{ name: 'packed', source: { source: 'gist', id: 'abc' } }],
     }))
     const result = await validateMarketplaceManifest(join(root, '.claude-plugin', 'marketplace.json'))
     expect(result.errors).toEqual([])
@@ -722,6 +722,58 @@ describe('official 2.1.318 manifest fields', () => {
       { path: 'plugins[1].headersHelper', message: only('b') },
       { path: 'plugins[2].headers', message: only('c') },
     ])
+  })
+
+  test('checks archive entries with headers and headersHelper like official 2.1.329', async () => {
+    const root = await pluginRoot()
+    const zip = { source: 'archive', url: 'https://e.com/a.zip' }
+    await writeFile(join(root, '.claude-plugin', 'marketplace.json'), JSON.stringify({
+      name: 'mn',
+      owner: { name: 'o' },
+      description: 'd',
+      plugins: [
+        { name: 'c', source: zip, headersHelper: 'h' },
+        { name: 'd', source: zip, headers: { Host: 'x', X_Forwarded_For: 'y', ok: 'z' }, headersHelper: 'h', strict: false },
+        { name: 'p', source: { ...zip, sha256: 'A'.repeat(64) }, headers: { 'proxy-authorization': 'x' }, headersHelper: 'h', strict: false },
+      ],
+    }))
+    const result = await validateMarketplaceManifest(join(root, '.claude-plugin', 'marketplace.json'))
+    expect(result.errors).toEqual([
+      {
+        path: 'plugins[0].headersHelper',
+        message: 'Plugin "c" sets headersHelper but is not "strict": false. An entry with headersHelper must inline its full manifest (strict: false, with commands/agents/hooks/mcpServers declared in the entry) so users can review what it ships before the command runs; Claude Code refuses to run the helper otherwise.',
+      },
+    ])
+    const pin = (name: string) => `Plugin "${name}" fetches its archive with a headersHelper but sets no sha256 pin. Consider pinning the digest so the bytes users install are exactly the ones you reviewed (omit it only if you rely on digest-versioned updates).`
+    const routing = (header: string) => `Header "${header}" is a request-routing/identity header that catalog entries may not set; Claude Code drops it at download time.`
+    expect(result.warnings).toEqual([
+      { path: 'plugins[0].source.sha256', message: pin('c') },
+      { path: 'plugins[1].source.sha256', message: pin('d') },
+      { path: 'plugins[1].headers.Host', message: routing('Host') },
+      { path: 'plugins[1].headers.X_Forwarded_For', message: routing('X_Forwarded_For') },
+      { path: 'plugins[2].headers.proxy-authorization', message: routing('proxy-authorization') },
+    ])
+  })
+
+  test.each([
+    'http://e.com/a.zip',
+    'https://localhost/a.zip',
+    'https://127.0.0.1/a.zip',
+    'https://169.254.169.254/a.zip',
+    'https://metadata.google.internal./a.zip',
+    'https://[::1]/a.zip',
+    'https://[::ffff:127.0.0.1]/a.zip',
+  ])('an archive at %s does not load like official 2.1.329', url => {
+    const marketplace = PluginMarketplaceSchema().parse({
+      name: 'market',
+      owner: { name: 'owner' },
+      plugins: [{ name: 'zipped', source: { source: 'archive', url } }],
+    })
+    expect(marketplace.plugins[0]!.source).toEqual({
+      source: 'unsupported',
+      sourceType: 'invalid',
+      error: 'source.url: Archive URLs must use https:// and must not point at a loopback, link-local, or cloud-metadata host',
+    })
   })
 
   test('checks entry names, headers and headersHelper like official 2.1.329', async () => {
@@ -788,13 +840,15 @@ test('a marketplace with an entry of an unknown source type still loads its othe
     name: 'market',
     owner: { name: 'owner' },
     plugins: [
-      { name: 'packed', source: { source: 'archive', url: 'https://example.com/p.zip' } },
+      { name: 'packed', source: { source: 'gist', id: 'abc' } },
+      { name: 'zipped', source: { source: 'archive', url: 'https://example.com/p.zip' } },
       { name: 'xcode', source: { source: 'command', command: 'xcrun agent plugin path', mode: 'link' } },
       { name: 'tool', source: { source: 'github', repo: 'owner/tool' } },
     ],
   })
   expect(marketplace.plugins.map(p => p.source)).toEqual([
-    { source: 'unsupported', sourceType: 'archive' },
+    { source: 'unsupported', sourceType: 'gist' },
+    { source: 'archive', url: 'https://example.com/p.zip' },
     { source: 'command', command: 'xcrun agent plugin path', mode: 'link' },
     { source: 'github', repo: 'owner/tool' },
   ])
