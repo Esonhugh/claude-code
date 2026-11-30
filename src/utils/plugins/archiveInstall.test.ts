@@ -169,3 +169,23 @@ test('a settings marketplace headersHelper entry does not need strict:false', as
   ).rejects.toThrow('does not run yet')
   expect(sent).toHaveLength(0)
 })
+
+test('an archive with no version is versioned by its sha256 like official tge', async () => {
+  const { calculatePluginVersion } = await import('./pluginVersioning.js')
+  const pinned = 'AB'.repeat(32)
+  expect(await calculatePluginVersion('p@m', { source: 'archive', url: URL_, sha256: pinned } as never)).toBe('abababababab')
+  expect(
+    await calculatePluginVersion('p@m', { source: 'archive', url: URL_, sha256: pinned } as never, { name: 'p', version: '2.0.0' }),
+  ).toBe('2.0.0')
+  expect(await calculatePluginVersion('p@m', { source: 'archive', url: URL_ } as never)).toBe('unknown')
+
+  process.env.CLAUDE_CONFIG_DIR = dir
+  const { cachePlugin } = await import('./pluginLoader.js')
+  const cached = await cachePlugin({ source: 'archive', url: URL_ } as never, {
+    manifest: { name: 'p' },
+    keepTemporary: true,
+  })
+  expect(cached.contentVersion).toBe(createHash('sha256').update(plugin).digest('hex').slice(0, 12))
+  await rm(cached.path, { recursive: true, force: true })
+  delete process.env.CLAUDE_CONFIG_DIR
+})
