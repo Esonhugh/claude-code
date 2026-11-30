@@ -35,7 +35,7 @@ if (!process.env.PLUGIN_LIST_TEST_CHILD) {
         new Response(child.stderr).text(),
       ])
       if (code !== 0) console.log(stdout, stderr)
-      expect(stderr).toMatch(/(?:^|\n) 4 pass(?:\n|$)/)
+      expect(stderr).toMatch(/(?:^|\n) 5 pass(?:\n|$)/)
       expect(code).toBe(0)
     } finally {
       rmSync(home, { recursive: true, force: true })
@@ -50,7 +50,7 @@ if (!process.env.PLUGIN_LIST_TEST_CHILD) {
   const mm = await import('../../utils/plugins/marketplaceManager.js')
   const ops = await import('../../services/plugins/pluginOperations.js')
   const { resetSettingsCache } = await import('../../utils/settings/settingsCache.js')
-  const { marketplaceRemoveHandler, pluginListHandler } = await import('./plugins.js')
+  const { marketplaceListHandler, marketplaceRemoveHandler, pluginListHandler } = await import('./plugins.js')
 
   const market = join(root, 'mk')
   for (const name of ['base', 'child']) {
@@ -127,6 +127,13 @@ if (!process.env.PLUGIN_LIST_TEST_CHILD) {
       'Plugin "nope" not found in marketplace "mk". Your local copy may be out of date \u2014 try `claude plugin marketplace update mk`.',
     )
     expect((await ops.installPluginOp('nope', 'user')).message).toBe('Plugin "nope" not found in any configured marketplace')
+  })
+
+  // As official 2.1.329 (evidence /home/ubuntu/health/mr/pd-off.txt).
+  test('the marketplace listing calls a directory source a folder', async () => {
+    expect(await run(() => marketplaceListHandler({}))).toBe(
+      ['Configured marketplaces:\n', '  \u276f mk', `    Source: Folder (${market})`, '', ''].join('\n'),
+    )
   })
 
   // As official 2.1.329 (evidence 61-mkt-remove).
