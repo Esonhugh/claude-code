@@ -54,6 +54,7 @@ type TestMcpClient = {
   }) => Promise<unknown>
   listResources: ConnectedMCPServer['client']['listResources']
   readResource: ConnectedMCPServer['client']['readResource']
+  getNegotiatedProtocolVersion?: () => string | undefined
 }
 
 function connectedClient(
@@ -63,6 +64,7 @@ function connectedClient(
   extensions: ConnectedMCPServer['capabilities']['extensions'] = {},
 ): ConnectedMCPServer {
   const pluginRuntime = serverName === CODEX_APPS_PLUGIN_RUNTIME_SERVER_NAME
+  client.getNegotiatedProtocolVersion ??= () => '2026-07-28'
   const config = trusted
     ? markHostOwnedCodexAppsConfig(
         {
@@ -91,6 +93,7 @@ function connectedClient(
 }
 
 const originalConfigDir = process.env.CLAUDE_CONFIG_DIR
+const originalSkillOverMcp = process.env.CLAUDE_CODE_EXPERIMENTAL_SKILL_OVER_MCP
 let temporaryConfigDir: string | undefined
 
 function sha256(text: string): string {
@@ -111,6 +114,7 @@ async function onlyArchiveSlugDir(): Promise<string> {
 beforeEach(async () => {
   temporaryConfigDir = await mkdtemp(join(tmpdir(), 'mcp-skill-cache-'))
   process.env.CLAUDE_CONFIG_DIR = temporaryConfigDir
+  process.env.CLAUDE_CODE_EXPERIMENTAL_SKILL_OVER_MCP = '1'
 })
 
 afterEach(async () => {
@@ -128,6 +132,11 @@ afterEach(async () => {
   }
   if (originalConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR
   else process.env.CLAUDE_CONFIG_DIR = originalConfigDir
+  if (originalSkillOverMcp === undefined) {
+    delete process.env.CLAUDE_CODE_EXPERIMENTAL_SKILL_OVER_MCP
+  } else {
+    process.env.CLAUDE_CODE_EXPERIMENTAL_SKILL_OVER_MCP = originalSkillOverMcp
+  }
 })
 
 describe('fetchMcpSkillsForClient', () => {
@@ -2651,5 +2660,91 @@ description: Oversized cache
     }
     assert.equal(reads, 1)
     await assert.rejects(readdir(mcpSkillArchivesDir()))
+  })
+})
+
+describe('Skill over MCP gate', () => {
+  function gatedClient(protocolVersion: string | undefined) {
+    const requests: string[] = []
+    const client = connectedClient(
+      {
+        async request(request) {
+          requests.push(request.method)
+          return {
+            skills: [
+              {
+                uri: 'skill://git-workflow/SKILL.md',
+                frontmatter: {
+                  name: 'git-workflow',
+                  description: 'Review repository changes',
+                },
+              },
+            ],
+          }
+        },
+        async listResources() {
+          return { resources: [] }
+        },
+        async readResource({ uri }) {
+          requests.push('resources/read')
+          return {
+            contents: [
+              {
+                uri,
+                text: `---
+name: git-workflow
+description: Review repository changes
+---
+# Review changes`,
+              },
+            ],
+          }
+        },
+        getNegotiatedProtocolVersion: () => protocolVersion,
+      },
+      false,
+      'community_skills',
+      { 'io.modelcontextprotocol/skills': { directoryRead: true } },
+    )
+    return { client, requests }
+  }
+
+  it('sends no skills request unless CLAUDE_CODE_EXPERIMENTAL_SKILL_OVER_MCP is set', async () => {
+    delete process.env.CLAUDE_CODE_EXPERIMENTAL_SKILL_OVER_MCP
+    const { client, requests } = gatedClient('2026-07-28')
+
+    assert.deepEqual(await fetchMcpSkillsForClient(client), [])
+    assert.equal(
+      await fetchMcpSkillCommandByUri(client, 'skill://git-workflow/SKILL.md'),
+      null,
+    )
+    assert.deepEqual(requests, [])
+  })
+
+  it('sends no skills request on a connection older than MCP 2026-07-28', async () => {
+    for (const version of ['2025-11-25', undefined]) {
+      fetchMcpSkillsForClient.cache.clear()
+      clearMcpSkillUriCache()
+      const { client, requests } = gatedClient(version)
+
+      assert.deepEqual(await fetchMcpSkillsForClient(client), [])
+      assert.equal(
+        await fetchMcpSkillCommandByUri(
+          client,
+          'skill://git-workflow/SKILL.md',
+        ),
+        null,
+      )
+      assert.deepEqual(requests, [])
+    }
+  })
+
+  it('lists skills on a 2026-07-28 connection when the variable is set', async () => {
+    const { client, requests } = gatedClient('2026-07-28')
+
+    const [skill] = await fetchMcpSkillsForClient(client)
+
+    assert.equal(skill?.name, 'community_skills:git-workflow')
+    assert.deepEqual(requests, ['skills/list', 'resources/read'])
   })
 })

@@ -5,7 +5,10 @@ import {
   CODEX_APPS_SERVER_NAME,
 } from '../services/apps/types.js'
 import { isHostOwnedCodexAppsConfig } from '../services/apps/trust.js'
-import { serverDeclaresDirectoryRead } from '../services/mcp/directoryRead.js'
+import {
+  serverDeclaresDirectoryRead,
+  servesMcpSkills,
+} from '../services/mcp/directoryRead.js'
 import type { ConnectedMCPServer } from '../services/mcp/types.js'
 import { logForDebugging } from '../utils/debug.js'
 import { parseFrontmatter } from '../utils/frontmatterParser.js'
@@ -22,7 +25,6 @@ import {
 } from './mcpSkillDiskCache.js'
 
 const SKILL_MIME_TYPE = 'mcp/skill'
-const SKILLS_EXTENSION = 'io.modelcontextprotocol/skills'
 const DISCOVERY_TIMEOUT_MS = 10_000
 const READ_TIMEOUT_MS = 10_000
 const MAX_CODEX_APP_RESOURCE_PAGES = 10
@@ -232,7 +234,7 @@ export function parseMcpSkillUriReference(
 }
 
 function isSkillExtensionSupported(client: ConnectedMCPServer): boolean {
-  return client.capabilities.extensions?.[SKILLS_EXTENSION] !== undefined
+  return servesMcpSkills(client)
 }
 
 function isCodexAppsClient(client: ConnectedMCPServer): boolean {
