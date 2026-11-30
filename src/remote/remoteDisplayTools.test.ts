@@ -11,7 +11,10 @@ describe('remote display tools', () => {
     ['Edit', { file_path: '/tmp/a', old_string: 'a', new_string: 'b' }],
     ['Read', { file_path: '/tmp/a' }],
     ['SendMessage', { to: 'reviewer', message: 'done', summary: 'Report done' }],
+    ['Glob', { pattern: '*.ts' }],
     ['Goal', { action: 'set', goal: 'finish validation' }],
+    ['Grep', { pattern: 'walrus' }],
+    ['NotebookEdit', { notebook_path: '/tmp/a.ipynb', new_source: 'x' }],
     ['TaskCreate', { subject: 'Test', description: 'Test task' }],
     ['TaskGet', { taskId: '1' }],
     ['TaskList', {}],
@@ -26,6 +29,7 @@ describe('remote display tools', () => {
     const tool = findRemoteDisplayTool([], name)
 
     expect(tool.name).toBe(name)
+    expect(tool.isMcp).toBeFalsy()
     expect(tool.inputSchema.safeParse(input).success).toBe(true)
     expect(tool.isEnabled()).toBe(false)
   })

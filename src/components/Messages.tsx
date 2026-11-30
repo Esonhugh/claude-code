@@ -639,12 +639,14 @@ const MessagesImpl = ({
         verbose,
       )
 
+      // The fullscreen transcript lists each tool call and result on its own
+      // row, like official expandRows, so / search reaches the results.
+      const readSearchRows =
+        isTranscriptMode && virtualScrollRuntimeGate
+          ? groupedMessages
+          : collapseReadSearchGroups(groupedMessages, tools)
       const collapsedRows = collapseBackgroundBashNotifications(
-        collapseHookSummaries(
-          collapseTeammateShutdowns(
-            collapseReadSearchGroups(groupedMessages, tools),
-          ),
-        ),
+        collapseHookSummaries(collapseTeammateShutdowns(readSearchRows)),
         verbose,
       )
       const collapsed =
@@ -674,6 +676,7 @@ const MessagesImpl = ({
       isBriefOnly,
       focusView,
       focusLoading,
+      virtualScrollRuntimeGate,
     ])
 
   // Cheap slice — only runs when scroll range or slice config changes.

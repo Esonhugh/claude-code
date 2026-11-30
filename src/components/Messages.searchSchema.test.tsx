@@ -46,13 +46,21 @@ const fakeTool = {
   renderToolResultMessage: () => null,
 }
 
-test('transcript search skips a tool result whose shape fails the tool outputSchema, like official 2.1.329', async () => {
+async function searchTranscript(
+  tool: object,
+  toolUseResult: unknown,
+  query: string,
+): Promise<number> {
   const messages = [
     createUserMessage({ content: 'go' }),
-    createAssistantMessage({ content: [{ type: 'tool_use', id: 'toolu_fake', name: 'Fake', input: {} }] as never }),
+    createAssistantMessage({
+      content: [
+        { type: 'tool_use', id: 'toolu_fake', name: (tool as { name: string }).name, input: {} },
+      ] as never,
+    }),
     createUserMessage({
       content: [{ type: 'tool_result', tool_use_id: 'toolu_fake', content: 'ok' }],
-      toolUseResult: { other: 1 },
+      toolUseResult,
     }),
     createAssistantMessage({ content: 'done searchme' }),
   ]
@@ -66,7 +74,7 @@ test('transcript search skips a tool result whose shape fails the tool outputSch
         <ScrollBox ref={scrollRef} width={80} height={40} flexDirection="column" stickyScroll>
           <Messages
             messages={messages}
-            tools={[fakeTool] as unknown as Tools}
+            tools={[tool] as unknown as Tools}
             commands={[]}
             verbose
             toolJSX={null}
@@ -93,12 +101,25 @@ test('transcript search skips a tool result whose shape fails the tool outputSch
     const deadline = performance.now() + 10_000
     while (!jumpRef.current && performance.now() < deadline) await Bun.sleep(10)
     await jumpRef.current!.warmSearchIndex()
-    jumpRef.current!.setSearchQuery('searchme')
+    jumpRef.current!.setSearchQuery(query)
     while (matches < 0 && performance.now() < deadline) await Bun.sleep(10)
-    expect(matches).toBe(1)
+    return matches
   } finally {
     instance.unmount()
     instance.cleanup()
     stdout.destroy()
   }
+}
+
+test('transcript search skips a tool result whose shape fails the tool outputSchema, like official 2.1.329', async () => {
+  expect(await searchTranscript(fakeTool, { other: 1 }, 'searchme')).toBe(1)
+})
+
+test('fullscreen transcript search finds a search tool result, which official 2.1.329 keeps out of a collapsed group', async () => {
+  const searchTool = {
+    ...fakeTool,
+    name: 'FakeSearch',
+    isSearchOrReadCommand: () => ({ isSearch: true, isRead: false }),
+  }
+  expect(await searchTranscript(searchTool, { out: 'zebra' }, 'zebra')).toBe(1)
 })
