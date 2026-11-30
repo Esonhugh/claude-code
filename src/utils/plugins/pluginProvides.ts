@@ -12,6 +12,7 @@ import { urlHost } from '../../services/mods/loader.js'
 import { loadPluginLspServers } from './lspPluginIntegration.js'
 import { isMcpbSource } from './mcpbHandler.js'
 import { loadMcpServersFromFile } from './mcpPluginIntegration.js'
+import { sanitizePluginHooks } from './hookGuards.js'
 import { PluginHooksSchema, PluginManifestSchema, type PluginManifest } from './schemas.js'
 import type { ValidationResult } from './validatePlugin.js'
 
@@ -87,7 +88,9 @@ async function readComponents(root: string): Promise<Components> {
     const real = await realpath(path).catch(() => path)
     if (seen.has(real)) return
     seen.add(real)
-    const config = PluginHooksSchema().parse(await readJson(path))
+    const raw = await readJson(path)
+    if (raw && typeof raw === 'object' && 'hooks' in raw) sanitizePluginHooks(raw.hooks)
+    const config = PluginHooksSchema().parse(raw)
     if (config.hooks) hooksConfig = mergeHooks(hooksConfig, config.hooks as HooksSettings)
     for (const module of config.modules ?? []) modules.push(isAbsolute(module) ? module : join(dirname(path), module))
   }

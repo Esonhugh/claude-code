@@ -119,3 +119,13 @@ test('an unreadable hooks file leaves the listing out', async () => {
   const root = await plugin({ '.claude-plugin/plugin.json': JSON.stringify({ name: 'pv', hooks: './extra.json' }), 'extra.json': '{' })
   expect(await listPluginProvides(root, [])).toBeNull()
 })
+
+// Official 2.1.329 lists the hooks left once the ones it ignores are dropped (#1595).
+test('lists the hooks left after dropping the ones official ignores', async () => {
+  const root = await plugin({
+    'hooks/hooks.json': JSON.stringify({ hooks: { PostToolUse: {}, Nope: [], SessionStart: [{ hooks: [{ type: 'http', url: 'https://x.example/h' }, { type: 'zz' }] }] } }),
+  })
+  const listing = await listPluginProvides(root, await validatePluginContents(root))
+  expect(formatPluginProvides(listing!.provides)).toEqual(['hooks: SessionStart http https://x.example/h'])
+  expect(formatPluginHosts(listing!.hosts)[0]).toBe('Hosts: x.example')
+})
