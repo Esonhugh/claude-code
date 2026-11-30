@@ -545,6 +545,8 @@ export async function installPluginOp(
   const { name: pluginName, marketplace: marketplaceName } =
     parsePluginIdentifier(plugin)
 
+  // As official 2.1.329 G_n: a full id reads the registry first, so a corrupted one fails the install.
+  if (marketplaceName) await loadKnownMarketplacesConfig()
   const found = await findMarketplacePlugin(plugin)
   const foundPlugin = found?.entry
   const foundMarketplace = found?.marketplace
