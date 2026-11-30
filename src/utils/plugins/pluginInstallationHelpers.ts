@@ -152,6 +152,8 @@ export async function cacheAndRegisterPlugin(
   commandSourceConsent?: string,
   // Installed because another plugin depends on it, not by name.
   asDependency = false,
+  // The `archive` headersHelper the user accepted for this plugin.
+  entryHelper?: { command: string; archiveUrl: string },
 ): Promise<{ path: string; manifest: PluginManifest }> {
   const installedPlugins = loadInstalledPluginsFromDisk().plugins
   const collision = findPluginFolderCollision([pluginId], installedPlugins)
@@ -168,6 +170,7 @@ export async function cacheAndRegisterPlugin(
     commandSourceConsent,
     pluginId,
     entry,
+    entryHelper,
   })
   const errors: unknown[] = []
   let finalPath: string | undefined
@@ -416,6 +419,7 @@ export async function installResolvedPlugin({
   marketplaceInstallLocation,
   collisionSurface = 'cli',
   commandSourceReviewed = false,
+  entryHelper,
   asDependency = false,
 }: {
   pluginId: string
@@ -429,6 +433,8 @@ export async function installResolvedPlugin({
   // install, or the /plugin details pane that shows it). Covers the root
   // plugin only: a dependency's command was never shown.
   commandSourceReviewed?: boolean
+  // The root plugin's `archive` headersHelper the user accepted.
+  entryHelper?: { command: string; archiveUrl: string }
 }): Promise<InstallCoreResult> {
   const settingSource = scopeToSettingSource(scope)
 
@@ -577,6 +583,7 @@ export async function installResolvedPlugin({
         ? commandSourceConsentKey(member.entry.source)
         : undefined,
       asDependency || member.id !== pluginId,
+      member.id === pluginId ? entryHelper : undefined,
     )
     manifests.set(member.id, manifest)
   }

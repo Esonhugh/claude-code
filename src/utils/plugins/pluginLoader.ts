@@ -973,6 +973,8 @@ export async function cachePlugin(
     pluginId?: string
     // For an `archive` source: the marketplace entry, for its headers.
     entry?: PluginMarketplaceEntry
+    // For an `archive` source: the headersHelper the user accepted.
+    entryHelper?: { command: string; archiveUrl: string }
   },
 ): Promise<{
   path: string
@@ -1044,6 +1046,7 @@ export async function cachePlugin(
             entry: options?.entry,
             marketplaceSource: marketplaceName ? known?.[marketplaceName]?.source : undefined,
             marketplaceName,
+            consentedHelper: options?.entryHelper,
             copyDir,
           }))
             .toLowerCase()

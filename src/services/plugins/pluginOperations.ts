@@ -168,6 +168,8 @@ export type PluginOperationResult = {
   scope?: PluginScope
   /** Plugins that declare this plugin as a dependency (warning on uninstall/disable) */
   reverseDependents?: string[]
+  // The user did not accept a command, so nothing was run.
+  aborted?: boolean
 }
 
 /**
@@ -181,6 +183,8 @@ export type PluginUpdateResult = {
   oldVersion?: string
   alreadyUpToDate?: boolean
   scope?: PluginScope
+  // The user did not accept a command, so nothing was run.
+  aborted?: boolean
 }
 
 // ============================================================================
@@ -363,6 +367,32 @@ type CommandSourceConfirmation = {
     pluginId: string,
     source: CommandPluginSource,
   ) => Promise<boolean>
+  // Shows an `archive` entry's headersHelper and returns whether they accept
+  // running it. Without it the helper is not run.
+  confirmEntryHelper?: (pluginId: string, helper: EntryHelper) => Promise<boolean>
+}
+
+type EntryHelper = { command: string; archiveUrl: string }
+
+// Official 2.1.329 xur: an archive entry's headersHelper that would run for
+// this install; a non-settings entry must also be strict:false.
+async function entryHelperOf(
+  entry: PluginMarketplaceEntry,
+  marketplaceName: string,
+): Promise<EntryHelper | undefined> {
+  const command = (entry as { headersHelper?: unknown }).headersHelper
+  if (
+    typeof entry.source !== 'object' ||
+    entry.source.source !== 'archive' ||
+    typeof command !== 'string' ||
+    command === ''
+  )
+    return undefined
+  if (entry.strict !== false) {
+    const known = await loadKnownMarketplacesConfigSafe()
+    if (known[marketplaceName]?.source.source !== 'settings') return undefined
+  }
+  return { command, archiveUrl: entry.source.url }
 }
 
 type DependencyError = Extract<PluginError, { type: 'dependency-unsatisfied' }>
@@ -444,17 +474,12 @@ async function inPlaceNote(
   return ` \u2014 it loads in place from ${folder}, so edits there take effect at the next session start or /reload-plugins${rerecord}`
 }
 
-export async function installPluginOp(
-  plugin: string,
-  scope: InstallableScope = 'user',
-  { confirmCommandSource }: CommandSourceConfirmation = {},
-): Promise<PluginOperationResult> {
-  assertInstallableScope(scope)
-
+async function findMarketplacePlugin(plugin: string): Promise<
+  | { entry: PluginMarketplaceEntry; marketplace: string; installLocation?: string }
+  | undefined
+> {
   const { name: pluginName, marketplace: marketplaceName } =
     parsePluginIdentifier(plugin)
-
-  // ── Search materialized marketplaces for the plugin ──
   let foundPlugin: PluginMarketplaceEntry | undefined
   let foundMarketplace: string | undefined
   let marketplaceInstallLocation: string | undefined
@@ -484,6 +509,46 @@ export async function installPluginOp(
       }
     }
   }
+
+  return foundPlugin && foundMarketplace
+    ? { entry: foundPlugin, marketplace: foundMarketplace, installLocation: marketplaceInstallLocation }
+    : undefined
+}
+
+/**
+ * Official 2.1.329 z_n: the headersHelper an explicit install of `plugin`
+ * would run, so the CLI can show it before installing. None when the plugin
+ * is already installed at `scope`.
+ */
+export async function findEntryHelperForInstall(
+  plugin: string,
+  scope: InstallableScope,
+): Promise<(EntryHelper & { pluginId: string }) | undefined> {
+  const found = await findMarketplacePlugin(plugin)
+  if (!found) return undefined
+  const pluginId = `${found.entry.name}@${found.marketplace}`
+  const helper = await entryHelperOf(found.entry, found.marketplace)
+  if (!helper || (await findInstallationAtScope(pluginId, found.entry, scope))) return undefined
+  return { ...helper, pluginId }
+}
+
+export async function installPluginOp(
+  plugin: string,
+  scope: InstallableScope = 'user',
+  {
+    confirmCommandSource,
+    entryHelper,
+  }: CommandSourceConfirmation & { entryHelper?: EntryHelper } = {},
+): Promise<PluginOperationResult> {
+  assertInstallableScope(scope)
+
+  const { name: pluginName, marketplace: marketplaceName } =
+    parsePluginIdentifier(plugin)
+
+  const found = await findMarketplacePlugin(plugin)
+  const foundPlugin = found?.entry
+  const foundMarketplace = found?.marketplace
+  const marketplaceInstallLocation = found?.installLocation
 
   if (!foundPlugin || !foundMarketplace) {
     const location = marketplaceName
@@ -536,6 +601,7 @@ export async function installPluginOp(
     scope,
     marketplaceInstallLocation,
     commandSourceReviewed,
+    entryHelper,
   })
 
   if (!result.ok) {
@@ -1155,7 +1221,7 @@ export async function updatePluginOp(
   plugin: string,
   scope: PluginScope | undefined,
   // Without a confirmation, only the command recorded at install is re-run.
-  { confirmCommandSource }: CommandSourceConfirmation = {},
+  { confirmCommandSource, confirmEntryHelper }: CommandSourceConfirmation = {},
 ): Promise<PluginUpdateResult> {
   // A bare name resolves to the installed plugin@marketplace it names
   const identifier = parsePluginIdentifier(plugin).marketplace
@@ -1237,8 +1303,21 @@ export async function updatePluginOp(
     commandSourceConsent = commandSourceConsentKey(entry.source)
   }
 
+  const entryHelper =
+    confirmEntryHelper && marketplaceName ? await entryHelperOf(entry, marketplaceName) : undefined
+  if (entryHelper && !(await confirmEntryHelper!(pluginId, entryHelper))) {
+    return {
+      success: false,
+      message: 'Aborted \u2014 the headersHelper command was not confirmed, so it was not run.',
+      aborted: true,
+      pluginId,
+      scope,
+    }
+  }
+
   return performPluginUpdate({
     commandSourceConsent,
+    entryHelper,
     pluginId,
     pluginName,
     entry,
@@ -1262,7 +1341,9 @@ async function performPluginUpdate({
   scope,
   projectPath,
   commandSourceConsent,
+  entryHelper,
 }: {
+  entryHelper?: EntryHelper
   pluginId: string
   pluginName: string
   entry: PluginMarketplaceEntry
@@ -1288,6 +1369,7 @@ async function performPluginUpdate({
       commandSourceConsent,
       pluginId,
       entry,
+      entryHelper,
     })
     sourcePath = cacheResult.path
     shouldCleanupSource = true

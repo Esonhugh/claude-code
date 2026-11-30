@@ -3,8 +3,12 @@ import { createHash } from 'crypto'
 import { readdir, rm, stat } from 'fs/promises'
 import { dirname, join, resolve, sep } from 'path'
 import { logForDebugging } from '../debug.js'
+import { getClaudeConfigHomeDir } from '../envUtils.js'
 import { errorMessage } from '../errors.js'
+import { execFileNoThrowWithCwd } from '../execFileNoThrow.js'
 import { getFsImplementation } from '../fsOperations.js'
+import { getSettingsForSource } from '../settings/settings.js'
+import { withoutCredentialEnv } from '../subprocessEnv.js'
 import { ARCHIVE_URL_POLICY, isAllowedArchiveUrl, isRoutingHeader } from './archiveSource.js'
 import { classifyFetchError, logPluginFetch } from './fetchTelemetry.js'
 import type { ArchivePluginSource, MarketplaceSource } from './schemas.js'
@@ -24,7 +28,34 @@ type ArchiveEntry = Record<string, unknown> & {
   strict?: boolean
 }
 
-function displayUrl(url: string): string {
+/**
+ * Official 2.1.329 ut: a command shown for review keeps only printable ASCII;
+ * anything else is written as a \\u{...} escape so it cannot hide its text.
+ */
+export function escapeShownCommand(command: string): { text: string; escaped: boolean } {
+  let escaped = false
+  const text = command.replace(/[^\x20-\x5b\x5d-\x7e]/gu, char => {
+    if (char === '\\') return '\\\\'
+    escaped = true
+    return `\\u{${char.codePointAt(0)!.toString(16)}}`
+  })
+  return { text, escaped }
+}
+
+// Official 2.1.329 WTo: the settings tiers whose declarations the operator wrote.
+const OPERATOR_SETTING_SOURCES = ['policySettings', 'flagSettings', 'userSettings'] as const
+
+function declaredByOperator(marketplaceName: string | undefined): boolean {
+  return (
+    marketplaceName !== undefined &&
+    OPERATOR_SETTING_SOURCES.some(
+      source =>
+        getSettingsForSource(source)?.extraKnownMarketplaces?.[marketplaceName]?.source.source === 'settings',
+    )
+  )
+}
+
+export function displayUrl(url: string): string {
   try {
     const parsed = new URL(url)
     parsed.username = ''
@@ -35,6 +66,54 @@ function displayUrl(url: string): string {
   } catch {
     return url
   }
+}
+
+function normalizedUrl(url: string): string {
+  try {
+    return new URL(url).href
+  } catch {
+    return url
+  }
+}
+
+/**
+ * Official 2.1.329 lio: run an entry's headersHelper in a shell from the
+ * config directory and read a JSON object of string headers from its stdout.
+ */
+async function runHeadersHelper(
+  command: string,
+  pluginName: string,
+  archiveUrl: string,
+  operatorAuthored: boolean,
+): Promise<Record<string, string>> {
+  const fail = (reason: string) =>
+    new PluginArchiveError(`plugin headersHelper for "${pluginName}" failed (${reason})`)
+  const result = await execFileNoThrowWithCwd(command, [], {
+    shell: true,
+    timeout: 10000,
+    maxBuffer: 1_000_000,
+    cwd: getClaudeConfigHomeDir(),
+    env: {
+      ...(operatorAuthored ? process.env : withoutCredentialEnv(process.env)),
+      CLAUDE_CODE_PLUGIN_NAME: pluginName,
+      CLAUDE_CODE_PLUGIN_ARCHIVE_URL: archiveUrl,
+    },
+    extendEnv: false,
+  })
+  if (result.code !== 0 || !result.stdout) throw fail('exec_failed')
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(result.stdout.trim())
+  } catch {
+    throw fail('parse_failed')
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) throw fail('non_object')
+  const headers: Record<string, string> = {}
+  for (const [name, value] of Object.entries(parsed)) {
+    if (typeof value !== 'string') throw fail('non_string_value')
+    headers[name] = value
+  }
+  return headers
 }
 
 function sameOrigin(a: string, b: string): boolean {
@@ -247,22 +326,37 @@ export async function installFromArchive(
     entry?: ArchiveEntry
     marketplaceSource?: MarketplaceSource
     marketplaceName?: string
+    // The headersHelper the user was shown and accepted for this install.
+    consentedHelper?: { command: string; archiveUrl: string }
     copyDir: (src: string, dest: string) => Promise<void>
   },
 ): Promise<string> {
   const entry = options.entry ?? {}
   const shown = displayUrl(source.url)
-  if (typeof entry.headersHelper === 'string' && entry.headersHelper !== '') {
-    if (entry.strict !== false && options.marketplaceSource?.source !== 'settings') {
+  const marketplace = options.marketplaceSource
+  const settingsDeclared = marketplace?.source === 'settings'
+  const operatorAuthored = settingsDeclared && declaredByOperator(options.marketplaceName)
+  const hasHelper = typeof entry.headersHelper === 'string' && entry.headersHelper !== ''
+  if (hasHelper) {
+    if (entry.strict !== false && !settingsDeclared) {
       throw new Error(
         `Plugin "${options.pluginName}" declares a headersHelper but is not strict:false \u2014 an entry with headersHelper must inline its manifest so its capabilities can be reviewed before the command runs.`,
       )
     }
-    throw new Error(
-      `Plugin "${options.pluginName}" fetches its archive through a headersHelper, which this version of Claude Code does not run yet.`,
-    )
+    const consented = options.consentedHelper
+    if (!consented) {
+      throw new Error(
+        `Plugin "${options.pluginName}" fetches its archive through a headersHelper, which only runs when you install or update it from its own details view \u2014 open this plugin in /plugin (or run \`claude plugin install\`/\`update\`), where the command is shown first.`,
+      )
+    }
+    const again = 'Reopen its details in /plugin to review it, then install again.'
+    if (consented.command !== entry.headersHelper) {
+      throw new Error(`The headersHelper command for "${options.pluginName}" changed since it was shown. ${again}`)
+    }
+    if (normalizedUrl(consented.archiveUrl) !== normalizedUrl(source.url)) {
+      throw new Error(`The archive URL for "${options.pluginName}" changed since its headersHelper command was shown. ${again}`)
+    }
   }
-  const marketplace = options.marketplaceSource
   const headers = {
     ...(marketplace?.source === 'url' && sameOrigin(marketplace.url, source.url)
       ? acceptedHeaders(marketplace.headers ?? {}, `marketplace ${options.marketplaceName ?? displayUrl(marketplace.url)} (state copy)`)
@@ -277,6 +371,15 @@ export async function installFromArchive(
     )
   }
 
+  if (hasHelper) {
+    Object.assign(
+      headers,
+      acceptedHeaders(
+        await runHeadersHelper(entry.headersHelper!, options.pluginName, source.url, operatorAuthored),
+        `plugin ${options.pluginName}`,
+      ),
+    )
+  }
   const { data, contentSha256 } = await downloadArchive(source.url, source.sha256, headers)
   const scratch = `${targetPath}_x`
   try {

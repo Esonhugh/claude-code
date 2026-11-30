@@ -36,6 +36,7 @@ import {
   enablePluginOp,
   type InstallableScope,
   findPrunablePlugins,
+  findEntryHelperForInstall,
   installPluginOp,
   prunePluginsOp,
   uninstallPluginOp,
@@ -43,6 +44,7 @@ import {
   VALID_INSTALLABLE_SCOPES,
   VALID_UPDATE_SCOPES,
 } from './pluginOperations.js'
+import { displayUrl, escapeShownCommand } from '../../utils/plugins/archiveInstall.js'
 
 export { VALID_INSTALLABLE_SCOPES, VALID_UPDATE_SCOPES }
 
@@ -128,9 +130,33 @@ async function confirmCommandSourceInTerminal(
     )
     return false
   }
+  return askToRunCommand('Run this command? [y/N] ')
+}
+
+// Official 2.1.329 XQi/kNo: show an archive entry's headersHelper, then accept
+// it with -y/--yes or an answer in a terminal.
+async function confirmEntryHelperInTerminal(
+  helper: { command: string; archiveUrl: string },
+  yes: boolean,
+): Promise<boolean> {
+  const shown = escapeShownCommand(helper.command)
+  writeToStdout(
+    `Fetching this plugin's archive sends helper-minted headers to ${displayUrl(helper.archiveUrl)}; ${shown.escaped ? 'WARNING: The command contains non-ASCII, hidden or control characters (shown as \\u{\u2026} escapes). Do not proceed unless you expected them. ' : ''}the local command it runs (headersHelper) is: ${shown.text}\n`,
+  )
+  if (yes) return true
+  if (!process.stdin.isTTY) {
+    writeToStdout(
+      'Not an interactive terminal, so the command was only displayed, not accepted. Re-run in a terminal to confirm it, or pass -y/--yes to accept the command shown above.\n',
+    )
+    return false
+  }
+  return askToRunCommand('Run this command now? [y/N] ')
+}
+
+async function askToRunCommand(question: string): Promise<boolean> {
   const rl = createInterface({ input: process.stdin, output: process.stdout })
   try {
-    const answer = await rl.question('Run this command? [y/N] ')
+    const answer = await rl.question(question)
     return /^y(es)?$/i.test(answer.trim())
   } catch {
     return false
@@ -151,12 +177,20 @@ export async function installPlugin(
 ): Promise<void> {
   let progress: Progress | undefined
   try {
+    const entryHelper = await findEntryHelperForInstall(plugin, scope)
+    if (entryHelper && !(await confirmEntryHelperInTerminal(entryHelper, yes))) {
+      // biome-ignore lint/suspicious/noConsole:: intentional console output
+      console.error('Aborted \u2014 the command was not run.')
+      // eslint-disable-next-line custom-rules/no-process-exit
+      process.exit(1)
+    }
     progress = await startProgress(`Installing plugin "${plugin}"...`)
     const result = await installPluginOp(plugin, scope, {
       confirmCommandSource: (id, source) => {
         progress?.end()
         return confirmCommandSourceInTerminal(id, source, yes)
       },
+      entryHelper,
     })
     if (!result.success) {
       throw new Error(result.message)
@@ -408,8 +442,16 @@ export async function updatePluginCli(
     const result = await updatePluginOp(plugin, scope, {
       confirmCommandSource: (id, source) =>
         confirmCommandSourceInTerminal(id, source, yes),
+      confirmEntryHelper: (_id, helper) =>
+        confirmEntryHelperInTerminal(helper, yes),
     })
 
+    if (result.aborted) {
+      // biome-ignore lint/suspicious/noConsole:: intentional console output
+      console.error(result.message)
+      await gracefulShutdown(1)
+      return
+    }
     if (!result.success) {
       throw new Error(result.message)
     }
