@@ -493,6 +493,7 @@ const RESTRICTIVE_SETTING_PATHS: {
   { path: ['allowManagedHooksOnly'], restrictive: true },
   { path: ['allowManagedMcpServersOnly'], restrictive: true },
   { path: ['disableAllHooks'], restrictive: true },
+  { path: ['disableCommandPluginSources'], restrictive: true },
   { path: ['disableSideloadFlags'], restrictive: true },
   { path: ['disableWorkflows'], restrictive: true },
   { path: ['fastModePerSessionOptIn'], restrictive: true },
