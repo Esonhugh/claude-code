@@ -37,7 +37,7 @@ if (!process.env.PLUGIN_OPS_LIFECYCLE_TEST_CHILD) {
         new Response(child.stderr).text(),
       ])
       console.log(stdout, stderr)
-      expect(stderr).toMatch(/(?:^|\n) 8 pass(?:\n|$)/)
+      expect(stderr).toMatch(/(?:^|\n) 9 pass(?:\n|$)/)
       expect(code).toBe(0)
     } finally {
       rmSync(home, { recursive: true, force: true })
@@ -141,6 +141,16 @@ if (!process.env.PLUGIN_OPS_LIFECYCLE_TEST_CHILD) {
       alreadyUpToDate: true,
       pluginId: 'p@mkt',
     })
+  })
+
+  test('update without a scope picks the most specific installed scope like official Li', async () => {
+    expect((await ops.installPluginOp('p@mkt', 'project')).success).toBe(true)
+    expect(await ops.updatePluginOp('p@mkt', undefined)).toMatchObject({
+      success: true,
+      alreadyUpToDate: true,
+      scope: 'project',
+    })
+    expect((await ops.uninstallPluginOp('p@mkt', 'project')).success).toBe(true)
   })
 
   test('installing an installed version at another scope reuses its directory', async () => {

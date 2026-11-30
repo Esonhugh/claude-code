@@ -6811,7 +6811,7 @@ async function run(): Promise<CommanderCommand> {
     )
     .option(
       '-s, --scope <scope>',
-      `Installation scope: ${VALID_UPDATE_SCOPES.join(', ')} (default: user)`,
+      `Installation scope: ${VALID_UPDATE_SCOPES.join(', ')} (default: auto-detect)`,
     )
     .option(
       '-y, --yes',

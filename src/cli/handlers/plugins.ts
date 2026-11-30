@@ -1657,7 +1657,9 @@ export async function pluginUpdateHandler(
     }),
   })
 
-  let scope: (typeof VALID_UPDATE_SCOPES)[number] = 'user'
+  let scope: (typeof VALID_UPDATE_SCOPES)[number] | undefined = options.cowork
+    ? 'user'
+    : undefined
   if (options.scope) {
     if (
       !VALID_UPDATE_SCOPES.includes(

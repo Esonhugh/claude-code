@@ -393,16 +393,16 @@ export async function disableAllPlugins(): Promise<void> {
 /**
  * CLI command: Update a plugin non-interactively
  * @param plugin Plugin name or plugin@marketplace identifier
- * @param scope Scope to update
+ * @param scope Scope to update; without one, the most specific installed scope
  */
 export async function updatePluginCli(
   plugin: string,
-  scope: PluginScope,
+  scope: PluginScope | undefined,
   { yes = false }: { yes?: boolean } = {},
 ): Promise<void> {
   try {
     writeToStdout(
-      `Checking for updates for plugin "${plugin}" at ${scope} scope…\n`,
+      `Checking for updates for plugin "${plugin}"${scope ? ` at ${scope} scope` : ''}…\n`,
     )
 
     const result = await updatePluginOp(plugin, scope, {
