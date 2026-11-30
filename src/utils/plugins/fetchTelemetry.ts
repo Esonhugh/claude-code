@@ -25,6 +25,7 @@ export type PluginFetchSource =
   | 'marketplace_url'
   | 'plugin_clone'
   | 'mcpb'
+  | 'plugin_archive'
 
 export type PluginFetchOutcome = 'success' | 'failure' | 'cache_hit'
 
