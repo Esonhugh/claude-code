@@ -119,6 +119,7 @@ import {
   untrustedProjectSkillsDirNote,
 } from '../../utils/plugins/skillsDirPlugins.js'
 import { cliError, cliOk } from '../exit.js'
+import { writeToStdout } from '../../utils/process.js'
 
 // Re-export for main.tsx to reference in option definitions
 export { VALID_INSTALLABLE_SCOPES, VALID_UPDATE_SCOPES }
@@ -1226,8 +1227,13 @@ export async function marketplaceAddHandler(
       }
     }
 
-    // biome-ignore lint/suspicious/noConsole:: intentional console output
-    console.log('Adding marketplace...')
+    // Off a terminal, official 2.1.329 leaves the progress line unended, so the result follows it.
+    if (process.stdout.isTTY) {
+      // biome-ignore lint/suspicious/noConsole:: intentional console output
+      console.log('Adding marketplace…')
+    } else {
+      writeToStdout('Adding marketplace…')
+    }
 
     const { name, alreadyMaterialized, resolvedSource } =
       await addMarketplaceSource(marketplaceSource, message => {

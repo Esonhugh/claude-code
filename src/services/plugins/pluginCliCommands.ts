@@ -144,8 +144,13 @@ export async function installPlugin(
   { yes = false }: { yes?: boolean } = {},
 ): Promise<void> {
   try {
-    // biome-ignore lint/suspicious/noConsole:: intentional console output
-    console.log(`Installing plugin "${plugin}"...`)
+    // Off a terminal, official 2.1.329 leaves the progress line unended, so the result follows it.
+    if (process.stdout.isTTY) {
+      // biome-ignore lint/suspicious/noConsole:: intentional console output
+      console.log(`Installing plugin "${plugin}"...`)
+    } else {
+      writeToStdout(`Installing plugin "${plugin}"...`)
+    }
 
     const result = await installPluginOp(plugin, scope, {
       confirmCommandSource: (id, source) =>
