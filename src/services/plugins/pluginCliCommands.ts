@@ -7,6 +7,7 @@
  * For the core operations (without CLI side effects), see pluginOperations.ts
  */
 import figures from 'figures'
+import { cliSuccess } from '../../cli/exit.js'
 import { createInterface } from 'readline/promises'
 import { errorMessage } from '../../utils/errors.js'
 import { gracefulShutdown } from '../../utils/gracefulShutdown.js'
@@ -162,7 +163,7 @@ export async function installPlugin(
     }
 
     // biome-ignore lint/suspicious/noConsole:: intentional console output
-    console.log(`${figures.tick} ${result.message}`)
+    console.log(cliSuccess(result.message))
 
     // _PROTO_* routes to PII-tagged plugin_name/marketplace_name BQ columns.
     // Unredacted plugin_id was previously logged to general-access
@@ -225,7 +226,9 @@ export async function uninstallPlugin(
       followUp = `\n(${prune ? 'prune' : 'orphan scan'} failed: ${errorMessage(error)})`
     }
     // biome-ignore lint/suspicious/noConsole:: intentional console output
-    console.log(`${figures.tick} ${result.message}${followUp}`)
+    console.log(
+      prune ? `${figures.tick} ${result.message}${followUp}` : cliSuccess(`${result.message}${followUp}`),
+    )
 
     const { name, marketplace } = parsePluginIdentifier(
       result.pluginId || plugin,
@@ -298,7 +301,7 @@ export async function enablePlugin(
     }
 
     // biome-ignore lint/suspicious/noConsole:: intentional console output
-    console.log(`${figures.tick} ${result.message}`)
+    console.log(cliSuccess(result.message))
 
     const { name, marketplace } = parsePluginIdentifier(
       result.pluginId || plugin,
@@ -339,7 +342,7 @@ export async function disablePlugin(
     }
 
     // biome-ignore lint/suspicious/noConsole:: intentional console output
-    console.log(`${figures.tick} ${result.message}`)
+    console.log(cliSuccess(result.message))
 
     const { name, marketplace } = parsePluginIdentifier(
       result.pluginId || plugin,
@@ -375,7 +378,7 @@ export async function disableAllPlugins(): Promise<void> {
     }
 
     // biome-ignore lint/suspicious/noConsole:: intentional console output
-    console.log(`${figures.tick} ${result.message}`)
+    console.log(cliSuccess(result.message))
 
     logEvent('tengu_plugin_disabled_all_cli', {})
 
