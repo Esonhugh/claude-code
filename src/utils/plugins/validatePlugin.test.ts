@@ -201,6 +201,42 @@ describe('hooks module author validation', () => {
     ])
   })
 
+  test('reports names a hooks module loads that differ only by letter case, and links it cannot follow', async () => {
+    const root = await pluginRoot()
+    const outside = await pluginRoot()
+    await mkdir(join(root, 'hooks', 'Sub'), { recursive: true })
+    await mkdir(join(root, 'hooks', 'sub'))
+    await writeFile(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'cases' }))
+    await writeFile(join(root, 'hooks', 'hooks.json'), JSON.stringify({ modules: ['./m.ts'] }))
+    await writeFile(join(root, 'hooks', 'm.ts'), `import { a } from './Lib'; import { b } from './sub/x'; import { c } from './far'; export function register(on) { on('session.start', async () => a + b + c) }`)
+    await writeFile(join(root, 'hooks', 'lib.ts'), 'export const a = 1')
+    await writeFile(join(root, 'hooks', 'LIB.ts'), 'export const a = 2')
+    await writeFile(join(root, 'hooks', 'sub', 'x.ts'), 'export const b = 1')
+    await writeFile(join(outside, 'far.ts'), 'export const c = 1')
+    await symlink(join(outside, 'far.ts'), join(root, 'hooks', 'far.ts'))
+    const hooks = (await validatePluginContents(root)).find(result => result.fileType === 'hooks')
+    expect(hooks?.errors.slice(0, 2)).toEqual([
+      { path: 'hooks/sub', message: '"Sub" and "sub" differ only by letter case or Unicode form. macOS or Windows can open one for the other and Linux does not, so hooks can load that are not listed here. Rename so that "sub" is the one spelling, or the names are unalike.' },
+      { path: 'hooks/Lib.ts', message: '"LIB.ts", "lib.ts" and "Lib.ts" differ only by letter case or Unicode form. macOS or Windows can open one for the other and Linux does not, so hooks can load that are not listed here. Rename so that "Lib.ts" is the one spelling, or the names are unalike.' },
+    ])
+    expect(hooks?.warnings).toContainEqual({ path: 'modules', message: 'hooks/far.ts is a link that was not followed to its end, so names on the way were not compared by letter case. On macOS or Windows hooks code there can load without being listed here.' })
+    expect(hooks?.moduleReports).toBeNull()
+  })
+
+  test('reports a module spelling Windows can open as another file', async () => {
+    const root = await pluginRoot()
+    await mkdir(join(root, 'hooks'))
+    await writeFile(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'alias' }))
+    await writeFile(join(root, 'hooks', 'hooks.json'), JSON.stringify({ modules: ['./m.ts'] }))
+    await writeFile(join(root, 'hooks', 'm.ts'), `import { a } from './a~1'; export function register(on) { on('session.start', async () => a) }`)
+    await writeFile(join(root, 'hooks', 'a~1.ts'), 'export const a = 1')
+    const hooks = (await validatePluginContents(root)).find(result => result.fileType === 'hooks')
+    expect(hooks?.errors).toEqual([{
+      path: 'modules../a~1',
+      message: 'Windows can open this path as another file, so hooks can load that are not listed here. Spell it without a backslash, a colon, a name ending in a dot or a space, or a short name such as NAME~1.',
+    }])
+  })
+
   test('reads, hashes and compiles each listed .wasm file as the official build does', async () => {
     const head = [0, 97, 115, 109, 1, 0, 0, 0]
     // (func (export "answer") (result i32) i32.const 42)

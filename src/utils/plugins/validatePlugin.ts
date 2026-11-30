@@ -1,6 +1,6 @@
 import { createHash } from 'crypto'
 import type { Dirent, Stats } from 'fs'
-import { lstat, readdir, readFile, realpath, stat } from 'fs/promises'
+import { lstat, readdir, readFile, readlink, realpath, stat } from 'fs/promises'
 import * as path from 'path'
 import { validRange } from 'semver'
 import { z } from 'zod/v4'
@@ -1590,10 +1590,14 @@ async function validateHooksJson(
   }
 
   if (result.data.modules?.length) namingModules?.push(filePath)
+  const trace = { tried: new Set<string>(), specifiers: [] as string[] }
   for (const modulePath of result.data.modules ?? []) {
     const resolved = path.join(path.dirname(filePath), modulePath)
+    trace.tried.add(resolved)
+    trace.specifiers.push(modulePath)
     try {
       const declaration = await loadModDeclaration({
+        trace,
         readsEngineForm: true,
         name: directory,
         storageId: owner,
@@ -1713,6 +1717,21 @@ async function validateHooksJson(
       })
     }
   }
+  // Official 2.1.329 checks every spelling a module names, then every file it tried to load, and lists the
+  // errors of the later findings first.
+  const listed = new Map<string, Map<string, Dirent[]> | null | undefined>()
+  const findings = trace.specifiers.map(windowsAlias)
+  for (const file of [...trace.tried].sort()) findings.push(caseFinding(await walkCase(pluginRoot, listed, file, 'follow')))
+  const reported = new Set<string>()
+  for (const finding of findings) {
+    if (finding === undefined) continue
+    unread = true
+    const key = foldName(JSON.stringify(finding))
+    if (reported.has(key)) continue
+    reported.add(key)
+    errors.unshift(...finding.errors)
+    warnings.push(...finding.warnings)
+  }
 
   return {
     success: errors.length === 0,
@@ -1778,6 +1797,113 @@ async function collectMarkdown(
  * notes. Files with no diagnostics are omitted.
  */
 // Official 2.1.329 splits a note so each line holds at most 700 characters after its label.
+type CaseWalk = {
+  files: string[]
+  folders: string[]
+  clash?: { at: string; others: string[] }
+  unsure?: { at: string; why: 'link' | 'unlisted' }
+}
+type CaseFinding = { errors: ValidationError[]; warnings: ValidationWarning[] }
+
+const foldName = (name: string) =>
+  name.replace(/[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g, '').replace(/\u1e9e/g, '\xDF').normalize('NFD').toUpperCase().toLowerCase()
+
+// Official 2.1.329 walks each file hooks code loads from the plugin root, comparing every name on the way by
+// letter case and Unicode form, so a path macOS or Windows would open differently from Linux is reported.
+const pathParts = path.sep === '\\' ? /[\\/]+/ : /\/+/
+
+async function walkCase(
+  root: string,
+  listed: Map<string, Map<string, Dirent[]> | null | undefined>,
+  target: string,
+  mode: 'stop' | 'follow',
+): Promise<CaseWalk> {
+  const top = await realpath(root).catch(() => path.resolve(root))
+  const walk: CaseWalk = { files: [], folders: [] }
+  const queue = [{ dir: top, ahead: path.relative(root, target).split(pathParts).filter(Boolean) }]
+  const seen = new Set<string>()
+  let links = 0
+  let followed: string | undefined
+  for (let step = queue.pop(); step !== undefined; step = queue.pop()) {
+    const { dir } = step
+    const key = `${links}:${step.ahead.length}:${dir}`
+    if (seen.has(key)) continue
+    if (seen.add(key).size > 4096) {
+      walk.unsure ??= { at: followed ?? '', why: 'link' }
+      break
+    }
+    const [next, ...rest] = step.ahead
+    if (next === '..') {
+      if (dir !== top) queue.push({ dir: path.dirname(dir), ahead: rest })
+      else if (followed !== undefined) walk.unsure ??= { at: followed, why: 'link' }
+      continue
+    }
+    if (!listed.has(dir))
+      listed.set(dir, await readdir(dir, { withFileTypes: true }).then(
+        entries => {
+          const byName = new Map<string, Dirent[]>()
+          for (const entry of entries) byName.set(foldName(entry.name), [...(byName.get(foldName(entry.name)) ?? []), entry])
+          return byName
+        },
+        error => (['ENOENT', 'ENOTDIR'].includes(getErrnoCode(error) ?? '') ? null : undefined),
+      ))
+    const listing = listed.get(dir)
+    const at = path.relative(top, dir)
+    if (listing === undefined && (next !== undefined || walk.clash)) {
+      walk.unsure ??= { at, why: 'unlisted' }
+      continue
+    }
+    if (next === undefined) {
+      walk[listing === null ? 'files' : 'folders'].push(dir)
+      continue
+    }
+    const spelled = path.join(at, next)
+    const matches = listing?.get(foldName(next)) ?? []
+    const others = matches.map(entry => entry.name).filter(name => name !== next).sort()
+    if (others.length > 0) walk.clash ??= { at: spelled, others }
+    for (const entry of matches) {
+      const entryPath = path.join(dir, entry.name)
+      const link = await readlink(entryPath).catch(() => undefined)
+      if (link === undefined && !entry.isSymbolicLink()) queue.push({ dir: entryPath, ahead: rest })
+      else if (link === undefined || walk.clash !== undefined || (mode === 'follow' && (path.isAbsolute(link) || ++links > 32)))
+        walk.unsure ??= { at: spelled, why: 'link' }
+      else if (mode === 'follow') {
+        followed = spelled
+        queue.push({ dir, ahead: [...link.split(pathParts).filter(part => part !== '' && part !== '.'), ...rest] })
+      }
+    }
+  }
+  return walk
+}
+
+function caseFinding(walk: CaseWalk): CaseFinding | undefined {
+  const finding = walk.clash !== undefined && (walk.files.length > 0 || walk.unsure !== undefined) ? walk.clash : walk.unsure
+  if (finding === undefined) return undefined
+  const at = displayText(finding.at, 200) || '.'
+  if ('why' in finding) {
+    const where = finding.why === 'link' ? `${at} is a link that was not followed to its end` : `The directory ${at} could not be listed`
+    return {
+      errors: [],
+      warnings: [{ path: 'modules', message: `${where}, so names on the way were not compared by letter case. On macOS or Windows hooks code there can load without being listed here.` }],
+    }
+  }
+  const [spelled, ...others] = [path.basename(finding.at), ...finding.others].map(
+    name => `"${displayText(JSON.stringify(name).slice(1, -1).replace(/[^\x20-\x7e]/g, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`), 100)}"`,
+  )
+  return {
+    errors: [{ path: at, message: `${others.join(', ')} and ${spelled} differ only by letter case or Unicode form. macOS or Windows can open one for the other and Linux does not, so hooks can load that are not listed here. Rename so that ${spelled} is the one spelling, or the names are unalike.` }],
+    warnings: [],
+  }
+}
+
+function windowsAlias(spelled: string): CaseFinding | undefined {
+  if (!/[\\:]|~\d|(^|\/)(?!\.\.?(\/|$))[^/]*[. ](\/|$)/.test(spelled)) return undefined
+  return {
+    errors: [{ path: `modules.${displayText(spelled, 200)}`, message: 'Windows can open this path as another file, so hooks can load that are not listed here. Spell it without a backslash, a colon, a name ending in a dot or a space, or a short name such as NAME~1.' }],
+    warnings: [],
+  }
+}
+
 function noteLines(modulePath: string, label: string, items: readonly string[]): string[] {
   const limit = 700 - label.length
   const lines: string[] = []
