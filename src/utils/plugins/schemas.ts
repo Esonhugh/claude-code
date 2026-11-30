@@ -1161,6 +1161,17 @@ const INSTALLABLE_PLUGIN_SOURCE_TYPES = new Set([
   UNSUPPORTED_PLUGIN_SOURCE,
 ])
 
+/** Official 2.1.329 hn: a headersHelper the install consent UI can show as is. */
+export function headersHelperSchema() {
+  return z
+    .string()
+    .max(500, 'headersHelper must not be longer than the install consent UI can display')
+    .refine(helper => !/[^\x20-\x7E]| {4,}/.test(helper), {
+      message:
+        'headersHelper must be printable ASCII (letters, digits, punctuation, single spaces) with no runs of 4 or more spaces',
+    })
+}
+
 function toUnsupportedPluginSource(value: {
   source: string
 }): UnsupportedPluginSource {
@@ -1391,8 +1402,7 @@ const SettingsMarketplacePluginSchema = lazySchema(() =>
         .record(z.string(), z.string())
         .optional()
         .describe("HTTP headers sent when downloading this entry's `archive` source."),
-      headersHelper: z
-        .string()
+      headersHelper: headersHelperSchema()
         .optional()
         .describe(
           "Command that prints a JSON object of HTTP headers for downloading this entry's `archive` source. Runs only when a user explicitly installs or updates this plugin. Unlike a catalog entry, an entry written here does not need `strict: false`: it is declared in a settings file, which has no manifest fields to inline. A declaration in project settings is not operator-authored, so request-routing and client-identity header names are still filtered there. Use an absolute path.",
@@ -1482,8 +1492,7 @@ export const PluginMarketplaceEntrySchema = lazySchema(() =>
         .describe(
           "Custom HTTP headers for fetching this plugin's archive; overrides the marketplace's",
         ),
-      headersHelper: z
-        .string()
+      headersHelper: headersHelperSchema()
         .optional()
         .describe(
           "Command that prints a JSON object of HTTP headers for fetching this plugin's archive (e.g. a short-lived auth token); overrides this entry's `headers` and the marketplace's. Runs only when the user installs or updates this plugin, never during catalog browse. An entry that sets it must be `strict: false` with its manifest inlined here, so consent is informed from the entry alone before the command runs.",

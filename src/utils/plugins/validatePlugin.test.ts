@@ -797,6 +797,22 @@ describe('official 2.1.318 manifest fields', () => {
     })
   })
 
+  test.each([
+    ['echo {}\u001b[2K', 'headersHelper must be printable ASCII (letters, digits, punctuation, single spaces) with no runs of 4 or more spaces'],
+    ['x'.repeat(501), 'headersHelper must not be longer than the install consent UI can display'],
+  ])('an entry whose headersHelper is %#-th malformed does not load like official 2.1.329', (headersHelper, message) => {
+    const marketplace = PluginMarketplaceSchema().parse({
+      name: 'market',
+      owner: { name: 'owner' },
+      plugins: [{ name: 'zipped', strict: false, headersHelper, source: { source: 'archive', url: 'https://e.com/a.zip' } }],
+    })
+    expect(marketplace.plugins[0]!.source).toEqual({
+      source: 'unsupported',
+      sourceType: 'invalid',
+      error: `headersHelper: ${message}`,
+    })
+  })
+
   test('checks entry names, headers and headersHelper like official 2.1.329', async () => {
     const root = await pluginRoot()
     await writeFile(join(root, '.claude-plugin', 'marketplace.json'), JSON.stringify({
