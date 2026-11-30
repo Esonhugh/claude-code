@@ -178,10 +178,9 @@ const RelativeJSONPath = lazySchema(() => RelativePath().endsWith('.json'))
  * Path to the plugin's TypeScript declaration contract.
  */
 const RelativeTypeContractPath = lazySchema(() =>
-  RelativePath().refine(
-    value => value.endsWith('.ts') || value.endsWith('.mts') || value.endsWith('.cts'),
-    'Types contract path must point to a TypeScript declaration file',
-  ),
+  RelativePath()
+    .refine(value => value.endsWith('.d.ts'), "types must name a TypeScript declaration file ending in '.d.ts'")
+    .refine(value => !value.split(/[\\/]/).includes('..'), "types must stay inside the plugin directory (no '..' segment)"),
 )
 
 /**

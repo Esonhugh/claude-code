@@ -288,8 +288,8 @@ if (!process.env.P7_CONTRACT_TEST_CHILD) {
     const { zipSync, strToU8 } = await import('fflate')
     const zip = join(root, 'valid.zip')
     writeFileSync(zip, zipSync({
-      '.claude-plugin/plugin.json': strToU8(JSON.stringify({ name: 'example', types: './types.ts' })),
-      'types.ts': strToU8("declare module 'claude-code' { interface PluginState { example: { value: string }; forged: { value: string } } }"),
+      '.claude-plugin/plugin.json': strToU8(JSON.stringify({ name: 'example', types: './types.d.ts' })),
+      'types.d.ts': strToU8("declare module 'claude-code' { interface PluginState { example: { value: string }; forged: { value: string } } }"),
       'hooks/register.ts': strToU8('throw new Error("PLUGIN EXECUTED")'),
     }))
     record(zip)
@@ -298,7 +298,7 @@ if (!process.env.P7_CONTRACT_TEST_CHILD) {
     expect(result.complete).toBe(true)
     expect(result.errors).toEqual([])
     const plugin = result.enabled.find(p => p.source === 'example@test')!
-    expect(plugin.contractFiles?.['types.ts']).toBeDefined()
+    expect(plugin.contractFiles?.['types.d.ts']).toBeDefined()
     const { resolveForeignModStateDeclarations } = await import('./validatePlugin.js')
     const foreign = await resolveForeignModStateDeclarations([plugin], 'owner')
     expect(foreign.declarations?.map(d => d.plugin)).toEqual(['example'])

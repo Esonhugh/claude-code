@@ -1004,32 +1004,39 @@ export async function validatePluginManifest(
           'No author information provided. Consider adding author details for plugin attribution',
       })
     }
+  }
 
-    if (manifest.types && !errors.some(error => error.path === 'types')) {
-      try {
-        const contract = await loadTypeContract(pluginRoot, manifest.types)
+  // Official reads a string types contract even when its path fails the schema, unless it has a '..' segment or is missing.
+  const types = typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>).types : undefined
+  if (
+    typeof types === 'string' &&
+    types &&
+    !types.split(/[\\/]/).includes('..') &&
+    !errors.some(error => error.path === 'types' && error.message.startsWith('Path not found'))
+  ) {
+    try {
+      const contract = await loadTypeContract(pluginRoot, types)
+      notes.push(
+        `types ${types} declares on $: ${contract.nouns.length ? contract.nouns.map(name => `$.${name}`).join(', ') : 'nothing (no EngineInterface member)'}`,
+      )
+      if (contract.state.length) {
         notes.push(
-          `types ${manifest.types} declares on $: ${contract.nouns.length ? contract.nouns.map(name => `$.${name}`).join(', ') : 'nothing (no EngineInterface member)'}`,
+          `types ${types} declares state: ${contract.state.flatMap(({ plugin, keys }) => keys.map(key => `${plugin}.${key}`)).join(', ')}`,
         )
-        if (contract.state.length) {
-          notes.push(
-            `types ${manifest.types} declares state: ${contract.state.flatMap(({ plugin, keys }) => keys.map(key => `${plugin}.${key}`)).join(', ')}`,
-          )
-        }
-      } catch (error) {
-        errors.push({ path: 'types', message: errorMessage(error) })
       }
-    } else if (manifest.types === undefined) {
-      try {
-        const contract = await loadTypeContract(pluginRoot, DEFAULT_TYPES_PATH)
-        if (contract.state.length) {
-          notes.push(
-            `types ${DEFAULT_TYPES_PATH} declares state: ${contract.state.flatMap(({ plugin, keys }) => keys.map(key => `${plugin}.${key}`)).join(', ')}`,
-          )
-        }
-      } catch {
-        // The default contract is optional; official ignores an unreadable one too.
+    } catch (error) {
+      errors.push({ path: 'types', message: errorMessage(error) })
+    }
+  } else if (types === undefined && result.success) {
+    try {
+      const contract = await loadTypeContract(pluginRoot, DEFAULT_TYPES_PATH)
+      if (contract.state.length) {
+        notes.push(
+          `types ${DEFAULT_TYPES_PATH} declares state: ${contract.state.flatMap(({ plugin, keys }) => keys.map(key => `${plugin}.${key}`)).join(', ')}`,
+        )
       }
+    } catch {
+      // The default contract is optional; official ignores an unreadable one too.
     }
   }
 

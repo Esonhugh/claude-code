@@ -69,6 +69,23 @@ describe('plugin types validation', () => {
     expect(result.errors.some(error => error.path === 'types')).toBe(true)
   })
 
+  test('reads a types contract whose path fails the schema unless it has a .. segment, like official', async () => {
+    const root = await pluginRoot()
+    await writeFile(join(root, 'types.ts'), `declare module 'claude-code' { interface PluginState { owner: { v: string } } }`)
+    await writeFile(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'owner', types: 'types.ts' }))
+    const result = await validatePluginManifest(join(root, '.claude-plugin', 'plugin.json'))
+    expect(result.errors.map(error => error.message)).toEqual([
+      'Invalid string: must start with "./"',
+      "types must name a TypeScript declaration file ending in '.d.ts'",
+    ])
+    expect(result.notes).toEqual([
+      'types types.ts declares on $: nothing (no EngineInterface member)',
+      'types types.ts declares state: owner.v',
+    ])
+    await writeFile(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'owner', types: './x/../types.ts' }))
+    expect((await validatePluginManifest(join(root, '.claude-plugin', 'plugin.json'))).notes).toBeUndefined()
+  })
+
   test('rejects a types path whose realpath escapes the plugin root', async () => {
     const root = await pluginRoot()
     const outside = await pluginRoot()
