@@ -2534,6 +2534,44 @@ description: Uncached
     await assert.rejects(readdir(mcpSkillArchivesDir()))
   })
 
+  it('declines skill names with surrounding whitespace', async () => {
+    let reads = 0
+    const uri = 'skill://padded-name/SKILL.md'
+    const markdown = `---
+name: " padded-name "
+description: Padded
+---
+# Padded`
+    const client = connectedClient(
+      {
+        async request() {
+          return {
+            skills: [
+              {
+                uri,
+                resources: skillManifest(uri, markdown),
+                frontmatter: { name: ' padded-name ', description: 'Padded' },
+              },
+            ],
+          }
+        },
+        async listResources() {
+          return { resources: [] }
+        },
+        async readResource({ uri: readUri }) {
+          reads++
+          return { contents: [{ uri: readUri, text: markdown }] }
+        },
+      },
+      false,
+      'padded_server',
+      { 'io.modelcontextprotocol/skills': {} },
+    )
+
+    assert.deepEqual(await fetchMcpSkillsForClient(client), [])
+    assert.equal(reads, 0)
+  })
+
   it('misses the disk cache when cached digest content is corrupted', async () => {
     let reads = 0
     const markdown = `---

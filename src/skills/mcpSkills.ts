@@ -328,6 +328,7 @@ function descriptorFromSkillEntry(
     // $ would collide with $ARGUMENTS-style placeholders in the skill text.
     /[$"]/u.test(resourceUri) ||
     !skillName ||
+    skillName !== entry.frontmatter.name ||
     !SKILL_NAME_PATTERN.test(skillName) ||
     skillName !== uriSkillName
   ) {
