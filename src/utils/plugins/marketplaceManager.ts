@@ -1929,7 +1929,9 @@ export async function addMarketplaceSource(
       )
     }
     // Not in allowlist - build helpful error message
-    const allowlist = getStrictKnownMarketplaces() || []
+    const allowlist = (getStrictKnownMarketplaces() || []).filter(
+      s => s.source !== 'pluginDirectory',
+    )
     const hostPatterns = getHostPatternsFromAllowlist()
     const sourceHost = extractHostFromSource(resolvedSource)
 

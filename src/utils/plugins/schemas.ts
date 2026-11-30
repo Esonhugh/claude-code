@@ -1064,6 +1064,11 @@ export const MarketplaceSourceSchema = lazySchema(() =>
       .describe(
         'Policy-list sentinel for the ~/.claude/skills/ auto-load (@skills-dir plugins). In strictKnownMarketplaces: opt the scan back in (any allowlist blocks it by default). In blockedMarketplaces: turn the scan off without otherwise restricting marketplaces.',
       ),
+    z
+      .object({ source: z.literal('pluginDirectory') })
+      .describe(
+        'Policy-list sentinel for the built-in Directory marketplace, which this build never adds or fetches. Accepted so a policy list written for official keeps its other entries.',
+      ),
     z.object({
       source: z.literal('hostPattern'),
       hostPattern: z
