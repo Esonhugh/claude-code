@@ -22,6 +22,7 @@ import { clearAllCaches } from '../../utils/plugins/cacheUtils.js'
 import { loadInstalledPluginsV2 } from '../../utils/plugins/installedPluginsManager.js'
 import { ESONHUGH_MARKETPLACE_NAME } from '../../utils/plugins/esonhughMarketplace.js'
 import {
+  createPluginId,
   formatMarketplaceLoadingErrors,
   getMarketplaceSourceDisplay,
   loadMarketplacesWithGracefulDegradation,
@@ -245,12 +246,12 @@ export function ManageMarketplaces({
         // Handle remove
         if (state.pendingRemove) {
           // First uninstall all plugins from this marketplace
-          const removedPlugins = pluginsRemovedWithMarketplace(state.name, state.installedPlugins)
-          if (removedPlugins.length > 0) {
+          if (state.installedPlugins && state.installedPlugins.length > 0) {
             const newEnabledPlugins: Record<string, boolean> = {}
-            for (const plugin of removedPlugins) {
+            for (const plugin of state.installedPlugins) {
+              const pluginId = createPluginId(plugin.name, state.name)
               // Mark as disabled/uninstalled
-              newEnabledPlugins[plugin.id] = false
+              newEnabledPlugins[pluginId] = false
             }
             updateSettingsForSource('userSettings', {
               enabledPlugins: newEnabledPlugins,
@@ -264,7 +265,7 @@ export function ManageMarketplaces({
           logEvent('tengu_marketplace_removed', {
             marketplace_name:
               state.name as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-            plugins_uninstalled: removedPlugins.length,
+            plugins_uninstalled: state.installedPlugins?.length || 0,
           })
           continue
         }
