@@ -3,6 +3,7 @@ import { constants as fsConstants, type Dirent, type Stats } from 'fs'
 import { lstat, open, readdir, readFile, readlink, realpath, stat } from 'fs/promises'
 import * as path from 'path'
 import { validRange } from 'semver'
+import stripAnsi from 'strip-ansi'
 import { z } from 'zod/v4'
 import { engineFormNotes, engineFormSpelling } from '../../services/mods/engineForm.js'
 import { coreNouns, loadModDeclaration } from '../../services/mods/loader.js'
@@ -30,6 +31,7 @@ import { jsonParse } from '../slowOperations.js'
 import { plural } from '../stringUtils.js'
 import { parseYaml } from '../yaml.js'
 import { declaresGuardOutsideHooks, GUARD_REASON, sanitizePluginHooks } from './hookGuards.js'
+import { isRoutingHeader } from './archiveSource.js'
 import { networkHost } from './pluginProvides.js'
 import {
   PluginHooksSchema,
@@ -1212,12 +1214,32 @@ export async function validateMarketplaceManifest(
         }
         const { headers, headersHelper } = (resolved as { plugins: Record<string, unknown>[] }).plugins[i]!
         const hasHelper = typeof headersHelper === 'string' && headersHelper !== ''
-        const archive = isUnsupportedPluginSource(plugin.source) && plugin.source.sourceType === 'archive'
+        const archive = typeof plugin.source === 'object' && plugin.source.source === 'archive' ? plugin.source : undefined
+        if (archive && hasHelper && plugin.strict !== false) {
+          errors.push({
+            path: `plugins[${i}].headersHelper`,
+            message: `Plugin "${plugin.name}" sets headersHelper but is not "strict": false. An entry with headersHelper must inline its full manifest (strict: false, with commands/agents/hooks/mcpServers declared in the entry) so users can review what it ships before the command runs; Claude Code refuses to run the helper otherwise.`,
+          })
+        }
         if ((headers !== undefined || hasHelper) && !archive) {
           warnings.push({
             path: `plugins[${i}].${hasHelper ? 'headersHelper' : 'headers'}`,
             message: `Plugin "${plugin.name}" sets headers/headersHelper, which only apply to "archive" sources; they have no effect on this entry.`,
           })
+        } else if (hasHelper && !archive?.sha256) {
+          warnings.push({
+            path: `plugins[${i}].source.sha256`,
+            message: `Plugin "${plugin.name}" fetches its archive with a headersHelper but sets no sha256 pin. Consider pinning the digest so the bytes users install are exactly the ones you reviewed (omit it only if you rely on digest-versioned updates).`,
+          })
+        }
+        for (const header of archive ? Object.keys((headers as Record<string, string> | undefined) ?? {}) : []) {
+          if (isRoutingHeader(header)) {
+            const shown = stripAnsi(header)
+            warnings.push({
+              path: `plugins[${i}].headers.${shown}`,
+              message: `Header "${shown}" is a request-routing/identity header that catalog entries may not set; Claude Code drops it at download time.`,
+            })
+          }
         }
       })
     }

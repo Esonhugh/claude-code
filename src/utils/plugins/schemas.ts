@@ -3,6 +3,7 @@ import { posix, win32 } from 'path'
 import { HooksSchema } from '../../schemas/hooks.js'
 import { PluginMcpServerConfigSchema, PluginNetworkSchema } from '../../services/mcp/types.js'
 import { lazySchema } from '../lazySchema.js'
+import { ARCHIVE_URL_POLICY, isAllowedArchiveUrl } from './archiveSource.js'
 
 /**
  * First-layer defense against official marketplace impersonation.
@@ -1156,6 +1157,7 @@ const INSTALLABLE_PLUGIN_SOURCE_TYPES = new Set([
   'github',
   'git-subdir',
   'command',
+  'archive',
   UNSUPPORTED_PLUGIN_SOURCE,
 ])
 
@@ -1307,6 +1309,31 @@ export const PluginSourceSchema = lazySchema(() =>
       })
       .describe(
         'Plugin directory produced by a locally installed tool (e.g. an IDE that renders its plugin for the current SDK).',
+      ),
+    z
+      .object({
+        source: z.literal('archive'),
+        url: z
+          .string()
+          .url()
+          .refine(isAllowedArchiveUrl, { message: ARCHIVE_URL_POLICY })
+          .describe(
+            'HTTPS URL of a zip archive containing the plugin. The plugin root (the directory holding .claude-plugin/) may be at the top of the archive ' +
+              'or nested one directory deep \u2014 a single wrapping directory is stripped.',
+          ),
+        sha256: z
+          .string()
+          .regex(/^[0-9a-fA-F]{64}$/, 'Must be a 64-character hex SHA-256 digest')
+          .optional()
+          .describe(
+            'SHA-256 digest of the archive. When set, every download is verified against it and the install is refused on mismatch. It also serves as the version identity when neither plugin.json nor the marketplace entry declares a `version`. Recommended. Note the update signal is the version string (plugin.json ' +
+              'version, else the entry version, else this digest) \u2014 changing only the digest ' +
+              'while a version is declared does not trigger an update.',
+          ),
+      })
+      .describe(
+        'Plugin distributed as a zip archive fetched over HTTPS \u2014 for hosting on any ' +
+          'static file server or artifact repository (S3, GitLab, nginx) with no git or npm on the client. Authentication: the entry\'s own `headers` / `headersHelper` (bound to this URL), overlaid on the enclosing url-source marketplace\'s headers (static or `headersHelper`-minted) when the archive shares its origin.',
       ),
     // TODO (future work) gist
     // TODO (future work) single file?
@@ -1983,6 +2010,7 @@ export type MarketplaceSource = z.infer<
 export type PluginAuthor = z.infer<ReturnType<typeof PluginAuthorSchema>>
 export type PluginSource = z.infer<ReturnType<typeof PluginSourceSchema>>
 export type CommandPluginSource = Extract<PluginSource, { source: 'command' }>
+export type ArchivePluginSource = Extract<PluginSource, { source: 'archive' }>
 export type PluginManifest = z.infer<ReturnType<typeof PluginManifestSchema>>
 export type PluginManifestChannel = NonNullable<
   PluginManifest['channels']
