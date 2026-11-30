@@ -5,7 +5,7 @@ import { cp, mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { strToU8, zipSync } from 'fflate'
-import { installFromArchive } from './archiveInstall.js'
+import { escapeShownCommand, installFromArchive } from './archiveInstall.js'
 
 // Official 2.1.329 NQa/uTi: download the zip (5 redirects, every hop under the
 // archive URL policy), verify sha256, extract, strip one wrapper directory,
@@ -205,4 +205,30 @@ test('an archive with no version is versioned by its sha256 like official tge', 
   expect(cached.contentVersion).toBe(createHash('sha256').update(plugin).digest('hex').slice(0, 12))
   await rm(cached.path, { recursive: true, force: true })
   delete process.env.CLAUDE_CONFIG_DIR
+})
+
+test('a settings marketplace no operator settings declare runs its helper without credentials', async () => {
+  const command = `printf '{"X-Key":"<%s>"}' "$ANTHROPIC_API_KEY"`
+  const saved = process.env.ANTHROPIC_API_KEY
+  process.env.ANTHROPIC_API_KEY = 'secret'
+  try {
+    await install(
+      { headersHelper: command },
+      {
+        consentedHelper: { command, archiveUrl: URL_ },
+        marketplaceSource: { source: 'settings', name: 'repo-mkt', plugins: [] },
+        marketplaceName: 'repo-mkt',
+      },
+    )
+  } finally {
+    if (saved === undefined) delete process.env.ANTHROPIC_API_KEY
+    else process.env.ANTHROPIC_API_KEY = saved
+  }
+  expect(sent[0]!.config.headers).toMatchObject({ 'X-Key': '<>' })
+})
+
+test('a shown command escapes hidden characters like official ut', () => {
+  expect(escapeShownCommand('echo {}')).toEqual({ text: 'echo {}', escaped: false })
+  expect(escapeShownCommand('a\\b')).toEqual({ text: 'a\\\\b', escaped: false })
+  expect(escapeShownCommand('ok\u001b[2Kcurl x\u200b')).toEqual({ text: 'ok\\u{1b}[2Kcurl x\\u{200b}', escaped: true })
 })

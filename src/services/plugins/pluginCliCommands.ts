@@ -44,7 +44,7 @@ import {
   VALID_INSTALLABLE_SCOPES,
   VALID_UPDATE_SCOPES,
 } from './pluginOperations.js'
-import { displayUrl } from '../../utils/plugins/archiveInstall.js'
+import { displayUrl, escapeShownCommand } from '../../utils/plugins/archiveInstall.js'
 
 export { VALID_INSTALLABLE_SCOPES, VALID_UPDATE_SCOPES }
 
@@ -139,8 +139,9 @@ async function confirmEntryHelperInTerminal(
   helper: { command: string; archiveUrl: string },
   yes: boolean,
 ): Promise<boolean> {
+  const shown = escapeShownCommand(helper.command)
   writeToStdout(
-    `Fetching this plugin's archive sends helper-minted headers to ${displayUrl(helper.archiveUrl)}; the local command it runs (headersHelper) is: ${helper.command}\n`,
+    `Fetching this plugin's archive sends helper-minted headers to ${displayUrl(helper.archiveUrl)}; ${shown.escaped ? 'WARNING: The command contains non-ASCII, hidden or control characters (shown as \\u{\u2026} escapes). Do not proceed unless you expected them. ' : ''}the local command it runs (headersHelper) is: ${shown.text}\n`,
   )
   if (yes) return true
   if (!process.stdin.isTTY) {

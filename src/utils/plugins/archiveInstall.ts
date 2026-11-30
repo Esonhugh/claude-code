@@ -7,6 +7,7 @@ import { getClaudeConfigHomeDir } from '../envUtils.js'
 import { errorMessage } from '../errors.js'
 import { execFileNoThrowWithCwd } from '../execFileNoThrow.js'
 import { getFsImplementation } from '../fsOperations.js'
+import { getSettingsForSource } from '../settings/settings.js'
 import { withoutCredentialEnv } from '../subprocessEnv.js'
 import { ARCHIVE_URL_POLICY, isAllowedArchiveUrl, isRoutingHeader } from './archiveSource.js'
 import { classifyFetchError, logPluginFetch } from './fetchTelemetry.js'
@@ -25,6 +26,33 @@ type ArchiveEntry = Record<string, unknown> & {
   headers?: Record<string, string>
   headersHelper?: string
   strict?: boolean
+}
+
+/**
+ * Official 2.1.329 ut: a command shown for review keeps only printable ASCII;
+ * anything else is written as a \\u{...} escape so it cannot hide its text.
+ */
+export function escapeShownCommand(command: string): { text: string; escaped: boolean } {
+  let escaped = false
+  const text = command.replace(/[^\x20-\x5b\x5d-\x7e]/gu, char => {
+    if (char === '\\') return '\\\\'
+    escaped = true
+    return `\\u{${char.codePointAt(0)!.toString(16)}}`
+  })
+  return { text, escaped }
+}
+
+// Official 2.1.329 WTo: the settings tiers whose declarations the operator wrote.
+const OPERATOR_SETTING_SOURCES = ['policySettings', 'flagSettings', 'userSettings'] as const
+
+function declaredByOperator(marketplaceName: string | undefined): boolean {
+  return (
+    marketplaceName !== undefined &&
+    OPERATOR_SETTING_SOURCES.some(
+      source =>
+        getSettingsForSource(source)?.extraKnownMarketplaces?.[marketplaceName]?.source.source === 'settings',
+    )
+  )
 }
 
 export function displayUrl(url: string): string {
@@ -306,10 +334,11 @@ export async function installFromArchive(
   const entry = options.entry ?? {}
   const shown = displayUrl(source.url)
   const marketplace = options.marketplaceSource
-  const operatorAuthored = marketplace?.source === 'settings'
+  const settingsDeclared = marketplace?.source === 'settings'
+  const operatorAuthored = settingsDeclared && declaredByOperator(options.marketplaceName)
   const hasHelper = typeof entry.headersHelper === 'string' && entry.headersHelper !== ''
   if (hasHelper) {
-    if (entry.strict !== false && !operatorAuthored) {
+    if (entry.strict !== false && !settingsDeclared) {
       throw new Error(
         `Plugin "${options.pluginName}" declares a headersHelper but is not strict:false \u2014 an entry with headersHelper must inline its manifest so its capabilities can be reviewed before the command runs.`,
       )
