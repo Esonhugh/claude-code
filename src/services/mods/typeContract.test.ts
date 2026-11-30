@@ -104,6 +104,15 @@ describe('Mod type contracts', () => {
     `)).toEqual({ nouns: [',', ';', 'conditional', 'next'], state: [{ plugin: 'owner', keys: ['conditional', 'next'] }] })
   })
 
+  test('names the line and column of a parse error and drops invisible characters from it, as official does', () => {
+    expect(() => parseModTypeContract("declare module 'claude-code' { interface PluginState { p: { a: string } ")).toThrow(
+      'does not parse as TypeScript: Unexpected end of file (line 1, column 72)',
+    )
+    expect(() => parseModTypeContract("declare module 'claude-code' {\n  interface PluginState { p: { a\u200b: string } }\n}\n")).toThrow(
+      'does not parse as TypeScript: Unexpected (line 2, column 33)',
+    )
+  })
+
   test('allows an empty contract and type-only exports without augmentation', () => {
     expect(parseModTypeContract('')).toEqual({ nouns: [], state: [] })
     expect(parseModTypeContract('export {}; export type Value<T> = T extends string ? { ok: T } : never'))

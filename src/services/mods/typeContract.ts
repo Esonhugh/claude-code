@@ -147,7 +147,10 @@ export function parseModTypeContract(text: string): ModTypeContract {
   try {
     output = transpiler.transformSync(text)
   } catch (error) {
-    throw new Error(`does not parse as TypeScript: ${String(error)}`)
+    // Official 2.1.329 drops invisible characters from Bun's message and names the position it reports.
+    const position = (error as { position?: { line: number; column: number } | null }).position
+    const message = (error instanceof Error ? error.message : String(error)).replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Default_Ignorable_Code_Point}\u2028\u2029]/gu, '').trim()
+    throw new Error(`does not parse as TypeScript: ${message}${position ? ` (line ${position.line}, column ${position.column})` : ''}`)
   }
   const tokens = scanContract(text)
   if (output.replace(/^\s*export\s*\{\s*\};?\s*$/gm, '').trim()) {
