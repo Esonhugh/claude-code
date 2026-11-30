@@ -485,6 +485,8 @@ async function findMarketplacePlugin(plugin: string): Promise<
   let marketplaceInstallLocation: string | undefined
 
   if (marketplaceName) {
+    // As official 2.1.329 G_n/z_n: a full id reads the registry first, so a corrupted one fails the install.
+    await loadKnownMarketplacesConfig()
     const pluginInfo = await getPluginById(plugin)
     if (pluginInfo) {
       foundPlugin = pluginInfo.entry
@@ -545,8 +547,6 @@ export async function installPluginOp(
   const { name: pluginName, marketplace: marketplaceName } =
     parsePluginIdentifier(plugin)
 
-  // As official 2.1.329 G_n: a full id reads the registry first, so a corrupted one fails the install.
-  if (marketplaceName) await loadKnownMarketplacesConfig()
   const found = await findMarketplacePlugin(plugin)
   const foundPlugin = found?.entry
   const foundMarketplace = found?.marketplace

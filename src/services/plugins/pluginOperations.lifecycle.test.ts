@@ -246,6 +246,9 @@ if (!process.env.PLUGIN_OPS_LIFECYCLE_TEST_CHILD) {
       await expect(ops.installPluginOp('p@mkt', 'local')).rejects.toThrow(
         'Marketplace configuration file is corrupted: broken.source.repo:',
       )
+      await expect(ops.findEntryHelperForInstall('p@mkt', 'local')).rejects.toThrow(
+        'Marketplace configuration file is corrupted: broken.source.repo:',
+      )
     } finally {
       writeFileSync(known, original)
     }

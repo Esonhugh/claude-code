@@ -177,7 +177,12 @@ export async function installPlugin(
 ): Promise<void> {
   let progress: Progress | undefined
   try {
-    const entryHelper = await findEntryHelperForInstall(plugin, scope)
+    const entryHelper = await findEntryHelperForInstall(plugin, scope).catch(
+      async (error: unknown) => {
+        progress = await startProgress(`Installing plugin "${plugin}"...`)
+        throw error
+      },
+    )
     if (entryHelper && !(await confirmEntryHelperInTerminal(entryHelper, yes))) {
       // biome-ignore lint/suspicious/noConsole:: intentional console output
       console.error('Aborted \u2014 the command was not run.')
