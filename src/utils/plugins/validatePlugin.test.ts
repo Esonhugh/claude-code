@@ -254,6 +254,24 @@ describe('hooks module author validation', () => {
     }])
   })
 
+  test('skips a hooks file whose name differs only by letter case from another and reports listed Windows aliases', async () => {
+    const root = await pluginRoot()
+    const hooks = JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo hi' }] }] } })
+    await mkdir(join(root, 'hooks'))
+    await writeFile(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'cases', hooks: ['./h~1.json', './OK.json'] }))
+    await writeFile(join(root, 'hooks', 'hooks.json'), hooks)
+    await writeFile(join(root, 'hooks', 'HOOKS.json'), hooks)
+    await writeFile(join(root, 'h~1.json'), hooks)
+    await writeFile(join(root, 'ok.json'), hooks)
+    const results = (await validatePluginContents(root)).filter(result => result.fileType === 'hooks')
+    const rename = (others: string, spelled: string) => `${others} and ${spelled} differ only by letter case or Unicode form. macOS or Windows can open one for the other and Linux does not, so hooks can load that are not listed here. Rename so that ${spelled} is the one spelling, or the names are unalike.`
+    expect(results.map(({ filePath, errors, warnings }) => ({ file: filePath.slice(root.length + 1), errors, warnings }))).toEqual([
+      { file: 'h~1.json', errors: [{ path: 'hooks../h~1.json', message: 'Windows can open this path as another file, so hooks can load that are not listed here. Spell it without a backslash, a colon, a name ending in a dot or a space, or a short name such as NAME~1.' }], warnings: [] },
+      { file: 'hooks/hooks.json', errors: [{ path: 'hooks/hooks.json', message: rename('"HOOKS.json"', '"hooks.json"') }], warnings: [] },
+      { file: 'OK.json', errors: [{ path: 'OK.json', message: rename('"ok.json"', '"OK.json"') }], warnings: [] },
+    ])
+  })
+
   test('reads, hashes and compiles each listed .wasm file as the official build does', async () => {
     const head = [0, 97, 115, 109, 1, 0, 0, 0]
     // (func (export "answer") (result i32) i32.const 42)
