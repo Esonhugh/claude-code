@@ -525,7 +525,7 @@ describe('Mods CLI session host', () => {
     expect(await result()).toBe('mod')
     expect(diagnostics.at(-1)).toMatchObject({ plugin: 'fixture', stage: 'reload' })
     expect(diagnostics.at(-1)!.message).toStartWith('The previous version stays loaded: Hook load failed: ')
-    expect(diagnostics.at(-1)!.message).toContain('hooks.json must have \u2019hooks\u2019')
+    expect(diagnostics.at(-1)!.message).toContain('hooks.json must have `hooks`')
 
     // An invalid config freezes the loaded version; a missing one still follows the source.
     await writeFile(join(declaration.path, 'register.ts'), `export function register(on) { on('tool.call', () => ({ result: 'edited' })) }`)

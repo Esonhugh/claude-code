@@ -141,8 +141,16 @@ describe('plugin module declarations', () => {
     const empty = PluginHooksSchema().safeParse({ modules: [] })
     expect(empty.success).toBe(false)
     expect(empty.error?.issues[0]?.message).toBe(
-      "hooks.json must have 'hooks' (the hook matchers) or 'modules' (hooks modules), or both",
+      'hooks.json must have `hooks` (the hook matchers) or `modules` (hooks modules), or both',
     )
     expect(PluginHooksSchema().safeParse({ hooks: {}, modules: [] }).success).toBe(true)
+  })
+  test('refuses a surface key and drops $schema like official 2.1.329', () => {
+    const surface = PluginHooksSchema().safeParse({ hooks: {}, surface: 'board' })
+    expect(surface.error?.issues.map(issue => [issue.path.join('.'), issue.message])).toEqual([
+      ['surface', 'hooks.json `surface` is gone: name the module in the Client element, `Client({ module: "./board.tsx", key })`, a path relative to the file that builds it'],
+    ])
+    expect(PluginHooksSchema().parse({ $schema: 'https://x.example/s.json', hooks: {} })).toEqual({ $schema: 'https://x.example/s.json', hooks: {} })
+    expect(PluginHooksSchema().parse({ $schema: 1, hooks: {} })).toEqual({ hooks: {} })
   })
 })
