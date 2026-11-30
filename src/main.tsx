@@ -6460,7 +6460,7 @@ async function run(): Promise<CommanderCommand> {
 
   pluginCmd
     .command('validate <path>')
-    .description('Validate a plugin or marketplace manifest')
+    .description('Validate a plugin or marketplace manifest, or the skills, agents, and commands in a directory')
     .option('--json', 'Output the validation report as JSON (same exit codes)')
     .option(
       '--strict',
