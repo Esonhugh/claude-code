@@ -1269,7 +1269,11 @@ async function cacheMarketplaceFromGit(
     onProgress,
     `Cloning repository (timeout: ${timeoutSec}s): ${redactUrlCredentials(gitUrl)}${refMessage}`,
   )
+  // Official 2.1.329 clones into "<name>..clone"; the publication lock keeps it
+  // ours, and a leftover from a killed clone is removed first.
+  const staging = `${cachePath}..clone`
   await publishDirectory(cachePath, async stagingPath => {
+    await getFsImplementation().rm(stagingPath, { recursive: true, force: true })
     const cloneStarted = performance.now()
     const result = await gitClone(gitUrl, stagingPath, ref, sparsePaths)
     logPluginFetch(
@@ -1284,7 +1288,7 @@ async function cacheMarketplaceFromGit(
         `Failed to clone marketplace repository: ${result.stderr}`,
       )
     }
-  })
+  }, undefined, staging)
   safeCallProgress(onProgress, 'Clone complete, validating marketplace…')
 }
 
@@ -1473,7 +1477,7 @@ function getCachePathForSource(source: MarketplaceSource): string {
           ? basename(source.path).replace('.json', '')
           : source.source === 'directory'
             ? basename(source.path)
-            : 'temp_' + Date.now()
+            : `temp_git_${Date.now()}_${Math.random().toString(36).slice(2, 8).padEnd(1, '0')}`
   return tempName
 }
 

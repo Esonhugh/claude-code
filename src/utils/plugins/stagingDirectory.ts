@@ -28,10 +28,10 @@ export async function publishDirectory(
   finalPath: string,
   build: (stagingPath: string) => Promise<void>,
   zipPath?: string,
+  staging = `${finalPath}.tmp.${process.pid}.${randomUUID()}`,
 ): Promise<void> {
   await mkdir(dirname(finalPath), { recursive: true })
   const release = await publicationLock(finalPath, true)
-  const staging = `${finalPath}.tmp.${process.pid}.${randomUUID()}`
   let backup: string | undefined
   const errors: unknown[] = []
   try {
