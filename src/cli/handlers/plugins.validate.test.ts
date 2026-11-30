@@ -865,4 +865,10 @@ test('a directory with no manifest validates the hooks of the plugin folders und
   await mkdir(join(base, 'fifo', 'c', '.claude-plugin'), { recursive: true })
   execFileSync('mkfifo', [join(base, 'fifo', 'c', '.claude-plugin', 'plugin.json')])
   expect(await runValidate(join(base, 'fifo'))).toContain(`Validating hooks: ${join(base, 'fifo', 'c', '.claude-plugin', 'plugin.json')}\n\n${figures.warning} Found 1 warning:\n\n  ${figures.pointer} directory: plugin.json was not read for the hooks files it names`)
+
+  await mkdir(join(base, 'proj', '.claude', 'skills', 'x'), { recursive: true })
+  await mkdir(join(base, 'other'), { recursive: true })
+  await writeFile(join(base, 'proj', '.claude', 'skills', 'x', 'SKILL.md'), '---\ndescription: d\n---\nx\n')
+  await symlink('../other', join(base, 'proj', 'lnk'))
+  expect(await runValidate(join(base, 'proj'), { strict: true })).toBe(`Validating components in: ${join(base, 'proj')}\n\n${figures.tick} Validation passed\n\nexit=0`)
 })

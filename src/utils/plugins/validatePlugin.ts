@@ -1935,13 +1935,14 @@ async function probeFile(file: string): Promise<'there' | 'absent' | 'unsure'> {
 
 async function throughLink(root: string, relative: string): Promise<boolean> {
   let current = root
+  let linked = false
   for (const part of relative.split(path.sep).filter(Boolean)) {
     current = path.join(current, part)
     const stats = await lstat(current).catch(() => undefined)
     if (!stats) return false
-    if (stats.isSymbolicLink()) return true
+    linked ||= stats.isSymbolicLink()
   }
-  return false
+  return linked
 }
 
 // Official 2.1.329 reads hooks in a folder with no manifest and in the plugin folders it holds: the children of a
