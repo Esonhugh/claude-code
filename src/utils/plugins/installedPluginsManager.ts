@@ -1136,6 +1136,27 @@ export function removeAllPluginsForMarketplace(marketplaceName: string): {
 }
 
 /**
+ * Drop the install records of plugins a marketplace renamed, keeping managed
+ * ones, as official 2.1.329 does; the new name installs on its own.
+ */
+export function removeRenamedPluginInstallations(
+  renames: readonly { oldId: string }[],
+): void {
+  const data = loadInstalledPluginsFromDisk()
+  let changed = false
+  for (const { oldId } of renames) {
+    const entries = data.plugins[oldId]
+    if (!entries) continue
+    const managed = entries.filter(entry => entry.scope === 'managed')
+    if (managed.length === entries.length) continue
+    if (managed.length > 0) data.plugins[oldId] = managed
+    else delete data.plugins[oldId]
+    changed = true
+  }
+  if (changed) saveInstalledPluginsV2(data)
+}
+
+/**
  * Predicate: is this installation relevant to the current project context?
  *
  * V2 installed_plugins.json may contain project-scoped entries from OTHER
