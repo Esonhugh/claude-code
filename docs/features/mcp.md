@@ -194,6 +194,15 @@ Location: /tmp/claude-0/mcpw/.mcp.json
 - `visibility` 里没有 `"model"` 的工具不会发给模型。`ListMcpResourcesTool` 的列表里也不列出 `ui://` 页面和 MIME 为 `text/html;profile=mcp-app` 的资源，模型知道 URI 的话仍然可以直接读。
 - 终端界面不显示这些页面，只显示文字结果，和官方一致。`mcp_status` 的工具总会带上 `_meta.ui`（system init 的 capabilities 含 `mcp_tool_ui_meta_v1` 时可用）。SDK 客户端要显示页面时，启动 CLI 前设置 `CLAUDE_CODE_MCP_APPS_HOST=1`，CLI 会向 server 声明 `io.modelcontextprotocol/ui` 扩展，客户端再用 `mcp_read_resource` 和 `mcp_call` 读页面、调工具。
 
+## MCP skills（Skill over MCP，实验）
+
+声明了 `io.modelcontextprotocol/skills` 扩展的 server 可以通过 `skills/list`、`skills/get` 提供 skill，加载后显示为 `/<server>:<skill>`。官方 2.1.329 没有开放这个功能，2.1.332 默认由远程开关关闭。本 fork 也默认关闭，启动前设置 `CLAUDE_CODE_EXPERIMENTAL_SKILL_OVER_MCP=1` 才会开启。
+
+- 只对协商到 MCP `2026-07-28` 及以后版本的连接发送 `skills/list`、`skills/get`，旧协议连接不发。
+- 和官方 2.1.332 一样，每个条目必须带文件清单 `resources: [{ uri, digest: "sha256:<hex>", size }]`。名字要是小写 kebab-case 并和 URI 最后一段相同；最多 512 个文件，总计不超过 16 MiB，`SKILL.md` 不超过 1 MiB。目录 URI 不能含 `$` 或 `"`。`resources: "dynamic"` 和没有清单的条目不加载。
+- 读到的 `SKILL.md` 大小和 sha256 必须与清单一致，frontmatter 必须与列表里的一致，否则不加载。
+- Codex Apps 托管的 skills 不受这个开关影响。
+
 ## 说明
 
 画面来自实际运行：`weather` 是一个用 MCP SDK 写的 20 行示例 server；模型回复由测试用假 API 按脚本生成。

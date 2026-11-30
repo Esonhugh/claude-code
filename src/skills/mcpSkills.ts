@@ -30,7 +30,9 @@ const READ_TIMEOUT_MS = 10_000
 const MAX_CODEX_APP_RESOURCE_PAGES = 10
 const MAX_SKILL_LIST_PAGES = 20
 const MAX_SKILLS = 100
-const MAX_SKILL_RESOURCES = 1_000
+const MAX_SKILL_RESOURCES = 512
+const MAX_SKILL_TOTAL_BYTES = 16 * 1024 * 1024
+const SKILL_NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u
 const MAX_SKILL_NAME_CHARS = 64
 const MAX_QUALIFIED_NAME_CHARS = 128
 const MAX_PACKAGE_URI_CHARS = 1_024
@@ -42,13 +44,13 @@ const CACHE_TTL_MS = 30_000
 const SkillResourceSchema = z.object({
   uri: z.string(),
   digest: z.string(),
+  size: z.number().int().nonnegative(),
 })
 
 const SkillsListEntrySchema = z.object({
   uri: z.string(),
-  digest: z.string().nullish(),
   frontmatter: z.record(z.string(), z.unknown()),
-  resources: z.array(SkillResourceSchema).optional(),
+  resources: z.union([z.array(SkillResourceSchema), z.literal('dynamic')]),
 })
 
 const SkillsListResultSchema = z.object({
@@ -71,6 +73,7 @@ type SkillDescriptor = {
   resourceUri: string
   loadedFrom: 'mcp' | 'codex_app'
   digest?: string
+  size?: number
   frontmatter?: Record<string, unknown>
   resources?: SkillResource[]
 }
@@ -259,13 +262,6 @@ function skillUrisFromInstructions(instructions: string | undefined): string[] {
   return [...uris]
 }
 
-function validatedSkillEntryDigest(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined
-  if (charCount(value) > MAX_SKILL_ENTRY_FIELD_CHARS) return undefined
-  const match = /^(?:sha256:)?([0-9a-fA-F]{64})$/u.exec(value.trim())
-  return match?.[1]?.toLowerCase()
-}
-
 function validatedManifestDigest(value: string): string | null {
   if (charCount(value) > MAX_SKILL_ENTRY_FIELD_CHARS) return null
   return /^sha256:([0-9a-f]{64})$/u.exec(value)?.[1] ?? null
@@ -273,8 +269,8 @@ function validatedManifestDigest(value: string): string | null {
 
 function validatedSkillResources(
   skillUri: string,
-  resources: Array<{ uri: string; digest: string }>,
-): SkillResource[] | null {
+  resources: Array<{ uri: string; digest: string; size: number }>,
+): { resources: SkillResource[]; size: number } | null {
   if (resources.length === 0 || resources.length > MAX_SKILL_RESOURCES) {
     return null
   }
@@ -284,6 +280,8 @@ function validatedSkillResources(
   const directoryPath = skillUrl.pathname.slice(0, -'SKILL.md'.length)
   const seenUris = new Set<string>()
   const validated: SkillResource[] = []
+  let totalBytes = 0
+  let skillMdSize: number | undefined
 
   for (const resource of resources) {
     const url = validatedSkillUrl(resource.uri, MAX_RESOURCE_URI_CHARS)
@@ -300,33 +298,41 @@ function validatedSkillResources(
     }
     seenUris.add(resource.uri)
     validated.push({ uri: resource.uri, digest })
+    totalBytes += resource.size
+    if (resource.uri === skillUri) skillMdSize = resource.size
   }
 
-  return seenUris.has(skillUri) ? validated : null
-}
-
-function descriptorFromSkillEntry(
-  entry: {
-    uri: string
-    digest?: string | null
-    frontmatter: Record<string, unknown>
-    resources?: Array<{ uri: string; digest: string }>
-  },
-  serverName: string,
-): SkillDescriptor | null {
-  if (charCount(entry.uri) > MAX_SKILL_ENTRY_FIELD_CHARS) return null
   if (
-    entry.digest !== undefined &&
-    entry.digest !== null &&
-    !validatedSkillEntryDigest(entry.digest)
+    skillMdSize === undefined ||
+    skillMdSize > MAX_MCP_SKILL_CONTENT_BYTES ||
+    totalBytes > MAX_SKILL_TOTAL_BYTES
   ) {
     return null
   }
+  return { resources: validated, size: skillMdSize }
+}
+
+function descriptorFromSkillEntry(
+  entry: z.output<typeof SkillsListEntrySchema>,
+  serverName: string,
+): SkillDescriptor | null {
+  if (charCount(entry.uri) > MAX_SKILL_ENTRY_FIELD_CHARS) return null
+  // Dynamic skills have no file list to verify, so official builds decline them.
+  if (entry.resources === 'dynamic') return null
 
   const resourceUri = validatedSkillResourceUri(entry.uri)
   const skillName = normalizedLabel(entry.frontmatter.name)
   const uriSkillName = resourceUri ? skillNameFromUri(resourceUri) : null
-  if (!resourceUri || !skillName || skillName !== uriSkillName) return null
+  if (
+    !resourceUri ||
+    // $ would collide with $ARGUMENTS-style placeholders in the skill text.
+    /[$"]/u.test(resourceUri) ||
+    !skillName ||
+    !SKILL_NAME_PATTERN.test(skillName) ||
+    skillName !== uriSkillName
+  ) {
+    return null
+  }
 
   const description = normalizedDescription(entry.frontmatter.description)
   if (description === null) return null
@@ -334,20 +340,21 @@ function descriptorFromSkillEntry(
   const name = `${serverName}:${skillName}`
   if (charCount(name) > MAX_QUALIFIED_NAME_CHARS) return null
 
-  const resources = entry.resources
-    ? validatedSkillResources(resourceUri, entry.resources)
-    : undefined
-  if (entry.resources && !resources) return null
-  const skillResource = resources?.find(resource => resource.uri === resourceUri)
+  const manifest = validatedSkillResources(resourceUri, entry.resources)
+  if (!manifest) return null
+  const skillResource = manifest.resources.find(
+    resource => resource.uri === resourceUri,
+  )
 
   return {
     name,
     description,
     resourceUri,
     loadedFrom: 'mcp',
-    digest: skillResource?.digest ?? validatedSkillEntryDigest(entry.digest),
+    digest: skillResource?.digest,
+    size: manifest.size,
     frontmatter: entry.frontmatter,
-    resources,
+    resources: manifest.resources,
   }
 }
 
@@ -754,6 +761,12 @@ async function buildEagerSkillCommand(
       ? await readMcpSkillDiskCache(client.name, descriptor)
       : null
     const markdown = cached?.skillMd ?? (await readSkillContent(client, descriptor))
+    if (
+      descriptor.size !== undefined &&
+      Buffer.byteLength(markdown, 'utf8') !== descriptor.size
+    ) {
+      throw new Error('MCP skill size mismatch')
+    }
     const contentHash = hashMcpSkillContent(markdown)
     if (descriptor.digest && descriptor.digest !== contentHash) {
       throw new Error('MCP skill digest mismatch')
