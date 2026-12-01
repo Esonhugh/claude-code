@@ -12,6 +12,17 @@
 - `## 2.1.88 base` 是唯一基线条目，固定放在文件末尾，不作为 release note。
 - `bun run check:changelog` 是格式规范的可执行门禁；发布时还会校验 tag 版本与最新发布条目一致。
 
+## 2026-12-01 - 插件：headless 启动时安装 settings 声明的 marketplace 上已启用的插件（对齐官方版本）
+
+### 变更内容
+
+#### 修复
+
+- `claude -p` 启动时，user/project settings 的 `extraKnownMarketplaces` 新加入或更新的 marketplace 上，`enabledPlugins` 已启用的插件在本次运行就写入 `installed_plugins.json` 并完成缓存，`plugin list` 随即显示为已安装；此前要到下一次运行才安装。和官方 2.1.332 一样，没有启用的依赖不会自动补装，`plugin list` 显示 `Dependency "…" is not installed`；交互模式不变（#1650）。
+
+### 测试覆盖
+
+- `src/utils/plugins/headlessPluginInstall.test.ts`：在隔离的配置目录下，headless 安装第一次运行就记录 settings marketplace 上启用的插件；只启用依赖方时不补装依赖（#1650）。
 ## 2026-12-01 - 插件：安装 git 来源的插件不再把 .git 留在缓存里（对齐官方版本）
 
 ### 变更内容
