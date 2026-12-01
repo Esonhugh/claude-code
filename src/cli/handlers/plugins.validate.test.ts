@@ -754,6 +754,20 @@ test('an MCP file plugin.json lists that starts with a BOM gets MCPJSON_UNPARSEA
   expect(report.directory.undecided).toEqual([])
 })
 
+test('a .mcp.json BOM finding comes after the README and LICENSE findings, like official 2.1.332', async () => {
+  const root = await pluginRoot('root-mcp-bom-order')
+  await writeFile(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'root-mcp-bom-order', icon: './nope.png', homepage: 'http://e.com' }))
+  await writeFile(join(root, '.mcp.json'), `\uFEFF${JSON.stringify({ mcpServers: { a: { command: 'x' } } })}`)
+  const report = JSON.parse((await runValidate(root, { json: true })).replace(/exit=\d$/, ''))
+  expect(report.directory.findings.map((f: { code: string }) => f.code)).toEqual([
+    'README_MISSING',
+    'LICENSE_MISSING',
+    'MCPJSON_UNPARSEABLE',
+    'ICON_INVALID',
+    'LISTING_URL_SCHEME',
+  ])
+})
+
 test('hooks.json drops hook entries official 2.1.329 ignores and refuses guard hooks it cannot load (#1595)', async () => {
   const root = await pluginRoot('guards')
   await writeFile(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'guards' }))
