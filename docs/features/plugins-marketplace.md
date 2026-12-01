@@ -236,7 +236,7 @@ claude plugin eval my-plugin@team-tools --tag fast --json   # 已安装的插件
 ```
 
 - 每次运行是一个独立的 `claude -p` 子进程：临时 git 工作区，独立的 `CLAUDE_CONFIG_DIR`。
-- 默认工具是 `Read` `Glob` `Grep` `Skill`，外加 `Agent`；`Bash` `Write` `Edit` `NotebookEdit` `WebFetch` 和 `mcp__*` 必须用 `--allow-tools` 授权，否则提示 `not granted`。
+- 每次运行都有 `Agent` `Read` `Skill`；`Glob` `Grep` 只在用例 `allowed_tools` 或 `--allow-tools` 写出时提供；`Bash` `Write` `Edit` `NotebookEdit` `WebFetch` 和 `mcp__*` 必须用 `--allow-tools` 授权，否则提示 `not granted`。
 - 指定路径时若识别出插件，默认 `--ablation with-without`：每个用例再跑一组不带插件的基线，报告 Δ；`tool_used: Skill` 只作为插件是否触发的指示，不计分。
 - 规则 grader：`regex`（`last_message` / `trace` / `files`，`contains` / `not_contains` / `count:N`）、`tool_used`、`tool_order`、`file_exists`。
 - 模型 grader：`llm`（`criteria`，`focus` 为 `last_message` / `trace` / `files`）和 `baseline`（与用例目录内的基线 trace JSONL 比较）。judge 每个 grader 投票 3 次，多数 PASS 即通过；`--judge-model` 指定模型，默认小快模型。judge 费用计入 run 的 `costUsd`，另列 `judgeCostUsd`；超过 `--max-cost-usd` 后余下 run 的付费 grader 记为 `skipped: cost ceiling`。
@@ -289,7 +289,7 @@ claude --plugin-url https://example.com/my-plugin.zip   # 下载 zip，只对本
 
 - `--plugin-url` 只接受 `http` / `https`；写成 `ftp://…` 等其他协议时这个插件不会加载，启动时也没有提示；官方 2.1.303 同样不提示。
 - 在 `/plugin` 里安装插件后，要关闭菜单才生效，安装结果只显示 `✓ Installed <name>.`；官方 2.1.329 在菜单里就地启用并显示 `Plugin is now active.`。
-- `claude plugin eval` 和官方 2.1.332 的差异：`tracePath` 指向结果目录 `traces/` 中保留的 trace（官方指向运行后即删除的临时文件）；子进程的参数不同（插件和 MCP server 通过 `--mcp-config` 传入），靠独立配置目录隔离，没有系统级沙箱；没有 mock 的 server 不启动替身进程；agent mock 回放文件名的哈希与官方不同；认证失败时不保留临时目录；`-j` 大于 1 时各 run 的输出顺序不固定。
+- `claude plugin eval` 和官方 2.1.332 的差异：`tracePath` 指向结果目录 `traces/` 中保留的 trace（官方指向运行后即删除的临时文件）；子进程的参数不同（插件和 MCP server 通过 `--mcp-config` 传入），靠独立配置目录隔离，没有系统级沙箱；没有 mock 的 server 不启动替身进程；没有写出 `Glob` / `Grep` 时子进程不提供这两个工具（官方总是提供）；agent mock 回放文件名的哈希与官方不同；认证失败时不保留临时目录；`-j` 大于 1 时各 run 的输出顺序不固定。
 - `claude plugin details` 显示的是插件加载器实际加载的内容。和官方 2.1.329 不同：manifest 写了 `skills` 时只加载写出的路径，不再加载默认的 `skills/` 目录；插件根目录下的 `SKILL.md` 不算作 skill。
 
 ## 说明

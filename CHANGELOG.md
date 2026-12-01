@@ -30,6 +30,7 @@
 #### 已知问题
 
 - `--publish-report` 不上传：官方发布到 claude.ai artifacts（Anthropic 托管服务），本版本只输出“Publishing is unavailable…”并保留本地报告（#1563）。
+- 用例的子进程只在用例 `allowed_tools` 或 `--allow-tools` 明确写出时才提供 `Glob` / `Grep`（本版本默认用内置的 bfs/ugrep 经 Bash 搜索），官方 2.1.332 总是提供（#1563）。
 - agent mock 的回放文件名哈希与官方不同，官方录制的回放文件不能直接复用；`tracePath` 指向结果目录中保留的 trace，而官方指向运行后即删除的临时文件（#1563）。
 
 #### 文档
