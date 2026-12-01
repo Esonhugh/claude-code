@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs'
 import { readdir, readFile } from 'node:fs/promises'
 import { join, relative, resolve } from 'path'
 import type { Grader, ToolRef } from './caseSchema.js'
+import { baselinePrompt, type Judge, llmPrompt, readBaseline, truncateEvidence } from './judge.js'
 
 export type ToolCall = { name: string; input: unknown }
 
@@ -24,7 +25,22 @@ export type GraderResult = {
   explanation: string
   withOnly: boolean
   scored: boolean
+  /** llm/baseline: each judge vote. */
+  judgeVotes?: boolean[]
+  /** llm: the text the judge saw. */
+  evidence?: string
 }
+
+/** What the llm/baseline graders need besides the trace. */
+export type JudgeContext = {
+  judge: Judge
+  caseName: string
+  caseDir: string
+  /** Set when the cost ceiling was crossed before grading: paid graders do not run. */
+  skipPaid: boolean
+}
+
+type Outcome = { passed: boolean; explanation: string; judgeVotes?: boolean[]; evidence?: string }
 
 /** Folds a stream-json transcript into tool calls, the final text and cost. */
 export function parseTrace(raw: string): RunTrace {
@@ -63,18 +79,32 @@ export function parseTrace(raw: string): RunTrace {
   }
 }
 
-async function workspaceText(workspace: string): Promise<string> {
-  const parts: string[] = []
+async function workspaceFiles(workspace: string): Promise<string[]> {
+  const files: string[] = []
   async function walk(dir: string): Promise<void> {
     for (const entry of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
       if (entry.name === '.git') continue
       const path = join(dir, entry.name)
       if (entry.isDirectory()) await walk(path)
-      else if (entry.isFile()) parts.push(await readFile(path, 'utf8').catch(() => ''))
+      else if (entry.isFile()) files.push(path)
     }
   }
   await walk(workspace)
-  return parts.join('\n')
+  return files
+}
+
+async function workspaceText(workspace: string): Promise<string> {
+  const files = await workspaceFiles(workspace)
+  return (await Promise.all(files.map(f => readFile(f, 'utf8').catch(() => '')))).join('\n')
+}
+
+/** A judge outcome: passes on a majority of PASS votes. */
+function verdict(votes: boolean[]): { passed: boolean; explanation: string; judgeVotes: boolean[] } {
+  return {
+    passed: votes.filter(Boolean).length * 2 > votes.length,
+    explanation: `judge votes: ${votes.map(v => (v ? 'PASS' : 'FAIL')).join(' ')}`,
+    judgeVotes: votes,
+  }
 }
 
 function toolRefMatches(ref: ToolRef, call: ToolCall): boolean {
@@ -96,7 +126,8 @@ async function evaluate(
   grader: Grader,
   trace: RunTrace,
   workspace: string,
-): Promise<{ passed: boolean; explanation: string }> {
+  context: JudgeContext,
+): Promise<Outcome> {
   switch (grader.type) {
     case 'regex': {
       const target = grader.target ?? 'last_message'
@@ -152,10 +183,28 @@ async function evaluate(
         explanation: `${grader.path} ${present ? 'present (expected absent)' : 'missing (expected present)'}`,
       }
     }
-    case 'llm':
-    case 'baseline':
-      // Filtered out before any run starts; see pluginEval handler.
-      throw new Error(`${grader.type} graders are not supported yet`)
+    case 'llm': {
+      if (context.skipPaid) return { passed: false, explanation: 'skipped: cost ceiling' }
+      const focus = grader.focus ?? 'last_message'
+      const text =
+        focus === 'trace'
+          ? trace.raw
+          : focus === 'files'
+            ? (await workspaceFiles(workspace)).map(f => relative(workspace, f)).sort().join('\n')
+            : trace.lastMessage
+      const evidence = truncateEvidence(text)
+      return { ...verdict(await context.judge(llmPrompt(grader.criteria, focus, evidence))), evidence }
+    }
+    case 'baseline': {
+      if (context.skipPaid) return { passed: false, explanation: 'skipped: cost ceiling' }
+      let baseline: string
+      try {
+        baseline = await readBaseline(context.caseName, context.caseDir, grader.baseline_file)
+      } catch (error) {
+        return { passed: false, explanation: `failed to read baseline: ${error instanceof Error ? error.message : String(error)}` }
+      }
+      return verdict(await context.judge(baselinePrompt(grader.criteria, baseline, trace.raw)))
+    }
   }
 }
 
@@ -164,13 +213,14 @@ export async function runGraders(
   trace: RunTrace,
   workspace: string,
   ablation: boolean,
+  context: JudgeContext,
 ): Promise<GraderResult[]> {
   const results: GraderResult[] = []
   for (const grader of graders) {
     const withOnly = isWithOnly(grader, ablation)
-    let outcome: { passed: boolean; explanation: string }
+    let outcome: Outcome
     try {
-      outcome = await evaluate(grader, trace, workspace)
+      outcome = await evaluate(grader, trace, workspace, context)
     } catch (error) {
       outcome = { passed: false, explanation: `grader threw: ${error instanceof Error ? error.message : String(error)}` }
     }
@@ -181,6 +231,8 @@ export async function runGraders(
       explanation: outcome.explanation,
       withOnly,
       scored: !withOnly,
+      ...(outcome.judgeVotes && { judgeVotes: outcome.judgeVotes }),
+      ...(outcome.evidence !== undefined && { evidence: outcome.evidence }),
     })
   }
   return results

@@ -15,7 +15,7 @@ export const GRADER_TYPES = [
 ] as const
 export type GraderType = (typeof GRADER_TYPES)[number]
 
-/** Graders that call a model; this build does not run them yet (#1563). */
+/** Graders that call a model and are skipped once the cost ceiling is crossed. */
 export const PAID_GRADER_TYPES: readonly GraderType[] = ['llm', 'baseline']
 
 export type ToolRef = string | { tool: string; input_match?: string }
@@ -31,7 +31,7 @@ export type GraderConfig =
   | { type: 'tool_order'; before: ToolRef; after: ToolRef }
   | { type: 'tool_used'; tool: string; min?: number; max?: number }
   | { type: 'file_exists'; path: string; exists?: boolean }
-  | { type: 'llm'; criteria: string }
+  | { type: 'llm'; criteria: string; focus?: 'last_message' | 'trace' | 'files' }
   | { type: 'baseline'; baseline_file: string; criteria: string }
 
 export type Grader = GraderConfig & { name: string; weight: number }
@@ -149,7 +149,7 @@ const GRADER_KEYS: Record<GraderType, string[]> = {
   tool_order: ['before', 'after'],
   tool_used: ['tool', 'min', 'max'],
   file_exists: ['path', 'exists'],
-  llm: ['criteria'],
+  llm: ['criteria', 'focus'],
   baseline: ['baseline_file', 'criteria'],
 }
 
@@ -196,6 +196,9 @@ function checkGrader(raw: unknown, path: string, issues: Issues, named: boolean)
       break
     case 'llm':
       issues.string(raw, 'criteria', `${path}.criteria`, true)
+      if (raw.focus !== undefined && !REGEX_TARGETS.includes(raw.focus as string)) {
+        issues.add(`${path}.focus`, 'Invalid input')
+      }
       break
     case 'baseline':
       issues.string(raw, 'baseline_file', `${path}.baseline_file`, true)
@@ -318,5 +321,6 @@ export function graderConfig(grader: Grader): Record<string, unknown> {
     const ref = (r: ToolRef) => (typeof r === 'string' ? { tool: r } : r)
     return { before: ref(order.before), after: ref(order.after) }
   }
+  if (type === 'llm') return { criteria: grader.criteria, focus: grader.focus ?? 'last_message' }
   return config
 }

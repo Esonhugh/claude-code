@@ -3,8 +3,9 @@ import { copyFile, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'path'
 import { execFileNoThrowWithCwd } from '../../execFileNoThrow.js'
-import type { EvalCase } from './caseSchema.js'
+import { type EvalCase, PAID_GRADER_TYPES } from './caseSchema.js'
 import { type GraderResult, isWithOnly, parseTrace, runGraders, scoreOf } from './graders.js'
+import { baselineFileAllowed, createJudge } from './judge.js'
 
 export type Arm = 'with' | 'without'
 
@@ -40,12 +41,33 @@ export type RunSpec = {
   /** argv prefix that starts this CLI, e.g. [execPath, cli.js]. */
   claudeCommand: string[]
   env: NodeJS.ProcessEnv
+  judgeModel: string
+  /** Roots a baseline_file may name: the suite and the plugin under test. */
+  baselineRoots: string[]
+  /** Called with the agent's cost before grading; true skips the paid graders. */
+  overBudget: (agentCostUsd: number) => boolean
 }
 
 const AUTH_FAILURE = /not logged in|invalid api key|authentication_error|oauth token has expired|please run \/login/i
 
 export function isAuthFailure(message: string): boolean {
   return AUTH_FAILURE.test(message)
+}
+
+function emptyRun(startedAt: Date): RunRecord {
+  return {
+    score: 0,
+    passed: false,
+    turns: 0,
+    costUsd: 0,
+    judgeCostUsd: 0,
+    durationSeconds: 0,
+    startedAt: startedAt.toISOString(),
+    error: null,
+    tracePath: null,
+    skippedPaidGraders: false,
+    graders: [],
+  }
 }
 
 /** Builds the child argv after the CLI prefix. */
@@ -113,6 +135,17 @@ function runChild(
  */
 export async function executeRun(spec: RunSpec): Promise<RunRecord> {
   const startedAt = new Date()
+  const { evalCase } = spec
+  const outsideBaseline = evalCase.graders.some(
+    g => g.type === 'baseline' && !baselineFileAllowed(evalCase.path, g.baseline_file, spec.baselineRoots),
+  )
+  if (outsideBaseline) {
+    return {
+      ...emptyRun(startedAt),
+      error: `case "${JSON.stringify(evalCase.name)}": a baseline grader's baseline_file must be a relative path inside the suite or the plugin under test`,
+    }
+  }
+
   const temp = await mkdtemp(join(tmpdir(), 'e-'))
   const home = join(temp, 'home')
   const config = join(temp, 'config')
@@ -152,7 +185,14 @@ export async function executeRun(spec: RunSpec): Promise<RunRecord> {
       ? spec.evalCase.graders.filter(g => !isWithOnly(g, spec.ablation))
       : spec.evalCase.graders
   // A failed run is still graded on whatever it left behind.
-  const graders = await runGraders(caseGraders, trace, home, spec.ablation)
+  const skipPaid = spec.overBudget(trace.costUsd)
+  const judgeCost = { usd: 0 }
+  const graders = await runGraders(caseGraders, trace, home, spec.ablation, {
+    judge: createJudge(spec.judgeModel, judgeCost),
+    caseName: evalCase.name,
+    caseDir: evalCase.path,
+    skipPaid,
+  })
   const score = scoreOf(graders)
   const passed = !error && graders.filter(g => g.scored).every(g => g.passed)
   // The results dir keeps the trace, so tracePath stays valid after cleanup.
@@ -168,13 +208,13 @@ export async function executeRun(spec: RunSpec): Promise<RunRecord> {
     score,
     passed,
     turns: trace.turns,
-    costUsd: trace.costUsd,
-    judgeCostUsd: 0,
+    costUsd: trace.costUsd + judgeCost.usd,
+    judgeCostUsd: judgeCost.usd,
     durationSeconds: Math.round((Date.now() - startedAt.getTime()) / 1000),
     startedAt: startedAt.toISOString(),
     error,
     tracePath: savedTrace,
-    skippedPaidGraders: false,
+    skippedPaidGraders: skipPaid && caseGraders.some(g => PAID_GRADER_TYPES.includes(g.type)),
     graders,
     authFailed: error ? isAuthFailure(error) : false,
   }

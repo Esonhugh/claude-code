@@ -5,7 +5,6 @@ import { getAnthropicApiKeyWithSource, getClaudeAIOAuthTokens } from '../../util
 import { isInBundledMode } from '../../utils/bundledMode.js'
 import { isPathTrusted, savePathTrusted } from '../../utils/config.js'
 import { errorMessage } from '../../utils/errors.js'
-import { PAID_GRADER_TYPES } from '../../utils/plugins/eval/caseSchema.js'
 import {
   CRITERIA_TEMPLATE,
   caseNameProblem,
@@ -33,6 +32,7 @@ import {
   type SuiteOptions,
   type SuitePlugin,
 } from '../../utils/plugins/eval/report.js'
+import { resolveJudgeModel } from '../../utils/plugins/eval/judge.js'
 import { type Arm, executeRun, type RunRecord } from '../../utils/plugins/eval/runner.js'
 import { SKILLS_DIR_MARKETPLACE } from '../../utils/plugins/skillsDirPlugins.js'
 import { jsonStringify } from '../../utils/slowOperations.js'
@@ -237,13 +237,6 @@ export async function pluginEvalHandler(target: string | undefined, options: Plu
     process.exit(1)
   }
 
-  const paid = cases.flatMap(c => c.graders.filter(g => PAID_GRADER_TYPES.includes(g.type)).map(g => `${c.name}/${g.name} (${g.type})`))
-  if (paid.length > 0) {
-    cliError(
-      `Error: llm and baseline graders are not available in this build yet — only regex, tool_used, tool_order and file_exists graders run. Remove or filter out: ${paid.join(', ')}`,
-    )
-  }
-
   // Load errors lead the progress output; with --json they join the stderr summary after the notice.
   if (options.json === undefined) for (const line of formatLoadErrors(discovered.errors)) out(line)
   const ablation = options.ablation ? options.ablation === 'with-without' && !!plugin : !!plugin
@@ -300,6 +293,8 @@ export async function pluginEvalHandler(target: string | undefined, options: Plu
   }
   const env = childEnv()
   const command = claudeCommand()
+  const judgeModel = resolveJudgeModel(options.judgeModel)
+  const baselineRoots = [root, ...(plugin ? [plugin.path] : [])]
   let spent = 0
   let partial: string | null = null
   let next = 0
@@ -336,8 +331,15 @@ export async function pluginEvalHandler(target: string | undefined, options: Plu
         savedTracePath: join(outputDir, 'traces', `${evalCase.name}-${job.arm}-${job.index}.jsonl`),
         claudeCommand: command,
         env,
+        judgeModel,
+        baselineRoots,
+        // Paid graders are skipped once the agent's own cost crosses the ceiling.
+        overBudget: agentCost => {
+          spent += agentCost
+          return maxCost !== undefined && spent > maxCost
+        },
       })
-      spent += run.costUsd + run.judgeCostUsd
+      spent += run.judgeCostUsd
       job.result.arms[job.arm].push(run)
       for (const line of formatRun(evalCase.name, job.index, job.result.runsPerCase, ablation ? job.arm : null, run)) {
         out(line)
@@ -353,6 +355,11 @@ export async function pluginEvalHandler(target: string | undefined, options: Plu
   }
   await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, worker))
 
+  if (maxCost !== undefined && !partial && spent > maxCost) {
+    warn(
+      `⚠ cost ceiling $${maxCost} exceeded: $${spent.toFixed(2)} spent by runs already in flight when it was crossed; nothing was skipped`,
+    )
+  }
   const ran = results.filter(r => r.arms.with.length + r.arms.without.length > 0)
   // A partial suite leaves its last case short of runs; report what it has.
   for (const result of ran.slice(printed)) out(formatCaseLine(result, threshold, ablation))

@@ -2,7 +2,7 @@ import { readdir, readFile } from 'node:fs/promises'
 import { basename, join, relative, sep } from 'path'
 import { parseFrontmatter } from '../../frontmatterParser.js'
 import { parseYaml } from '../../yaml.js'
-import { type EvalCase, validateCase } from './caseSchema.js'
+import { type EvalCase, GRADER_TYPES, validateCase } from './caseSchema.js'
 
 /** `name` is the case directory's basename, all a --case filter can go on. */
 export type CaseLoadError = { name: string; file: string; message: string }
@@ -66,10 +66,22 @@ async function loadProseCase(path: string, where: { name: string; dir: string; p
     // No graders/ directory: reported as `graders: Required` below.
   }
   for (const file of graderFiles) {
-    const parsed = parseFrontmatter(await readFile(join(gradersDir, file), 'utf8'), join(gradersDir, file))
+    const markdown = await readFile(join(gradersDir, file), 'utf8')
+    // A file without frontmatter is notes, not a grader.
+    if (!markdown.startsWith('---')) continue
+    const parsed = parseFrontmatter(markdown, join(gradersDir, file))
+    if (parsed.frontmatter.type === undefined) {
+      return {
+        ok: false as const,
+        error: {
+          file: path,
+          message: `graders/${file}: frontmatter must include "type:" (${GRADER_TYPES.join(' | ')})`,
+        },
+      }
+    }
     const grader: Record<string, unknown> = { ...parsed.frontmatter, name: basename(file, '.md') }
-    // A prose llm grader keeps its criteria in the body.
-    if (grader.type === 'llm' && grader.criteria === undefined && parsed.content.trim()) {
+    // A prose llm or baseline grader keeps its criteria in the body.
+    if ((grader.type === 'llm' || grader.type === 'baseline') && grader.criteria === undefined && parsed.content.trim()) {
       grader.criteria = parsed.content.trim()
     }
     graders.push(grader)

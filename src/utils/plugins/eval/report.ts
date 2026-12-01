@@ -50,7 +50,8 @@ export function allRuns(result: CaseResult): RunRecord[] {
   return [...result.arms.with, ...result.arms.without]
 }
 
-export const caseCost = (result: CaseResult) => allRuns(result).reduce((sum, r) => sum + r.costUsd + r.judgeCostUsd, 0)
+/** A run's costUsd already includes its judge calls. */
+export const caseCost = (result: CaseResult) => allRuns(result).reduce((sum, r) => sum + r.costUsd, 0)
 
 /** `  c1 run 1/3 [with]: score 1.00  $0.00` plus one line per grader. */
 export function formatRun(name: string, index: number, total: number, arm: Arm | null, run: RunRecord): string[] {
@@ -171,12 +172,15 @@ export function buildAggregateResult(
       runsPerCase: result.evalCase.runs ?? DEFAULT_RUNS,
       timeoutSeconds: result.evalCase.timeoutSeconds,
       maxTurns: result.evalCase.maxTurns,
-      graders: result.evalCase.graders.map(g => ({
-        name: g.name,
-        type: g.type,
-        weight: g.weight,
-        config: graderConfig(g),
-      })),
+      graders: result.evalCase.graders.map(
+        (g): Record<string, unknown> => ({
+          name: g.name,
+          type: g.type,
+          weight: g.weight,
+          ...((g.type === 'llm' || g.type === 'baseline') && { graderMarkdown: g.criteria }),
+          config: graderConfig(g),
+        }),
+      ),
       arms: {
         with: result.arms.with.map(serialiseRun),
         ...(options.ablation ? { without: result.arms.without.map(serialiseRun) } : {}),
