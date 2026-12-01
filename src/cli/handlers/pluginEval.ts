@@ -96,7 +96,6 @@ function validateOptions(options: PluginEvalOptions) {
   }
   if (options.mocks === 'off') cliError(`Error: --mocks off ${NOT_YET} (MCP servers are never started by eval runs)`)
   if (options.allowRealServers) cliError(`Error: --allow-real-servers ${NOT_YET}`)
-  if (options.scaffold) cliError(`Error: --scaffold ${NOT_YET} (scaffold_script is never run)`)
   if (options.publishReport && options.publish === false) {
     cliError("Error: --no-publish and --publish-report can't be used together.")
   }
@@ -197,6 +196,10 @@ export async function pluginEvalHandler(target: string | undefined, options: Plu
   const warn = (line: string) => process.stderr.write(`${line}\n`)
   const note = (line: string) => (jsonToStdout ? process.stderr : process.stdout).write(`${line}\n`)
   const started = new Date()
+  // Like official, the flag only warns: no case field runs a scaffold script yet.
+  if (options.scaffold) {
+    warn("Note: --scaffold runs each case's scaffold_script as you. Only use it on case files you (or your org) authored.")
+  }
 
   const resolved = await resolveTarget(target)
   if (resolved.kind === 'missing') {
