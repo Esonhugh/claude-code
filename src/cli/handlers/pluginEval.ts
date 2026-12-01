@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { mkdir, realpath, stat, writeFile } from 'node:fs/promises'
-import { join, resolve } from 'path'
+import { dirname, join, resolve } from 'path'
 import { createInterface } from 'readline/promises'
 import { getAnthropicApiKeyWithSource, getClaudeAIOAuthTokens } from '../../utils/auth.js'
 import { isInBundledMode } from '../../utils/bundledMode.js'
@@ -34,6 +34,7 @@ import {
   type SuiteOptions,
   type SuitePlugin,
 } from '../../utils/plugins/eval/report.js'
+import { renderHtmlReport } from '../../utils/plugins/eval/htmlReport.js'
 import { interviewPrompt } from '../../utils/plugins/eval/interviewPrompt.js'
 import { resolveJudgeModel } from '../../utils/plugins/eval/judge.js'
 import { type Arm, executeRun, type RunRecord } from '../../utils/plugins/eval/runner.js'
@@ -96,8 +97,9 @@ function validateOptions(options: PluginEvalOptions) {
   if (options.mocks === 'off') cliError(`Error: --mocks off ${NOT_YET} (MCP servers are never started by eval runs)`)
   if (options.allowRealServers) cliError(`Error: --allow-real-servers ${NOT_YET}`)
   if (options.scaffold) cliError(`Error: --scaffold ${NOT_YET} (scaffold_script is never run)`)
-  if (options.report) cliError(`Error: --report ${NOT_YET}; results are written as aggregate-result.json`)
-  if (options.publishReport) cliError(`Error: --publish-report ${NOT_YET}`)
+  if (options.publishReport && options.publish === false) {
+    cliError("Error: --no-publish and --publish-report can't be used together.")
+  }
   return { runs, concurrency, threshold, maxCost }
 }
 
@@ -399,12 +401,33 @@ export async function pluginEvalHandler(target: string | undefined, options: Plu
     await writeFile(resolve(options.json), body)
     note(`Wrote ${options.json}`)
   }
-  try {
-    await mkdir(outputDir, { recursive: true })
-    await writeFile(join(outputDir, 'aggregate-result.json'), body)
-    if (ran.length > 0) note(`Results: ${join(outputDir, 'aggregate-result.json')}`)
-  } catch (error) {
-    warn(`Warning: could not write results to ${outputDir}: ${errorMessage(error)}`)
+  // With nothing run there is nothing to report unless --report asks for the file anyway.
+  const writeResults = ran.length > 0 || options.report !== undefined
+  if (writeResults) {
+    try {
+      await mkdir(outputDir, { recursive: true })
+      await writeFile(join(outputDir, 'aggregate-result.json'), body)
+    } catch (error) {
+      warn(`Warning: could not write results to ${outputDir}: ${errorMessage(error)}`)
+    }
+  }
+  if (options.publishReport) {
+    // Publishing uploads to claude.ai; this build keeps every report local.
+    warn(
+      `Publishing is unavailable: claude.ai artifacts are turned off for this account, provider, or privacy mode. ${writeResults ? 'A local copy is written instead.' : 'Use --report <path> to write the report locally.'}`,
+    )
+  }
+  if (writeResults) {
+    const reportPath = options.report
+      ? resolve(options.report)
+      : join(options.outputDir ?? outputDir, 'report.html')
+    try {
+      await mkdir(dirname(resolve(reportPath)), { recursive: true })
+      await writeFile(reportPath, renderHtmlReport(aggregate, { judgeModel: options.judgeModel }))
+      warn(`Report: ${reportPath}`)
+    } catch (error) {
+      warn(`Couldn't write the report to ${resolve(reportPath)}: ${errorMessage(error)}`)
+    }
   }
 
   if (partial) process.exit(2)
