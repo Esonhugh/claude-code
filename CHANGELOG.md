@@ -12,6 +12,18 @@
 - `## 2.1.88 base` 是唯一基线条目，固定放在文件末尾，不作为 release note。
 - `bun run check:changelog` 是格式规范的可执行门禁；发布时还会校验 tag 版本与最新发布条目一致。
 
+## 2026-12-01 - 插件：与 marketplace 同名的插件更新和重新下载不再删掉已安装版本（对齐官方版本）
+
+### 变更内容
+
+#### 修复
+
+- 插件名与 marketplace 名相同、来源为远程（如 `remotion@remotion`）时，`claude plugin update` 和启动时重新下载不再删除 `cache/<marketplace>/` 下已安装的版本，也不再报 `Failed to download/cache plugin …: ENAMETOOLONG`；下载留在自己的临时目录里，复制失败时也会清掉，与官方 2.1.332 一致（#1645）。
+
+### 测试覆盖
+
+- `src/utils/plugins/pluginLoader.marketplaceNamedPlugin.test.ts`：插件与 marketplace 同名时，下载不覆盖已安装版本，新版本发布到 `cache/<marketplace>/<plugin>/<version>/`，下载目录删掉后 `cache/<marketplace>/` 下只剩插件目录（#1645）。
+
 ## 2026-11-27 - Mods：validate 不再读取其他插件的 contract，停止 workflow 不再另起一轮（对齐官方版本）
 
 ### 变更内容
