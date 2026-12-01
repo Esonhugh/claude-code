@@ -1,8 +1,9 @@
 import { generateModDeclarationFiles } from '../../services/mods/declarations.js'
-import { registerBundledSkill } from '../bundledSkills.js'
+import { registerBuiltinPlugin } from '../../plugins/builtinPlugins.js'
+import type { BundledSkillDefinition } from '../bundledSkills.js'
 
 const DESCRIPTION =
-  "Make a mod: a change to Claude's own interface or behaviour, such as a panel or pane that stays beside the chat and updates, a band, status line, toast, slash command, or hook on tool calls. Use to make, change or debug a mod or its hooks module."
+  "Make a mod: a change to Claude's own interface or behaviour, such as a theme, a panel or pane that stays beside the chat and updates, a band, status line, toast, slash command, or hook on tool calls. Use to make, change or debug a mod or its hooks module."
 
 const REFERENCE = `# Local Mods authoring reference
 
@@ -92,26 +93,36 @@ export function pluginAuthoringPrompt(args: string, authoringRoot?: string): str
     : `${prompt}\n\n## User Request\n\n${args}`
 }
 
-export function registerPluginAuthoringSkill(): void {
-  registerBundledSkill({
-    name: 'plugin-authoring',
-    menuDescription: 'Write a mod: a live pane, view or behaviour change in Claude Code',
-    description: DESCRIPTION,
-    userInvocable: true,
-    files: PLUGIN_AUTHORING_FILES,
-    async getPromptForCommand(args, context) {
-      const consent = context.requestModAuthoringConsent
-        ? await context.requestModAuthoringConsent(context.abortController.signal)
-        : { enabled: false as const }
-      return [
-        {
-          type: 'text',
-          text: pluginAuthoringPrompt(
-            args,
-            consent.enabled ? consent.root : undefined,
-          ),
-        },
-      ]
-    },
+export const PLUGIN_AUTHORING_PLUGIN_NAME = 'cc-plugin-plugin-authoring'
+
+export const pluginAuthoringSkill: BundledSkillDefinition = {
+  name: 'plugin-authoring',
+  menuDescription: 'Write a mod: a live pane, view or behaviour change in Claude Code',
+  description: DESCRIPTION,
+  userInvocable: true,
+  files: PLUGIN_AUTHORING_FILES,
+  async getPromptForCommand(args, context) {
+    const consent = context.requestModAuthoringConsent
+      ? await context.requestModAuthoringConsent(context.abortController.signal)
+      : { enabled: false as const }
+    return [
+      {
+        type: 'text',
+        text: pluginAuthoringPrompt(
+          args,
+          consent.enabled ? consent.root : undefined,
+        ),
+      },
+    ]
+  },
+}
+
+/** Official 2.1.332 ships the skill as a built-in plugin users can disable. */
+export function registerPluginAuthoringPlugin(): void {
+  registerBuiltinPlugin({
+    name: PLUGIN_AUTHORING_PLUGIN_NAME,
+    description:
+      'Plugin authoring: Claude knows how a plugin of function hooks is written, typed and debugged against this build',
+    skills: [pluginAuthoringSkill],
   })
 }

@@ -16,7 +16,7 @@
 import type { Command } from '../commands.js'
 import {
   type BundledSkillDefinition,
-  defineBundledSkillText,
+  bundledSkillCommand,
 } from '../skills/bundledSkills.js'
 import type { BuiltinPluginDefinition, LoadedPlugin } from '../types/plugin.js'
 import { getSettings_DEPRECATED } from '../utils/settings/settings.js'
@@ -225,31 +225,17 @@ export function clearBuiltinPlugins(): void {
 
 // --
 
+// One Command per definition, so its reference files are extracted once per process.
+const skillCommands = new WeakMap<BundledSkillDefinition, Command>()
+
 function skillDefinitionToCommand(definition: BundledSkillDefinition): Command {
-  const command: Command = {
-    type: 'prompt',
-    name: definition.name,
-    description: '',
-    hasUserSpecifiedDescription: true,
-    allowedTools: definition.allowedTools ?? [],
-    model: definition.model,
-    disableModelInvocation: definition.disableModelInvocation ?? false,
-    userInvocable: definition.userInvocable ?? true,
-    contentLength: 0,
-    // 'bundled' not 'builtin' — 'builtin' in Command.source means hardcoded
-    // slash commands (/help, /clear). Using 'bundled' keeps these skills in
-    // the Skill tool's listing, analytics name logging, and prompt-truncation
-    // exemption. The user-toggleable aspect is tracked on LoadedPlugin.isBuiltin.
-    source: 'bundled',
-    loadedFrom: 'bundled',
-    hooks: definition.hooks,
-    context: definition.context,
-    agent: definition.agent,
-    isEnabled: definition.isEnabled ?? (() => true),
-    isHidden: !(definition.userInvocable ?? true),
-    progressMessage: 'running',
-    getPromptForCommand: definition.getPromptForCommand,
+  let command = skillCommands.get(definition)
+  if (!command) {
+    // Source stays 'bundled', not 'builtin' — 'builtin' in Command.source means
+    // hardcoded slash commands (/help, /clear). The user-toggleable aspect is
+    // tracked on LoadedPlugin.isBuiltin.
+    command = bundledSkillCommand(definition)
+    skillCommands.set(definition, command)
   }
-  defineBundledSkillText(command, definition)
   return command
 }

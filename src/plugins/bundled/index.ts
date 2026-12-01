@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url'
 import { CACHE_PATHS } from '../../utils/cachePaths.js'
 import { initializeOfficialBuiltinMods } from '../builtinMods.js'
 import {initializeOfficialShippedDiff,isOfficialShippedDiffCatalogAllowed} from '../builtinShippedMods.js'
+import { registerPluginAuthoringPlugin } from '../../skills/bundled/pluginAuthoring.js'
 
 const archiveName = 'builtin-mods-2.1.277.zip'
 const diffArchiveName='builtin-diff-2.1.295.zip'
@@ -45,6 +46,7 @@ export function builtinDiffArchive(): string | undefined {
  * Initialize built-in plugins. Called during CLI startup.
  */
 export async function initBuiltinPlugins(): Promise<void> {
+  registerPluginAuthoringPlugin()
   const archive = builtinModsArchive()
   if (!archive)
     throw new Error(`Built-in Mods archive is missing: ${archiveName}`)
