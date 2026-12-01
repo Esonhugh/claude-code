@@ -12,6 +12,26 @@
 - `## 2.1.88 base` 是唯一基线条目，固定放在文件末尾，不作为 release note。
 - `bun run check:changelog` 是格式规范的可执行门禁；发布时还会校验 tag 版本与最新发布条目一致。
 
+## 2026-12-01 - plugin install 支持 --marketplace：先添加 marketplace 再安装（对齐官方版本）
+
+### 变更内容
+
+#### 新增
+
+- `claude plugin install <plugin> --marketplace <source>` 先添加 `<source>` 处的 marketplace（总是写入 user settings，与 `-s` 无关），再从中安装 `<plugin>`；source 已添加时输出 `Marketplace '<name>' is already added` 并直接安装。用法错误、插件名检查、同名不同源的拒绝提示、无法作为 plugin id 一部分的 marketplace 名、退出码均与官方 2.1.332 一致；安装失败时保留已添加的 marketplace，不回滚（#1571）。
+- `/plugin install <plugin> --marketplace <source>`：新 source 先弹出 `Add marketplace?` 确认，按 `y` 添加后进入该插件的详情与安装范围选择，按 `n` 取消且不输出；source 已添加时直接进入该插件；用法错误作为命令输出显示。`/plugin help` 增加对应一行（#1571）。
+
+#### 修复
+
+- `claude plugin install` 的非法 scope 提示改为 `Unknown scope "x". Use one of: user, project, local.`，与官方 2.1.332 一致（#1571）。
+- 非终端下进度行之后失败（如 `Installing plugin "…"...` 后安装失败）时，先结束 stdout 上的进度行，错误只占一行、不再追加空行，与官方 2.1.332 一致（#1571）。
+
+### 测试覆盖
+
+- `src/cli/handlers/plugins.installFromSource.test.ts`：用法、插件名、scope 的检查顺序，添加后写入 known_marketplaces 与 user settings 的 `extraKnownMarketplaces`，已添加 source（含末尾斜杠）不重复添加，同名不同源被拒绝且原条目不变，非法 marketplace 名被拒绝，安装失败后 marketplace 保留（#1571）。
+- `src/commands/plugin/parseArgs.installFromSource.test.ts`、`src/utils/plugins/installFromSource.test.ts`：CLI 与 slash 两种用法行的错误原文、`--marketplace=` 形式与不带 `--marketplace` 时行为不变（#1571）。
+- `src/cli/progress.test.ts`：非终端下失败时结束进度行、错误不带空行（#1571）。
+
 ## 2026-11-27 - Mods：validate 不再读取其他插件的 contract，停止 workflow 不再另起一轮（对齐官方版本）
 
 ### 变更内容
