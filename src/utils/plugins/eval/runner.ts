@@ -31,7 +31,8 @@ export type RunRecord = {
   error: string | null
   tracePath: string | null
   skippedPaidGraders: boolean
-  mocks: RunMocks | null
+  /** Only on with-arm runs whose plugin has MCP servers to mock; null when its mock files failed to load. */
+  mocks?: RunMocks | null
   /** Set when a mock stopped the run: a call broke `expect:` or the agent mock answered ABORT. */
   aborted?: { server: string; tool: string; reason: string }
   graders: GraderResult[]
@@ -86,7 +87,6 @@ function emptyRun(startedAt: Date): RunRecord {
     error: null,
     tracePath: null,
     skippedPaidGraders: false,
-    mocks: null,
     graders: [],
   }
 }
@@ -188,7 +188,7 @@ export async function executeRun(spec: RunSpec): Promise<RunRecord> {
     }
   }
   const plan = spec.arm === 'with' ? spec.mocks : undefined
-  if (spec.arm === 'with' && spec.mocksError) return { ...emptyRun(startedAt), error: spec.mocksError }
+  if (spec.arm === 'with' && spec.mocksError) return { ...emptyRun(startedAt), error: spec.mocksError, mocks: null }
 
   const temp = await mkdtemp(join(tmpdir(), 'e-'))
   const home = join(temp, 'home')
@@ -278,7 +278,7 @@ export async function executeRun(spec: RunSpec): Promise<RunRecord> {
     error,
     tracePath: savedTrace,
     skippedPaidGraders: !aborted && skipPaid && caseGraders.some(g => PAID_GRADER_TYPES.includes(g.type)),
-    mocks,
+    ...(mocks && mocks.servers.length > 0 ? { mocks } : {}),
     ...(aborted ? { aborted: { server: aborted.server, tool: aborted.tool, reason: aborted.reason ?? '' } } : {}),
     graders,
     authFailed: error ? isAuthFailure(error) : false,
