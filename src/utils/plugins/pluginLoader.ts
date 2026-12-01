@@ -2150,11 +2150,12 @@ async function loadPluginsFromMarketplaces({
   )
 
   // Load known marketplaces config to look up sources for policy checking.
-  // Use the Safe variant so a corrupted config file doesn't crash all plugin
-  // loading — this is a read-only path, so returning {} degrades gracefully.
-  const knownMarketplaces = await (contractOnly
-    ? loadKnownMarketplacesConfig()
-    : loadKnownMarketplacesForPluginLoading())
+  // A corrupted config doesn't crash all plugin loading: its marketplaces are
+  // reported as not found (as official 2.1.332), and the file is left for the
+  // user to fix.
+  const { registrations: knownMarketplaces, readInPlace: canReadInPlace } = contractOnly
+    ? { registrations: await loadKnownMarketplacesConfig(), readInPlace: true }
+    : await loadKnownMarketplacesForPluginLoading()
 
   const declarations = settings.extraKnownMarketplaces
   const marketplaceRefusals = new Map(
@@ -2308,10 +2309,18 @@ async function loadPluginsFromMarketplaces({
         return null
       }
 
-      const inPlace = await getInPlacePluginSource(
+      const enabled = enabledValue === true || Array.isArray(enabledValue)
+      // As official 2.1.332, a plugin whose marketplace or catalog can't be
+      // read fails to load when enabled and is only listed as disabled otherwise.
+      const notLoaded = (error: PluginError) => {
+        if (enabled) errors.push(error)
+        else logForDebugging(`Skipping load-failure error for disabled plugin ${pluginId}`)
+        return null
+      }
+      const inPlace = canReadInPlace ? await getInPlacePluginSource(
         pluginId, getSettingsForSource('policySettings'), knownMarketplaces[marketplaceName!],
         getTrustedExtraKnownMarketplaces()?.[marketplaceName!]?.source,
-      )
+      ) : undefined
       if (inPlace) {
         logForDebugging(`[Mods] ${pluginId}: loading directory plugin in place from ${inPlace.path}; registered directory ${inPlace.source.path}; managed source ${inPlace.managedSource}`)
         if (!isSourceAllowedByPolicy(inPlace.source)) throw new Error(`Managed marketplace ${marketplaceName} is blocked by marketplace policy`)
@@ -2382,9 +2391,12 @@ async function loadPluginsFromMarketplaces({
       }
 
       // Look up plugin entry from pre-loaded marketplace catalog (no per-plugin I/O).
-      // Fall back to getPluginByIdCacheOnly if the catalog couldn't be pre-loaded.
       let result: Awaited<ReturnType<typeof getPluginByIdCacheOnly>> = null
       const marketplace = marketplaceCatalogs.get(marketplaceName!)
+      if (!contractOnly && !marketplaceConfig)
+        return notLoaded({ type: 'marketplace-not-found', source: pluginId, marketplace: marketplaceName!, availableMarketplaces })
+      if (!contractOnly && !marketplace)
+        return notLoaded({ type: 'marketplace-load-failed', source: pluginId, marketplace: marketplaceName!, reason: 'cache-miss' })
       if (marketplace && marketplaceConfig) {
         const entry = marketplace.plugins.find(p => p.name === pluginName)
         if (entry) {
@@ -2393,17 +2405,12 @@ async function loadPluginsFromMarketplaces({
             marketplaceInstallLocation: marketplaceConfig.installLocation,
           }
         }
-      } else if (!contractOnly) {
-        result = await getPluginByIdCacheOnly(pluginId)
       }
 
       if (!result) {
-        errors.push({
-          type: 'plugin-not-found',
-          source: pluginId,
-          pluginId: pluginName!,
-          marketplace: marketplaceName!,
-        })
+        const error: PluginError = { type: 'plugin-not-found', source: pluginId, pluginId: pluginName!, marketplace: marketplaceName! }
+        if (contractOnly) errors.push(error)
+        else return notLoaded(error)
         return null
       }
 

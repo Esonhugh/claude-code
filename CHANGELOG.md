@@ -12,6 +12,21 @@
 - `## 2.1.88 base` 是唯一基线条目，固定放在文件末尾，不作为 release note。
 - `bun run check:changelog` 是格式规范的可执行门禁；发布时还会校验 tag 版本与最新发布条目一致。
 
+## 2026-12-01 - 插件：marketplace 注册或缓存读不了时 plugin list 显示加载失败（对齐官方版本）
+
+### 变更内容
+
+#### 修复
+
+- `known_marketplaces.json` 损坏时，已启用的 marketplace 插件在 `claude plugin list` 里显示 `✘ failed to load` 和 `Marketplace … not found`，不再按 settings 声明从文件夹读取并显示 `✔ enabled`；修好或删除该文件后恢复从文件夹读取，与官方 2.1.332 一致（#1651）。
+- 某个注册条目不合法时，其他 marketplace 照常加载，但插件不再从文件夹原地读取；该条目缺少 `installLocation` 时其插件显示 `Marketplace … not found`，与官方 2.1.332 一致（#1651）。
+- git marketplace 的 clone 被删除后，插件显示 `Marketplace … failed to load: cache-miss`；运行 `claude plugin marketplace update <名称>` 重新 clone 后恢复，与官方 2.1.332 一致（#1651）。
+- 已停用插件的 marketplace 读不了时只显示 `✘ disabled`，不附加错误；`known_marketplaces.json` 与 `installed_plugins.json` 都损坏时，`claude plugin uninstall` 报 `not found in installed plugins`，不再提示换 scope（#1651）。
+- `claude plugin list --json` 为每条加载错误增加 `errorDetails`，按官方 2.1.332 给出 `type` 以及涉及的 `plugin`、`marketplace`、`path` 或 `dependency`（#1651）。
+
+### 测试覆盖
+
+- `src/cli/handlers/plugins.list.corruptState.test.ts`：注册文件损坏及修复后恢复、单个条目不合法、git clone 缺失及 update 后恢复、已停用插件、`errorDetails` 字段，以及两个文件都损坏时的 uninstall 提示（#1651）。
 ## 2026-12-01 - 插件：带 BOM 的 hooks 文件让插件加载失败，validate 的 .mcp.json BOM 条目排序（对齐官方版本）
 
 ### 变更内容

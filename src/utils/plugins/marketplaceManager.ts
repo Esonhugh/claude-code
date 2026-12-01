@@ -364,20 +364,56 @@ export async function loadKnownMarketplacesConfigSafe(): Promise<KnownMarketplac
   }
 }
 
-/** Read-only startup compatibility for legacy registrations lacking provenance. */
-export async function loadKnownMarketplacesForPluginLoading(): Promise<Record<string, Omit<KnownMarketplace, 'source'> & { source?: MarketplaceSource }>> {
+export type PluginLoadingRegistrations = {
+  registrations: Record<string, Omit<KnownMarketplace, 'source' | 'lastUpdated'> & { source?: MarketplaceSource; lastUpdated?: string }>
+  /**
+   * Whether every registration passes the schema. Like official 2.1.332, a
+   * plugin is read in place only then; otherwise each marketplace loads from
+   * its installLocation, and one without a readable installLocation is not
+   * found rather than read from its settings declaration.
+   */
+  readInPlace: boolean
+}
+
+/**
+ * Read-only startup compatibility for legacy or damaged registrations. A
+ * missing file has no registrations; a corrupt file or entry is left on disk
+ * for the user to fix.
+ */
+export async function loadKnownMarketplacesForPluginLoading(): Promise<PluginLoadingRegistrations> {
+  const registrations: PluginLoadingRegistrations['registrations'] = Object.create(null)
+  let entries: unknown
   try {
-    const content = await getFsImplementation().readFile(getKnownMarketplacesFile(), { encoding: 'utf-8' })
-    const schema = KnownMarketplaceSchema().extend({ source: MarketplaceSourceSchema().optional() })
-    const entries = jsonParse(content)
-    if (!entries || typeof entries !== 'object' || Array.isArray(entries)) return {}
-    const result: Record<string, Omit<KnownMarketplace, 'source'> & { source?: MarketplaceSource }> = Object.create(null)
-    for (const [name, value] of Object.entries(entries)) result[name] = schema.parse(value)
-    return result
+    entries = jsonParse(await getFsImplementation().readFile(getKnownMarketplacesFile(), { encoding: 'utf-8' }))
   } catch (error) {
-    if (!isENOENT(error)) logForDebugging(`Failed to read marketplace registrations for plugin loading: ${errorMessage(error)}`, { level: 'error' })
-    return {}
+    if (isENOENT(error)) return { registrations, readInPlace: true }
+    logForDebugging(`Failed to read marketplace registrations for plugin loading: ${errorMessage(error)}`, { level: 'error' })
+    return { registrations, readInPlace: false }
   }
+  if (!entries || typeof entries !== 'object' || Array.isArray(entries)) {
+    logForDebugging('Failed to read marketplace registrations for plugin loading: known_marketplaces.json is not an object', { level: 'error' })
+    return { registrations, readInPlace: false }
+  }
+  let readInPlace = true
+  for (const [name, value] of Object.entries(entries)) {
+    const parsed = KnownMarketplaceSchema().safeParse(value)
+    if (parsed.success) {
+      registrations[name] = parsed.data
+      continue
+    }
+    readInPlace = false
+    logForDebugging(`Marketplace registration "${name}" in known_marketplaces.json is invalid: ${parsed.error.message}`, { level: 'error' })
+    const entry = value as Record<string, unknown> | null
+    if (typeof entry?.installLocation !== 'string') continue
+    const source = MarketplaceSourceSchema().safeParse(entry.source)
+    registrations[name] = {
+      installLocation: entry.installLocation,
+      ...(typeof entry.lastUpdated === 'string' && { lastUpdated: entry.lastUpdated }),
+      ...(typeof entry.autoUpdate === 'boolean' && { autoUpdate: entry.autoUpdate }),
+      ...(source.success && { source: source.data }),
+    }
+  }
+  return { registrations, readInPlace }
 }
 
 /**
