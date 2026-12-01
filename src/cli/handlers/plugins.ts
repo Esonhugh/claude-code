@@ -8,6 +8,7 @@ import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, join, relative } from 'path'
 import { setUseCoworkPlugins } from '../../bootstrap/state.js'
+import { canonicalBuiltinPluginId } from '../../plugins/builtinPluginIds.js'
 import {
   type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
   type AnalyticsMetadata_I_VERIFIED_THIS_IS_PII_TAGGED,
@@ -412,7 +413,8 @@ export async function pluginConfigureHandler(
 export async function pluginDetailsHandler(name: string): Promise<void> {
   logEvent('tengu_plugin_details_command', {})
   const { enabled, disabled } = await loadAllPlugins()
-  const wanted = name.toLowerCase()
+  // A legacy built-in id (agents-md@builtin) names its cc-plugin-* successor.
+  const wanted = (canonicalBuiltinPluginId(name.toLowerCase()) ?? name).toLowerCase()
   const plugin = [...enabled, ...disabled].find(
     p => (name.includes('@') ? p.source : p.name).toLowerCase() === wanted,
   )
@@ -853,6 +855,11 @@ export async function pluginListHandler(options: {
     e => e.source.endsWith('@inline') || e.source.startsWith('inline['),
   )
   const skillsDirPlugins = allLoadedPlugins.filter(isSkillsDirPlugin)
+  // As official 2.1.332: built-ins have no install record, so they list after
+  // the installed plugins, at user scope and with no version.
+  const builtinPlugins = allLoadedPlugins
+    .filter(p => p.isBuiltin)
+    .sort((a, b) => a.source.localeCompare(b.source))
   const skillsDirErrors = loadErrors.filter(e => e.source.endsWith(`@${SKILLS_DIR_MARKETPLACE}`))
   const untrustedSkillsDir = await countUntrustedProjectSkillsDirPlugins()
   const home = homedir()
@@ -892,7 +899,7 @@ export async function pluginListHandler(options: {
       version: string
       scope: string
       enabled: boolean
-      installPath: string
+      installPath?: string
       readFromFolder?: string
       folderVersion?: string
       installedAt?: string
@@ -904,6 +911,7 @@ export async function pluginListHandler(options: {
       notes?: string[]
       noteDetails?: Array<{ type: string }>
       projectEnabled?: boolean
+      hasUserConfig?: true
     }> = []
 
     for (const pluginId of pluginIds.sort()) {
@@ -953,6 +961,16 @@ export async function pluginListHandler(options: {
             ] === true,
         })
       }
+    }
+
+    for (const p of builtinPlugins) {
+      plugins.push({
+        id: p.source,
+        version: 'unknown',
+        scope: 'user',
+        enabled: p.enabled !== false,
+        ...(Object.keys(p.manifest.userConfig ?? {}).length > 0 ? { hasUserConfig: true as const } : {}),
+      })
     }
 
     // Session-only plugins: scope='session', no install metadata.
@@ -1086,7 +1104,7 @@ export async function pluginListHandler(options: {
       ? `Note: your organization replaced a plugin marketplace with one of the same name, so the options and secrets stored for ${setAsideIds.join(', ')} were set aside. They stay until you choose: \`claude plugin restore-set-aside <plugin>\` gives them to the plugin now under that id, and adding --discard deletes them.`
       : null,
   ].filter((note): note is string => note !== null)
-  if (pluginIds.length === 0 && inlinePlugins.length === 0 && skillsDirPlugins.length === 0 && untrustedSkillsDir === 0) {
+  if (pluginIds.length === 0 && builtinPlugins.length === 0 && inlinePlugins.length === 0 && skillsDirPlugins.length === 0 && untrustedSkillsDir === 0) {
     // inlineLoadErrors can exist with zero inline plugins (e.g. --plugin-dir
     // points at a nonexistent path). Don't early-exit over them — fall
     // through to the session section so the failure is visible.
@@ -1153,6 +1171,15 @@ export async function pluginListHandler(options: {
       // biome-ignore lint/suspicious/noConsole:: intentional console output
       console.log('')
     }
+  }
+
+  if (builtinPlugins.length > 0) {
+    // biome-ignore lint/suspicious/noConsole:: intentional console output
+    console.log(['Built-in plugins:', '', ...builtinPlugins.flatMap(p => [
+      `  ${figures.pointer} ${p.source}`,
+      `    Status: ${p.enabled !== false ? `${figures.tick} enabled` : `${figures.cross} disabled`}`,
+      '',
+    ])].join('\n'))
   }
 
   if (inlinePlugins.length > 0 || inlineLoadErrors.length > 0) {

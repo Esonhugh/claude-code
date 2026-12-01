@@ -6459,6 +6459,15 @@ async function run(): Promise<CommanderCommand> {
     .alias('plugins')
     .description('Manage Claude Code plugins')
     .configureHelp(createSortedHelpConfig())
+    // Built-ins are registered at session start; the plugin subcommands list,
+    // describe and configure them too. A missing archive only hides its plugin.
+    .hook('preAction', async () => {
+      try {
+        await initBuiltinPlugins()
+      } catch (error) {
+        logForDebugging(`plugin: built-in plugins not initialized: ${errorMessage(error)}`, { level: 'error' })
+      }
+    })
 
   pluginCmd
     .command('validate <path>')
