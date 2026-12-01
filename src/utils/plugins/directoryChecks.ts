@@ -356,6 +356,10 @@ async function iconFindings(root: string, manifest: Record<string, unknown>): Pr
 const bomError = 'Invalid JSON syntax: JSON Parse error: Unrecognized token (UTF-8 BOM at start of file)'
 const bomFix = 'Re-save the file as UTF-8 without a byte-order mark (BOM); the JSON itself may be fine.'
 
+function mcpBomFinding(file: string): DirectoryFinding {
+  return { ...finding('MCPJSON_UNPARSEABLE', file, 'json', `${bomError}. The loader skips this file, so none of its servers are configured.`), fix: `${bomFix} Until then every server in this file is ignored.` }
+}
+
 async function startsWithBom(root: string, file: string): Promise<boolean> {
   const read = await readPluginFile(root, file, JSON_MAX_BYTES)
   return read.bytes?.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])) === true
@@ -442,6 +446,7 @@ async function connections(root: string, manifest: Record<string, unknown>, find
   let remote = false
   const moduleFiles: string[] = []
   const unusable: Unusable[] = []
+  if (await startsWithBom(root, '.mcp.json')) findings.push(mcpBomFinding('.mcp.json'))
   const servers = mcpConfigs(mcpShape('.mcp.json', await readConfig(root, '.mcp.json', 'mcp', findings, unusable), findings))
   for (const inline of Array.isArray(manifest.mcpServers) ? manifest.mcpServers : [manifest.mcpServers])
     if (isObject(inline)) servers.push(...mcpConfigs(inline))
@@ -452,8 +457,7 @@ async function connections(root: string, manifest: Record<string, unknown>, find
     }
     // Official reads only ./*.json entries here; .mcpb and .dxt bundles are not MCP config files.
     if (!file.startsWith('./') || !file.endsWith('.json')) continue
-    if (await startsWithBom(root, file))
-      findings.push({ ...finding('MCPJSON_UNPARSEABLE', file.replace(/^\.\//, ''), 'json', `${bomError}. The loader skips this file, so none of its servers are configured.`), fix: `${bomFix} Until then every server in this file is ignored.` })
+    if (await startsWithBom(root, file)) findings.push(mcpBomFinding(file.replace(/^\.\//, '')))
     servers.push(...mcpConfigs(mcpShape(file.replace(/^\.\//, ''), await readConfig(root, file, 'mcp', findings, unusable), findings)))
   }
   for (const server of servers) {
@@ -652,8 +656,6 @@ export async function lintPluginForDirectory(pluginRoot: string): Promise<Direct
   } else {
     return null
   }
-  if (await startsWithBom(root, '.mcp.json'))
-    findings.push({ ...finding('MCPJSON_UNPARSEABLE', '.mcp.json', 'json', `${bomError}. The loader skips this file, so none of its servers are configured.`), fix: `${bomFix} Until then every server in this file is ignored.` })
   const notes: string[] = []
   const claudePlugin = await readdir(path.join(root, '.claude-plugin'), { withFileTypes: true }).catch(() => [])
   if (claudePlugin.some(entry => entry.name === 'marketplace.json' && entry.isFile())) notes.push(MARKETPLACE_NOTE)

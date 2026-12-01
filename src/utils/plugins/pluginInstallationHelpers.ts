@@ -6,7 +6,7 @@
  */
 
 import { rename, rm } from 'fs/promises'
-import { resolve, sep } from 'path'
+import { join, resolve, sep } from 'path'
 import { getOriginalCwd } from '../../bootstrap/state.js'
 import {
   type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
@@ -162,11 +162,8 @@ export async function cacheAndRegisterPlugin(
     typeof entry.source === 'string' && localSourcePath
       ? (localSourcePath as PluginSource)
       : entry.source
-  // Keep the validated download in its unique directory. A manifest name can
-  // equal a marketplace name; the legacy name cache would remove that tree.
   const cached = await cachePlugin(source, {
     manifest: entry,
-    keepTemporary: true,
     commandSourceConsent,
     pluginId,
     entry,
@@ -203,7 +200,11 @@ export async function cacheAndRegisterPlugin(
     if (!sharedWithOtherInstall || !(await pathExists(publishedPath))) {
       await publishDirectory(
         versionedPath,
-        staging => rename(cached.path, staging),
+        async staging => {
+          await rename(cached.path, staging)
+          // The commit SHA is already read; drop .git like copyPluginToVersionedCache.
+          await rm(join(staging, '.git'), { recursive: true, force: true })
+        },
         zipPath,
       )
     }
