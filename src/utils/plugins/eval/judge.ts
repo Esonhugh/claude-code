@@ -65,6 +65,8 @@ export function createJudge(model: string, cost: { usd: number }): Judge {
           effort: 'medium',
           thinking: false,
           querySource: 'plugin_eval_judge',
+          // Official retries a failing judge call 10 times before giving up on the grader.
+          maxRetries: 10,
         })
       } catch (error) {
         const content = getAssistantMessageFromError(error, model).message.content
