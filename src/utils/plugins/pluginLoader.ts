@@ -1180,9 +1180,10 @@ export async function cachePlugin(
       try {
         await rm(tempPath, { recursive: true, force: true })
       } catch (cleanupError) {
+        // Lead with the download error; callers show only the message.
         throw new AggregateError(
           [error, cleanupError],
-          `Plugin copy and cleanup failed at ${tempPath}`,
+          `${errorMessage(error)} (cleanup of ${tempPath} also failed: ${errorMessage(cleanupError)})`,
         )
       }
     }

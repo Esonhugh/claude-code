@@ -1383,14 +1383,20 @@ async function performPluginUpdate({
     // cachePlugin captured the commit SHA before discarding the ephemeral
     // clone (the extracted subdir has no .git, so the installPath-based
     // fallback in calculatePluginVersion can't recover it).
-    newVersion = await calculatePluginVersion(
-      pluginId,
-      entry.source,
-      cacheResult.manifest,
-      cacheResult.path,
-      entry.version ?? cacheResult.contentVersion,
-      cacheResult.gitCommitSha,
-    )
+    try {
+      newVersion = await calculatePluginVersion(
+        pluginId,
+        entry.source,
+        cacheResult.manifest,
+        cacheResult.path,
+        entry.version ?? cacheResult.contentVersion,
+        cacheResult.gitCommitSha,
+      )
+    } catch (error) {
+      // The cleanup in the finally below has not been reached yet.
+      await fs.rm(sourcePath, { recursive: true, force: true })
+      throw error
+    }
   } else {
     // Local plugin: use path from marketplace
     // Stat directly — handle ENOENT inline rather than pre-checking existence
