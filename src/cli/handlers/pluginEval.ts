@@ -264,6 +264,13 @@ export async function pluginEvalHandler(target: string | undefined, options: Plu
     out(`Ablation: 2 arms × ${cases.length} case${cases.length === 1 ? '' : 's'} (${total} runs)`)
   }
 
+  // Installed plugins are read-only: their results land under the cwd.
+  const resultsBase =
+    resolved.kind === 'installed' ? resolve(options.evalDir ?? DEFAULT_EVAL_DIR) : evalRoot
+  const outputDir = options.outputDir
+    ? resolve(options.outputDir)
+    : join(resultsBase, 'results', started.toISOString().replace(/[:.]/g, '-'))
+
   type Job = { result: CaseResult; arm: Arm; index: number; plan: ReturnType<typeof planTools> }
   const results: CaseResult[] = []
   const jobs: Job[] = []
@@ -326,6 +333,7 @@ export async function pluginEvalHandler(target: string | undefined, options: Plu
         disallowedTools: job.plan.disallowedTools,
         model: options.model,
         keepTemp: !!options.keepTemp,
+        savedTracePath: join(outputDir, 'traces', `${evalCase.name}-${job.arm}-${job.index}.jsonl`),
         claudeCommand: command,
         env,
       })
@@ -373,12 +381,6 @@ export async function pluginEvalHandler(target: string | undefined, options: Plu
     durationSeconds,
     partial: partial !== null,
   })
-  // Installed plugins are read-only: their results land under the cwd.
-  const resultsBase =
-    resolved.kind === 'installed' ? resolve(options.evalDir ?? DEFAULT_EVAL_DIR) : evalRoot
-  const outputDir = options.outputDir
-    ? resolve(options.outputDir)
-    : join(resultsBase, 'results', started.toISOString().replace(/[:.]/g, '-'))
   const body = `${jsonStringify(aggregate, null, 2)}\n`
   if (jsonToStdout) process.stdout.write(body)
   else if (typeof options.json === 'string') {

@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'path'
+import { dirname, join } from 'path'
 import { execFileNoThrowWithCwd } from '../../execFileNoThrow.js'
 import type { EvalCase } from './caseSchema.js'
 import { type GraderResult, isWithOnly, parseTrace, runGraders, scoreOf } from './graders.js'
@@ -35,6 +35,8 @@ export type RunSpec = {
   disallowedTools: string[]
   model?: string
   keepTemp: boolean
+  /** Where the run's trace.jsonl is kept once the temp dir is gone. */
+  savedTracePath: string
   /** argv prefix that starts this CLI, e.g. [execPath, cli.js]. */
   claudeCommand: string[]
   env: NodeJS.ProcessEnv
@@ -153,8 +155,15 @@ export async function executeRun(spec: RunSpec): Promise<RunRecord> {
   const graders = await runGraders(caseGraders, trace, home, spec.ablation)
   const score = scoreOf(graders)
   const passed = !error && graders.filter(g => g.scored).every(g => g.passed)
-  const keep = spec.keepTemp
-  if (!keep) await rm(temp, { recursive: true, force: true })
+  // The results dir keeps the trace, so tracePath stays valid after cleanup.
+  let savedTrace: string | null = spec.savedTracePath
+  try {
+    await mkdir(dirname(savedTrace), { recursive: true })
+    await copyFile(tracePath, savedTrace)
+  } catch {
+    savedTrace = spec.keepTemp ? tracePath : null
+  }
+  if (!spec.keepTemp) await rm(temp, { recursive: true, force: true })
   return {
     score,
     passed,
@@ -164,7 +173,7 @@ export async function executeRun(spec: RunSpec): Promise<RunRecord> {
     durationSeconds: Math.round((Date.now() - startedAt.getTime()) / 1000),
     startedAt: startedAt.toISOString(),
     error,
-    tracePath: keep ? tracePath : null,
+    tracePath: savedTrace,
     skippedPaidGraders: false,
     graders,
     authFailed: error ? isAuthFailure(error) : false,
