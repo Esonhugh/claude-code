@@ -205,7 +205,7 @@ export async function cacheAndRegisterPlugin(
         versionedPath,
         async staging => {
           await rename(cached.path, staging)
-          // The commit SHA is already read; the cache does not keep the clone.
+          // The commit SHA is already read; drop .git like copyPluginToVersionedCache.
           await rm(join(staging, '.git'), { recursive: true, force: true })
         },
         zipPath,
