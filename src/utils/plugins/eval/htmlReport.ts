@@ -389,7 +389,7 @@ ${rootLabel === undefined ? '' : `<span class="mono">${escapeHtml(rootLabel)}</s
 <span class="num">${started.slice(0, 10)} ${started.slice(11, 16)} UTC</span>
 <span class="num">${Math.round(aggregate.durationSeconds)}s</span>
 <span class="num">${money(aggregate.costUsd)}</span>
-<span class="num">${plural(runs.length, 'run')}</span>
+<span class="num">${runs.length} runs</span>
 
 
 
