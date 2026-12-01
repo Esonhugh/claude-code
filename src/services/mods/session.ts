@@ -8,7 +8,7 @@ import { getClaudeConfigHomeDir } from '../../utils/envUtils.js'
 import { recordDevModsConsent } from '../../utils/sessionStorage.js'
 import type { Tool, Tools } from '../../Tool.js'
 import type { Command } from '../../types/command.js'
-import type { LoadedPlugin, PluginError } from '../../types/plugin.js'
+import { pluginErrorReason, type LoadedPlugin, type PluginError } from '../../types/plugin.js'
 import type { SettingsJson } from '../../utils/settings/types.js'
 import { registerCleanup } from '../../utils/cleanupRegistry.js'
 import { subscribeRateLimitUsage } from '../claudeAiLimits.js'
@@ -735,7 +735,7 @@ export function createModsSession(options: ModsSessionOptions) {
       const failure = failed.get(input.pluginRoot)
       if (gone.has(input.pluginRoot)) input.keepLoaded = true
       // The reason is shown the way official 2.1.329 writes plugin errors.
-      if (failure) input.loadError = `Hook load failed: ${failure.replace(/\s+/g, ' ').trim().replace(/"/g, '\u201D').replace(/'/g, '\u2019')}`
+      if (failure) input.loadError = `Hook load failed: ${pluginErrorReason(failure)}`
       const schema = loaded.find(plugin => getPluginStorageId(plugin) === input.storageId)?.manifest.userConfig
       for (const [key, field] of Object.entries(schema ?? {})) {
         if (!field.sensitive) continue

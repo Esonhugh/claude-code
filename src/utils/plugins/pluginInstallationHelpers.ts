@@ -162,11 +162,8 @@ export async function cacheAndRegisterPlugin(
     typeof entry.source === 'string' && localSourcePath
       ? (localSourcePath as PluginSource)
       : entry.source
-  // Keep the validated download in its unique directory. A manifest name can
-  // equal a marketplace name; the legacy name cache would remove that tree.
   const cached = await cachePlugin(source, {
     manifest: entry,
-    keepTemporary: true,
     commandSourceConsent,
     pluginId,
     entry,

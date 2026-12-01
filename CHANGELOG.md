@@ -23,6 +23,46 @@
 ### 测试覆盖
 
 - `src/utils/plugins/pluginInstallationHelpers.install.test.ts`：`url` 来源的插件安装后版本目录只有插件文件，并记录 commit（#1655）。
+## 2026-12-01 - 插件：与 marketplace 同名的插件更新和重新下载不再删掉已安装版本（对齐官方版本）
+
+### 变更内容
+
+#### 修复
+
+- 插件名与 marketplace 名相同、来源为远程（如 `remotion@remotion`）时，`claude plugin update` 和启动时重新下载不再删除 `cache/<marketplace>/` 下已安装的版本，也不再报 `Failed to download/cache plugin …: ENAMETOOLONG`；下载留在自己的临时目录里，复制失败时也会清掉，与官方 2.1.332 一致（#1645）。
+
+### 测试覆盖
+
+- `src/utils/plugins/pluginLoader.marketplaceNamedPlugin.test.ts`：插件与 marketplace 同名时，下载不覆盖已安装版本，新版本发布到 `cache/<marketplace>/<plugin>/<version>/`，下载目录删掉后 `cache/<marketplace>/` 下只剩插件目录（#1645）。
+## 2026-12-01 - 插件：marketplace 注册或缓存读不了时 plugin list 显示加载失败（对齐官方版本）
+
+### 变更内容
+
+#### 修复
+
+- `known_marketplaces.json` 损坏时，已启用的 marketplace 插件在 `claude plugin list` 里显示 `✘ failed to load` 和 `Marketplace … not found`，不再按 settings 声明从文件夹读取并显示 `✔ enabled`；修好或删除该文件后恢复从文件夹读取，与官方 2.1.332 一致（#1651）。
+- 某个注册条目不合法时，其他 marketplace 照常加载，但插件不再从文件夹原地读取；该条目缺少 `installLocation` 时其插件显示 `Marketplace … not found`，与官方 2.1.332 一致（#1651）。
+- git marketplace 的 clone 被删除后，插件显示 `Marketplace … failed to load: cache-miss`；运行 `claude plugin marketplace update <名称>` 重新 clone 后恢复，与官方 2.1.332 一致（#1651）。
+- 已停用插件的 marketplace 读不了时只显示 `✘ disabled`，不附加错误；`known_marketplaces.json` 与 `installed_plugins.json` 都损坏时，`claude plugin uninstall` 报 `not found in installed plugins`，不再提示换 scope（#1651）。
+- `claude plugin list --json` 为每条加载错误增加 `errorDetails`，按官方 2.1.332 给出 `type` 以及涉及的 `plugin`、`marketplace`、`path` 或 `dependency`（#1651）。
+
+### 测试覆盖
+
+- `src/cli/handlers/plugins.list.corruptState.test.ts`：注册文件损坏及修复后恢复、单个条目不合法、git clone 缺失及 update 后恢复、已停用插件、`errorDetails` 字段，以及两个文件都损坏时的 uninstall 提示（#1651）。
+## 2026-12-01 - 插件：带 BOM 的 hooks 文件让插件加载失败，validate 的 .mcp.json BOM 条目排序（对齐官方版本）
+
+### 变更内容
+
+#### 修复
+
+- `hooks/hooks.json` 或 plugin.json 列出的 hooks 文件以 UTF-8 BOM 开头时，插件加载失败，`claude plugin list` 显示 `failed to load` 和 `Hook load failed: JSON Parse error: Unrecognized token ’ ’`，与官方 2.1.332 一致；此前本地去掉 BOM 后照常加载，和 `plugin validate` 给出的 “At runtime this breaks the entire plugin load” 对不上。plugin.json 和 marketplace.json 仍然接受 BOM（#1565）。
+- `Hook load failed` 的原因按官方写法输出：多行合成一行，`"` 和 `'` 换成 `”` 和 `’`（#1565）。
+- `plugin validate` 对 `.mcp.json` 的 `MCPJSON_UNPARSEABLE`（BOM）条目排在 README、LICENSE 之后，普通输出和 `--json` 与官方 2.1.332 一致（#1565）。
+
+### 测试覆盖
+
+- `src/utils/plugins/pluginLoader.bom.test.ts`：带 BOM 的 hooks.json 让插件加载失败并给出官方原文；hook 加载错误的单行与引号处理（#1565）。
+- `src/cli/handlers/plugins.validate.test.ts`：`.mcp.json` BOM 条目在 directory findings 中的顺序（#1565）。
 
 ## 2026-11-27 - Mods：validate 不再读取其他插件的 contract，停止 workflow 不再另起一轮（对齐官方版本）
 
