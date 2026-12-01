@@ -12,6 +12,29 @@
 - `## 2.1.88 base` 是唯一基线条目，固定放在文件末尾，不作为 release note。
 - `bun run check:changelog` 是格式规范的可执行门禁；发布时还会校验 tag 版本与最新发布条目一致。
 
+## 2026-12-01 - 新增 claude plugin eval：离线评测插件（规则 grader）
+
+### 变更内容
+
+#### 新增
+
+- 新增 `claude plugin eval [target]`：在插件的 `evals/` 下查找用例（`case.yaml`，或 `prompt.md` 加 `graders/*.md`，支持嵌套目录），用独立的 `claude -p` 子进程运行，按 `regex`、`tool_used`、`tool_order`、`file_exists` 打分，输出每次 run、用例汇总表和 `aggregate-result.json`；帮助、选项校验、用例校验报错、目标解析（路径、已安装插件、`@skills-dir`）和终端输出与官方 2.1.332 一致（#1563）。
+- 支持 `--runs`、`-j/--concurrency`、`--case`、`--tag`、`--eval-dir`、`--allow-tools`、`--disallow-tools`、`--model`、`--threshold`、`--max-cost-usd`、`--ablation`、`--trust-plugin`、`--keep-temp`、`--output-dir` 和 `--json [文件]`；未达标退出 1，触发费用上限或认证失败中途停止退出 2（#1563）。
+- 新增 `claude plugin eval init --bare <名字>`：生成空白用例 `prompt.md` 和 `graders/criteria.md`；还没改掉模板 prompt 的用例会被拒绝运行（#1563）。
+
+#### 已知问题
+
+- `llm` / `baseline` grader、MCP mock（`--mocks off`、`--allow-real-servers`）、`--scaffold`、`--report`、`--publish-report` 和引导式 `init` 尚未实现，使用时直接报错（#1563）。
+
+#### 文档
+
+- `docs/features/plugins-marketplace.md` 新增 `claude plugin eval` 一节，并记录与官方的差异（#1563）。
+
+### 测试覆盖
+
+- `src/utils/plugins/eval/discovery.test.ts`：嵌套和 prose 用例、各类无效用例的报错原文、`--case` / `--tag` 对加载失败用例的过滤（#1563）。
+- `src/utils/plugins/eval/graders.test.ts`、`config.test.ts`、`report.test.ts`：trace 解析与各 grader 的说明文字、工具授权、eval 目录解析、表格 / 页脚格式和 `aggregate-result.json` 在有无 ablation 时的字段（#1563）。
+
 ## 2026-11-27 - Mods：validate 不再读取其他插件的 contract，停止 workflow 不再另起一轮（对齐官方版本）
 
 ### 变更内容
