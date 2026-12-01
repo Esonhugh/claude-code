@@ -200,8 +200,25 @@ export async function pluginEvalHandler(target: string | undefined, options: Plu
   const out = (line = '') => {
     if (options.json === undefined) process.stdout.write(`${line}\n`)
   }
+  // Like official, everything up to the summary table is progress on stderr.
+  const progress = (line = '') => {
+    if (options.json === undefined) process.stderr.write(`${line}\n`)
+  }
   const warn = (line: string) => process.stderr.write(`${line}\n`)
   const note = (line: string) => (jsonToStdout ? process.stderr : process.stdout).write(`${line}\n`)
+  // Publishing uploads to claude.ai; this build keeps every report local.
+  const publishUnavailable = (written: boolean) => {
+    if (!options.publishReport) return
+    warn(
+      `Publishing is unavailable: claude.ai artifacts are turned off for this account, provider, or privacy mode. ${written ? 'A local copy is written instead.' : 'Use --report <path> to write the report locally.'}`,
+    )
+  }
+  /** Exits 1 before anything ran, with the publish notice official prints there too. */
+  function stopEarly(message?: string): never {
+    if (message) warn(message)
+    publishUnavailable(false)
+    process.exit(1)
+  }
   const started = new Date()
   // Like official, the flag only warns: no case field runs a scaffold script yet.
   if (options.scaffold) {
@@ -213,9 +230,9 @@ export async function pluginEvalHandler(target: string | undefined, options: Plu
     if (!options.trustPlugin) {
       cliError(`Error: ${resolved.path} could not be found or read - nothing to evaluate (nothing was loaded or run).`)
     }
-    out(`✗ ${resolved.path}: no such file or directory (or not readable)`)
+    progress(`✗ ${resolved.path}: no such file or directory (or not readable)`)
     printEmptySummary(out, 1, { root: resolved.path, ablation: false, threshold, concurrency })
-    process.exit(1)
+    stopEarly()
   }
   if (resolved.kind === 'path') await ensureTrusted(resolved.root, options)
 
@@ -234,7 +251,7 @@ export async function pluginEvalHandler(target: string | undefined, options: Plu
     if (all.cases.length + all.errors.length > 0) {
       const flag = options.case ? `--case "${options.case}"` : `--tag "${options.tag!.join(' ')}"`
       const rerun = options.case ? '--case' : '--tag'
-      cliError(`No eval cases found matching ${flag} under ${root}.\nRun without ${rerun} to see all cases.`)
+      stopEarly(`No eval cases found matching ${flag} under ${root}.\nRun without ${rerun} to see all cases.`)
     }
     const from =
       evalDir.source === 'flag'
@@ -243,7 +260,7 @@ export async function pluginEvalHandler(target: string | undefined, options: Plu
           ? `from ${manifestPath(root)}; pass --eval-dir to override`
           : 'the default'
     const flag = evalDir.source === 'flag' ? ` --eval-dir ${evalDir.dir}` : ''
-    cliError(
+    stopEarly(
       `No eval cases found under ${root}.\nCases are expected in a ${evalDir.dir}/ directory under ${root} (${from}), each case a directory containing case.yaml or prompt.md.\nRun \`claude plugin eval init${flag}\` for a guided interview, or \`claude plugin eval init --bare <name>${flag}\` to scaffold a blank case.`,
     )
   }
@@ -251,11 +268,11 @@ export async function pluginEvalHandler(target: string | undefined, options: Plu
   if (cases.length === 0) {
     for (const line of formatLoadErrors(discovered.errors)) (options.json === undefined ? out : warn)(line)
     printEmptySummary(out, discovered.errors.length, { root, ablation: false, threshold, concurrency })
-    process.exit(1)
+    stopEarly()
   }
 
   // Load errors lead the progress output; with --json they join the stderr summary after the notice.
-  if (options.json === undefined) for (const line of formatLoadErrors(discovered.errors)) out(line)
+  if (options.json === undefined) for (const line of formatLoadErrors(discovered.errors)) progress(line)
   const ablation = options.ablation ? options.ablation === 'with-without' && !!plugin : !!plugin
   if (!options.ablation && plugin && resolved.kind === 'path') {
     process.stderr.write(
@@ -263,7 +280,7 @@ export async function pluginEvalHandler(target: string | undefined, options: Plu
     )
   }
   if (options.json !== undefined) for (const line of formatLoadErrors(discovered.errors)) warn(line)
-  out(
+  progress(
     plugin
       ? `Plugin under test: "${plugin.name}" ${plugin.version ? `version "${plugin.version}"` : '(no version)'} at "${plugin.path}"`
       : 'Plugin under test: none resolved — cases run against baseline Claude Code',
@@ -271,7 +288,7 @@ export async function pluginEvalHandler(target: string | undefined, options: Plu
   const runsFor = (c: (typeof cases)[number]) => runsFlag ?? c.runs ?? DEFAULT_RUNS
   if (ablation) {
     const total = cases.reduce((sum, c) => sum + runsFor(c), 0) * 2
-    out(`Ablation: 2 arms × ${cases.length} case${cases.length === 1 ? '' : 's'} (${total} runs)`)
+    progress(`Ablation: 2 arms × ${cases.length} case${cases.length === 1 ? '' : 's'} (${total} runs)`)
   }
 
   // Installed plugins are read-only: their results land under the cwd.
@@ -309,9 +326,9 @@ export async function pluginEvalHandler(target: string | undefined, options: Plu
       for (const line of [...mockPlan.notices, ...mockPlan.warnings.filter(w => w.startsWith('mocks:'))]) {
         warn(`  ${evalCase.name}: ${line}`)
       }
-      if (mockPlan.summary) out(`  ${evalCase.name}: ${mockPlan.summary}`)
+      if (mockPlan.summary) progress(`  ${evalCase.name}: ${mockPlan.summary}`)
       const budget = budgetNotice(mockPlan, evalCase.maxTurns)
-      if (budget) out(`  ${evalCase.name}: ${budget}`)
+      if (budget) progress(`  ${evalCase.name}: ${budget}`)
     }
     // Mocked tools are allowed without a grant.
     const mockedTools = new Set(
@@ -319,7 +336,7 @@ export async function pluginEvalHandler(target: string | undefined, options: Plu
     )
     const notGranted = plan.notGranted.filter(tool => !mockedTools.has(tool))
     if (notGranted.length > 0 && !mocksError) {
-      out(`  ${evalCase.name}: not granted (missing --allow-tools grant, or a malformed entry): ${notGranted.join(', ')}`)
+      progress(`  ${evalCase.name}: not granted (missing --allow-tools grant, or a malformed entry): ${notGranted.join(', ')}`)
     }
     const warnings = evalCase.graders
       .filter(g => g.type === 'file_exists' && g.exists !== false && !plan.tools.some(t => FILE_WRITING_TOOLS.includes(t)))
@@ -336,7 +353,7 @@ export async function pluginEvalHandler(target: string | undefined, options: Plu
   }
 
   if (concurrency > 1) {
-    out(
+    progress(
       `Concurrency: up to ${concurrency} runs in flight (all children share your rate limit; progress lines interleave, results keep case order)`,
     )
   }
@@ -377,7 +394,7 @@ export async function pluginEvalHandler(target: string | undefined, options: Plu
     while (printed < results.length) {
       const result = results[printed]!
       if (result.arms.with.length + result.arms.without.length < expected.get(result)!) return
-      out(formatCaseLine(result, threshold, ablation))
+      progress(formatCaseLine(result, threshold, ablation))
       printed++
     }
   }
@@ -418,7 +435,7 @@ export async function pluginEvalHandler(target: string | undefined, options: Plu
       job.result.arms[job.arm].push(run)
       if (!(mocksError && job.arm === 'with')) {
         for (const line of formatRun(evalCase.name, job.index, job.result.runsPerCase, ablation ? job.arm : null, run)) {
-          out(line)
+          progress(line)
         }
       }
       flushCaseLines()
@@ -439,7 +456,7 @@ export async function pluginEvalHandler(target: string | undefined, options: Plu
   }
   const ran = results.filter(r => r.arms.with.length + r.arms.without.length > 0)
   // A partial suite leaves its last case short of runs; report what it has.
-  for (const result of ran.slice(printed)) out(formatCaseLine(result, threshold, ablation))
+  for (const result of ran.slice(printed)) progress(formatCaseLine(result, threshold, ablation))
   const durationSeconds = Math.round((Date.now() - started.getTime()) / 1000)
   const suite = { root, ablation, threshold, concurrency, plugin, caseFilter: options.case, tagFilters: options.tag }
   out()
@@ -487,12 +504,7 @@ export async function pluginEvalHandler(target: string | undefined, options: Plu
     )
     warn(recordingsNotice(outputDir, recordings))
   }
-  if (options.publishReport) {
-    // Publishing uploads to claude.ai; this build keeps every report local.
-    warn(
-      `Publishing is unavailable: claude.ai artifacts are turned off for this account, provider, or privacy mode. ${writeResults ? 'A local copy is written instead.' : 'Use --report <path> to write the report locally.'}`,
-    )
-  }
+  publishUnavailable(writeResults)
   if (writeResults) {
     const reportPath = options.report
       ? resolve(options.report)
