@@ -6567,6 +6567,101 @@ async function run(): Promise<CommanderCommand> {
       await pluginDetailsHandler(name)
     })
 
+  const pluginEvalCmd = pluginCmd
+    .command('eval [target]')
+    .description(
+      'Run eval cases (<eval dir>/**/case.yaml or prompt.md + graders/*.md; the eval dir is evals/ unless --eval-dir or the manifest says otherwise) against a plugin and report scored results. Target is a path, a plugin name, or a `plugin@marketplace` id — installed and skills-dir plugins both resolve (and add a no-plugin baseline arm). It loads the plugin and runs its eval suite (prompts, graders; scaffold scripts and real MCP servers only when you opt in) on your machine, as you: only evaluate plugins you trust — the run\'s sandboxing limits what a malicious plugin can reach but is not a guarantee, and a bundled suite passing is not a security vetting. The first run in an untrusted plugin directory asks you to confirm (--trust-plugin answers for CI)',
+    )
+    .option('--case <glob>', 'Filter cases by name glob')
+    .option('--tag <tag...>', 'Filter cases by tag (repeatable)')
+    .option('--model <model>', 'Override model for all cases')
+    .option('--judge-model <model>', 'Override LLM-grader model (default: haiku)')
+    .option('--runs <n>', 'Override per-case runs (default: case.runs ?? 3)')
+    .option(
+      '-j, --concurrency <n>',
+      'Run up to <n> agent runs at once (1-8; default 1). Each run is a full claude child on your own credential, so they share one rate limit; results and the report keep case order',
+    )
+    .option('--threshold <0..1>', 'Exit 1 if any case score is below this threshold (default: 1.0)')
+    .option(
+      '--max-cost-usd <usd>',
+      'Optional hard cost ceiling; abort and report partial results if hit (exit 2). The ceiling is checked before each run launches, so overrun is bounded to the runs in flight (one, or up to --concurrency) — when a run breaches, paid graders (llm/baseline) are skipped while free graders still score it. Runs are already bounded by max_turns and timeout_seconds — only set this when you need a strict budget',
+    )
+    .option(
+      '--ablation <mode>',
+      'Run a no-plugin baseline arm and report the score delta (none | with-without; default: with-without whenever a plugin resolves — by name, or from the target path — and none when nothing does; under with-without, graders marked with-only, incl. `tool_used: Skill`, are a plugin-fired indicator rather than part of the score)',
+    )
+    .option(
+      '--mocks <mode>',
+      'Mock stand-ins for MCP servers, from <eval dir>/mocks/ (record | off; default: record). record: a plugin server with no mock is NOT started (see --allow-real-servers); off: no stand-ins, every real server starts (as you, outside the OS sandbox), its tools gated by --allow-tools',
+    )
+    .option(
+      '--allow-real-servers',
+      'With --mocks record: also start the plugin\'s REAL MCP server processes for servers that have no mock (they run as you, outside the OS sandbox that confines shell tools; use only on plugins you trust)',
+    )
+    .option(
+      '--allow-tools <tools...>',
+      'Operator grant for gated tools (Bash, Write, Edit, WebFetch, mcp__*). Supports Tool(pattern:*) syntax',
+    )
+    .option(
+      '--disallow-tools <tools...>',
+      'Built-in tools to keep from Claude in every case, even if granted (e.g. Agent TaskStop)',
+    )
+    .option(
+      '--eval-dir <dir>',
+      'Directory name (below the plugin) that holds the eval cases; results go to <plugin>/<dir>/results/ — for an installed-plugin target, ./<dir>/results/ with this flag, else ./evals/results/ (default dir: the manifest\'s experimental.evals value, else evals/)',
+    )
+    .option(
+      '--output-dir <dir>',
+      'Directory for aggregate-result.json (default: ./<eval dir>/results/<timestamp>/)',
+    )
+    .option(
+      '--json [path]',
+      'Print the full run result (prompts, graders, per-run scores) as JSON to stdout, or write it to this .json file',
+    )
+    .option(
+      '--report <path>',
+      'Write the self-contained HTML report (scores, prompts, grader verdicts) to <path> instead of the results dir',
+    )
+    .option('--no-publish', 'Keep the HTML report local only; skip publishing it to claude.ai')
+    .option(
+      '--publish-report',
+      'Also require publishing the report to claude.ai (already the default when your account supports it); explains why if unavailable',
+    )
+    .option(
+      '--scaffold',
+      'Run each case\'s scaffold_script (runs author-supplied bash as you; off by default — only use on case files you authored)',
+    )
+    .option('--no-scaffold', 'Explicitly skip scaffold_script')
+    .option('--keep-temp', 'Keep scaffold directories for debugging')
+    .option(
+      '--trust-plugin',
+      'Assert that you trust this plugin\'s code and eval suite, and skip the first-run trust prompt (for CI; like --dangerously-skip-permissions, only pass it for plugins you would run yourself). Does not imply --scaffold, --allow-tools or --mocks off',
+    )
+    .option('--verbose', 'Log per-message trace events to the debug log (use --debug-file to read them)')
+    .action(async (target: string | undefined, options) => {
+      const { pluginEvalHandler } = await import('./cli/handlers/pluginEval.js')
+      await pluginEvalHandler(target, options)
+    })
+
+  pluginEvalCmd
+    .command('init [name]')
+    .description(
+      'Author an eval suite under the eval dir (evals/ unless --eval-dir or the manifest says otherwise) via an interview that sources inputs and designs graders. Use --bare <name> for a blank single-case template.',
+    )
+    .option('--bare', 'Write a blank template (prompt.md + graders/criteria.md) instead of running the interview')
+    .option(
+      '--eval-dir <dir>',
+      'Directory (below the current directory) to write cases into (default: experimental.evals from the plugin.json in the current directory, else evals/)',
+    )
+    .option(
+      '-i, --interactive',
+      'Run the authoring interview (already the default in a terminal); requires an interactive terminal',
+    )
+    .action(async (name: string | undefined, options) => {
+      const { pluginEvalInitHandler } = await import('./cli/handlers/pluginEval.js')
+      await pluginEvalInitHandler(name, options)
+    })
+
   pluginCmd
     .command('test [dir]')
     .description('Run plugin author tests')

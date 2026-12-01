@@ -1,0 +1,438 @@
+import { mkdir, realpath, stat, writeFile } from 'node:fs/promises'
+import { join, resolve } from 'path'
+import { createInterface } from 'readline/promises'
+import { getAnthropicApiKeyWithSource, getClaudeAIOAuthTokens } from '../../utils/auth.js'
+import { isInBundledMode } from '../../utils/bundledMode.js'
+import { isPathTrusted, savePathTrusted } from '../../utils/config.js'
+import { errorMessage } from '../../utils/errors.js'
+import { PAID_GRADER_TYPES } from '../../utils/plugins/eval/caseSchema.js'
+import {
+  CRITERIA_TEMPLATE,
+  caseNameProblem,
+  DEFAULT_EVAL_DIR,
+  DEFAULT_RUNS,
+  evalDirProblem,
+  isPluginFolder,
+  manifestPath,
+  MAX_CONCURRENCY,
+  PROMPT_TEMPLATE,
+  planTools,
+  pluginAt,
+  resolveEvalDir,
+} from '../../utils/plugins/eval/config.js'
+import { discoverCases, filterCases } from '../../utils/plugins/eval/discovery.js'
+import {
+  buildAggregateResult,
+  type CaseResult,
+  casePassed,
+  formatCaseLine,
+  formatFooter,
+  formatLoadErrors,
+  formatRun,
+  formatTable,
+  type SuiteOptions,
+  type SuitePlugin,
+} from '../../utils/plugins/eval/report.js'
+import { type Arm, executeRun, type RunRecord } from '../../utils/plugins/eval/runner.js'
+import { SKILLS_DIR_MARKETPLACE } from '../../utils/plugins/skillsDirPlugins.js'
+import { jsonStringify } from '../../utils/slowOperations.js'
+import { cliError } from '../exit.js'
+
+export type PluginEvalOptions = {
+  ablation?: string
+  allowRealServers?: boolean
+  allowTools?: string[]
+  case?: string
+  concurrency?: string
+  disallowTools?: string[]
+  evalDir?: string
+  json?: string | boolean
+  judgeModel?: string
+  keepTemp?: boolean
+  maxCostUsd?: string
+  mocks?: string
+  model?: string
+  publish?: boolean
+  scaffold?: boolean
+  outputDir?: string
+  publishReport?: boolean
+  report?: string
+  runs?: string
+  tag?: string[]
+  threshold?: string
+  trustPlugin?: boolean
+  verbose?: boolean
+}
+
+const NOT_YET = 'is not available in this build yet; run without it'
+
+const wholeNumber = (value: string) => (/^\d+$/.test(value.trim()) ? Number(value) : Number.NaN)
+
+/** Option checks run before anything else, in official's order. */
+function validateOptions(options: PluginEvalOptions) {
+  const runs = options.runs === undefined ? undefined : wholeNumber(options.runs)
+  if (runs !== undefined && !(runs > 0)) cliError('Error: --runs must be a whole number above 0')
+  const concurrency = options.concurrency === undefined ? 1 : wholeNumber(options.concurrency)
+  if (!(concurrency >= 1 && concurrency <= MAX_CONCURRENCY)) {
+    cliError('Error: --concurrency must be a whole number from 1 to 8')
+  }
+  const threshold = options.threshold === undefined ? 1 : Number(options.threshold)
+  if (options.threshold?.trim() === '' || !(threshold >= 0 && threshold <= 1)) {
+    cliError('Error: --threshold must be between 0 and 1')
+  }
+  if (options.ablation !== undefined && !['none', 'with-without'].includes(options.ablation)) {
+    cliError('--ablation must be "none" or "with-without"')
+  }
+  if (options.mocks !== undefined && !['record', 'off'].includes(options.mocks)) {
+    cliError('Error: --mocks must be record or off')
+  }
+  const maxCost = options.maxCostUsd === undefined ? undefined : Number(options.maxCostUsd)
+  if (maxCost !== undefined && (options.maxCostUsd!.trim() === '' || !(maxCost >= 0))) {
+    cliError('Error: --max-cost-usd must be a number, 0 or more')
+  }
+  if (options.mocks === 'off') cliError(`Error: --mocks off ${NOT_YET} (MCP servers are never started by eval runs)`)
+  if (options.allowRealServers) cliError(`Error: --allow-real-servers ${NOT_YET}`)
+  if (options.scaffold) cliError(`Error: --scaffold ${NOT_YET} (scaffold_script is never run)`)
+  if (options.report) cliError(`Error: --report ${NOT_YET}; results are written as aggregate-result.json`)
+  if (options.publishReport) cliError(`Error: --publish-report ${NOT_YET}`)
+  return { runs, concurrency, threshold, maxCost }
+}
+
+type Target =
+  | { kind: 'path'; root: string; plugin?: SuitePlugin }
+  | { kind: 'installed'; root: string; plugin: SuitePlugin }
+  | { kind: 'missing'; path: string }
+
+async function isDirectory(path: string): Promise<boolean> {
+  return (await stat(path).catch(() => undefined))?.isDirectory() ?? false
+}
+
+/** A path, else an installed (even disabled) `name` / `name@marketplace`. */
+async function resolveTarget(target: string | undefined): Promise<Target> {
+  const path = resolve(target ?? '.')
+  if (await isDirectory(path)) {
+    const root = await realpath(path)
+    const plugin = pluginAt(root)
+    return { kind: 'path', root, plugin: plugin && { ...plugin, path: root } }
+  }
+  if (target && !target.includes('/') && !target.startsWith('@')) {
+    const { loadAllPlugins } = await import('../../utils/plugins/pluginLoader.js')
+    const { enabled, disabled } = await loadAllPlugins()
+    const match = [...enabled, ...disabled].find(
+      p => !p.source.endsWith(`@${SKILLS_DIR_MARKETPLACE}`) && (p.source === target || p.name === target),
+    )
+    if (match && (await isDirectory(match.path))) {
+      return {
+        kind: 'installed',
+        root: match.path,
+        plugin: { name: match.name, version: match.manifest.version, path: match.path },
+      }
+    }
+  }
+  return { kind: 'missing', path }
+}
+
+const TRUST_PROMPT = (dir: string) =>
+  `\`claude plugin eval\` loads this plugin (its skills, hooks and MCP servers) and runs its eval suite - prompts and graders; scaffold scripts only with --scaffold - on this machine, as you. The run is sandboxed where the platform supports it, which limits what a malicious plugin can reach but is not a guarantee against one. A plugin's own suite passing says nothing about whether the plugin is safe.
+  Plugin directory: ${dir}
+Only evaluate plugins you trust.
+Trust this plugin directory? [y/N] `
+
+async function ensureTrusted(dir: string, options: PluginEvalOptions): Promise<void> {
+  if (options.trustPlugin || isPathTrusted(dir)) return
+  if (!process.stdin.isTTY || !process.stdout.isTTY || options.json !== undefined) {
+    cliError(
+      `Error: ${dir} is not a trusted plugin directory, and this run cannot stop to ask you about it (no interactive terminal, or --json / CI). \`claude plugin eval\` loads the plugin and runs its eval suite on this machine as you - only evaluate plugins you trust. Run it once in a terminal to trust this directory, or pass --trust-plugin to assert that you trust this plugin's code and eval suite (e.g. in CI).`,
+    )
+  }
+  const rl = createInterface({ input: process.stdin, output: process.stdout })
+  const answer = await rl.question(TRUST_PROMPT(dir))
+  rl.close()
+  if (!/^y(es)?$/i.test(answer.trim())) cliError()
+  savePathTrusted(dir)
+}
+
+/** Child env: the parent's, plus the parent's credential when it did not come from the env. */
+function childEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env }
+  const { key, source } = getAnthropicApiKeyWithSource()
+  if (key && source !== 'ANTHROPIC_API_KEY') env.ANTHROPIC_API_KEY = key
+  else if (!key && !env.CLAUDE_CODE_OAUTH_TOKEN) {
+    const token = getClaudeAIOAuthTokens()?.accessToken
+    if (token) env.CLAUDE_CODE_OAUTH_TOKEN = token
+  }
+  return env
+}
+
+const FILE_WRITING_TOOLS = ['Write', 'Edit', 'Bash', 'NotebookEdit']
+
+const couldNotLoad = (count: number) => `Couldn't load ${count} case file${count === 1 ? '' : 's'} — see above.`
+
+/** The table and footer of a suite that ran nothing because no case file loaded. */
+function printEmptySummary(out: (line?: string) => void, errors: number, suite: SuiteOptions): void {
+  out()
+  out(formatTable([], false)[0])
+  out()
+  out(formatFooter([], suite, 0, null))
+  out()
+  out(couldNotLoad(errors))
+}
+
+const claudeCommand = () => [process.execPath, ...(isInBundledMode() ? [] : [process.argv[1]!])]
+
+export async function pluginEvalHandler(target: string | undefined, options: PluginEvalOptions): Promise<void> {
+  const { runs: runsFlag, concurrency, threshold, maxCost } = validateOptions(options)
+  const jsonToStdout = options.json === true
+  // With --json the progress stays quiet; warnings and file paths still show.
+  const out = (line = '') => {
+    if (options.json === undefined) process.stdout.write(`${line}\n`)
+  }
+  const warn = (line: string) => process.stderr.write(`${line}\n`)
+  const note = (line: string) => (jsonToStdout ? process.stderr : process.stdout).write(`${line}\n`)
+  const started = new Date()
+
+  const resolved = await resolveTarget(target)
+  if (resolved.kind === 'missing') {
+    if (!options.trustPlugin) {
+      cliError(`Error: ${resolved.path} could not be found or read - nothing to evaluate (nothing was loaded or run).`)
+    }
+    out(`✗ ${resolved.path}: no such file or directory (or not readable)`)
+    printEmptySummary(out, 1, { root: resolved.path, ablation: false, threshold, concurrency })
+    process.exit(1)
+  }
+  if (resolved.kind === 'path') await ensureTrusted(resolved.root, options)
+
+  const { root, plugin } = resolved
+  if (options.evalDir !== undefined) {
+    const problem = evalDirProblem(options.evalDir)
+    if (problem) cliError(`Error: ${problem}`)
+  }
+  const evalDir = resolveEvalDir(root, options.evalDir)
+  if (evalDir.notice) process.stderr.write(`${evalDir.notice}\n`)
+  const evalRoot = join(root, evalDir.dir)
+  const all = await discoverCases(root, evalRoot)
+  const discovered = filterCases(all, { caseGlob: options.case, tags: options.tag })
+  const { cases } = discovered
+  if (cases.length === 0 && discovered.errors.length === 0) {
+    if (all.cases.length + all.errors.length > 0) {
+      const flag = options.case ? `--case "${options.case}"` : `--tag "${options.tag!.join(' ')}"`
+      const rerun = options.case ? '--case' : '--tag'
+      cliError(`No eval cases found matching ${flag} under ${root}.\nRun without ${rerun} to see all cases.`)
+    }
+    const from =
+      evalDir.source === 'flag'
+        ? 'from --eval-dir'
+        : evalDir.source === 'manifest'
+          ? `from ${manifestPath(root)}; pass --eval-dir to override`
+          : 'the default'
+    const flag = evalDir.source === 'flag' ? ` --eval-dir ${evalDir.dir}` : ''
+    cliError(
+      `No eval cases found under ${root}.\nCases are expected in a ${evalDir.dir}/ directory under ${root} (${from}), each case a directory containing case.yaml or prompt.md.\nRun \`claude plugin eval init${flag}\` for a guided interview, or \`claude plugin eval init --bare <name>${flag}\` to scaffold a blank case.`,
+    )
+  }
+
+  if (cases.length === 0) {
+    for (const line of formatLoadErrors(discovered.errors)) (options.json === undefined ? out : warn)(line)
+    printEmptySummary(out, discovered.errors.length, { root, ablation: false, threshold, concurrency })
+    process.exit(1)
+  }
+
+  const paid = cases.flatMap(c => c.graders.filter(g => PAID_GRADER_TYPES.includes(g.type)).map(g => `${c.name}/${g.name} (${g.type})`))
+  if (paid.length > 0) {
+    cliError(
+      `Error: llm and baseline graders are not available in this build yet — only regex, tool_used, tool_order and file_exists graders run. Remove or filter out: ${paid.join(', ')}`,
+    )
+  }
+
+  // Load errors lead the progress output; with --json they join the stderr summary after the notice.
+  if (options.json === undefined) for (const line of formatLoadErrors(discovered.errors)) out(line)
+  const ablation = options.ablation ? options.ablation === 'with-without' && !!plugin : !!plugin
+  if (!options.ablation && plugin && resolved.kind === 'path') {
+    process.stderr.write(
+      'Ablation: defaulting to with-without — a plugin resolved from this path, so each case also runs a no-plugin baseline arm (2× runs) and reports Δ; graders marked with-only (including `tool_used: Skill`) become a plugin-fired indicator rather than part of the score. Pass --ablation none for the previous single-arm run and scoring.\n',
+    )
+  }
+  if (options.json !== undefined) for (const line of formatLoadErrors(discovered.errors)) warn(line)
+  out(
+    plugin
+      ? `Plugin under test: "${plugin.name}" ${plugin.version ? `version "${plugin.version}"` : '(no version)'} at "${plugin.path}"`
+      : 'Plugin under test: none resolved — cases run against baseline Claude Code',
+  )
+  const runsFor = (c: (typeof cases)[number]) => runsFlag ?? c.runs ?? DEFAULT_RUNS
+  if (ablation) {
+    const total = cases.reduce((sum, c) => sum + runsFor(c), 0) * 2
+    out(`Ablation: 2 arms × ${cases.length} case${cases.length === 1 ? '' : 's'} (${total} runs)`)
+  }
+
+  type Job = { result: CaseResult; arm: Arm; index: number; plan: ReturnType<typeof planTools> }
+  const results: CaseResult[] = []
+  const jobs: Job[] = []
+  for (const evalCase of cases) {
+    const plan = planTools(evalCase.allowedTools, evalCase.disallowedTools, options.allowTools ?? [], options.disallowTools ?? [])
+    if (plan.notGranted.length > 0) {
+      out(`  ${evalCase.name}: not granted (missing --allow-tools grant, or a malformed entry): ${plan.notGranted.join(', ')}`)
+    }
+    const warnings = evalCase.graders
+      .filter(g => g.type === 'file_exists' && g.exists !== false && !plan.tools.some(t => FILE_WRITING_TOOLS.includes(t)))
+      .map(
+        g =>
+          `grader "${g.name}" cannot pass with the granted tools: it checks a file the run creates, but no tool the run may use can create one (a plugin hook still could; a skill's own allowed-tools does not count inside a run) — add Write (or Edit / Bash) to the case's allowed_tools and grant it with --allow-tools`,
+      )
+    for (const warning of warnings) warn(`⚠ case "${evalCase.name}": ${warning}`)
+    const result: CaseResult = { evalCase, runsPerCase: runsFor(evalCase), arms: { with: [], without: [] }, warnings }
+    results.push(result)
+    for (const arm of ablation ? (['with', 'without'] as const) : (['with'] as const)) {
+      for (let index = 1; index <= result.runsPerCase; index++) jobs.push({ result, arm, index, plan })
+    }
+  }
+
+  if (concurrency > 1) {
+    out(
+      `Concurrency: up to ${concurrency} runs in flight (all children share your rate limit; progress lines interleave, results keep case order)`,
+    )
+  }
+  const env = childEnv()
+  const command = claudeCommand()
+  let spent = 0
+  let partial: string | null = null
+  let next = 0
+  // Case lines come out in case order, each once all of that case's runs are in.
+  const expected = new Map(results.map(r => [r, jobs.filter(j => j.result === r).length]))
+  let printed = 0
+  function flushCaseLines(): void {
+    while (printed < results.length) {
+      const result = results[printed]!
+      if (result.arms.with.length + result.arms.without.length < expected.get(result)!) return
+      out(formatCaseLine(result, threshold, ablation))
+      printed++
+    }
+  }
+  async function worker(): Promise<void> {
+    while (next < jobs.length && !partial) {
+      if (maxCost !== undefined && spent >= maxCost) {
+        partial = 'cost ceiling hit'
+        warn(`⚠ cost ceiling $${maxCost} hit; skipping remaining cases`)
+        return
+      }
+      const job = jobs[next++]!
+      const { evalCase } = job.result
+      const run: RunRecord = await executeRun({
+        evalCase,
+        arm: job.arm,
+        pluginRoot: plugin?.path,
+        ablation,
+        tools: job.plan.tools,
+        allowedTools: job.plan.allowedTools,
+        disallowedTools: job.plan.disallowedTools,
+        model: options.model,
+        keepTemp: !!options.keepTemp,
+        claudeCommand: command,
+        env,
+      })
+      spent += run.costUsd + run.judgeCostUsd
+      job.result.arms[job.arm].push(run)
+      for (const line of formatRun(evalCase.name, job.index, job.result.runsPerCase, ablation ? job.arm : null, run)) {
+        out(line)
+      }
+      flushCaseLines()
+      if (run.authFailed && !partial) {
+        partial = 'stopped: authentication failed'
+        warn(
+          '⚠ a run could not authenticate — every remaining run would fail the same way, so the suite stops here. Fix the credential above and re-run.',
+        )
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, worker))
+
+  const ran = results.filter(r => r.arms.with.length + r.arms.without.length > 0)
+  // A partial suite leaves its last case short of runs; report what it has.
+  for (const result of ran.slice(printed)) out(formatCaseLine(result, threshold, ablation))
+  const durationSeconds = Math.round((Date.now() - started.getTime()) / 1000)
+  const suite = { root, ablation, threshold, concurrency, plugin, caseFilter: options.case, tagFilters: options.tag }
+  out()
+  const showAblation = ablation && ran.some(r => r.arms.without.length > 0)
+  for (const line of formatTable(ran, showAblation)) out(line)
+  out()
+  out(formatFooter(ran, { ...suite, ablation: showAblation }, durationSeconds, partial))
+  if (discovered.errors.length > 0) {
+    out()
+    out(couldNotLoad(discovered.errors.length))
+    if (options.json !== undefined) warn(couldNotLoad(discovered.errors.length).replace(' — see above.', ''))
+  }
+  const passedAll = ran.length === results.length && ran.every(r => casePassed(r, threshold, ablation))
+  if (ran.some(r => !casePassed(r, threshold, ablation)) && !options.keepTemp) {
+    out()
+    out('Re-run with --keep-temp to preserve each run\'s sandbox (workspace + trace.jsonl) for debugging.')
+  }
+
+  const aggregate = buildAggregateResult(ran, {
+    ...suite,
+    claudeVersion: MACRO.VERSION,
+    startedAt: started.toISOString(),
+    durationSeconds,
+    partial: partial !== null,
+  })
+  // Installed plugins are read-only: their results land under the cwd.
+  const resultsBase =
+    resolved.kind === 'installed' ? resolve(options.evalDir ?? DEFAULT_EVAL_DIR) : evalRoot
+  const outputDir = options.outputDir
+    ? resolve(options.outputDir)
+    : join(resultsBase, 'results', started.toISOString().replace(/[:.]/g, '-'))
+  const body = `${jsonStringify(aggregate, null, 2)}\n`
+  if (jsonToStdout) process.stdout.write(body)
+  else if (typeof options.json === 'string') {
+    await writeFile(resolve(options.json), body)
+    note(`Wrote ${options.json}`)
+  }
+  try {
+    await mkdir(outputDir, { recursive: true })
+    await writeFile(join(outputDir, 'aggregate-result.json'), body)
+    if (ran.length > 0) note(`Results: ${join(outputDir, 'aggregate-result.json')}`)
+  } catch (error) {
+    warn(`Warning: could not write results to ${outputDir}: ${errorMessage(error)}`)
+  }
+
+  if (partial) process.exit(2)
+  process.exit(passedAll && discovered.errors.length === 0 ? 0 : 1)
+}
+
+export async function pluginEvalInitHandler(
+  name: string | undefined,
+  options: { bare?: boolean; evalDir?: string; interactive?: boolean },
+): Promise<void> {
+  if (!options.bare) {
+    cliError(
+      `Error: the authoring interview ${NOT_YET} — scaffold a blank case with \`claude plugin eval init --bare <name>\`.`,
+    )
+  }
+  if (!name) {
+    cliError('A case name is required for --bare. Run without --bare for the interview, which writes one case per input.')
+  }
+  const problem = caseNameProblem(name)
+  if (problem) cliError(`Error: ${problem}`)
+  if (options.evalDir !== undefined) {
+    const dirProblem = evalDirProblem(options.evalDir)
+    if (dirProblem) cliError(`Error: ${dirProblem}`)
+  }
+  const cwd = process.cwd()
+  if (options.evalDir === undefined && !isPluginFolder(cwd)) {
+    cliError(
+      `Error: ${cwd} is not a plugin or skill folder — run \`claude plugin eval init\` from the plugin's root folder, or pass --eval-dir to scaffold here on purpose.`,
+    )
+  }
+  const { dir } = resolveEvalDir(cwd, options.evalDir)
+  const caseDir = join(cwd, dir, name)
+  try {
+    await mkdir(join(cwd, dir), { recursive: true })
+    await mkdir(caseDir)
+    await mkdir(join(caseDir, 'graders'))
+    await writeFile(join(caseDir, 'prompt.md'), PROMPT_TEMPLATE)
+    await writeFile(join(caseDir, 'graders', 'criteria.md'), CRITERIA_TEMPLATE)
+  } catch (error) {
+    cliError(`Error: ${errorMessage(error)}`)
+  }
+  const rel = `${dir.replace(/\/+$/, '')}/${name}`
+  process.stdout.write(`Created ${rel}/prompt.md and ${rel}/graders/criteria.md\n`)
+  process.exit(0)
+}
