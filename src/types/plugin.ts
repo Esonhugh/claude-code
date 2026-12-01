@@ -331,6 +331,11 @@ export function getMarketplaceRegistrationGuidance(error: MissingMarketplaceErro
     capitalize(marketplaceRegistrationGuidance[error.registrationHidden])
 }
 
+/** A load failure's reason the way official 2.1.332 writes it: one line, quotes made typographic. */
+export function pluginErrorReason(reason: string): string {
+  return reason.replace(/\s+/g, ' ').trim().replace(/"/g, '\u201D').replace(/'/g, '\u2019')
+}
+
 export function getPluginErrorMessage(error: PluginError): string {
   switch (error.type) {
     case 'generic-error':
@@ -369,7 +374,7 @@ export function getPluginErrorMessage(error: PluginError): string {
       return `MCP server "${error.serverName}" skipped — same command/URL as ${dup}`
     }
     case 'hook-load-failed':
-      return `Hook load failed: ${error.reason}`
+      return `Hook load failed: ${pluginErrorReason(error.reason)}`
     case 'component-load-failed':
       return `${error.component} load failed from ${error.path}: ${error.reason}`
     case 'mcpb-download-failed':
