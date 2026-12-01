@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { copyFile, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'path'
@@ -6,6 +7,16 @@ import { execFileNoThrowWithCwd } from '../../execFileNoThrow.js'
 import { type EvalCase, PAID_GRADER_TYPES } from './caseSchema.js'
 import { type GraderResult, isWithOnly, parseTrace, runGraders, scoreOf } from './graders.js'
 import { baselineFileAllowed, createJudge } from './judge.js'
+import {
+  MOCK_BUDGET_PER_TURN,
+  type MockCall,
+  type MockPlan,
+  mcpConfigFor,
+  parseCallLog,
+  type RunMocks,
+  runMocks,
+  type StandInConfig,
+} from './mocks.js'
 
 export type Arm = 'with' | 'without'
 
@@ -20,9 +31,14 @@ export type RunRecord = {
   error: string | null
   tracePath: string | null
   skippedPaidGraders: boolean
+  mocks: RunMocks | null
+  /** Set when a mock stopped the run: a call broke `expect:` or the agent mock answered ABORT. */
+  aborted?: { server: string; tool: string; reason: string }
   graders: GraderResult[]
   /** Not serialised: whether the error was a credential failure. */
   authFailed?: boolean
+  /** Not serialised: the stand-ins' calls, for the suite's agent-mock recordings. */
+  mockCalls?: MockCall[]
 }
 
 export type RunSpec = {
@@ -30,6 +46,10 @@ export type RunSpec = {
   arm: Arm
   /** Plugin root passed with --plugin-dir-no-mcp on the with arm. */
   pluginRoot?: string
+  /** The with arm's MCP servers: mocks, withheld and real ones; undefined runs none. */
+  mocks?: MockPlan
+  /** Why the suite's mock files can't be used; every with-arm run fails with it. */
+  mocksError?: string
   ablation: boolean
   tools: string[]
   allowedTools: string[]
@@ -66,12 +86,13 @@ function emptyRun(startedAt: Date): RunRecord {
     error: null,
     tracePath: null,
     skippedPaidGraders: false,
+    mocks: null,
     graders: [],
   }
 }
 
 /** Builds the child argv after the CLI prefix. */
-export function childArgs(spec: RunSpec): string[] {
+export function childArgs(spec: RunSpec, mcpConfigPath?: string): string[] {
   const { evalCase } = spec
   const args = [
     '-p',
@@ -86,18 +107,31 @@ export function childArgs(spec: RunSpec): string[] {
     '--tools',
     spec.tools.join(','),
   ]
-  if (spec.allowedTools.length > 0) args.push('--allowed-tools', spec.allowedTools.join(','))
+  // Mocked tools are allowed without a grant: they answer from the suite's own files.
+  const mocked = (spec.arm === 'with' ? (spec.mocks?.mocked ?? []) : []).flatMap(m =>
+    Object.keys(m.responders).map(tool => `mcp__${m.key}__${tool}`),
+  )
+  const allowedTools = [...new Set([...spec.allowedTools, ...mocked])]
+  if (allowedTools.length > 0) args.push('--allowed-tools', allowedTools.join(','))
   if (spec.disallowedTools.length > 0) args.push('--disallowed-tools', spec.disallowedTools.join(','))
   const model = spec.model ?? evalCase.model
   if (model) args.push('--model', model)
   if (evalCase.appendSystemPrompt) args.push('--append-system-prompt', evalCase.appendSystemPrompt)
   if (spec.arm === 'with' && spec.pluginRoot) args.push('--plugin-dir-no-mcp', spec.pluginRoot)
+  if (mcpConfigPath) args.push(`--mcp-config=${mcpConfigPath}`)
   return args
 }
 
 function runChild(
   command: string[],
-  options: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number; tracePath: string },
+  options: {
+    cwd: string
+    env: NodeJS.ProcessEnv
+    timeoutMs: number
+    tracePath: string
+    /** Polled while the child runs; true stops it. */
+    shouldStop?: () => Promise<boolean>
+  },
 ): Promise<{ code: number | null; stderr: string; timedOut: boolean; stdout: string }> {
   return new Promise(resolvePromise => {
     const child = spawn(command[0]!, command.slice(1), {
@@ -110,16 +144,24 @@ function runChild(
     let timedOut = false
     child.stdout.on('data', chunk => (stdout += chunk))
     child.stderr.on('data', chunk => (stderr += chunk))
-    const timer = setTimeout(() => {
-      timedOut = true
+    const stop = () => {
       child.kill('SIGTERM')
       setTimeout(() => child.kill('SIGKILL'), 5000).unref()
+    }
+    const timer = setTimeout(() => {
+      timedOut = true
+      stop()
     }, options.timeoutMs)
+    const poll = options.shouldStop
+      ? setInterval(() => void options.shouldStop!().then(yes => yes && (clearInterval(poll), stop())), 250)
+      : undefined
     child.on('error', error => {
+      clearInterval(poll)
       clearTimeout(timer)
       resolvePromise({ code: 127, stderr: error.message, timedOut, stdout })
     })
     child.on('close', code => {
+      clearInterval(poll)
       clearTimeout(timer)
       void writeFile(options.tracePath, stdout).finally(() =>
         resolvePromise({ code, stderr, timedOut, stdout }),
@@ -145,6 +187,8 @@ export async function executeRun(spec: RunSpec): Promise<RunRecord> {
       error: `case "${JSON.stringify(evalCase.name)}": a baseline grader's baseline_file must be a relative path inside the suite or the plugin under test`,
     }
   }
+  const plan = spec.arm === 'with' ? spec.mocks : undefined
+  if (spec.arm === 'with' && spec.mocksError) return { ...emptyRun(startedAt), error: spec.mocksError }
 
   const temp = await mkdtemp(join(tmpdir(), 'e-'))
   const home = join(temp, 'home')
@@ -163,16 +207,33 @@ export async function executeRun(spec: RunSpec): Promise<RunRecord> {
     CLAUDE_CODE_ENTRYPOINT: 'sdk-cli',
   }
   delete env.CLAUDECODE
-  const child = await runChild([...spec.claudeCommand, ...childArgs(spec)], {
+  const callLogPath = join(out, 'mock-calls.jsonl')
+  const nonce = randomBytes(6).toString('hex')
+  const mcpConfigPath = plan ? await writeMockConfig(spec, plan, out, callLogPath, nonce) : undefined
+  let aborted: MockCall | undefined
+  const child = await runChild([...spec.claudeCommand, ...childArgs(spec, mcpConfigPath)], {
     cwd: home,
     env,
     timeoutMs: spec.evalCase.timeoutSeconds * 1000,
     tracePath,
+    shouldStop: plan?.mocked
+      ? async () => {
+          const calls = parseCallLog(await readFile(callLogPath, 'utf8').catch(() => ''), nonce)
+          aborted = calls.find(c => c.verdict === 'abort')
+          return aborted !== undefined
+        }
+      : undefined,
   })
   const trace = parseTrace(child.stdout || (await readFile(tracePath, 'utf8').catch(() => '')))
+  const mockCalls = plan?.mocked ? parseCallLog(await readFile(callLogPath, 'utf8').catch(() => ''), nonce) : []
+  aborted ??= mockCalls.find(c => c.verdict === 'abort')
+  const mocks = plan ? runMocks(plan, mockCalls, trace.toolCalls) : null
+  const agentCost = trace.costUsd + (mocks?.calls.costUsd ?? 0)
 
   let error: string | null = null
-  if (child.timedOut) {
+  if (aborted) {
+    // The mock stopped the run on purpose; that is its verdict, not an error.
+  } else if (child.timedOut) {
     error = `timed out after ${spec.evalCase.timeoutSeconds}s`
   } else if (child.code !== 0 || trace.resultError) {
     const detail = trace.resultError ?? child.stderr.trim().split('\n').pop() ?? ''
@@ -184,17 +245,19 @@ export async function executeRun(spec: RunSpec): Promise<RunRecord> {
     spec.arm === 'without'
       ? spec.evalCase.graders.filter(g => !isWithOnly(g, spec.ablation))
       : spec.evalCase.graders
-  // A failed run is still graded on whatever it left behind.
-  const skipPaid = spec.overBudget(trace.costUsd)
+  // A failed run is still graded on whatever it left behind; an aborted one is not.
+  const skipPaid = spec.overBudget(agentCost)
   const judgeCost = { usd: 0 }
-  const graders = await runGraders(caseGraders, trace, home, spec.ablation, {
-    judge: createJudge(spec.judgeModel, judgeCost),
-    caseName: evalCase.name,
-    caseDir: evalCase.path,
-    skipPaid,
-  })
-  const score = scoreOf(graders)
-  const passed = !error && graders.filter(g => g.scored).every(g => g.passed)
+  const graders = aborted
+    ? []
+    : await runGraders(caseGraders, trace, home, spec.ablation, {
+        judge: createJudge(spec.judgeModel, judgeCost),
+        caseName: evalCase.name,
+        caseDir: evalCase.path,
+        skipPaid,
+      })
+  const score = aborted ? 0 : scoreOf(graders)
+  const passed = !error && !aborted && graders.filter(g => g.scored).every(g => g.passed)
   // The results dir keeps the trace, so tracePath stays valid after cleanup.
   let savedTrace: string | null = spec.savedTracePath
   try {
@@ -208,14 +271,55 @@ export async function executeRun(spec: RunSpec): Promise<RunRecord> {
     score,
     passed,
     turns: trace.turns,
-    costUsd: trace.costUsd + judgeCost.usd,
+    costUsd: agentCost + judgeCost.usd,
     judgeCostUsd: judgeCost.usd,
     durationSeconds: Math.round((Date.now() - startedAt.getTime()) / 1000),
     startedAt: startedAt.toISOString(),
     error,
     tracePath: savedTrace,
-    skippedPaidGraders: skipPaid && caseGraders.some(g => PAID_GRADER_TYPES.includes(g.type)),
+    skippedPaidGraders: !aborted && skipPaid && caseGraders.some(g => PAID_GRADER_TYPES.includes(g.type)),
+    mocks,
+    ...(aborted ? { aborted: { server: aborted.server, tool: aborted.tool, reason: aborted.reason ?? '' } } : {}),
     graders,
     authFailed: error ? isAuthFailure(error) : false,
+    mockCalls,
   }
+}
+
+/** Writes each stand-in's config and the run's `--mcp-config` file; returns its path, or undefined with no servers. */
+async function writeMockConfig(
+  spec: RunSpec,
+  plan: MockPlan,
+  out: string,
+  callLogPath: string,
+  nonce: string,
+): Promise<string | undefined> {
+  const mocksOut = join(out, 'mocks')
+  await mkdir(mocksOut)
+  await writeFile(callLogPath, '')
+  const token = randomBytes(32).toString('hex')
+  const [command, ...prefix] = spec.claudeCommand
+  const configs: Promise<void>[] = []
+  const servers = mcpConfigFor(plan, server => {
+    const path = join(mocksOut, `${server.key}.json`)
+    const agent = Object.values(server.responders).some(r => r.kind === 'agent')
+    const config: StandInConfig = {
+      registeredName: server.registeredName,
+      server: server.dir,
+      nonce,
+      token,
+      callLogPath,
+      tools: server.tools,
+      responders: server.responders,
+      replayDir: server.replayDir,
+      agent: agent ? { model: spec.judgeModel, budget: MOCK_BUDGET_PER_TURN * spec.evalCase.maxTurns } : null,
+    }
+    configs.push(writeFile(path, JSON.stringify(config), { mode: 0o600 }))
+    return { command: command!, args: [...prefix, '--eval-mock-server', path, token] }
+  })
+  await Promise.all(configs)
+  if (Object.keys(servers).length === 0) return undefined
+  const path = join(out, 'mocks.json')
+  await writeFile(path, JSON.stringify({ mcpServers: servers }), { mode: 0o600 })
+  return path
 }

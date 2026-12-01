@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { mkdir, realpath, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'path'
 import { createInterface } from 'readline/promises'
@@ -37,6 +38,15 @@ import {
 import { renderHtmlReport } from '../../utils/plugins/eval/htmlReport.js'
 import { interviewPrompt } from '../../utils/plugins/eval/interviewPrompt.js'
 import { resolveJudgeModel } from '../../utils/plugins/eval/judge.js'
+import {
+  adoptLines,
+  budgetNotice,
+  loadPluginServers,
+  type MockPlan,
+  planMocks,
+  type Recording,
+  recordingsNotice,
+} from '../../utils/plugins/eval/mocks.js'
 import { type Arm, executeRun, type RunRecord } from '../../utils/plugins/eval/runner.js'
 import { SKILLS_DIR_MARKETPLACE } from '../../utils/plugins/skillsDirPlugins.js'
 import { jsonStringify } from '../../utils/slowOperations.js'
@@ -68,7 +78,6 @@ export type PluginEvalOptions = {
   verbose?: boolean
 }
 
-const NOT_YET = 'is not available in this build yet; run without it'
 
 const wholeNumber = (value: string) => (/^\d+$/.test(value.trim()) ? Number(value) : Number.NaN)
 
@@ -94,8 +103,6 @@ function validateOptions(options: PluginEvalOptions) {
   if (maxCost !== undefined && (options.maxCostUsd!.trim() === '' || !(maxCost >= 0))) {
     cliError('Error: --max-cost-usd must be a number, 0 or more')
   }
-  if (options.mocks === 'off') cliError(`Error: --mocks off ${NOT_YET} (MCP servers are never started by eval runs)`)
-  if (options.allowRealServers) cliError(`Error: --allow-real-servers ${NOT_YET}`)
   if (options.publishReport && options.publish === false) {
     cliError("Error: --no-publish and --publish-report can't be used together.")
   }
@@ -274,13 +281,45 @@ export async function pluginEvalHandler(target: string | undefined, options: Plu
     ? resolve(options.outputDir)
     : join(resultsBase, 'results', started.toISOString().replace(/[:.]/g, '-'))
 
+  // The plugin's MCP servers start only as mocks unless --mocks off or --allow-real-servers says otherwise.
+  let mockPlan: MockPlan | undefined
+  let mocksError: string | undefined
+  if (plugin) {
+    try {
+      mockPlan = await planMocks({
+        mode: options.mocks === 'off' ? 'off' : 'record',
+        allowRealServers: !!options.allowRealServers,
+        mocksDir: join(evalRoot, 'mocks'),
+        servers: await loadPluginServers(plugin.path).catch(() => []),
+      })
+    } catch (error) {
+      mocksError = errorMessage(error)
+    }
+  }
+
   type Job = { result: CaseResult; arm: Arm; index: number; plan: ReturnType<typeof planTools> }
   const results: CaseResult[] = []
   const jobs: Job[] = []
   for (const evalCase of cases) {
     const plan = planTools(evalCase.allowedTools, evalCase.disallowedTools, options.allowTools ?? [], options.disallowTools ?? [])
-    if (plan.notGranted.length > 0) {
-      out(`  ${evalCase.name}: not granted (missing --allow-tools grant, or a malformed entry): ${plan.notGranted.join(', ')}`)
+    // Unusable mock files fail the case's with-arm runs; the reason is printed once, in place of the run lines.
+    if (mocksError) warn(`  ${evalCase.name}: ${mocksError}`)
+    if (mockPlan) {
+      // A missing _tools.json entry is only recorded in the run's mocks.warnings, not printed.
+      for (const line of [...mockPlan.notices, ...mockPlan.warnings.filter(w => w.startsWith('mocks:'))]) {
+        warn(`  ${evalCase.name}: ${line}`)
+      }
+      if (mockPlan.summary) out(`  ${evalCase.name}: ${mockPlan.summary}`)
+      const budget = budgetNotice(mockPlan, evalCase.maxTurns)
+      if (budget) out(`  ${evalCase.name}: ${budget}`)
+    }
+    // Mocked tools are allowed without a grant.
+    const mockedTools = new Set(
+      (mockPlan?.mocked ?? []).flatMap(m => Object.keys(m.responders).map(tool => `mcp__${m.key}__${tool}`)),
+    )
+    const notGranted = plan.notGranted.filter(tool => !mockedTools.has(tool))
+    if (notGranted.length > 0 && !mocksError) {
+      out(`  ${evalCase.name}: not granted (missing --allow-tools grant, or a malformed entry): ${notGranted.join(', ')}`)
     }
     const warnings = evalCase.graders
       .filter(g => g.type === 'file_exists' && g.exists !== false && !plan.tools.some(t => FILE_WRITING_TOOLS.includes(t)))
@@ -306,6 +345,29 @@ export async function pluginEvalHandler(target: string | undefined, options: Plu
   const judgeModel = resolveJudgeModel(options.judgeModel)
   const baselineRoots = [root, ...(plugin ? [plugin.path] : [])]
   let spent = 0
+  const recordings: Recording[] = []
+  // Agent-mock answers are kept so a later run can pin them under mocks/.replay/.
+  async function saveRecordings(run: RunRecord): Promise<void> {
+    for (const call of run.mockCalls ?? []) {
+      if (call.responder !== 'agent' || call.replay !== 'miss' || !call.key) continue
+      if (call.verdict !== 'ok' && call.verdict !== 'tool_error') continue
+      const server = mockPlan?.mocked?.find(m => m.dir === call.server)
+      if (!server) continue
+      const file = join(outputDir, 'mock-recordings', call.server, `${call.tool}-${call.key}.json`)
+      const body = `${jsonStringify(
+        { input: call.input, output: call.output, verdict: call.verdict, recordedAt: new Date().toISOString(), model: null },
+        null,
+        2,
+      )}\n`
+      try {
+        await mkdir(dirname(file), { recursive: true })
+        await writeFile(file, body)
+        recordings.push({ file, replayDir: server.replayDir, sha256: createHash('sha256').update(body).digest('hex') })
+      } catch (error) {
+        warn(`Warning: could not save the mock recording ${file}: ${errorMessage(error)}`)
+      }
+    }
+  }
   let partial: string | null = null
   let next = 0
   // Case lines come out in case order, each once all of that case's runs are in.
@@ -332,6 +394,8 @@ export async function pluginEvalHandler(target: string | undefined, options: Plu
         evalCase,
         arm: job.arm,
         pluginRoot: plugin?.path,
+        mocks: mockPlan,
+        mocksError,
         ablation,
         tools: job.plan.tools,
         allowedTools: job.plan.allowedTools,
@@ -350,9 +414,12 @@ export async function pluginEvalHandler(target: string | undefined, options: Plu
         },
       })
       spent += run.judgeCostUsd
+      await saveRecordings(run)
       job.result.arms[job.arm].push(run)
-      for (const line of formatRun(evalCase.name, job.index, job.result.runsPerCase, ablation ? job.arm : null, run)) {
-        out(line)
+      if (!(mocksError && job.arm === 'with')) {
+        for (const line of formatRun(evalCase.name, job.index, job.result.runsPerCase, ablation ? job.arm : null, run)) {
+          out(line)
+        }
       }
       flushCaseLines()
       if (run.authFailed && !partial) {
@@ -413,6 +480,12 @@ export async function pluginEvalHandler(target: string | undefined, options: Plu
     } catch (error) {
       warn(`Warning: could not write results to ${outputDir}: ${errorMessage(error)}`)
     }
+  }
+  if (recordings.length > 0) {
+    await writeFile(join(outputDir, 'mock-recordings', 'ADOPT.txt'), `${adoptLines(recordings).join('\n')}\n`).catch(
+      () => {},
+    )
+    warn(recordingsNotice(outputDir, recordings))
   }
   if (options.publishReport) {
     // Publishing uploads to claude.ai; this build keeps every report local.

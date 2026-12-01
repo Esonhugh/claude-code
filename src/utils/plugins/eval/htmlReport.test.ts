@@ -16,6 +16,7 @@ const run = (score: number, graders: RunRecord['graders'], startedAt = '2026-12-
   error: null,
   tracePath: '/tmp/out/trace.jsonl',
   skippedPaidGraders: false,
+  mocks: null,
   graders,
 })
 

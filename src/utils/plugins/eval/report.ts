@@ -58,7 +58,11 @@ export function formatRun(name: string, index: number, total: number, arm: Arm |
   const label = arm ? ` [${arm}]` : ''
   const head = `  ${name} run ${index}/${total}${label}: score ${fixed(run.score)}  ${money(run.costUsd)}`
   return [
-    run.error ? `${head}  error: ${run.error}` : head,
+    run.aborted
+      ? `${head}  aborted by mock ${run.aborted.server}/${run.aborted.tool}: ${run.aborted.reason}`
+      : run.error
+        ? `${head}  error: ${run.error}`
+        : head,
     ...run.graders.map(
       g =>
         `    ${g.passed ? '✓' : '✗'} ${g.name} ${g.withOnly ? '[with-only, not scored]' : `(weight ${g.weight})`}: ${g.explanation}`,
@@ -139,7 +143,7 @@ export function formatFooter(
   return parts.join(' · ')
 }
 
-const serialiseRun = ({ authFailed: _authFailed, ...run }: RunRecord) => run
+const serialiseRun = ({ authFailed: _authFailed, mockCalls: _mockCalls, ...run }: RunRecord) => run
 
 export function buildAggregateResult(
   results: CaseResult[],

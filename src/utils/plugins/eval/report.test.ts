@@ -37,6 +37,7 @@ const run = (score: number, extra: Partial<RunRecord> = {}): RunRecord => ({
   error: null,
   tracePath: null,
   skippedPaidGraders: false,
+  mocks: null,
   graders: [
     { name: 'x', passed: score === 1, weight: 2, explanation: score === 1 ? 'matched Hello' : 'pattern not found in last_message', withOnly: false, scored: true },
   ],
