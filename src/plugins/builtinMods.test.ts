@@ -97,10 +97,14 @@ describe('built-in Mods archive', () => {
 
     const definitions = await loadBuiltinModDefinitions(root)
 
-    expect(definitions.map(definition => definition.name)).toEqual(['agents-md', 'diff'])
+    // 2.1.332 registers the archive's agents-md directory under its new name.
+    expect(definitions.map(definition => definition.name)).toEqual(['cc-plugin-agents-md', 'diff'])
     expect(definitions[0]).toEqual(expect.objectContaining({
       path: join(root, 'agents-md'),
-      manifest: expect.objectContaining({ name: 'agents-md', description: 'Agents' }),
+      manifest: expect.objectContaining({
+        name: 'cc-plugin-agents-md',
+        description: expect.stringMatching(/^AGENTS.md as project instructions: by default loaded where the project has no CLAUDE.md/),
+      }),
       hookModules: [{
         configPath: join(root, 'agents-md/hooks/hooks.json'),
         paths: ['./register.ts'],
@@ -122,8 +126,8 @@ describe('built-in Mods archive', () => {
       else process.env.CLAUDE_CODE_ENABLE_ANTHROPIC_TELEMETRY = previous
     }
 
-    expect([...getBuiltinPlugins().enabled, ...getBuiltinPlugins().disabled].map(plugin => plugin.name).sort()).toEqual(['agents-md', 'diff'])
-    expect(getBuiltinPlugins().enabled.map(plugin => plugin.name).sort()).toEqual(['agents-md', 'diff'])
+    expect([...getBuiltinPlugins().enabled, ...getBuiltinPlugins().disabled].map(plugin => plugin.name).sort()).toEqual(['cc-plugin-agents-md', 'diff'])
+    expect(getBuiltinPlugins().enabled.map(plugin => plugin.name).sort()).toEqual(['cc-plugin-agents-md', 'diff'])
   })
 
   test('never registers the official telemetry Mod, even when Anthropic telemetry is opted in', async () => {
@@ -374,9 +378,9 @@ describe('built-in Mods archive', () => {
     const root = await mkdtemp(join(tmpdir(), 'builtin-mods-declaration-cache-'))
     roots.push(root)
     await initializeOfficialBuiltinMods(officialArchive, join(root, 'cache'))
-    const tree = getBuiltinPluginDefinition('agents-md')!.path
+    const tree = getBuiltinPluginDefinition('cc-plugin-agents-md')!.path
     const input = {
-      name: 'agents-md', storageId: 'agents-md@builtin', pluginRoot: tree,
+      name: 'cc-plugin-agents-md', storageId: 'cc-plugin-agents-md@builtin', pluginRoot: tree,
       entrypoints: [join(tree, 'hooks', 'register.ts')], tier: 'builtin' as const,
     }
 

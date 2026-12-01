@@ -27,6 +27,15 @@ import {dirname, resolve} from 'node:path'
 import {isVerifiedOfficialBuiltinModDefinition} from './builtinMods.js'
 import {getVerifiedOfficialShippedModDeclaration, getVerifiedShippedModAvailability, clearOfficialShippedPaneRequests, isVerifiedOfficialShippedModDefinition} from './builtinShippedMods.js'
 import {isLoadedSessionOnlyPlugin} from '../utils/plugins/pluginLoader.js'
+import { BUILTIN_MARKETPLACE_NAME, builtinPluginSetting } from './builtinPluginIds.js'
+
+export {
+  BUILTIN_MARKETPLACE_NAME,
+  builtinPluginSetting,
+  canonicalBuiltinPluginId,
+  isBuiltinPluginId,
+  legacyBuiltinPluginIds,
+} from './builtinPluginIds.js'
 
 const BUILTIN_PLUGINS: Map<string, BuiltinPluginDefinition> = new Map()
 type BuiltinModIdentity = { canonicalName: 'cc-plugin-diff'; definition: BuiltinPluginDefinition }
@@ -48,8 +57,7 @@ function diffDefinition(): BuiltinPluginDefinition | undefined {
 }
 
 function builtinModEnabled(definition: BuiltinPluginDefinition): boolean {
-  const settings = getSettings_DEPRECATED()
-  const value = settings?.enabledPlugins?.['cc-plugin-diff@builtin'] ?? settings?.enabledPlugins?.['diff@builtin']
+  const value = builtinPluginSetting(getSettings_DEPRECATED()?.enabledPlugins, 'cc-plugin-diff')
   return (definition.isAvailable?.() ?? true) &&
     (value === undefined ? definition.defaultEnabled ?? true : value === true || Array.isArray(value))
 }
@@ -102,8 +110,6 @@ export function getShippedBuiltinModDeclaration(input: ModPluginInput): ModDecla
     fingerprint:createHash('sha256').update(JSON.stringify({source:declaration.fingerprint,options:input.fingerprintOptions ?? options,tier})).digest('hex')}
 }
 
-export const BUILTIN_MARKETPLACE_NAME = 'builtin'
-
 /**
  * Register a built-in plugin. Call this from initBuiltinPlugins() at startup.
  */
@@ -111,13 +117,6 @@ export function registerBuiltinPlugin(
   definition: BuiltinPluginDefinition,
 ): void {
   BUILTIN_PLUGINS.set(definition.name, definition)
-}
-
-/**
- * Check if a plugin ID represents a built-in plugin (ends with @builtin).
- */
-export function isBuiltinPluginId(pluginId: string): boolean {
-  return pluginId.endsWith(`@${BUILTIN_MARKETPLACE_NAME}`)
 }
 
 /**
@@ -161,10 +160,7 @@ export function getBuiltinPlugins(contractDefinitions?: BuiltinPluginDefinition[
     }
 
     const pluginId = `${name}@${BUILTIN_MARKETPLACE_NAME}`
-    const userSetting = validBuiltinModDefinition(definition) ||
-      (contractDefinitions && name==='cc-plugin-diff' && getVerifiedShippedModAvailability(definition)!==undefined)
-      ? settings?.enabledPlugins?.['cc-plugin-diff@builtin'] ?? settings?.enabledPlugins?.['diff@builtin']
-      : settings?.enabledPlugins?.[pluginId]
+    const userSetting = builtinPluginSetting(settings?.enabledPlugins, name)
     // Enabled state: user preference > plugin default > true
     const isEnabled =
       userSetting !== undefined
