@@ -38,7 +38,7 @@ if (!process.env.PL3_INSTALL_TEST_CHILD) {
       new Response(child.stderr).text(),
     ])
     console.log(stdout, stderr)
-    expect(stderr).toMatch(/(?:^|\n) 14 pass(?:\n|$)/)
+    expect(stderr).toMatch(/(?:^|\n) 15 pass(?:\n|$)/)
     expect(code).toBe(0)
   }, 60000)
 } else {
@@ -239,6 +239,34 @@ if (!process.env.PL3_INSTALL_TEST_CHILD) {
         'utf8',
       ),
     ).toBe('evil 1.0.0')
+  })
+
+  test('a git source is cached without its .git and records the commit', async () => {
+    const repo = join(root, 'git-repo')
+    plugin(repo, 'cloned', '1.0.0')
+    const git = (...args: string[]) =>
+      Bun.spawnSync(['git', '-C', repo, ...args]).stdout.toString().trim()
+    git('init', '-q')
+    git('add', '-A')
+    git('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'init')
+    const sha = git('rev-parse', 'HEAD')
+    expect(
+      await helpers.installResolvedPlugin({
+        pluginId: 'cloned@evil',
+        entry: {
+          name: 'cloned',
+          source: { source: 'url', url: `file://${repo}` },
+        } as never,
+        scope: 'user',
+        marketplaceInstallLocation: market,
+      }),
+    ).toMatchObject({ ok: true })
+    const versionDir = join(pluginsDir, 'cache/evil/cloned/1.0.0')
+    expect(readdirSync(versionDir).sort()).toEqual(['.claude-plugin', 'skills'])
+    installed.clearInstalledPluginsCache()
+    expect(
+      installed.loadInstalledPluginsV2().plugins['cloned@evil']?.[0],
+    ).toMatchObject({ installPath: versionDir, gitCommitSha: sha })
   })
 
   test('failed publication restores the previous cache and preserves settings and registry', async () => {
