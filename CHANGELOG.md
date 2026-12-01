@@ -12,7 +12,7 @@
 - `## 2.1.88 base` 是唯一基线条目，固定放在文件末尾，不作为 release note。
 - `bun run check:changelog` 是格式规范的可执行门禁；发布时还会校验 tag 版本与最新发布条目一致。
 
-## 2026-12-01 - 新增 claude plugin eval：离线评测插件（规则 grader）
+## 2026-12-01 - 新增 claude plugin eval：插件评测（规则与 LLM grader、MCP mock、HTML 报告）
 
 ### 变更内容
 
@@ -21,19 +21,50 @@
 - 新增 `claude plugin eval [target]`：在插件的 `evals/` 下查找用例（`case.yaml`，或 `prompt.md` 加 `graders/*.md`，支持嵌套目录），用独立的 `claude -p` 子进程运行，按 `regex`、`tool_used`、`tool_order`、`file_exists` 打分，输出每次 run、用例汇总表和 `aggregate-result.json`；帮助、选项校验、用例校验报错、目标解析（路径、已安装插件、`@skills-dir`）和终端输出与官方 2.1.332 一致（#1563）。
 - 支持 `--runs`、`-j/--concurrency`、`--case`、`--tag`、`--eval-dir`、`--allow-tools`、`--disallow-tools`、`--model`、`--threshold`、`--max-cost-usd`、`--ablation`、`--trust-plugin`、`--keep-temp`、`--output-dir` 和 `--json [文件]`；未达标退出 1，触发费用上限或认证失败中途停止退出 2（#1563）。
 - 新增 `claude plugin eval init --bare <名字>`：生成空白用例 `prompt.md` 和 `graders/criteria.md`；还没改掉模板 prompt 的用例会被拒绝运行（#1563）。
+- 新增 `llm` / `baseline` grader：由 judge 模型投票 3 次、多数通过，`llm` 支持 `focus`（`last_message` / `trace` / `files`）；`--judge-model` 指定 judge 模型（默认小快模型）；judge 费用计入 run 的 `costUsd` 并单列 `judgeCostUsd`，超过 `--max-cost-usd` 后跳过付费 grader（#1563）。
+- 新增 MCP mock：默认不启动插件中没有 mock 的 MCP server，`evals/mocks/<server>/<tool>.md` 提供固定回答（支持 `{{input.<字段>}}`、`error`、`expect`）或 `type: agent` 由模型扮演 server，模型回答会录制到结果目录、可放进 `mocks/.replay/` 回放；`--allow-real-servers` 启动没有 mock 的真实 server，`--mocks off` 全部使用真实 server（#1563）。
+- 新增 HTML 报告：有 run 时在结果目录写 `report.html`，`--report <路径>` 写到指定位置；每次 run 的 trace 保存到结果目录 `traces/` 并在 `tracePath` 中给出（#1563）。
+- `claude plugin eval init` 在终端中启动引导式用例编写会话，非终端环境按官方提示回退到空白模板；信任提示会说明信任的是整个 git 仓库（#1563）。
+- `--scaffold` 只输出官方的提示，与官方 2.1.332 一样不运行任何 scaffold 脚本（#1563）。
 
 #### 已知问题
 
-- `llm` / `baseline` grader、MCP mock（`--mocks off`、`--allow-real-servers`）、`--scaffold`、`--report`、`--publish-report` 和引导式 `init` 尚未实现，使用时直接报错（#1563）。
+- `--publish-report` 不上传：官方发布到 claude.ai artifacts（Anthropic 托管服务），本版本只输出“Publishing is unavailable…”并保留本地报告（#1563）。
+- agent mock 的回放文件名哈希与官方不同，官方录制的回放文件不能直接复用；`tracePath` 指向结果目录中保留的 trace，而官方指向运行后即删除的临时文件（#1563）。
 
 #### 文档
 
-- `docs/features/plugins-marketplace.md` 新增 `claude plugin eval` 一节，并记录与官方的差异（#1563）。
+- `docs/features/plugins-marketplace.md` 新增 `claude plugin eval` 一节，说明 grader、MCP mock、报告与引导式 init，并记录与官方的差异（#1563）。
 
 ### 测试覆盖
 
 - `src/utils/plugins/eval/discovery.test.ts`：嵌套和 prose 用例、各类无效用例的报错原文、`--case` / `--tag` 对加载失败用例的过滤（#1563）。
+- `src/utils/plugins/eval/judge.test.ts`、`mocks.test.ts`、`htmlReport.test.ts`：judge 投票与证据截断、baseline 路径限制、mock 文件校验与 expect 匹配、HTML 报告结构与转义（#1563）。
 - `src/utils/plugins/eval/graders.test.ts`、`config.test.ts`、`report.test.ts`：trace 解析与各 grader 的说明文字、工具授权、eval 目录解析、表格 / 页脚格式和 `aggregate-result.json` 在有无 ablation 时的字段（#1563）。
+
+## 2026-12-01 - 内置插件改用 cc-plugin-* id，AGENTS.md 由插件加载（对齐官方版本）
+
+### 变更内容
+
+#### 新增
+
+- 内置插件改用官方 2.1.332 的 id：`cc-plugin-agents-md@builtin`、`cc-plugin-diff@builtin` 和新增的 `cc-plugin-plugin-authoring@builtin`（提供 `plugin-authoring` skill，停用后该 skill 不再出现）。启动时把 user settings 中 `enabledPlugins` 与 `pluginConfigs` 的旧键（`agents-md@builtin`、`diff@builtin`、`plugin-authoring@builtin`）迁到新 id，已有的新 id 不被覆盖；迁移前读取时新 id 优先、旧键兜底（#1659）。
+- `claude plugin list` 在已安装插件之后列出 `Built-in plugins:`，JSON 输出追加 `version: "unknown"`、`scope: "user"` 的内置插件行，有选项的插件带 `hasUserConfig: true`；`plugin enable|disable` 接受旧 id，写入新 id 并删除该插件的旧键，输出 `✔ Successfully enabled plugin: cc-plugin-…`；`plugin details` 接受旧 id（#1659）。
+- 后台清理删除本版本不使用、且超过 `cleanupPeriodDays` 未被使用的内置 Mod 缓存树及其 declarations 缓存（#1659）。
+
+#### 变更
+
+- `AGENTS.md` 改由 `cc-plugin-agents-md` 加载，与官方 2.1.332 一致：默认只在项目没有 `CLAUDE.md` 时加载；`instructionFiles` 为 `claude-md-and-agents-md` 时两者都加载，`claude-md` 不加载，`managed-only` 不加载项目说明；停用该插件后不加载 `AGENTS.md`。此前总是同时加载 `AGENTS.md`（#1659）。
+
+#### 修复
+
+- `enabledPlugins["cc-plugin-telemetry@builtin"]` 不再影响任何行为；`cc-plugin-telemetry@builtin`、`cc-plugin-privacy@builtin` 等本版本不发布的 id 执行 `plugin enable|disable` 时报 `is not a built-in plugin`，退出码 1，不写设置（#1659）。
+
+### 测试覆盖
+
+- `src/plugins/builtinPluginIds.test.ts`、`src/migrations/migrateBuiltinPluginIds.test.ts`：别名解析、新 id 优先、迁移可重复执行且不覆盖新 id（#1659）。
+- `src/services/plugins/pluginOperations.test.ts`、`src/cli/handlers/plugins.list.test.ts`：启停写新 id 删旧键、未知 id 不写设置、列表文本与 JSON（#1659）。
+- `src/utils/claudemd.prompt.test.ts`、`src/skills/bundled/pluginAuthoring.test.ts`、`src/services/mods/telemetry.test.ts`、`src/plugins/bundled/staleTrees.test.ts`、`src/plugins/builtinMods.test.ts`：核心只加载 `CLAUDE.md`、authoring 插件启停、遥测键无效、过期缓存清理（#1659）。
 
 ## 2026-12-01 - plugin install 支持 --marketplace：先添加 marketplace 再安装（对齐官方版本）
 

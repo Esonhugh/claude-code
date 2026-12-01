@@ -343,7 +343,8 @@ export function formatPluginDetails(
     displayName === plugin.name
       ? plugin.name
       : `${displayName} (${plugin.name})`
-  const lines = [`${title} ${plugin.manifest.version ?? ''}`.trimEnd()]
+  // As official 2.1.332, a built-in shows no version (list reports it as unknown).
+  const lines = [`${title} ${plugin.isBuiltin ? '' : plugin.manifest.version ?? ''}`.trimEnd()]
   if (plugin.manifest.description) {
     const [first, ...rest] = plugin.manifest.description.split('\n')
     lines.push(`  Description: ${first}`, ...rest.map(line => `      ${line}`))

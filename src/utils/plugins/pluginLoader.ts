@@ -3794,7 +3794,8 @@ async function assemblePluginLoadResult(
       for (const plugin of [...builtinResult.enabled, ...builtinResult.disabled]) {
         if (!definitions.some(definition => definition.path === plugin.path)) continue
         if (plugin.name === 'cc-plugin-diff') { plugin.contractFiles = diffFiles; continue }
-        const prefix = `${plugin.name}/`
+        // Archive directories keep their 2.1.277 names (agents-md), not the registered ones.
+        const prefix = `${basename(plugin.path)}/`
         plugin.contractFiles = Object.fromEntries(Object.entries(files)
           .filter(([name]) => name.startsWith(prefix))
           .map(([name, bytes]) => [name.slice(prefix.length), bytes]))

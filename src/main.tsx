@@ -469,6 +469,7 @@ import { migrateEnableAllProjectMcpServersToSettings } from './migrations/migrat
 import { migrateFennecToOpus } from './migrations/migrateFennecToOpus.js'
 import { migrateReplBridgeEnabledToRemoteControlAtStartup } from './migrations/migrateReplBridgeEnabledToRemoteControlAtStartup.js'
 import { migrateOpenAIModelToOwnSetting } from './migrations/migrateOpenAIModelToOwnSetting.js'
+import { migrateBuiltinPluginIds } from './migrations/migrateBuiltinPluginIds.js'
 import { syncUiPrefsFromUserSettings } from './utils/settings/uiPrefs.js'
 import { resetAutoModeOptInForDefaultOffer } from './migrations/resetAutoModeOptInForDefaultOffer.js'
 import { resetProToOpusDefault } from './migrations/resetProToOpusDefault.js'
@@ -664,7 +665,7 @@ async function logStartupTelemetry(): Promise<void> {
 }
 
 // Bump this when adding a new sync migration so existing users re-run the set.
-const CURRENT_MIGRATION_VERSION = 13
+const CURRENT_MIGRATION_VERSION = 14
 function runMigrations(): void {
   // Not versioned: official Claude Code may have changed these since the last run.
   syncUiPrefsFromUserSettings()
@@ -675,6 +676,7 @@ function runMigrations(): void {
     resetProToOpusDefault()
     migrateReplBridgeEnabledToRemoteControlAtStartup()
     migrateOpenAIModelToOwnSetting()
+    migrateBuiltinPluginIds()
     if (feature('TRANSCRIPT_CLASSIFIER')) {
       resetAutoModeOptInForDefaultOffer()
     }
@@ -6457,6 +6459,15 @@ async function run(): Promise<CommanderCommand> {
     .alias('plugins')
     .description('Manage Claude Code plugins')
     .configureHelp(createSortedHelpConfig())
+    // Built-ins are registered at session start; the plugin subcommands list,
+    // describe and configure them too. A missing archive only hides its plugin.
+    .hook('preAction', async () => {
+      try {
+        await initBuiltinPlugins()
+      } catch (error) {
+        logForDebugging(`plugin: built-in plugins not initialized: ${errorMessage(error)}`, { level: 'error' })
+      }
+    })
 
   pluginCmd
     .command('validate <path>')

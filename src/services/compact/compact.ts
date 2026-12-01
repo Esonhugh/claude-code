@@ -1,6 +1,7 @@
 import { feature } from 'bun:bundle'
 import type { UUID } from 'crypto'
 import uniqBy from 'lodash-es/uniqBy.js'
+import { basename } from 'path'
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const sessionTranscriptModule = feature('KAIROS')
@@ -2110,7 +2111,12 @@ function shouldExcludeFromPostCompactRestore(
   }
 
   // Instructions are reloaded separately, not restored as ordinary files.
-  if (isMemoryFilePath(normalizedFilename)) {
+  // AGENTS.md is no longer a core memory file, but cc-plugin-agents-md
+  // reloads it as project instructions.
+  if (
+    isMemoryFilePath(normalizedFilename) ||
+    basename(normalizedFilename) === 'AGENTS.md'
+  ) {
     return true
   }
 

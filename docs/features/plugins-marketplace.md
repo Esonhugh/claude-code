@@ -106,6 +106,21 @@ team-tools/
 
 `/reload-plugins` 加载失败时会回滚到上一次能用的状态，不会让已有插件全部失效。已安装的插件使用本地缓存，reload 不会重新下载。
 
+## 内置插件
+
+和官方 2.1.332 一样，下面这些插件随 Claude Code 发布，不需要安装，`claude plugin list` 在已安装插件之后单独列出 `Built-in plugins:`（JSON 中 `version` 为 `unknown`、`scope` 为 `user`）：
+
+| 插件 | 作用 |
+| --- | --- |
+| `cc-plugin-agents-md@builtin` | 把 `AGENTS.md` 作为项目说明加载。选项 `instructionFiles`：默认 `claude-md-or-agents-md`，只在项目没有 `CLAUDE.md` 时加载 `AGENTS.md`；`claude-md-and-agents-md` 两者都加载（`AGENTS.md` 在后）；`claude-md` 不加载 `AGENTS.md`；`managed-only` 不加载项目说明。停用这个插件也就不再加载 `AGENTS.md`。 |
+| `cc-plugin-plugin-authoring@builtin` | 提供 `plugin-authoring` skill，指导编写、类型检查和调试 Mod。 |
+| `cc-plugin-diff@builtin` | 官方 diff 面板；只在可绘制面板的会话中出现。 |
+
+- 用 `claude plugin enable|disable <id>` 启停，写入 user settings 的 `enabledPlugins`；`claude plugin configure cc-plugin-agents-md@builtin` 查看或设置选项。内置插件不能 `uninstall` 或 `update`。
+- 旧 id `agents-md@builtin`、`diff@builtin`、`plugin-authoring@builtin` 仍可用于 `enable`、`disable`、`details`，写入时改成新 id 并删掉该插件的旧键。启动时会把 user settings 里的旧键迁到新 id，已有新 id 的值不会被覆盖。
+- 官方的 `cc-plugin-telemetry@builtin`（向 Anthropic 发送插件分析数据）和 `cc-plugin-privacy@builtin` 不随本版本发布：不出现在列表中，settings 里的这两个键被忽略，`enable`/`disable` 它们会报 `is not a built-in plugin` 并以退出码 1 结束，不写设置。Privacy Mode 仍由内建逻辑执行。
+- 旧版本留下的内置 Mod 缓存（系统缓存目录下的 `claude-cli/builtin-mods/<sha>`，如 Linux 的 `~/.cache/claude-cli`、macOS 的 `~/Library/Caches/claude-cli`）在超过 `cleanupPeriodDays` 未被使用后，由后台清理删除。
+
 ## 插件依赖
 
 插件可以在 `plugin.json` 里声明它依赖的其他插件。只写名字时按声明方自己的 marketplace 查找，也可以写成 `名字@marketplace`：

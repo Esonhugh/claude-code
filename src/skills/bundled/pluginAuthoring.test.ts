@@ -1,26 +1,69 @@
-import { beforeEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 import { generateModDeclarationFiles } from '../../services/mods/declarations.js'
-import { clearBundledSkills, getBundledSkills } from '../bundledSkills.js'
+import {
+  clearBuiltinPlugins,
+  getBuiltinPluginSkillCommands,
+  getBuiltinPlugins,
+} from '../../plugins/builtinPlugins.js'
+import { resetSettingsCache } from '../../utils/settings/settingsCache.js'
 import {
   PLUGIN_AUTHORING_FILES,
   pluginAuthoringPrompt,
-  registerPluginAuthoringSkill,
+  registerPluginAuthoringPlugin,
 } from './pluginAuthoring.js'
 
 ;(globalThis as typeof globalThis & { MACRO: MacroGlobals }).MACRO ??= {
   VERSION: 'test',
 }
 
-beforeEach(() => clearBundledSkills())
+let configDir: string
+const previousConfigDir = process.env.CLAUDE_CONFIG_DIR
+beforeEach(async () => {
+  clearBuiltinPlugins()
+  configDir = await mkdtemp(join(tmpdir(), 'plugin-authoring-'))
+  process.env.CLAUDE_CONFIG_DIR = configDir
+  resetSettingsCache()
+})
+afterEach(async () => {
+  clearBuiltinPlugins()
+  if (previousConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR
+  else process.env.CLAUDE_CONFIG_DIR = previousConfigDir
+  resetSettingsCache()
+  await rm(configDir, { recursive: true, force: true })
+})
 
-describe('plugin-authoring bundled skill', () => {
+describe('plugin-authoring built-in plugin', () => {
+  test('is the 2.1.332 cc-plugin-plugin-authoring@builtin plugin, enabled by default', () => {
+    registerPluginAuthoringPlugin()
+    expect(getBuiltinPlugins().enabled).toEqual([expect.objectContaining({
+      name: 'cc-plugin-plugin-authoring',
+      source: 'cc-plugin-plugin-authoring@builtin',
+      manifest: expect.objectContaining({
+        description: 'Plugin authoring: Claude knows how a plugin of function hooks is written, typed and debugged against this build',
+      }),
+    })])
+  })
+
+  test('drops its skill when the plugin, or its legacy id, is disabled', async () => {
+    registerPluginAuthoringPlugin()
+    for (const id of ['cc-plugin-plugin-authoring@builtin', 'plugin-authoring@builtin']) {
+      await writeFile(join(configDir, 'settings.json'), JSON.stringify({ enabledPlugins: { [id]: false } }))
+      resetSettingsCache()
+      expect(getBuiltinPluginSkillCommands().map(skill => skill.name)).toEqual([])
+    }
+  })
+
   test('registers the exact user-invocable entry with reference attachments', () => {
-    registerPluginAuthoringSkill()
+    registerPluginAuthoringPlugin()
 
-    const skill = getBundledSkills().find(
+    const skill = getBuiltinPluginSkillCommands().find(
       candidate => candidate.name === 'plugin-authoring',
     )
+    expect(skill?.description).toStartWith("Make a mod: a change to Claude's own interface or behaviour, such as a theme, a panel or pane")
     expect(skill?.type).toBe('prompt')
     if (skill?.type !== 'prompt') {
       throw new Error('plugin-authoring skill was not registered')
@@ -47,8 +90,8 @@ describe('plugin-authoring bundled skill', () => {
   })
 
   test('requests session consent through the narrow interactive host before exposing the authoring root', async () => {
-    registerPluginAuthoringSkill()
-    const skill = getBundledSkills().find(
+    registerPluginAuthoringPlugin()
+    const skill = getBuiltinPluginSkillCommands().find(
       candidate => candidate.name === 'plugin-authoring',
     )
     if (skill?.type !== 'prompt') throw new Error('skill missing')
@@ -70,8 +113,8 @@ describe('plugin-authoring bundled skill', () => {
   })
 
   test('does not fall back to generic hook prompts when the narrow host is absent', async () => {
-    registerPluginAuthoringSkill()
-    const skill = getBundledSkills().find(
+    registerPluginAuthoringPlugin()
+    const skill = getBuiltinPluginSkillCommands().find(
       candidate => candidate.name === 'plugin-authoring',
     )
     if (skill?.type !== 'prompt') throw new Error('skill missing')
@@ -92,8 +135,8 @@ describe('plugin-authoring bundled skill', () => {
   })
 
   test('does not claim session authoring without an interactive Mods host', async () => {
-    registerPluginAuthoringSkill()
-    const skill = getBundledSkills().find(
+    registerPluginAuthoringPlugin()
+    const skill = getBuiltinPluginSkillCommands().find(
       candidate => candidate.name === 'plugin-authoring',
     )
     if (skill?.type !== 'prompt') throw new Error('skill missing')

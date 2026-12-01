@@ -11,7 +11,6 @@ import { registerFewerPermissionPromptsSkill } from './fewerPermissionPrompts.js
 import { registerKeybindingsSkill } from './keybindings.js'
 import { registerTerminalSkill } from './terminal.js'
 import { registerLoremIpsumSkill } from './loremIpsum.js'
-import { registerPluginAuthoringSkill } from './pluginAuthoring.js'
 import { registerRememberSkill } from './remember.js'
 import { registerRunSkill, registerRunSkillGeneratorSkill } from './run.js'
 import { registerSimplifySkill } from './simplify.js'
@@ -55,7 +54,6 @@ export function initBundledSkills(): void {
   registerWorkflowAuthoringSkill()
   registerRunSkill()
   registerRunSkillGeneratorSkill()
-  registerPluginAuthoringSkill()
   registerLoremIpsumSkill()
   registerSkillifySkill()
   registerRememberSkill()
