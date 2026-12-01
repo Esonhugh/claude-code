@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { tmpdir } from 'node:os'
@@ -73,9 +73,13 @@ describe('built-in Mods archive', () => {
     })
 
     const first = await materializeBuiltinModsArchive(fixture.file, fixture.cache)
+    const longAgo = new Date('2026-01-01T00:00:00Z')
+    await utimes(first, longAgo, longAgo)
     const second = await materializeBuiltinModsArchive(fixture.file, fixture.cache)
 
     expect(second).toBe(first)
+    // A reuse marks the tree used, so the stale-tree cleanup keeps it.
+    expect((await stat(first)).mtime > longAgo).toBe(true)
     expect(JSON.parse(await readFile(join(first, 'agents-md/.claude-plugin/plugin.json'), 'utf8'))).toEqual({ name: 'agents-md' })
     expect(await readFile(join(first, '.complete'), 'utf8')).toMatch(/^[a-f0-9]{64}\n[a-f0-9]{64}$/)
   })

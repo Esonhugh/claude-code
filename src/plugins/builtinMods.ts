@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, rm, utimes, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, posix, sep } from 'node:path'
 import { unzipSync } from 'fflate'
 import { z } from 'zod'
@@ -64,7 +64,7 @@ function registeredMod(name: string, manifest: PluginManifest): { name: string; 
   }
 }
 
-const OFFICIAL_ARCHIVE_SHA256 = '7529d618a2048f43b92070be542bfa6171d78932cdd24aed73b3392a33c6f161'
+export const OFFICIAL_ARCHIVE_SHA256 = '7529d618a2048f43b92070be542bfa6171d78932cdd24aed73b3392a33c6f161'
 const OfficialProvenanceSchema = z.strictObject({
   version: z.literal('2.1.277'),
   commit: z.literal('7974a70773fa229e4cc65aa1b356cc21f5c216c4'),
@@ -300,6 +300,9 @@ export async function materializeBuiltinModsArchive(
   const target = join(cacheRoot, digest)
   if (await completeTree(target, digest)) {
     await options.validate?.(target)
+    // The tree's mtime marks its last use; the cache cleanup keeps used trees.
+    const now = new Date()
+    await utimes(target, now, now).catch(() => {})
     return target
   }
 
