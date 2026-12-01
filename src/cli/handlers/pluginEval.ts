@@ -1,9 +1,11 @@
+import { spawn } from 'node:child_process'
 import { mkdir, realpath, stat, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'path'
 import { createInterface } from 'readline/promises'
 import { getAnthropicApiKeyWithSource, getClaudeAIOAuthTokens } from '../../utils/auth.js'
 import { isInBundledMode } from '../../utils/bundledMode.js'
 import { isPathTrusted, savePathTrusted } from '../../utils/config.js'
+import { findGitRoot } from '../../utils/git.js'
 import { errorMessage } from '../../utils/errors.js'
 import {
   CRITERIA_TEMPLATE,
@@ -32,6 +34,7 @@ import {
   type SuiteOptions,
   type SuitePlugin,
 } from '../../utils/plugins/eval/report.js'
+import { interviewPrompt } from '../../utils/plugins/eval/interviewPrompt.js'
 import { resolveJudgeModel } from '../../utils/plugins/eval/judge.js'
 import { type Arm, executeRun, type RunRecord } from '../../utils/plugins/eval/runner.js'
 import { SKILLS_DIR_MARKETPLACE } from '../../utils/plugins/skillsDirPlugins.js'
@@ -132,9 +135,9 @@ async function resolveTarget(target: string | undefined): Promise<Target> {
   return { kind: 'missing', path }
 }
 
-const TRUST_PROMPT = (dir: string) =>
+const TRUST_PROMPT = (dir: string, repo: string | null) =>
   `\`claude plugin eval\` loads this plugin (its skills, hooks and MCP servers) and runs its eval suite - prompts and graders; scaffold scripts only with --scaffold - on this machine, as you. The run is sandboxed where the platform supports it, which limits what a malicious plugin can reach but is not a guarantee against one. A plugin's own suite passing says nothing about whether the plugin is safe.
-  Plugin directory: ${dir}
+  Plugin directory: ${dir}${repo ? `\n  Trusting it marks the whole repository as trusted: ${repo}` : ''}
 Only evaluate plugins you trust.
 Trust this plugin directory? [y/N] `
 
@@ -145,11 +148,13 @@ async function ensureTrusted(dir: string, options: PluginEvalOptions): Promise<v
       `Error: ${dir} is not a trusted plugin directory, and this run cannot stop to ask you about it (no interactive terminal, or --json / CI). \`claude plugin eval\` loads the plugin and runs its eval suite on this machine as you - only evaluate plugins you trust. Run it once in a terminal to trust this directory, or pass --trust-plugin to assert that you trust this plugin's code and eval suite (e.g. in CI).`,
     )
   }
+  // Trust is stored for the repository, so the prompt says so.
+  const repo = findGitRoot(dir)
   const rl = createInterface({ input: process.stdin, output: process.stdout })
-  const answer = await rl.question(TRUST_PROMPT(dir))
+  const answer = await rl.question(TRUST_PROMPT(dir, repo))
   rl.close()
-  if (!/^y(es)?$/i.test(answer.trim())) cliError()
-  savePathTrusted(dir)
+  if (!/^y(es)?$/i.test(answer.trim())) cliError(`Not trusted - nothing from ${dir} was loaded or run.`)
+  savePathTrusted(repo ?? dir)
 }
 
 /** Child env: the parent's, plus the parent's credential when it did not come from the env. */
@@ -411,9 +416,16 @@ export async function pluginEvalInitHandler(
   options: { bare?: boolean; evalDir?: string; interactive?: boolean },
 ): Promise<void> {
   if (!options.bare) {
-    cliError(
-      `Error: the authoring interview ${NOT_YET} — scaffold a blank case with \`claude plugin eval init --bare <name>\`.`,
-    )
+    if (process.stdin.isTTY && process.stdout.isTTY) return runInterview(name, options)
+    if (options.interactive) {
+      cliError(
+        name
+          ? `The authoring interview needs an interactive terminal. Run \`claude plugin eval init\` in a terminal, or drop --interactive to write a blank template for \`${name}\` instead.`
+          : 'The authoring interview needs an interactive terminal. Run `claude plugin eval init` in a terminal, or drop --interactive and pass a case name (e.g. `claude plugin eval init my-case`) to write a blank template instead.',
+      )
+    }
+    if (!name) cliError('The interview needs an interactive terminal. Pass a name to write a blank template.')
+    process.stderr.write('No TTY available — writing a blank template. Re-run in a terminal for the authoring interview.\n')
   }
   if (!name) {
     cliError('A case name is required for --bare. Run without --bare for the interview, which writes one case per input.')
@@ -425,11 +437,7 @@ export async function pluginEvalInitHandler(
     if (dirProblem) cliError(`Error: ${dirProblem}`)
   }
   const cwd = process.cwd()
-  if (options.evalDir === undefined && !isPluginFolder(cwd)) {
-    cliError(
-      `Error: ${cwd} is not a plugin or skill folder — run \`claude plugin eval init\` from the plugin's root folder, or pass --eval-dir to scaffold here on purpose.`,
-    )
-  }
+  requirePluginFolder(cwd, options.evalDir)
   const { dir } = resolveEvalDir(cwd, options.evalDir)
   const caseDir = join(cwd, dir, name)
   try {
@@ -444,4 +452,46 @@ export async function pluginEvalInitHandler(
   const rel = `${dir.replace(/\/+$/, '')}/${name}`
   process.stdout.write(`Created ${rel}/prompt.md and ${rel}/graders/criteria.md\n`)
   process.exit(0)
+}
+
+function requirePluginFolder(cwd: string, evalDir: string | undefined): void {
+  if (evalDir === undefined && !isPluginFolder(cwd)) {
+    cliError(
+      `Error: ${cwd} is not a plugin or skill folder — run \`claude plugin eval init\` from the plugin's root folder, or pass --eval-dir to scaffold here on purpose.`,
+    )
+  }
+}
+
+/**
+ * The authoring interview: an interactive session in the plugin root with the
+ * interview prompt appended. The model reads the plugin and writes the cases.
+ */
+async function runInterview(name: string | undefined, options: { evalDir?: string }): Promise<void> {
+  if (options.evalDir !== undefined) {
+    const problem = evalDirProblem(options.evalDir)
+    if (problem) cliError(`Error: ${problem}`)
+  }
+  const cwd = await realpath(process.cwd())
+  requirePluginFolder(cwd, options.evalDir)
+  await ensureTrusted(cwd, {})
+  const evalDir = resolveEvalDir(cwd, options.evalDir)
+  const prompt = interviewPrompt(cwd, {
+    name,
+    evalDir: evalDir.dir === DEFAULT_EVAL_DIR ? undefined : evalDir.dir,
+  })
+  const [command, ...prefix] = claudeCommand()
+  const child = spawn(
+    command!,
+    [...prefix, '--append-system-prompt', prompt, '--strict-mcp-config', '--', "Let's set up evals for this plugin."],
+    {
+      cwd,
+      stdio: 'inherit',
+      env: { ...process.env, CLAUDE_CODE_EVAL_INTERVIEW_SESSION: '1', CLAUDE_CODE_ENTRYPOINT: 'cli' },
+    },
+  )
+  const code = await new Promise<number>(resolvePromise => {
+    child.on('error', () => resolvePromise(1))
+    child.on('close', exitCode => resolvePromise(exitCode ?? 1))
+  })
+  process.exit(code)
 }
