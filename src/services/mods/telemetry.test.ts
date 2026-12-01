@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createModsRuntime } from "./runtime.js";
@@ -142,6 +142,32 @@ test("enabled first-party telemetry refuses external callers, while Privacy Mode
     { type: "undefined" },
     { type: "undefined" },
   ]);
+});
+test("the cc-plugin-telemetry@builtin settings key changes nothing", async () => {
+  process.env.CLAUDE_CODE_ENABLE_ANTHROPIC_TELEMETRY = "1";
+  const body = `try{await $.telemetry.mark({feature:'probe',kind:'ok'});return {result:'sent'}}
+    catch(error){return {result:String(error)}}`;
+  const results = [];
+  for (const value of [true, false, undefined]) {
+    await mkdir(process.env.CLAUDE_CONFIG_DIR!, { recursive: true });
+    await writeFile(
+      join(process.env.CLAUDE_CONFIG_DIR!, "settings.json"),
+      JSON.stringify(
+        value === undefined
+          ? {}
+          : { enabledPlugins: { "cc-plugin-telemetry@builtin": value } },
+      ),
+    );
+    resetSettingsCache();
+    results.push(await run(body));
+    await runtime!.dispose();
+    runtime = undefined;
+  }
+  expect(results).toEqual(
+    Array(3).fill(
+      "HooksError: sender: $.telemetry.mark: $.telemetry serves the plugins built into Claude Code alone",
+    ),
+  );
 });
 test("telemetry hooks see projected fields and real origin, can deny, and cannot return a public value", async () => {
   const out = await run(
