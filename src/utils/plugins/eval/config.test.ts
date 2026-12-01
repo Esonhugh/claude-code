@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DEFAULT_ALLOWED_TOOLS } from './caseSchema.js'
 import { caseNameProblem, evalDirProblem, planTools, pluginAt, resolveEvalDir } from './config.js'
 
 async function plugin(manifest?: unknown): Promise<string> {
@@ -14,28 +15,45 @@ async function plugin(manifest?: unknown): Promise<string> {
 }
 
 describe('planTools', () => {
-  test('gated tools need an --allow-tools grant; Agent is always added', () => {
+  test('every run has the base tools; a listed gated tool needs an --allow-tools grant', () => {
     expect(planTools(['Read', 'Write', 'Bash'], [], [], [])).toEqual({
-      tools: ['Read', 'Agent'],
+      tools: ['Agent', 'Read', 'Skill'],
       allowedTools: ['Read'],
       disallowedTools: [],
       notGranted: ['Write', 'Bash'],
     })
     expect(planTools(['Read', 'Bash', 'mcp__s__t'], [], ['Bash(git:*)', 'mcp__s__*'], [])).toEqual({
-      tools: ['Read', 'Bash', 'mcp__s__t', 'Agent'],
-      allowedTools: ['Read', 'Bash(git:*)', 'mcp__s__t'],
+      tools: ['Agent', 'Read', 'Skill', 'mcp__s__t', 'Bash'],
+      allowedTools: ['Read', 'mcp__s__t', 'Bash(git:*)'],
       disallowedTools: [],
       notGranted: [],
     })
   })
 
-  test('disallowed tools are dropped, including Agent', () => {
+  test('a grant turns the tool on even when the case does not list it', () => {
+    expect(planTools(['Skill'], [], ['Write'], [])).toMatchObject({
+      tools: ['Agent', 'Read', 'Skill', 'Edit', 'Write'],
+      allowedTools: ['Skill', 'Edit', 'Write'],
+    })
+    expect(planTools([], [], ['Bash'], []).tools).toEqual(['Agent', 'Read', 'Skill', 'Bash'])
+  })
+
+  test('Glob and Grep only when the case or --allow-tools names them', () => {
+    expect(planTools(DEFAULT_ALLOWED_TOOLS, [], [], []).tools).toEqual(['Agent', 'Read', 'Skill'])
+    expect(planTools(['Read'], [], ['Bash'], []).tools).toEqual(['Agent', 'Read', 'Skill', 'Bash'])
+    expect(planTools(['Glob'], [], [], []).tools).toEqual(['Agent', 'Read', 'Skill', 'Glob'])
+    expect(planTools([], [], ['Grep'], []).tools).toEqual(['Agent', 'Read', 'Skill', 'Grep'])
+    expect(planTools([...DEFAULT_ALLOWED_TOOLS], [], [], []).tools).toEqual(['Agent', 'Read', 'Skill', 'Glob', 'Grep'])
+  })
+
+  test('disallowed tools are dropped, including Agent, and win over a grant', () => {
     expect(planTools(['Read', 'Grep'], ['Grep'], [], ['Agent'])).toEqual({
-      tools: ['Read'],
+      tools: ['Read', 'Skill'],
       allowedTools: ['Read'],
       disallowedTools: ['Grep', 'Agent'],
       notGranted: [],
     })
+    expect(planTools([], [], ['Bash'], ['Bash']).tools).toEqual(['Agent', 'Read', 'Skill'])
   })
 })
 

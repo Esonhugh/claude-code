@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { isAbsolute, join } from 'path'
 import { parseFrontmatter } from '../../frontmatterParser.js'
+import { DEFAULT_ALLOWED_TOOLS } from './caseSchema.js'
 
 export const DEFAULT_EVAL_DIR = 'evals'
 export const DEFAULT_RUNS = 3
@@ -29,34 +30,55 @@ export type ToolPlan = {
   notGranted: string[]
 }
 
+/** Every run sees these unless they are disallowed. */
+const BASE_TOOLS = ['Agent', 'Read', 'Skill']
+/** Builds with embedded find/grep search through Bash; these come back only when named. */
+const SEARCH_TOOLS = ['Glob', 'Grep']
+const FILE_EDIT_TOOLS = ['Edit', 'Write']
+
+/**
+ * The child's tool set: the base tools plus every tool --allow-tools grants,
+ * whether or not the case lists it, like official. A case listing a gated tool
+ * nobody granted gets a not-granted notice. Granting Write or Edit turns on
+ * both. Unlike official, Glob and Grep are passed only when the case's own
+ * allowed_tools (not the default list) or --allow-tools names them.
+ */
 export function planTools(
   caseTools: string[],
   caseDisallowed: string[],
   allow: string[],
   disallow: string[],
 ): ToolPlan {
-  const tools: string[] = []
+  const blocked = new Set([...caseDisallowed, ...disallow].map(toolBase))
+  const tools = [...BASE_TOOLS]
   const allowedTools: string[] = []
   const notGranted: string[] = []
-  const blocked = new Set([...caseDisallowed, ...disallow].map(toolBase))
   for (const entry of caseTools) {
     const base = toolBase(entry)
     if (blocked.has(base)) continue
-    if (isGatedTool(base)) {
-      const grant = allow.filter(a => grants(a, base))
-      if (grant.length === 0) {
-        notGranted.push(entry)
-        continue
-      }
-      allowedTools.push(...grant.map(a => (a.includes('(') ? a : base)))
-    } else {
-      allowedTools.push(entry)
+    if (!isGatedTool(base)) allowedTools.push(entry)
+    else if (!allow.some(a => grants(a, base))) notGranted.push(entry)
+    else if (base.startsWith('mcp__')) {
+      // A wildcard grant reaches an MCP tool only through the case naming it.
+      tools.push(base)
+      allowedTools.push(...allow.filter(a => grants(a, base)).map(a => (a.includes('(') ? a : base)))
     }
-    if (!tools.includes(base)) tools.push(base)
   }
-  // Subagents are part of every run unless the operator keeps them out.
-  if (!blocked.has('Agent') && !tools.includes('Agent')) tools.push('Agent')
-  return { tools, allowedTools: [...new Set(allowedTools)], disallowedTools: [...blocked], notGranted }
+  for (const entry of allow) {
+    const base = toolBase(entry)
+    if (blocked.has(base) || !isGatedTool(base) || base.startsWith('mcp__')) continue
+    const enabled = FILE_EDIT_TOOLS.includes(base) ? FILE_EDIT_TOOLS : [base]
+    tools.push(...enabled)
+    allowedTools.push(...(entry.includes('(') ? [entry] : enabled))
+  }
+  const named = [...(caseTools === DEFAULT_ALLOWED_TOOLS ? [] : caseTools), ...allow].map(toolBase)
+  tools.push(...SEARCH_TOOLS.filter(t => named.includes(t)))
+  return {
+    tools: [...new Set(tools)].filter(t => !blocked.has(t)),
+    allowedTools: [...new Set(allowedTools)],
+    disallowedTools: [...blocked],
+    notGranted,
+  }
 }
 
 /** Why an --eval-dir value is rejected, or undefined when it is usable. */
