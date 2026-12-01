@@ -19,8 +19,8 @@ function capture() {
   return { out, log, err }
 }
 
-// Off a terminal, as official 2.1.329: the messages logged meanwhile follow
-// the result, a failure drops them and its error ends with a blank line.
+// Off a terminal, as official 2.1.332: the messages logged meanwhile follow
+// the result, a failure drops them, ends the progress line and prints its error.
 test('off a terminal the logged messages follow the progress line', async () => {
   process.stdout.isTTY = false
   const { out, log } = capture()
@@ -34,10 +34,11 @@ test('off a terminal the logged messages follow the progress line', async () => 
 
 test('off a terminal a failure drops the logged messages', async () => {
   process.stdout.isTTY = false
-  const { log, err } = capture()
+  const { out, log, err } = capture()
   const progress = await startProgress('Adding marketplace…')
   progress.log('Cloning repository')
   progress.fail('✘ Failed to add marketplace: x')
   expect(log).toEqual([])
-  expect(err).toEqual(['✘ Failed to add marketplace: x\n'])
+  expect(out.join('')).toBe('Adding marketplace…\n')
+  expect(err).toEqual(['✘ Failed to add marketplace: x'])
 })

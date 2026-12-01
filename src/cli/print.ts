@@ -2276,11 +2276,12 @@ function runHeadlessStreaming(
   }
 
   // Background plugin installation for all headless users
-  // Installs marketplaces from extraKnownMarketplaces. Missing enabled plugins
-  // are cached only with CLAUDE_CODE_SYNC_PLUGIN_INSTALL=true: resolved in run()
-  // before the first query, whose refreshPluginState() runs the full loader, so
-  // plugins are guaranteed available on the first ask(). Without it only the
-  // plugin MCP servers are re-diffed from the cache-only load.
+  // Installs marketplaces from extraKnownMarketplaces and caches the enabled
+  // plugins of the ones it added or updated. With
+  // CLAUDE_CODE_SYNC_PLUGIN_INSTALL=true this is resolved in run() before the
+  // first query, whose refreshPluginState() runs the full loader, so plugins
+  // are guaranteed available on the first ask(). Without it only the plugin
+  // MCP servers are re-diffed once the install finishes.
   let pluginInstallPromise: Promise<void> | null = null
   // --bare / SIMPLE: skip plugin install. Scripted calls don't add plugins
   // mid-session; the next interactive run reconciles.

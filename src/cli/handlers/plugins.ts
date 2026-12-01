@@ -24,7 +24,7 @@ import {
   VALID_INSTALLABLE_SCOPES,
   VALID_UPDATE_SCOPES,
 } from '../../services/plugins/pluginCliCommands.js'
-import { getPluginErrorMessage } from '../../types/plugin.js'
+import { getPluginErrorMessage, type PluginError } from '../../types/plugin.js'
 import { isInBundledMode } from '../../utils/bundledMode.js'
 import { errorMessage } from '../../utils/errors.js'
 import { pathExists } from '../../utils/file.js'
@@ -45,6 +45,7 @@ import {
 } from '../../utils/plugins/marketplaceHelpers.js'
 import {
   addMarketplaceSource,
+  findKnownMarketplaceBySource,
   loadKnownMarketplacesConfig,
   refreshAllMarketplaces,
   refreshMarketplace,
@@ -61,6 +62,14 @@ import {
   PROFILE_NEEDS_PLUGIN_FOLDER,
 } from '../../utils/plugins/directoryChecks.js'
 import { parseMarketplaceInput } from '../../utils/plugins/parseMarketplaceInput.js'
+import {
+  checkBarePluginName,
+  checkInstallFromSourceArgs,
+  CLI_INSTALL_FROM_SOURCE,
+  INVALID_INSTALL_SOURCE_FORMAT,
+  marketplaceNotNameableMessage,
+  PLUGIN_ID_PART,
+} from '../../utils/plugins/installFromSource.js'
 import { getTrustedPluginConfigs } from '../../utils/plugins/mcpbHandler.js'
 import {
   describePluginOptions,
@@ -782,6 +791,27 @@ export async function pluginTestHandler(
   }
 }
 
+type PluginErrorDetail = { type: string; plugin?: string; marketplace?: string; path?: string; dependency?: string }
+
+// `plugin list --json` errorDetails like official 2.1.332: the error's type and
+// the plugin, marketplace, file or dependency it names, without the free text.
+export function pluginErrorDetail(e: PluginError): PluginErrorDetail {
+  const plugin = 'plugin' in e ? e.plugin : e.type === 'plugin-not-found' ? e.pluginId : undefined
+  const path = e.type === 'hook-load-failed' ? e.hookPath
+    : e.type === 'manifest-parse-error' || e.type === 'manifest-validation-error' ? e.manifestPath
+    : e.type === 'component-load-failed' || e.type === 'path-not-found' ? e.path
+    : e.type === 'plugin-cache-miss' ? e.installPath
+    : e.type === 'mcpb-extract-failed' || e.type === 'mcpb-invalid-manifest' ? e.mcpbPath
+    : undefined
+  return {
+    type: e.type,
+    ...(plugin !== undefined && { plugin }),
+    ...('marketplace' in e && { marketplace: e.marketplace }),
+    ...(path !== undefined && { path }),
+    ...(e.type === 'dependency-unsatisfied' && { dependency: e.dependency }),
+  }
+}
+
 // plugin list (lines 5217–5416)
 export async function pluginListHandler(options: {
   json?: boolean
@@ -870,6 +900,7 @@ export async function pluginListHandler(options: {
       projectPath?: string
       mcpServers?: Record<string, unknown>
       errors?: string[]
+      errorDetails?: PluginErrorDetail[]
       notes?: string[]
       noteDetails?: Array<{ type: string }>
       projectEnabled?: boolean
@@ -881,12 +912,10 @@ export async function pluginListHandler(options: {
 
       // Find loading errors for this plugin
       const pluginName = parsePluginIdentifier(pluginId).name
-      const pluginErrors = loadErrors
-        .filter(
-          e =>
-            e.source === pluginId || ('plugin' in e && e.plugin === pluginName),
-        )
-        .map(getPluginErrorMessage)
+      const pluginLoadErrors = loadErrors.filter(
+        e => e.source === pluginId || ('plugin' in e && e.plugin === pluginName),
+      )
+      const pluginErrors = pluginLoadErrors.map(getPluginErrorMessage)
 
       for (const installation of installations) {
         // Try to find the loaded plugin to get MCP servers
@@ -916,6 +945,7 @@ export async function pluginListHandler(options: {
           projectPath: installation.projectPath,
           mcpServers,
           errors: pluginErrors.length > 0 ? pluginErrors : undefined,
+          errorDetails: pluginErrors.length > 0 ? pluginLoadErrors.map(pluginErrorDetail) : undefined,
           notes: pluginNotes.get(pluginId),
           projectEnabled:
             getSettingsForSource('projectSettings')?.enabledPlugins?.[
@@ -935,11 +965,10 @@ export async function pluginListHandler(options: {
     // a dev checkout dir like ~/code/my-fork/ has manifest name 'cool-plugin'.
     for (const p of inlinePlugins) {
       const servers = p.mcpServers || (await loadPluginMcpServers(p))
-      const pErrors = inlineLoadErrors
-        .filter(
-          e => e.source === p.source || ('plugin' in e && e.plugin === p.name),
-        )
-        .map(getPluginErrorMessage)
+      const pLoadErrors = inlineLoadErrors.filter(
+        e => e.source === p.source || ('plugin' in e && e.plugin === p.name),
+      )
+      const pErrors = pLoadErrors.map(getPluginErrorMessage)
       plugins.push({
         id: p.source,
         version: p.manifest.version ?? 'unknown',
@@ -949,10 +978,12 @@ export async function pluginListHandler(options: {
         mcpServers:
           servers && Object.keys(servers).length > 0 ? servers : undefined,
         errors: pErrors.length > 0 ? pErrors : undefined,
+        errorDetails: pErrors.length > 0 ? pLoadErrors.map(pluginErrorDetail) : undefined,
       })
     }
     for (const p of skillsDirPlugins) {
-      const pErrors = skillsDirErrors.filter(e => e.source === p.source).map(getPluginErrorMessage)
+      const pLoadErrors = skillsDirErrors.filter(e => e.source === p.source)
+      const pErrors = pLoadErrors.map(getPluginErrorMessage)
       plugins.push({
         id: p.source,
         version: p.manifest.version ?? 'unknown',
@@ -960,6 +991,7 @@ export async function pluginListHandler(options: {
         enabled: p.enabled !== false,
         installPath: p.path,
         errors: pErrors.length > 0 ? pErrors : undefined,
+        errorDetails: pErrors.length > 0 ? pLoadErrors.map(pluginErrorDetail) : undefined,
       })
     }
     if (untrustedSkillsDir > 0) {
@@ -986,6 +1018,7 @@ export async function pluginListHandler(options: {
         enabled: false,
         installPath: 'path' in e ? e.path : '',
         errors: [getPluginErrorMessage(e)],
+        errorDetails: [pluginErrorDetail(e)],
       })
     }
 
@@ -1447,7 +1480,7 @@ export async function pluginInstallHandler(
     )
   ) {
     cliError(
-      `Invalid scope: ${scope}. Must be one of: ${VALID_INSTALLABLE_SCOPES.join(', ')}.`,
+      `Unknown scope "${scope}". Use one of: ${VALID_INSTALLABLE_SCOPES.join(', ')}.`,
     )
   }
   // _PROTO_* routes to PII-tagged plugin_name/marketplace_name BQ columns.
@@ -1467,6 +1500,93 @@ export async function pluginInstallHandler(
   await installPlugin(plugin, scope as 'user' | 'project' | 'local', {
     yes: options.yes,
   })
+}
+
+// plugin install <plugin> --marketplace <source>: add the marketplace at
+// <source> (in user settings, whatever --scope says), then install <plugin>
+// from it. A failed install keeps the marketplace that was added.
+export async function pluginInstallFromSourceHandler(
+  plugins: string[],
+  source: string | undefined,
+  options: { scope?: string; cowork?: boolean; yes?: boolean },
+): Promise<void> {
+  const usageError = checkInstallFromSourceArgs(
+    plugins,
+    source,
+    CLI_INSTALL_FROM_SOURCE,
+  )
+  if (usageError) cliError(`${figures.cross} ${usageError}`)
+  const plugin = plugins[0]!
+  const bareError = checkBarePluginName(plugin)
+  if (bareError) cliError(`${figures.cross} ${bareError}`)
+  const scope = options.scope || 'user'
+  if (
+    !VALID_INSTALLABLE_SCOPES.includes(
+      scope as (typeof VALID_INSTALLABLE_SCOPES)[number],
+    )
+  ) {
+    cliError(
+      `Unknown scope "${scope}". Use one of: ${VALID_INSTALLABLE_SCOPES.join(', ')}.`,
+    )
+  }
+  if (options.cowork) setUseCoworkPlugins(true)
+
+  const parsed = await parseMarketplaceInput(source!)
+  if (!parsed) {
+    cliError(
+      `${figures.cross} Failed to add marketplace: ${INVALID_INSTALL_SOURCE_FORMAT}`,
+    )
+  }
+  if ('error' in parsed) {
+    cliError(`${figures.cross} Failed to add marketplace: ${parsed.error}`)
+  }
+
+  let name = await findKnownMarketplaceBySource(parsed)
+  const added = !name
+  if (name) {
+    // biome-ignore lint/suspicious/noConsole:: intentional console output
+    console.log(`Marketplace '${name}' is already added`)
+  } else {
+    // biome-ignore lint/suspicious/noConsole:: intentional console output
+    console.log('Adding marketplace…')
+    const messages: string[] = []
+    try {
+      const result = await addMarketplaceSource(
+        parsed,
+        message => messages.push(message),
+        { refuseNameCollision: true, refuseInvalidName: true },
+      )
+      name = result.name
+      saveMarketplaceToSettings(
+        name,
+        { source: result.resolvedSource },
+        'userSettings',
+      )
+      clearAllCaches()
+      logEvent('tengu_marketplace_added', {
+        source_type: (parsed.source === 'github'
+          ? parsed.repo
+          : parsed.source) as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
+      })
+    } catch (error) {
+      handleMarketplaceError(error, 'add marketplace')
+    }
+    // biome-ignore lint/suspicious/noConsole:: intentional console output
+    for (const message of messages) console.log(message)
+    // biome-ignore lint/suspicious/noConsole:: intentional console output
+    console.log(
+      cliSuccess(
+        `Successfully added marketplace: ${name} (declared in user settings)`,
+      ),
+    )
+  }
+
+  if (!PLUGIN_ID_PART.test(name)) {
+    cliError(
+      `${figures.cross} Failed to install from marketplace: ${marketplaceNotNameableMessage(name, added)}`,
+    )
+  }
+  await pluginInstallHandler(`${plugin}@${name}`, { ...options, scope })
 }
 
 // plugin uninstall (lines 5738–5769)

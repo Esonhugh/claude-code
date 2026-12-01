@@ -35,6 +35,88 @@
 - `src/utils/plugins/eval/discovery.test.ts`：嵌套和 prose 用例、各类无效用例的报错原文、`--case` / `--tag` 对加载失败用例的过滤（#1563）。
 - `src/utils/plugins/eval/graders.test.ts`、`config.test.ts`、`report.test.ts`：trace 解析与各 grader 的说明文字、工具授权、eval 目录解析、表格 / 页脚格式和 `aggregate-result.json` 在有无 ablation 时的字段（#1563）。
 
+## 2026-12-01 - plugin install 支持 --marketplace：先添加 marketplace 再安装（对齐官方版本）
+
+### 变更内容
+
+#### 新增
+
+- `claude plugin install <plugin> --marketplace <source>` 先添加 `<source>` 处的 marketplace（总是写入 user settings，与 `-s` 无关），再从中安装 `<plugin>`；source 已添加时输出 `Marketplace '<name>' is already added` 并直接安装。用法错误、插件名检查、同名不同源的拒绝提示、无法作为 plugin id 一部分的 marketplace 名、退出码均与官方 2.1.332 一致；安装失败时保留已添加的 marketplace，不回滚（#1571）。
+- `/plugin install <plugin> --marketplace <source>`：新 source 先弹出 `Add marketplace?` 确认，按 `y` 添加后进入该插件的详情与安装范围选择，按 `n` 取消且不输出；source 已添加时直接进入该插件；用法错误作为命令输出显示。`/plugin help` 增加对应一行（#1571）。
+
+#### 修复
+
+- `claude plugin install` 的非法 scope 提示改为 `Unknown scope "x". Use one of: user, project, local.`，与官方 2.1.332 一致（#1571）。
+- 非终端下进度行之后失败（如 `Installing plugin "…"...` 后安装失败）时，先结束 stdout 上的进度行，错误只占一行、不再追加空行，与官方 2.1.332 一致（#1571）。
+
+### 测试覆盖
+
+- `src/cli/handlers/plugins.installFromSource.test.ts`：用法、插件名、scope 的检查顺序，添加后写入 known_marketplaces 与 user settings 的 `extraKnownMarketplaces`，已添加 source（含末尾斜杠）不重复添加，同名不同源被拒绝且原条目不变，非法 marketplace 名被拒绝，安装失败后 marketplace 保留（#1571）。
+- `src/commands/plugin/parseArgs.installFromSource.test.ts`、`src/utils/plugins/installFromSource.test.ts`：CLI 与 slash 两种用法行的错误原文、`--marketplace=` 形式与不带 `--marketplace` 时行为不变（#1571）。
+- `src/cli/progress.test.ts`：非终端下失败时结束进度行、错误不带空行（#1571）。
+## 2026-12-01 - 插件：headless 启动时安装 settings 声明的 marketplace 上已启用的插件（对齐官方版本）
+
+### 变更内容
+
+#### 修复
+
+- `claude -p` 启动时，user/project settings 的 `extraKnownMarketplaces` 新加入或更新的 marketplace 上，`enabledPlugins` 已启用的插件在本次运行就写入 `installed_plugins.json` 并完成缓存，`plugin list` 随即显示为已安装；此前要到下一次运行才安装。和官方 2.1.332 一样，没有启用的依赖不会自动补装，`plugin list` 显示 `Dependency "…" is not installed`；交互模式不变（#1650）。
+
+### 测试覆盖
+
+- `src/utils/plugins/headlessPluginInstall.test.ts`：在隔离的配置目录下，headless 安装第一次运行就记录 settings marketplace 上启用的插件；只启用依赖方时不补装依赖（#1650）。
+## 2026-12-01 - 插件：安装 git 来源的插件不再把 .git 留在缓存里（对齐官方版本）
+
+### 变更内容
+
+#### 修复
+
+- `claude plugin install` 安装 `github`、`url` 来源的插件时，`cache/<marketplace>/<plugin>/<version>/` 里不再留下 `.git`；`installed_plugins.json` 照常记录 `gitCommitSha`，与官方 2.1.332 一致。之前装好的版本要重新安装或升级到新版本后才会去掉 `.git`（#1655）。
+
+### 测试覆盖
+
+- `src/utils/plugins/pluginInstallationHelpers.install.test.ts`：`url` 来源的插件安装后版本目录只有插件文件，并记录 commit（#1655）。
+## 2026-12-01 - 插件：与 marketplace 同名的插件更新和重新下载不再删掉已安装版本（对齐官方版本）
+
+### 变更内容
+
+#### 修复
+
+- 插件名与 marketplace 名相同、来源为远程（如 `remotion@remotion`）时，`claude plugin update` 和启动时重新下载不再删除 `cache/<marketplace>/` 下已安装的版本，也不再报 `Failed to download/cache plugin …: ENAMETOOLONG`；下载留在自己的临时目录里，复制失败时也会清掉，与官方 2.1.332 一致（#1645）。
+
+### 测试覆盖
+
+- `src/utils/plugins/pluginLoader.marketplaceNamedPlugin.test.ts`：插件与 marketplace 同名时，下载不覆盖已安装版本，新版本发布到 `cache/<marketplace>/<plugin>/<version>/`，下载目录删掉后 `cache/<marketplace>/` 下只剩插件目录（#1645）。
+## 2026-12-01 - 插件：marketplace 注册或缓存读不了时 plugin list 显示加载失败（对齐官方版本）
+
+### 变更内容
+
+#### 修复
+
+- `known_marketplaces.json` 损坏时，已启用的 marketplace 插件在 `claude plugin list` 里显示 `✘ failed to load` 和 `Marketplace … not found`，不再按 settings 声明从文件夹读取并显示 `✔ enabled`；修好或删除该文件后恢复从文件夹读取，与官方 2.1.332 一致（#1651）。
+- 某个注册条目不合法时，其他 marketplace 照常加载，但插件不再从文件夹原地读取；该条目缺少 `installLocation` 时其插件显示 `Marketplace … not found`，与官方 2.1.332 一致（#1651）。
+- git marketplace 的 clone 被删除后，插件显示 `Marketplace … failed to load: cache-miss`；运行 `claude plugin marketplace update <名称>` 重新 clone 后恢复，与官方 2.1.332 一致（#1651）。
+- 已停用插件的 marketplace 读不了时只显示 `✘ disabled`，不附加错误；`known_marketplaces.json` 与 `installed_plugins.json` 都损坏时，`claude plugin uninstall` 报 `not found in installed plugins`，不再提示换 scope（#1651）。
+- `claude plugin list --json` 为每条加载错误增加 `errorDetails`，按官方 2.1.332 给出 `type` 以及涉及的 `plugin`、`marketplace`、`path` 或 `dependency`（#1651）。
+
+### 测试覆盖
+
+- `src/cli/handlers/plugins.list.corruptState.test.ts`：注册文件损坏及修复后恢复、单个条目不合法、git clone 缺失及 update 后恢复、已停用插件、`errorDetails` 字段，以及两个文件都损坏时的 uninstall 提示（#1651）。
+## 2026-12-01 - 插件：带 BOM 的 hooks 文件让插件加载失败，validate 的 .mcp.json BOM 条目排序（对齐官方版本）
+
+### 变更内容
+
+#### 修复
+
+- `hooks/hooks.json` 或 plugin.json 列出的 hooks 文件以 UTF-8 BOM 开头时，插件加载失败，`claude plugin list` 显示 `failed to load` 和 `Hook load failed: JSON Parse error: Unrecognized token ’ ’`，与官方 2.1.332 一致；此前本地去掉 BOM 后照常加载，和 `plugin validate` 给出的 “At runtime this breaks the entire plugin load” 对不上。plugin.json 和 marketplace.json 仍然接受 BOM（#1565）。
+- `Hook load failed` 的原因按官方写法输出：多行合成一行，`"` 和 `'` 换成 `”` 和 `’`（#1565）。
+- `plugin validate` 对 `.mcp.json` 的 `MCPJSON_UNPARSEABLE`（BOM）条目排在 README、LICENSE 之后，普通输出和 `--json` 与官方 2.1.332 一致（#1565）。
+
+### 测试覆盖
+
+- `src/utils/plugins/pluginLoader.bom.test.ts`：带 BOM 的 hooks.json 让插件加载失败并给出官方原文；hook 加载错误的单行与引号处理（#1565）。
+- `src/cli/handlers/plugins.validate.test.ts`：`.mcp.json` BOM 条目在 directory findings 中的顺序（#1565）。
+
 ## 2026-11-27 - Mods：validate 不再读取其他插件的 contract，停止 workflow 不再另起一轮（对齐官方版本）
 
 ### 变更内容
