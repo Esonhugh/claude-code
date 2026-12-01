@@ -347,7 +347,8 @@ export async function pluginEvalHandler(target: string | undefined, options: Plu
     for (const warning of warnings) warn(`⚠ case "${evalCase.name}": ${warning}`)
     const result: CaseResult = { evalCase, runsPerCase: runsFor(evalCase), arms: { with: [], without: [] }, warnings }
     results.push(result)
-    for (const arm of ablation ? (['with', 'without'] as const) : (['with'] as const)) {
+    // Like official, a case with unusable mock files skips its baseline arm too.
+    for (const arm of ablation && !mocksError ? (['with', 'without'] as const) : (['with'] as const)) {
       for (let index = 1; index <= result.runsPerCase; index++) jobs.push({ result, arm, index, plan })
     }
   }
@@ -394,7 +395,8 @@ export async function pluginEvalHandler(target: string | undefined, options: Plu
     while (printed < results.length) {
       const result = results[printed]!
       if (result.arms.with.length + result.arms.without.length < expected.get(result)!) return
-      progress(formatCaseLine(result, threshold, ablation))
+      // Cases whose mock files failed to load already printed the reason instead.
+      if (!mocksError) progress(formatCaseLine(result, threshold, ablation))
       printed++
     }
   }
@@ -456,7 +458,9 @@ export async function pluginEvalHandler(target: string | undefined, options: Plu
   }
   const ran = results.filter(r => r.arms.with.length + r.arms.without.length > 0)
   // A partial suite leaves its last case short of runs; report what it has.
-  for (const result of ran.slice(printed)) progress(formatCaseLine(result, threshold, ablation))
+  for (const result of ran.slice(printed)) {
+    if (!mocksError) progress(formatCaseLine(result, threshold, ablation))
+  }
   const durationSeconds = Math.round((Date.now() - started.getTime()) / 1000)
   const suite = { root, ablation, threshold, concurrency, plugin, caseFilter: options.case, tagFilters: options.tag }
   out()
