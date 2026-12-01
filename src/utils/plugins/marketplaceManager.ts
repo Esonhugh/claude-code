@@ -66,6 +66,11 @@ import {
 } from './addDirPluginSettings.js'
 import { markPluginVersionOrphaned } from './cacheUtils.js'
 import { classifyFetchError, logPluginFetch } from './fetchTelemetry.js'
+import {
+  invalidMarketplaceNameMessage,
+  marketplaceNameCollisionMessage,
+  PLUGIN_ID_PART,
+} from './installFromSource.js'
 import { removeAllPluginsForMarketplace } from './installedPluginsManager.js'
 import { getPluginIdsForDataCleanup } from './pluginFolderCollision.js'
 import {
@@ -1582,12 +1587,15 @@ async function parseFileWithSchema<T>(
  *
  * @param source - The marketplace source to load from
  * @param onProgress - Optional callback to report progress
+ * @param checkName - Optional check of the marketplace's name, run before the
+ *                    cache is moved to that name; throwing leaves it untouched
  * @returns Object containing the validated marketplace and its cache path
  * @throws If marketplace file not found or validation fails
  */
 async function loadAndCacheMarketplace(
   source: MarketplaceSource,
   onProgress?: MarketplaceProgressCallback,
+  checkName?: (name: string) => Promise<void>,
 ): Promise<LoadedPluginMarketplace> {
   const fs = getFsImplementation()
   const cacheDir = getMarketplacesCacheDir()
@@ -1867,6 +1875,8 @@ async function loadAndCacheMarketplace(
       )
     }
 
+    await checkName?.(marketplace.name)
+
     // Now rename the cache path to use the marketplace's actual name
     const finalCachePath = join(cacheDir, marketplace.name)
     // Defense-in-depth: the schema rejects path separators, .., and . in marketplace.name,
@@ -1929,6 +1939,37 @@ async function loadAndCacheMarketplace(
   }
 }
 
+function resolveMarketplaceSource(
+  source: MarketplaceSource,
+): MarketplaceSource {
+  // Resolve relative directory/file paths to absolute so state is cwd-independent
+  if (isLocalMarketplaceSource(source) && !isAbsolute(source.path)) {
+    return { ...source, path: resolve(source.path) }
+  }
+  return source
+}
+
+/**
+ * The name of the known marketplace added from this exact source, if any.
+ */
+export async function findKnownMarketplaceBySource(
+  source: MarketplaceSource,
+): Promise<string | undefined> {
+  const resolvedSource = resolveMarketplaceSource(source)
+  const config = await loadKnownMarketplacesConfig()
+  for (const [name, entry] of Object.entries(config)) {
+    if (isEqual(entry.source, resolvedSource)) return name
+  }
+  return undefined
+}
+
+export type AddMarketplaceOptions = {
+  /** Refuse a marketplace already added under the same name from another source, instead of re-pointing it. */
+  refuseNameCollision?: boolean
+  /** Refuse a marketplace whose name cannot be the marketplace part of a plugin id. */
+  refuseInvalidName?: boolean
+}
+
 /**
  * Add a marketplace source to the known marketplaces
  *
@@ -1939,21 +1980,19 @@ async function loadAndCacheMarketplace(
  *                 Callers should parse user input into MarketplaceSource format
  *                 (see AddMarketplace.parseMarketplaceInput for handling shortcuts like "owner/repo").
  * @param onProgress - Optional callback for progress updates during marketplace installation
+ * @param options - Refusals checked once the marketplace's name is known, before its cache is written
  * @throws If source format is invalid or marketplace cannot be loaded
  */
 export async function addMarketplaceSource(
   source: MarketplaceSource,
   onProgress?: MarketplaceProgressCallback,
+  options: AddMarketplaceOptions = {},
 ): Promise<{
   name: string
   alreadyMaterialized: boolean
   resolvedSource: MarketplaceSource
 }> {
-  // Resolve relative directory/file paths to absolute so state is cwd-independent
-  let resolvedSource = source
-  if (isLocalMarketplaceSource(source) && !isAbsolute(source.path)) {
-    resolvedSource = { ...source, path: resolve(source.path) }
-  }
+  const resolvedSource = resolveMarketplaceSource(source)
 
   // Check policy FIRST, before any network/filesystem operations
   // This prevents downloading/cloning when the source is blocked
@@ -1995,20 +2034,34 @@ export async function addMarketplaceSource(
   }
 
   // Source-idempotency: if this exact source already exists, skip clone
-  const existingConfig = await loadKnownMarketplacesConfig()
-  for (const [existingName, existingEntry] of Object.entries(existingConfig)) {
-    if (isEqual(existingEntry.source, resolvedSource)) {
-      logForDebugging(
-        `Source already materialized as '${existingName}', skipping clone`,
-      )
-      return { name: existingName, alreadyMaterialized: true, resolvedSource }
-    }
+  const existingName = await findKnownMarketplaceBySource(resolvedSource)
+  if (existingName) {
+    logForDebugging(
+      `Source already materialized as '${existingName}', skipping clone`,
+    )
+    return { name: existingName, alreadyMaterialized: true, resolvedSource }
   }
 
   // Load and cache the marketplace to validate it and get its name
   const { marketplace, cachePath } = await loadAndCacheMarketplace(
     resolvedSource,
     onProgress,
+    async name => {
+      if (options.refuseInvalidName && !PLUGIN_ID_PART.test(name)) {
+        throw new Error(invalidMarketplaceNameMessage(name))
+      }
+      if (options.refuseNameCollision) {
+        const existing = (await loadKnownMarketplacesConfig())[name]
+        if (existing) {
+          throw new Error(
+            marketplaceNameCollisionMessage(
+              name,
+              formatSourceForDisplay(existing.source),
+            ),
+          )
+        }
+      }
+    },
   )
 
   // Validate that reserved names come from official sources

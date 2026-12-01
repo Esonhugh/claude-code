@@ -6680,15 +6680,33 @@ async function run(): Promise<CommanderCommand> {
       '-y, --yes',
       'Accept the displayed marketplace-declared command of a command plugin source (it must be confirmed; pass -y when not interactive)',
     )
+    .option(
+      '--marketplace <source>',
+      "Install <plugin> (its bare name) from the marketplace at this source: owner/repo, a git or https URL, or a path. A marketplace not added yet is added first, in user settings, under the same checks as 'plugin marketplace add'",
+    )
     .addOption(coworkOption())
+    .allowExcessArguments()
     .action(
       async (
         plugin: string,
-        options: { scope?: string; cowork?: boolean; yes?: boolean },
+        options: {
+          scope?: string
+          cowork?: boolean
+          yes?: boolean
+          marketplace?: string
+        },
+        command: { args: string[] },
       ) => {
-        const { pluginInstallHandler } = await import(
-          './cli/handlers/plugins.js'
-        )
+        const { pluginInstallFromSourceHandler, pluginInstallHandler } =
+          await import('./cli/handlers/plugins.js')
+        if (options.marketplace !== undefined) {
+          await pluginInstallFromSourceHandler(
+            command.args,
+            options.marketplace,
+            options,
+          )
+          return
+        }
         await pluginInstallHandler(plugin, options)
       },
     )

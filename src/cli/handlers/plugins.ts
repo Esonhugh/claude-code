@@ -45,6 +45,7 @@ import {
 } from '../../utils/plugins/marketplaceHelpers.js'
 import {
   addMarketplaceSource,
+  findKnownMarketplaceBySource,
   loadKnownMarketplacesConfig,
   refreshAllMarketplaces,
   refreshMarketplace,
@@ -61,6 +62,14 @@ import {
   PROFILE_NEEDS_PLUGIN_FOLDER,
 } from '../../utils/plugins/directoryChecks.js'
 import { parseMarketplaceInput } from '../../utils/plugins/parseMarketplaceInput.js'
+import {
+  checkBarePluginName,
+  checkInstallFromSourceArgs,
+  CLI_INSTALL_FROM_SOURCE,
+  INVALID_INSTALL_SOURCE_FORMAT,
+  marketplaceNotNameableMessage,
+  PLUGIN_ID_PART,
+} from '../../utils/plugins/installFromSource.js'
 import { getTrustedPluginConfigs } from '../../utils/plugins/mcpbHandler.js'
 import {
   describePluginOptions,
@@ -1471,7 +1480,7 @@ export async function pluginInstallHandler(
     )
   ) {
     cliError(
-      `Invalid scope: ${scope}. Must be one of: ${VALID_INSTALLABLE_SCOPES.join(', ')}.`,
+      `Unknown scope "${scope}". Use one of: ${VALID_INSTALLABLE_SCOPES.join(', ')}.`,
     )
   }
   // _PROTO_* routes to PII-tagged plugin_name/marketplace_name BQ columns.
@@ -1491,6 +1500,93 @@ export async function pluginInstallHandler(
   await installPlugin(plugin, scope as 'user' | 'project' | 'local', {
     yes: options.yes,
   })
+}
+
+// plugin install <plugin> --marketplace <source>: add the marketplace at
+// <source> (in user settings, whatever --scope says), then install <plugin>
+// from it. A failed install keeps the marketplace that was added.
+export async function pluginInstallFromSourceHandler(
+  plugins: string[],
+  source: string | undefined,
+  options: { scope?: string; cowork?: boolean; yes?: boolean },
+): Promise<void> {
+  const usageError = checkInstallFromSourceArgs(
+    plugins,
+    source,
+    CLI_INSTALL_FROM_SOURCE,
+  )
+  if (usageError) cliError(`${figures.cross} ${usageError}`)
+  const plugin = plugins[0]!
+  const bareError = checkBarePluginName(plugin)
+  if (bareError) cliError(`${figures.cross} ${bareError}`)
+  const scope = options.scope || 'user'
+  if (
+    !VALID_INSTALLABLE_SCOPES.includes(
+      scope as (typeof VALID_INSTALLABLE_SCOPES)[number],
+    )
+  ) {
+    cliError(
+      `Unknown scope "${scope}". Use one of: ${VALID_INSTALLABLE_SCOPES.join(', ')}.`,
+    )
+  }
+  if (options.cowork) setUseCoworkPlugins(true)
+
+  const parsed = await parseMarketplaceInput(source!)
+  if (!parsed) {
+    cliError(
+      `${figures.cross} Failed to add marketplace: ${INVALID_INSTALL_SOURCE_FORMAT}`,
+    )
+  }
+  if ('error' in parsed) {
+    cliError(`${figures.cross} Failed to add marketplace: ${parsed.error}`)
+  }
+
+  let name = await findKnownMarketplaceBySource(parsed)
+  const added = !name
+  if (name) {
+    // biome-ignore lint/suspicious/noConsole:: intentional console output
+    console.log(`Marketplace '${name}' is already added`)
+  } else {
+    // biome-ignore lint/suspicious/noConsole:: intentional console output
+    console.log('Adding marketplace…')
+    const messages: string[] = []
+    try {
+      const result = await addMarketplaceSource(
+        parsed,
+        message => messages.push(message),
+        { refuseNameCollision: true, refuseInvalidName: true },
+      )
+      name = result.name
+      saveMarketplaceToSettings(
+        name,
+        { source: result.resolvedSource },
+        'userSettings',
+      )
+      clearAllCaches()
+      logEvent('tengu_marketplace_added', {
+        source_type: (parsed.source === 'github'
+          ? parsed.repo
+          : parsed.source) as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
+      })
+    } catch (error) {
+      handleMarketplaceError(error, 'add marketplace')
+    }
+    // biome-ignore lint/suspicious/noConsole:: intentional console output
+    for (const message of messages) console.log(message)
+    // biome-ignore lint/suspicious/noConsole:: intentional console output
+    console.log(
+      cliSuccess(
+        `Successfully added marketplace: ${name} (declared in user settings)`,
+      ),
+    )
+  }
+
+  if (!PLUGIN_ID_PART.test(name)) {
+    cliError(
+      `${figures.cross} Failed to install from marketplace: ${marketplaceNotNameableMessage(name, added)}`,
+    )
+  }
+  await pluginInstallHandler(`${plugin}@${name}`, { ...options, scope })
 }
 
 // plugin uninstall (lines 5738–5769)

@@ -12,8 +12,8 @@ export type Progress = {
  * Show a progress line until `end` runs, then the messages logged meanwhile,
  * as official 2.1.329's Suspense fallback gives way to the result. On a
  * terminal the line is erased; off one it stays unended so the result follows
- * it. `fail` drops the messages and prints the error as official does: under
- * the line kept on a terminal, after it and a blank line off one.
+ * it. `fail` drops the messages and prints the error under the line, which off
+ * a terminal is ended first, as official 2.1.332 does.
  */
 export async function startProgress(text: string): Promise<Progress> {
   // biome-ignore lint/suspicious/noConsole:: intentional console output
@@ -34,8 +34,9 @@ export async function startProgress(text: string): Promise<Progress> {
         for (const message of messages) print(message)
       },
       fail: error => {
-        printError(ended ? error : `${error}\n`)
+        if (!ended) writeToStdout('\n')
         ended = true
+        printError(error)
       },
     }
   }
