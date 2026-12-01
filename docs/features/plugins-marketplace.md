@@ -230,20 +230,22 @@ To use a plugin again, add the marketplace back and reinstall the plugin.
 在插件根目录的 `evals/`（或 manifest 的 `experimental.evals`、`--eval-dir`）下放评测用例，每个用例一个目录：`case.yaml`，或 `prompt.md` 加 `graders/*.md`。
 
 ```bash
-claude plugin eval init --bare greet      # 生成 evals/greet/prompt.md 和 graders/criteria.md
+claude plugin eval init                  # 在终端里通过对话编写用例；init --bare greet 生成空白模板
 claude plugin eval ./my-plugin --runs 1 --ablation none
 claude plugin eval my-plugin@team-tools --tag fast --json   # 已安装的插件，结果写到当前目录的 evals/results/
 ```
 
-- 每次运行是一个独立的 `claude -p` 子进程：临时 git 工作区，独立的 `CLAUDE_CONFIG_DIR`，插件以 `--plugin-dir-no-mcp` 加载（不启动 MCP server）。
+- 每次运行是一个独立的 `claude -p` 子进程：临时 git 工作区，独立的 `CLAUDE_CONFIG_DIR`。
 - 默认工具是 `Read` `Glob` `Grep` `Skill`，外加 `Agent`；`Bash` `Write` `Edit` `NotebookEdit` `WebFetch` 和 `mcp__*` 必须用 `--allow-tools` 授权，否则提示 `not granted`。
 - 指定路径时若识别出插件，默认 `--ablation with-without`：每个用例再跑一组不带插件的基线，报告 Δ；`tool_used: Skill` 只作为插件是否触发的指示，不计分。
 - 规则 grader：`regex`（`last_message` / `trace` / `files`，`contains` / `not_contains` / `count:N`）、`tool_used`、`tool_order`、`file_exists`。
-- 结果写到 `<eval 目录>/results/<时间>/aggregate-result.json`（或 `--output-dir`）；`--json` 输出到标准输出，`--json <文件>` 写到文件。
+- 模型 grader：`llm`（`criteria`，`focus` 为 `last_message` / `trace` / `files`）和 `baseline`（与用例目录内的基线 trace JSONL 比较）。judge 每个 grader 投票 3 次，多数 PASS 即通过；`--judge-model` 指定模型，默认小快模型。judge 费用计入 run 的 `costUsd`，另列 `judgeCostUsd`；超过 `--max-cost-usd` 后余下 run 的付费 grader 记为 `skipped: cost ceiling`。
+- MCP server：默认只启动有 mock 的。`evals/mocks/<server>/<tool>.md` 的正文是固定回答（可用 `{{input.<字段>}}`），frontmatter 可写 `error: true`、`expect`（调用参数不符即中止 run）或 `type: agent`（由模型扮演 server，可写 `abort_when`）；`_server.md` 让一个 agent 回答多个工具，`_tools.json` 保存 server 的 `tools/list` 结果。agent 的回答录制到结果目录的 `mock-recordings/`，复制到 `mocks/.replay/<server>/` 后不再调用模型。`--allow-real-servers` 让没有 mock 的 server 以你的身份真实启动，`--mocks off` 全部真实启动。mock 工具同样需要 `--allow-tools` 授权。
+- 结果写到 `<eval 目录>/results/<时间>/`（或 `--output-dir`）：`aggregate-result.json`、`report.html`（有 run 时）和每次 run 的 `traces/`；`--report <路径>` 把 HTML 报告写到指定位置，`--json` 输出到标准输出，`--json <文件>` 写到文件。
 - 退出码：全部用例达到 `--threshold`（默认 1）为 0，否则为 1；触发 `--max-cost-usd` 或认证失败而中途停止为 2。
 - 第一次评测某个路径前要确认信任该目录；非交互环境或 CI 用 `--trust-plugin`。
 
-尚未实现、使用时直接报错的：`llm` / `baseline` grader、`--mocks off`、`--allow-real-servers`、`--scaffold`、`--report`、`--publish-report`，以及不带 `--bare` 的引导式 `init`（#1563）。
+`--publish-report` 不会上传：官方发布到 claude.ai artifacts，本版本只提示 `Publishing is unavailable…` 并保留本地报告。`--scaffold` 与官方一样只输出提示，不运行任何脚本（#1563）。
 
 ## 临时试用，不安装
 
@@ -263,7 +265,7 @@ claude --plugin-url https://example.com/my-plugin.zip   # 下载 zip，只对本
 | `/reload-plugins` | 不重启，应用安装 / 更新 / 启停（关闭 `/plugin` 菜单时有改动会自动执行） |
 | `claude plugin install <名字>@<市场>` | 命令行安装，连同 `dependencies` 一起装（另有 `list` `enable` `disable` `update` `uninstall` `validate` `marketplace` 子命令） |
 | `claude plugin validate <路径>` | 检查插件或 marketplace 清单写得对不对 |
-| `claude plugin eval [路径或插件] [--runs N] [-j N] [--case <glob>] [--tag <标签>] [--json [文件]]` | 运行插件的评测用例（仅规则 grader）；`eval init --bare <名字>` 生成空白用例 |
+| `claude plugin eval [路径或插件] [--runs N] [-j N] [--case <glob>] [--tag <标签>] [--json [文件]]` | 运行插件的评测用例并生成报告；`eval init` 引导编写用例，`--bare <名字>` 生成空白用例 |
 | `claude plugin details <名字>` | 列出插件里的 skill、agent、hook、MCP / LSP server，估算 token 占用 |
 | `claude plugin configure <名字>@<市场> [--json] [--values-stdin]` | 查看插件选项和设置状态；`--values-stdin` 从标准输入保存 |
 | `claude plugin init\|new <名字> [--with <组件...>] [--author <名字>] [--author-email <邮箱>] [--description <文字>] [-f]` | 在 `~/.claude/skills/<名字>/` 生成插件模板，作为 `<名字>@skills-dir` 自动加载 |
@@ -287,7 +289,7 @@ claude --plugin-url https://example.com/my-plugin.zip   # 下载 zip，只对本
 
 - `--plugin-url` 只接受 `http` / `https`；写成 `ftp://…` 等其他协议时这个插件不会加载，启动时也没有提示；官方 2.1.303 同样不提示。
 - 在 `/plugin` 里安装插件后，要关闭菜单才生效，安装结果只显示 `✓ Installed <name>.`；官方 2.1.329 在菜单里就地启用并显示 `Plugin is now active.`。
-- `claude plugin eval` 和官方 2.1.332 的差异：结果是 `aggregate-result.json`，不生成 `report.html`（输出 `Results:` 而不是 `Report:`）；`tracePath` 只在 `--keep-temp` 时给出；认证失败时不保留临时目录；子进程靠独立配置目录隔离，没有系统级沙箱；`-j` 大于 1 时各 run 的输出顺序不固定。
+- `claude plugin eval` 和官方 2.1.332 的差异：`tracePath` 指向结果目录 `traces/` 中保留的 trace（官方指向运行后即删除的临时文件）；子进程的参数不同（插件和 MCP server 通过 `--mcp-config` 传入），靠独立配置目录隔离，没有系统级沙箱；没有 mock 的 server 不启动替身进程；agent mock 回放文件名的哈希与官方不同；认证失败时不保留临时目录；`-j` 大于 1 时各 run 的输出顺序不固定。
 - `claude plugin details` 显示的是插件加载器实际加载的内容。和官方 2.1.329 不同：manifest 写了 `skills` 时只加载写出的路径，不再加载默认的 `skills/` 目录；插件根目录下的 `SKILL.md` 不算作 skill。
 
 ## 说明
