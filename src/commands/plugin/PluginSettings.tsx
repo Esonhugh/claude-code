@@ -30,6 +30,7 @@ import {
   updateSettingsForSource,
 } from '../../utils/settings/settings.js'
 import { AddMarketplace } from './AddMarketplace.js'
+import { AddMarketplaceConfirm } from './AddMarketplaceConfirm.js'
 import { BrowseMarketplace } from './BrowseMarketplace.js'
 import { DiscoverPlugins } from './DiscoverPlugins.js'
 import { ManageMarketplaces } from './ManageMarketplaces.js'
@@ -704,6 +705,14 @@ function getInitialViewState(parsedCommand: ParsedCommand): ViewState {
       return { type: 'help' }
     case 'validate':
       return { type: 'validate', path: parsedCommand.path }
+    case 'usage-error':
+      return { type: 'usage-error', message: parsedCommand.message }
+    case 'install-from-source':
+      return {
+        type: 'add-marketplace-confirm',
+        plugin: parsedCommand.plugin,
+        marketplaceSource: parsedCommand.marketplaceSource,
+      }
     case 'install':
       if (parsedCommand.marketplace) {
         return {
@@ -932,6 +941,12 @@ export function PluginSettings({
     }
   }, [viewState.type, onComplete])
 
+  useEffect(() => {
+    if (viewState.type === 'usage-error') {
+      onComplete(viewState.message)
+    }
+  }, [viewState, onComplete])
+
   // Render different views based on state
   if (viewState.type === 'help') {
     return (
@@ -950,6 +965,11 @@ export function PluginSettings({
           {' '}
           /plugin install &lt;plugin&gt;@&lt;market&gt; - Install plugin from
           marketplace
+        </Text>
+        <Text>
+          {' '}
+          /plugin install &lt;plugin&gt; --marketplace &lt;source&gt; - Install
+          plugin from a marketplace source, adding it first
         </Text>
         <Text> </Text>
         <Text dimColor>Management:</Text>
@@ -1003,6 +1023,21 @@ export function PluginSettings({
 
   if (viewState.type === 'marketplace-list') {
     return <MarketplaceList onComplete={onComplete} />
+  }
+
+  if (viewState.type === 'usage-error') {
+    return null
+  }
+
+  if (viewState.type === 'add-marketplace-confirm') {
+    return (
+      <AddMarketplaceConfirm
+        plugin={viewState.plugin}
+        marketplaceSource={viewState.marketplaceSource}
+        setViewState={setViewState}
+        onAddComplete={markPluginsChanged}
+      />
+    )
   }
 
   if (viewState.type === 'add-marketplace') {

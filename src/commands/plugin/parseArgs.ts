@@ -1,8 +1,15 @@
+import {
+  checkInstallFromSourceArgs,
+  SLASH_INSTALL_FROM_SOURCE,
+} from '../../utils/plugins/installFromSource.js'
+
 // Parse plugin subcommand arguments into structured commands
 export type ParsedCommand =
   | { type: 'menu' }
   | { type: 'help' }
   | { type: 'install'; marketplace?: string; plugin?: string }
+  | { type: 'install-from-source'; plugin: string; marketplaceSource: string }
+  | { type: 'usage-error'; message: string }
   | { type: 'manage' }
   | { type: 'uninstall'; plugin?: string }
   | { type: 'enable'; plugin?: string }
@@ -30,6 +37,32 @@ export function parsePluginArgs(args?: string): ParsedCommand {
 
     case 'install':
     case 'i': {
+      const rest = parts.slice(1)
+      const flag = rest.findIndex(
+        part => part === '--marketplace' || part.startsWith('--marketplace='),
+      )
+      if (flag !== -1) {
+        // install <plugin> --marketplace <source>: add the marketplace first
+        const inline = rest[flag]!.startsWith('--marketplace=')
+        const source = inline
+          ? rest[flag]!.slice('--marketplace='.length)
+          : rest[flag + 1]
+        const plugins = rest.filter(
+          (_, i) => i < flag || i > (inline ? flag : flag + 1),
+        )
+        const message = checkInstallFromSourceArgs(
+          plugins,
+          source,
+          SLASH_INSTALL_FROM_SOURCE,
+        )
+        if (message) return { type: 'usage-error', message }
+        return {
+          type: 'install-from-source',
+          plugin: plugins[0]!,
+          marketplaceSource: source!,
+        }
+      }
+
       const target = parts[1]
       if (!target) {
         return { type: 'install' }

@@ -13,6 +13,8 @@ export type ViewState =
   | { type: 'menu' }
   | { type: 'help' }
   | { type: 'add-marketplace'; initialValue?: string }
+  | { type: 'add-marketplace-confirm'; plugin: string; marketplaceSource: string }
+  | { type: 'usage-error'; message: string }
   | { type: 'marketplace-menu' }
   | { type: 'marketplace-list' }
   | { type: 'validate'; path?: string }
