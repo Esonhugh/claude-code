@@ -12,6 +12,17 @@
 - `## 2.1.88 base` 是唯一基线条目，固定放在文件末尾，不作为 release note。
 - `bun run check:changelog` 是格式规范的可执行门禁；发布时还会校验 tag 版本与最新发布条目一致。
 
+## 2026-12-01 - 插件：安装 git 来源的插件不再把 .git 留在缓存里（对齐官方版本）
+
+### 变更内容
+
+#### 修复
+
+- `claude plugin install` 安装 `github`、`url` 来源的插件时，`cache/<marketplace>/<plugin>/<version>/` 里不再留下 `.git`；`installed_plugins.json` 照常记录 `gitCommitSha`，与官方 2.1.332 一致。之前装好的版本要重新安装或升级到新版本后才会去掉 `.git`（#1655）。
+
+### 测试覆盖
+
+- `src/utils/plugins/pluginInstallationHelpers.install.test.ts`：`url` 来源的插件安装后版本目录只有插件文件，并记录 commit（#1655）。
 ## 2026-12-01 - 插件：与 marketplace 同名的插件更新和重新下载不再删掉已安装版本（对齐官方版本）
 
 ### 变更内容
