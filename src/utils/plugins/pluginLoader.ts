@@ -1370,7 +1370,8 @@ async function loadPluginHooks(
   }
 
   const content = await readFile(hooksConfigPath, { encoding: 'utf-8' })
-  const rawHooksConfig = jsonParse(stripBOM(content))
+  // Unlike plugin.json, a hooks file with a UTF-8 BOM fails the plugin load, like official 2.1.332.
+  const rawHooksConfig = jsonParse(content)
   if (declaresGuardOutsideHooks(rawHooksConfig))
     throw new GuardHookError(`hooks.json declares PreToolUse/PermissionRequest at its top level, outside the "hooks" object — ${GUARD_REASON}`)
   const declared = isRecord(rawHooksConfig) && 'hooks' in rawHooksConfig ? rawHooksConfig.hooks : undefined
