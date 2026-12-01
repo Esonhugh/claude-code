@@ -12,6 +12,21 @@
 - `## 2.1.88 base` 是唯一基线条目，固定放在文件末尾，不作为 release note。
 - `bun run check:changelog` 是格式规范的可执行门禁；发布时还会校验 tag 版本与最新发布条目一致。
 
+## 2026-12-01 - 插件：带 BOM 的 hooks 文件让插件加载失败，validate 的 .mcp.json BOM 条目排序（对齐官方版本）
+
+### 变更内容
+
+#### 修复
+
+- `hooks/hooks.json` 或 plugin.json 列出的 hooks 文件以 UTF-8 BOM 开头时，插件加载失败，`claude plugin list` 显示 `failed to load` 和 `Hook load failed: JSON Parse error: Unrecognized token ’ ’`，与官方 2.1.332 一致；此前本地去掉 BOM 后照常加载，和 `plugin validate` 给出的 “At runtime this breaks the entire plugin load” 对不上。plugin.json 和 marketplace.json 仍然接受 BOM（#1565）。
+- `Hook load failed` 的原因按官方写法输出：多行合成一行，`"` 和 `'` 换成 `”` 和 `’`（#1565）。
+- `plugin validate` 对 `.mcp.json` 的 `MCPJSON_UNPARSEABLE`（BOM）条目排在 README、LICENSE 之后，普通输出和 `--json` 与官方 2.1.332 一致（#1565）。
+
+### 测试覆盖
+
+- `src/utils/plugins/pluginLoader.bom.test.ts`：带 BOM 的 hooks.json 让插件加载失败并给出官方原文；hook 加载错误的单行与引号处理（#1565）。
+- `src/cli/handlers/plugins.validate.test.ts`：`.mcp.json` BOM 条目在 directory findings 中的顺序（#1565）。
+
 ## 2026-11-27 - Mods：validate 不再读取其他插件的 contract，停止 workflow 不再另起一轮（对齐官方版本）
 
 ### 变更内容
