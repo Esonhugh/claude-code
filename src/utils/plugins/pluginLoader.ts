@@ -959,14 +959,13 @@ export function generateTemporaryCacheNameForPlugin(
 }
 
 /**
- * Cache a plugin from an external source
+ * Download a plugin from an external source into a unique temporary directory
+ * under the cache. The caller owns the returned path and removes it.
  */
 export async function cachePlugin(
   source: PluginSource,
   options?: {
     manifest?: PluginManifest
-    // The installer publishes this owned copy directly to its version path.
-    keepTemporary?: boolean
     // For a `command` source: the command the user reviewed (see
     // commandSourceConsentKey) and the plugin it is for, for the refusal text.
     commandSourceConsent?: string
@@ -1166,31 +1165,11 @@ export async function cachePlugin(
       }
     }
 
-    if (options?.keepTemporary) {
-      return {
-        path: tempPath,
-        manifest,
-        ...(gitCommitSha && { gitCommitSha }),
-        ...(contentVersion && { contentVersion }),
-      }
-    }
-
-    const finalName = manifest.name.replace(/[^a-zA-Z0-9-_]/g, '-')
-    const finalPath = join(cachePath, finalName)
-
-    if (await pathExists(finalPath)) {
-      logForDebugging(`Removing old cached version at ${finalPath}`)
-      await rm(finalPath, { recursive: true, force: true })
-    }
-
-    await rename(tempPath, finalPath)
-
-    logForDebugging(
-      `Successfully cached plugin ${manifest.name} to ${finalPath}`,
-    )
-
+    // Keep the download in its unique directory; the caller publishes it to
+    // the versioned cache. Renaming it to cache/<manifest.name> would remove
+    // cache/<marketplace>/ when the plugin is named after its marketplace.
     return {
-      path: finalPath,
+      path: tempPath,
       manifest,
       ...(gitCommitSha && { gitCommitSha }),
       ...(contentVersion && { contentVersion }),
@@ -1201,15 +1180,11 @@ export async function cachePlugin(
       try {
         await rm(tempPath, { recursive: true, force: true })
       } catch (cleanupError) {
-        if (options?.keepTemporary) {
-          throw new AggregateError(
-            [error, cleanupError],
-            `Plugin copy and cleanup failed at ${tempPath}`,
-          )
-        }
-        logForDebugging(`Failed to clean up installation: ${cleanupError}`, {
-          level: 'error',
-        })
+        // Lead with the download error; callers show only the message.
+        throw new AggregateError(
+          [error, cleanupError],
+          `${errorMessage(error)} (cleanup of ${tempPath} also failed: ${errorMessage(cleanupError)})`,
+        )
       }
     }
     throw error
@@ -1370,7 +1345,8 @@ async function loadPluginHooks(
   }
 
   const content = await readFile(hooksConfigPath, { encoding: 'utf-8' })
-  const rawHooksConfig = jsonParse(stripBOM(content))
+  // Unlike plugin.json, a hooks file with a UTF-8 BOM fails the plugin load, like official 2.1.332.
+  const rawHooksConfig = jsonParse(content)
   if (declaresGuardOutsideHooks(rawHooksConfig))
     throw new GuardHookError(`hooks.json declares PreToolUse/PermissionRequest at its top level, outside the "hooks" object — ${GUARD_REASON}`)
   const declared = isRecord(rawHooksConfig) && 'hooks' in rawHooksConfig ? rawHooksConfig.hooks : undefined
@@ -2149,11 +2125,12 @@ async function loadPluginsFromMarketplaces({
   )
 
   // Load known marketplaces config to look up sources for policy checking.
-  // Use the Safe variant so a corrupted config file doesn't crash all plugin
-  // loading — this is a read-only path, so returning {} degrades gracefully.
-  const knownMarketplaces = await (contractOnly
-    ? loadKnownMarketplacesConfig()
-    : loadKnownMarketplacesForPluginLoading())
+  // A corrupted config doesn't crash all plugin loading: its marketplaces are
+  // reported as not found (as official 2.1.332), and the file is left for the
+  // user to fix.
+  const { registrations: knownMarketplaces, readInPlace: canReadInPlace } = contractOnly
+    ? { registrations: await loadKnownMarketplacesConfig(), readInPlace: true }
+    : await loadKnownMarketplacesForPluginLoading()
 
   const declarations = settings.extraKnownMarketplaces
   const marketplaceRefusals = new Map(
@@ -2307,10 +2284,18 @@ async function loadPluginsFromMarketplaces({
         return null
       }
 
-      const inPlace = await getInPlacePluginSource(
+      const enabled = enabledValue === true || Array.isArray(enabledValue)
+      // As official 2.1.332, a plugin whose marketplace or catalog can't be
+      // read fails to load when enabled and is only listed as disabled otherwise.
+      const notLoaded = (error: PluginError) => {
+        if (enabled) errors.push(error)
+        else logForDebugging(`Skipping load-failure error for disabled plugin ${pluginId}`)
+        return null
+      }
+      const inPlace = canReadInPlace ? await getInPlacePluginSource(
         pluginId, getSettingsForSource('policySettings'), knownMarketplaces[marketplaceName!],
         getTrustedExtraKnownMarketplaces()?.[marketplaceName!]?.source,
-      )
+      ) : undefined
       if (inPlace) {
         logForDebugging(`[Mods] ${pluginId}: loading directory plugin in place from ${inPlace.path}; registered directory ${inPlace.source.path}; managed source ${inPlace.managedSource}`)
         if (!isSourceAllowedByPolicy(inPlace.source)) throw new Error(`Managed marketplace ${marketplaceName} is blocked by marketplace policy`)
@@ -2381,9 +2366,12 @@ async function loadPluginsFromMarketplaces({
       }
 
       // Look up plugin entry from pre-loaded marketplace catalog (no per-plugin I/O).
-      // Fall back to getPluginByIdCacheOnly if the catalog couldn't be pre-loaded.
       let result: Awaited<ReturnType<typeof getPluginByIdCacheOnly>> = null
       const marketplace = marketplaceCatalogs.get(marketplaceName!)
+      if (!contractOnly && !marketplaceConfig)
+        return notLoaded({ type: 'marketplace-not-found', source: pluginId, marketplace: marketplaceName!, availableMarketplaces })
+      if (!contractOnly && !marketplace)
+        return notLoaded({ type: 'marketplace-load-failed', source: pluginId, marketplace: marketplaceName!, reason: 'cache-miss' })
       if (marketplace && marketplaceConfig) {
         const entry = marketplace.plugins.find(p => p.name === pluginName)
         if (entry) {
@@ -2392,17 +2380,12 @@ async function loadPluginsFromMarketplaces({
             marketplaceInstallLocation: marketplaceConfig.installLocation,
           }
         }
-      } else if (!contractOnly) {
-        result = await getPluginByIdCacheOnly(pluginId)
       }
 
       if (!result) {
-        errors.push({
-          type: 'plugin-not-found',
-          source: pluginId,
-          pluginId: pluginName!,
-          marketplace: marketplaceName!,
-        })
+        const error: PluginError = { type: 'plugin-not-found', source: pluginId, pluginId: pluginName!, marketplace: marketplaceName! }
+        if (contractOnly) errors.push(error)
+        else return notLoaded(error)
         return null
       }
 
@@ -2764,38 +2747,38 @@ async function loadPluginFromMarketplaceEntry(
             entry,
           })
 
-          // If the pre-clone version was deterministic (source.sha /
-          // entry.version / installedVersion), REUSE it. The post-clone
-          // recomputation with cached.manifest can return a DIFFERENT value
-          // — manifest.version (step 1) outranks gitCommitSha (step 3) —
-          // which would cache at e.g. "2.0.0/" while every warm start
-          // probes "{sha12}-{hash}/". Mismatched keys = re-clone forever.
-          // Recomputation is only needed when pre-clone was 'unknown'
-          // (ref-tracked, no hints) — the clone is the ONLY way to learn.
-          const actualVersion =
-            version !== 'unknown'
-              ? version
-              : await calculatePluginVersion(
-                  pluginId,
-                  entry.source,
-                  cached.manifest,
-                  cached.path,
-                  installedVersion ?? entry.version ?? cached.contentVersion,
-                  cached.gitCommitSha,
-                )
+          // The download is ours; drop it whether or not the copy succeeds.
+          try {
+            // If the pre-clone version was deterministic (source.sha /
+            // entry.version / installedVersion), REUSE it. The post-clone
+            // recomputation with cached.manifest can return a DIFFERENT value
+            // — manifest.version (step 1) outranks gitCommitSha (step 3) —
+            // which would cache at e.g. "2.0.0/" while every warm start
+            // probes "{sha12}-{hash}/". Mismatched keys = re-clone forever.
+            // Recomputation is only needed when pre-clone was 'unknown'
+            // (ref-tracked, no hints) — the clone is the ONLY way to learn.
+            const actualVersion =
+              version !== 'unknown'
+                ? version
+                : await calculatePluginVersion(
+                    pluginId,
+                    entry.source,
+                    cached.manifest,
+                    cached.path,
+                    installedVersion ?? entry.version ?? cached.contentVersion,
+                    cached.gitCommitSha,
+                  )
 
-          // Copy to versioned cache
-          // For external sources, marketplaceDir is not applicable (already downloaded)
-          pluginPath = await copyPluginToVersionedCache(
-            cached.path,
-            pluginId,
-            actualVersion,
-            entry,
-            undefined,
-          )
-
-          // Clean up temp path
-          if (cached.path !== pluginPath) {
+            // Copy to versioned cache
+            // For external sources, marketplaceDir is not applicable (already downloaded)
+            pluginPath = await copyPluginToVersionedCache(
+              cached.path,
+              pluginId,
+              actualVersion,
+              entry,
+              undefined,
+            )
+          } finally {
             await rm(cached.path, { recursive: true, force: true })
           }
         }

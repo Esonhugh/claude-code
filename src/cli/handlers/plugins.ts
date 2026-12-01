@@ -24,7 +24,7 @@ import {
   VALID_INSTALLABLE_SCOPES,
   VALID_UPDATE_SCOPES,
 } from '../../services/plugins/pluginCliCommands.js'
-import { getPluginErrorMessage } from '../../types/plugin.js'
+import { getPluginErrorMessage, type PluginError } from '../../types/plugin.js'
 import { isInBundledMode } from '../../utils/bundledMode.js'
 import { errorMessage } from '../../utils/errors.js'
 import { pathExists } from '../../utils/file.js'
@@ -791,6 +791,27 @@ export async function pluginTestHandler(
   }
 }
 
+type PluginErrorDetail = { type: string; plugin?: string; marketplace?: string; path?: string; dependency?: string }
+
+// `plugin list --json` errorDetails like official 2.1.332: the error's type and
+// the plugin, marketplace, file or dependency it names, without the free text.
+export function pluginErrorDetail(e: PluginError): PluginErrorDetail {
+  const plugin = 'plugin' in e ? e.plugin : e.type === 'plugin-not-found' ? e.pluginId : undefined
+  const path = e.type === 'hook-load-failed' ? e.hookPath
+    : e.type === 'manifest-parse-error' || e.type === 'manifest-validation-error' ? e.manifestPath
+    : e.type === 'component-load-failed' || e.type === 'path-not-found' ? e.path
+    : e.type === 'plugin-cache-miss' ? e.installPath
+    : e.type === 'mcpb-extract-failed' || e.type === 'mcpb-invalid-manifest' ? e.mcpbPath
+    : undefined
+  return {
+    type: e.type,
+    ...(plugin !== undefined && { plugin }),
+    ...('marketplace' in e && { marketplace: e.marketplace }),
+    ...(path !== undefined && { path }),
+    ...(e.type === 'dependency-unsatisfied' && { dependency: e.dependency }),
+  }
+}
+
 // plugin list (lines 5217–5416)
 export async function pluginListHandler(options: {
   json?: boolean
@@ -879,6 +900,7 @@ export async function pluginListHandler(options: {
       projectPath?: string
       mcpServers?: Record<string, unknown>
       errors?: string[]
+      errorDetails?: PluginErrorDetail[]
       notes?: string[]
       noteDetails?: Array<{ type: string }>
       projectEnabled?: boolean
@@ -890,12 +912,10 @@ export async function pluginListHandler(options: {
 
       // Find loading errors for this plugin
       const pluginName = parsePluginIdentifier(pluginId).name
-      const pluginErrors = loadErrors
-        .filter(
-          e =>
-            e.source === pluginId || ('plugin' in e && e.plugin === pluginName),
-        )
-        .map(getPluginErrorMessage)
+      const pluginLoadErrors = loadErrors.filter(
+        e => e.source === pluginId || ('plugin' in e && e.plugin === pluginName),
+      )
+      const pluginErrors = pluginLoadErrors.map(getPluginErrorMessage)
 
       for (const installation of installations) {
         // Try to find the loaded plugin to get MCP servers
@@ -925,6 +945,7 @@ export async function pluginListHandler(options: {
           projectPath: installation.projectPath,
           mcpServers,
           errors: pluginErrors.length > 0 ? pluginErrors : undefined,
+          errorDetails: pluginErrors.length > 0 ? pluginLoadErrors.map(pluginErrorDetail) : undefined,
           notes: pluginNotes.get(pluginId),
           projectEnabled:
             getSettingsForSource('projectSettings')?.enabledPlugins?.[
@@ -944,11 +965,10 @@ export async function pluginListHandler(options: {
     // a dev checkout dir like ~/code/my-fork/ has manifest name 'cool-plugin'.
     for (const p of inlinePlugins) {
       const servers = p.mcpServers || (await loadPluginMcpServers(p))
-      const pErrors = inlineLoadErrors
-        .filter(
-          e => e.source === p.source || ('plugin' in e && e.plugin === p.name),
-        )
-        .map(getPluginErrorMessage)
+      const pLoadErrors = inlineLoadErrors.filter(
+        e => e.source === p.source || ('plugin' in e && e.plugin === p.name),
+      )
+      const pErrors = pLoadErrors.map(getPluginErrorMessage)
       plugins.push({
         id: p.source,
         version: p.manifest.version ?? 'unknown',
@@ -958,10 +978,12 @@ export async function pluginListHandler(options: {
         mcpServers:
           servers && Object.keys(servers).length > 0 ? servers : undefined,
         errors: pErrors.length > 0 ? pErrors : undefined,
+        errorDetails: pErrors.length > 0 ? pLoadErrors.map(pluginErrorDetail) : undefined,
       })
     }
     for (const p of skillsDirPlugins) {
-      const pErrors = skillsDirErrors.filter(e => e.source === p.source).map(getPluginErrorMessage)
+      const pLoadErrors = skillsDirErrors.filter(e => e.source === p.source)
+      const pErrors = pLoadErrors.map(getPluginErrorMessage)
       plugins.push({
         id: p.source,
         version: p.manifest.version ?? 'unknown',
@@ -969,6 +991,7 @@ export async function pluginListHandler(options: {
         enabled: p.enabled !== false,
         installPath: p.path,
         errors: pErrors.length > 0 ? pErrors : undefined,
+        errorDetails: pErrors.length > 0 ? pLoadErrors.map(pluginErrorDetail) : undefined,
       })
     }
     if (untrustedSkillsDir > 0) {
@@ -995,6 +1018,7 @@ export async function pluginListHandler(options: {
         enabled: false,
         installPath: 'path' in e ? e.path : '',
         errors: [getPluginErrorMessage(e)],
+        errorDetails: [pluginErrorDetail(e)],
       })
     }
 
