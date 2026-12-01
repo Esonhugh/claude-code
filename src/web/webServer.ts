@@ -335,12 +335,15 @@ const pluginBodySchema = lazySchema(() =>
   z.object({
     id: z.string().max(300),
     action: z.enum(['install', 'uninstall', 'enable', 'disable', 'update']),
+    scope: z.enum(['user', 'project', 'local']).optional(),
   }),
 )
+const pluginConfigSchema = lazySchema(() => z.object({ values: z.record(z.string().max(200), z.string()) }))
 const marketplaceBodySchema = lazySchema(() =>
-  z.object({ source: z.string().max(500) }).or(
-    z.object({ name: z.string().max(200), action: z.enum(['refresh', 'remove']) }),
-  ),
+  z
+    .object({ source: z.string().max(500) })
+    .or(z.object({ name: z.string().max(200), action: z.enum(['refresh', 'remove']) }))
+    .or(z.object({ action: z.literal('refresh-all') })),
 )
 const channelBodySchema = lazySchema(() => z.object({ plugin: z.string().max(300), on: z.boolean() }))
 const memoryToggleSchema = lazySchema(() => z.object({ key: z.enum(['autoMemory', 'sqlite']), on: z.boolean() }))
@@ -358,9 +361,10 @@ async function parseBody<T>(req: Request, schema: z.ZodType<T>): Promise<T> {
  *   GET  /api/ext/skills                 → skills with group, source and on/off
  *   GET  /api/ext/skills/:name           → { content } of its SKILL.md
  *   PUT  /api/ext/skills/:name {on}      → skillOverrides in local settings
- *   GET  /api/ext/plugins                → { installed, discover, marketplaces }
- *   POST /api/ext/plugins {id, action}   → install/uninstall/enable/disable/update
- *   POST /api/ext/marketplaces {source} | {name, action}
+ *   GET  /api/ext/plugins                → { installed, builtin, discover, marketplaces, errors, notes }
+ *   POST /api/ext/plugins {id, action, scope?} → install/uninstall/enable/disable/update
+ *   GET|PUT /api/ext/plugins/:id/config  → userConfig options, as `claude plugin configure`
+ *   POST /api/ext/marketplaces {source} | {name, action} | {action: 'refresh-all'}
  *   GET  /api/ext/channels               → channel plugins and their defaults
  *   PUT  /api/ext/channels {plugin, on}  → default `--channels` for new sessions
  *   GET  /api/ext/memory                 → memory files, auto memory, FTS index
@@ -371,8 +375,16 @@ async function parseBody<T>(req: Request, schema: z.ZodType<T>): Promise<T> {
  *   GET|PUT /api/ext/mods/:id/source     → entry module source
  *   PUT  /api/ext/mods/:id {on}
  *   GET  /api/ext/stats                  → daily tokens/sessions, streaks, hours
+ *
+ * A change to plugins reaches every running session (`pluginsChanged`). Local
+ * and ssh marketplace sources are taken only from the desktop app (`--stdio`).
  */
-async function handleExtApi(req: Request, url: URL, configDir: string): Promise<Response> {
+async function handleExtApi(
+  req: Request,
+  url: URL,
+  configDir: string,
+  { desktop, pluginsChanged }: { desktop: boolean; pluginsChanged: () => void },
+): Promise<Response> {
   const match = EXT_PATH.exec(url.pathname)
   if (!match) return errorResponse(404, 'Not found')
   const [, area, rawArg, sub] = match
@@ -391,16 +403,28 @@ async function handleExtApi(req: Request, url: URL, configDir: string): Promise<
         await ext.setSkillEnabled(arg!, (await parseBody(req, onBodySchema())).on)
         return ok()
       case 'GET plugins':
-        return Response.json(await ext.listPlugins())
+        return Response.json({ ...(await ext.listPlugins()), localSources: desktop })
       case 'POST plugins': {
         const body = await parseBody(req, pluginBodySchema())
-        return Response.json(await ext.pluginAction(body.action, body.id))
+        const result = await ext.pluginAction(body.action, body.id, body.scope)
+        pluginsChanged()
+        return Response.json(result)
+      }
+      case 'GET plugins/:arg/config':
+        return Response.json(await ext.pluginConfig(arg!))
+      case 'PUT plugins/:arg/config': {
+        const result = await ext.savePluginConfig(arg!, (await parseBody(req, pluginConfigSchema())).values)
+        pluginsChanged()
+        return Response.json(result)
       }
       case 'POST marketplaces': {
         const body = await parseBody(req, marketplaceBodySchema())
-        if ('source' in body) return Response.json(await ext.addMarketplace(body.source))
-        await ext.marketplaceAction(body.action, body.name)
-        return ok()
+        let result: unknown
+        if ('source' in body) result = await ext.addMarketplace(body.source, { local: desktop })
+        else if (body.action === 'refresh-all') result = await ext.refreshAllMarketplaces()
+        else result = await ext.marketplaceAction(body.action, body.name)
+        pluginsChanged()
+        return Response.json(result)
       }
       case 'GET channels':
         return Response.json(await ext.listChannels(configDir))
@@ -428,8 +452,11 @@ async function handleExtApi(req: Request, url: URL, configDir: string): Promise<
         return Response.json(await ext.listHooks())
       case 'GET mods':
         return Response.json(await ext.listMods())
-      case 'PUT mods/:arg':
-        return Response.json(await ext.setModEnabled(arg!, (await parseBody(req, onBodySchema())).on))
+      case 'PUT mods/:arg': {
+        const result = await ext.setModEnabled(arg!, (await parseBody(req, onBodySchema())).on)
+        pluginsChanged()
+        return Response.json(result)
+      }
       case 'GET mods/:arg/source':
         return Response.json(await ext.modSource(arg!))
       case 'PUT mods/:arg/source':
@@ -693,6 +720,20 @@ export function startWebServer(
       task_count: count?.tasks ?? 0,
       running_tasks: count?.running ?? 0,
       needs_you: count?.needsYou ?? 0,
+    }
+  }
+
+  // `/reload-plugins` in every running session after the Plugins dialog changed something.
+  // The `web-ext-` id lets an attached page take the session's new commands from the answer.
+  let reloadRequests = 0
+  const reloadPluginsEverywhere = () => {
+    for (const session of sessionManager.list()) {
+      if (session.status === 'stopping') continue
+      const request = { subtype: 'reload_plugins' }
+      sessionManager.write(
+        session.id,
+        JSON.stringify({ type: 'control_request', request_id: `web-ext-reload-${++reloadRequests}`, request }),
+      )
     }
   }
 
@@ -1372,7 +1413,10 @@ export function startWebServer(
       return handleProjects(req, url, local)
     }
     if (pathname.startsWith('/api/ext/')) {
-      return handleExtApi(req, url, config.configDir ?? getClaudeConfigHomeDir())
+      return handleExtApi(req, url, config.configDir ?? getClaudeConfigHomeDir(), {
+        desktop: !!config.stdio,
+        pluginsChanged: reloadPluginsEverywhere,
+      })
     }
     if (
       pathname.startsWith('/api/account') ||
