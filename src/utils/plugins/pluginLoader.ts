@@ -959,14 +959,13 @@ export function generateTemporaryCacheNameForPlugin(
 }
 
 /**
- * Cache a plugin from an external source
+ * Download a plugin from an external source into a unique temporary directory
+ * under the cache. The caller owns the returned path and removes it.
  */
 export async function cachePlugin(
   source: PluginSource,
   options?: {
     manifest?: PluginManifest
-    // The installer publishes this owned copy directly to its version path.
-    keepTemporary?: boolean
     // For a `command` source: the command the user reviewed (see
     // commandSourceConsentKey) and the plugin it is for, for the refusal text.
     commandSourceConsent?: string
@@ -1166,31 +1165,11 @@ export async function cachePlugin(
       }
     }
 
-    if (options?.keepTemporary) {
-      return {
-        path: tempPath,
-        manifest,
-        ...(gitCommitSha && { gitCommitSha }),
-        ...(contentVersion && { contentVersion }),
-      }
-    }
-
-    const finalName = manifest.name.replace(/[^a-zA-Z0-9-_]/g, '-')
-    const finalPath = join(cachePath, finalName)
-
-    if (await pathExists(finalPath)) {
-      logForDebugging(`Removing old cached version at ${finalPath}`)
-      await rm(finalPath, { recursive: true, force: true })
-    }
-
-    await rename(tempPath, finalPath)
-
-    logForDebugging(
-      `Successfully cached plugin ${manifest.name} to ${finalPath}`,
-    )
-
+    // Keep the download in its unique directory; the caller publishes it to
+    // the versioned cache. Renaming it to cache/<manifest.name> would remove
+    // cache/<marketplace>/ when the plugin is named after its marketplace.
     return {
-      path: finalPath,
+      path: tempPath,
       manifest,
       ...(gitCommitSha && { gitCommitSha }),
       ...(contentVersion && { contentVersion }),
@@ -1201,15 +1180,10 @@ export async function cachePlugin(
       try {
         await rm(tempPath, { recursive: true, force: true })
       } catch (cleanupError) {
-        if (options?.keepTemporary) {
-          throw new AggregateError(
-            [error, cleanupError],
-            `Plugin copy and cleanup failed at ${tempPath}`,
-          )
-        }
-        logForDebugging(`Failed to clean up installation: ${cleanupError}`, {
-          level: 'error',
-        })
+        throw new AggregateError(
+          [error, cleanupError],
+          `Plugin copy and cleanup failed at ${tempPath}`,
+        )
       }
     }
     throw error
@@ -2764,38 +2738,38 @@ async function loadPluginFromMarketplaceEntry(
             entry,
           })
 
-          // If the pre-clone version was deterministic (source.sha /
-          // entry.version / installedVersion), REUSE it. The post-clone
-          // recomputation with cached.manifest can return a DIFFERENT value
-          // — manifest.version (step 1) outranks gitCommitSha (step 3) —
-          // which would cache at e.g. "2.0.0/" while every warm start
-          // probes "{sha12}-{hash}/". Mismatched keys = re-clone forever.
-          // Recomputation is only needed when pre-clone was 'unknown'
-          // (ref-tracked, no hints) — the clone is the ONLY way to learn.
-          const actualVersion =
-            version !== 'unknown'
-              ? version
-              : await calculatePluginVersion(
-                  pluginId,
-                  entry.source,
-                  cached.manifest,
-                  cached.path,
-                  installedVersion ?? entry.version ?? cached.contentVersion,
-                  cached.gitCommitSha,
-                )
+          // The download is ours; drop it whether or not the copy succeeds.
+          try {
+            // If the pre-clone version was deterministic (source.sha /
+            // entry.version / installedVersion), REUSE it. The post-clone
+            // recomputation with cached.manifest can return a DIFFERENT value
+            // — manifest.version (step 1) outranks gitCommitSha (step 3) —
+            // which would cache at e.g. "2.0.0/" while every warm start
+            // probes "{sha12}-{hash}/". Mismatched keys = re-clone forever.
+            // Recomputation is only needed when pre-clone was 'unknown'
+            // (ref-tracked, no hints) — the clone is the ONLY way to learn.
+            const actualVersion =
+              version !== 'unknown'
+                ? version
+                : await calculatePluginVersion(
+                    pluginId,
+                    entry.source,
+                    cached.manifest,
+                    cached.path,
+                    installedVersion ?? entry.version ?? cached.contentVersion,
+                    cached.gitCommitSha,
+                  )
 
-          // Copy to versioned cache
-          // For external sources, marketplaceDir is not applicable (already downloaded)
-          pluginPath = await copyPluginToVersionedCache(
-            cached.path,
-            pluginId,
-            actualVersion,
-            entry,
-            undefined,
-          )
-
-          // Clean up temp path
-          if (cached.path !== pluginPath) {
+            // Copy to versioned cache
+            // For external sources, marketplaceDir is not applicable (already downloaded)
+            pluginPath = await copyPluginToVersionedCache(
+              cached.path,
+              pluginId,
+              actualVersion,
+              entry,
+              undefined,
+            )
+          } finally {
             await rm(cached.path, { recursive: true, force: true })
           }
         }

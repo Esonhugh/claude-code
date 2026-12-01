@@ -201,7 +201,6 @@ test('an archive with no version is versioned by its sha256 like official tge', 
   const { cachePlugin } = await import('./pluginLoader.js')
   const cached = await cachePlugin({ source: 'archive', url: URL_ } as never, {
     manifest: { name: 'p' },
-    keepTemporary: true,
   })
   expect(cached.contentVersion).toBe(createHash('sha256').update(plugin).digest('hex').slice(0, 12))
   await rm(cached.path, { recursive: true, force: true })
