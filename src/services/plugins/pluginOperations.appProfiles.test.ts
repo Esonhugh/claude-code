@@ -144,6 +144,9 @@ if (!process.env.PLUGIN_OPS_APP_PROFILES_TEST_CHILD) {
     }
   })
 
+  // Each headless CLI run is a cold child process: ~2.5s on CI runners.
+  const CLI_RUN_TIMEOUT_MS = 30000
+
   test('the next headless CLI run does not reinstall the uninstalled plugin', async () => {
     await headlessCliRun()
     expect(records('p@mkt')).toEqual([])
@@ -154,7 +157,7 @@ if (!process.env.PLUGIN_OPS_APP_PROFILES_TEST_CHILD) {
     expect(records('p@mkt').map(r => r.scope)).toEqual(['user'])
     expect((await ops.uninstallPluginOp('p@mkt', 'user')).success).toBe(true)
     expect(read(shared).enabledPlugins).toEqual({ 'q@mkt': true })
-  })
+  }, CLI_RUN_TIMEOUT_MS)
 
   test('a project uninstall also clears the id from user settings everywhere', async () => {
     expect((await ops.installPluginOp('p@mkt', 'project')).success).toBe(true)
@@ -166,7 +169,7 @@ if (!process.env.PLUGIN_OPS_APP_PROFILES_TEST_CHILD) {
     for (const path of [shared, web, desktop]) expect(read(path).enabledPlugins['p@mkt']).toBeUndefined()
     await headlessCliRun()
     expect(records('p@mkt')).toEqual([])
-  })
+  }, CLI_RUN_TIMEOUT_MS)
 
   test('marketplace remove clears it everywhere and the CLI does not add it back', async () => {
     expect(await mm.removeMarketplaceSource('mkt')).toEqual({ removedPluginIds: ['q@mkt'] })
@@ -177,5 +180,5 @@ if (!process.env.PLUGIN_OPS_APP_PROFILES_TEST_CHILD) {
     await headlessCliRun()
     expect(Object.keys(await mm.loadKnownMarketplacesConfig())).not.toContain('mkt')
     expect(records('q@mkt')).toEqual([])
-  })
+  }, CLI_RUN_TIMEOUT_MS)
 }
