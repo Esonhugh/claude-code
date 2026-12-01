@@ -35,7 +35,7 @@ if (!process.env.PLUGIN_LIST_TEST_CHILD) {
         new Response(child.stderr).text(),
       ])
       if (code !== 0) console.log(stdout, stderr)
-      expect(stderr).toMatch(/(?:^|\n) 5 pass(?:\n|$)/)
+      expect(stderr).toMatch(/(?:^|\n) 6 pass(?:\n|$)/)
       expect(code).toBe(0)
     } finally {
       rmSync(home, { recursive: true, force: true })
@@ -147,5 +147,29 @@ if (!process.env.PLUGIN_LIST_TEST_CHILD) {
       'To use a plugin again, add the marketplace back and reinstall the plugin.',
       '',
     ].join('\n'))
+  })
+
+  // As official 2.1.332 (research/builtin-plugins/cli.off.txt): built-ins list
+  // after the installed plugins with no version, and a legacy key still counts.
+  test('built-in plugins list in their own section and as JSON rows', async () => {
+    const { registerPluginAuthoringPlugin } = await import('../../skills/bundled/pluginAuthoring.js')
+    const { clearAllCaches } = await import('../../utils/plugins/cacheUtils.js')
+    registerPluginAuthoringPlugin()
+    const settings = JSON.parse(readFileSync(userSettings, 'utf-8'))
+    settings.enabledPlugins = { 'plugin-authoring@builtin': false }
+    writeFileSync(userSettings, JSON.stringify(settings))
+    resetSettingsCache()
+    clearAllCaches()
+    expect(await list({})).toBe([
+      'Built-in plugins:',
+      '',
+      '  \u276f cc-plugin-plugin-authoring@builtin',
+      '    Status: \u2718 disabled',
+      '',
+      '',
+    ].join('\n'))
+    expect(JSON.parse(await list({ json: true }))).toEqual([
+      { id: 'cc-plugin-plugin-authoring@builtin', version: 'unknown', scope: 'user', enabled: false },
+    ])
   })
 }

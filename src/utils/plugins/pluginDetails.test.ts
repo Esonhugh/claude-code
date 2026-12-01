@@ -136,6 +136,21 @@ Projected token cost
   Always-on:   ~0 tok   added to every session`)
 })
 
+// As official 2.1.332 (research/builtin-plugins/cli.off.txt, "details agents-md").
+test('plugin details shows no version for a built-in', async () => {
+  const builtin: LoadedPlugin = {
+    name: 'cc-plugin-agents-md',
+    manifest: { name: 'cc-plugin-agents-md', version: '0.1.0', description: 'AGENTS.md' },
+    path: root,
+    source: 'cc-plugin-agents-md@builtin',
+    repository: 'cc-plugin-agents-md@builtin',
+    isBuiltin: true,
+  }
+  expect(
+    formatPluginDetails(builtin, await getPluginInventory({ ...builtin, source: 'cc-plugin-agents-md@inline' }), undefined).split('\n')[0],
+  ).toBe('cc-plugin-agents-md')
+})
+
 test('a plugin loaded in place does not list files that resolve outside its marketplace', async () => {
   file('outside/secret/SKILL.md', '---\ndescription: secret\n---\nsecret body')
   file('outside/mcp.json', '{"mcpServers":{"leaked-mcp":{}}}')

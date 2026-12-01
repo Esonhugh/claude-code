@@ -17,7 +17,12 @@ import {
   getInlinePlugins,
   getOriginalCwd,
 } from '../../bootstrap/state.js'
-import { isBuiltinPluginId } from '../../plugins/builtinPlugins.js'
+import {
+  builtinPluginSetting,
+  canonicalBuiltinPluginId,
+  isBuiltinPluginId,
+  legacyBuiltinPluginIds,
+} from '../../plugins/builtinPlugins.js'
 import type { LoadedPlugin, PluginError, PluginManifest } from '../../types/plugin.js'
 import { isENOENT, toError } from '../../utils/errors.js'
 import { getFsImplementation } from '../../utils/fsOperations.js'
@@ -672,8 +677,8 @@ export async function uninstallPluginOp(
   const { enabled, disabled } = await loadAllPlugins()
   const allPlugins = [...enabled, ...disabled]
 
-  // Find the plugin
-  const foundPlugin = findPluginByIdentifier(plugin, allPlugins)
+  // Find the plugin. A built-in has no install record to remove.
+  const foundPlugin = findPluginByIdentifier(plugin, allPlugins.filter(p => !p.isBuiltin))
 
   const settingSource = scopeToSettingSource(scope)
   const settings = getSettingsForSource(settingSource)
@@ -889,11 +894,25 @@ export async function setPluginEnabledOp(
   // record. A higher-precedence source still wins, so don't report a user write
   // as successful when it cannot change the effective state.
   if (isBuiltinPluginId(plugin)) {
-    const readOnlyControl = getReadOnlyPluginControl(plugin)
-    if (readOnlyControl) {
+    // A legacy id (agents-md@builtin) names its cc-plugin-* successor; the
+    // write lands on the canonical key and drops that plugin's legacy keys.
+    const pluginId = canonicalBuiltinPluginId(plugin)
+    if (!pluginId) {
       return {
         success: false,
-        message: `Built-in plugin "${plugin}" is controlled by ${readOnlyControl.label} and cannot be ${operation}d in user settings`,
+        message: `Plugin "${plugin}" is not a built-in plugin. To see them, run \`claude plugin list\`, or /plugin in a session.`,
+      }
+    }
+    const { name: pluginName } = parsePluginIdentifier(pluginId)
+    for (const [source, label] of [
+      ['policySettings', 'organization policy'],
+      ['flagSettings', 'command-line settings'],
+    ] as const) {
+      if (builtinPluginSetting(getSettingsForSource(source)?.enabledPlugins, pluginName) !== undefined) {
+        return {
+          success: false,
+          message: `Built-in plugin "${pluginId}" is controlled by ${label} and cannot be ${operation}d in user settings`,
+        }
       }
     }
     const editableOverride = [
@@ -902,16 +921,19 @@ export async function setPluginEnabledOp(
     ] as const
     const override = editableOverride.find(
       ([source]) =>
-        getSettingsForSource(source)?.enabledPlugins?.[plugin] !== undefined,
+        builtinPluginSetting(getSettingsForSource(source)?.enabledPlugins, pluginName) !== undefined,
     )
     if (override) {
       return {
         success: false,
-        message: `Built-in plugin "${plugin}" is controlled by ${override[1]}; change that setting instead of user settings`,
+        message: `Built-in plugin "${pluginId}" is controlled by ${override[1]}; change that setting instead of user settings`,
       }
     }
     const { error } = updateSettingsForSource('userSettings', {
-      enabledPlugins: { [plugin]: enabled },
+      enabledPlugins: {
+        [pluginId]: enabled,
+        ...Object.fromEntries(legacyBuiltinPluginIds(pluginName).map(id => [id, undefined])),
+      },
     })
     if (error) {
       return {
@@ -920,11 +942,10 @@ export async function setPluginEnabledOp(
       }
     }
     clearAllCaches()
-    const { name: pluginName } = parsePluginIdentifier(plugin)
     return {
       success: true,
-      message: `Successfully ${operation}d built-in plugin: ${pluginName}`,
-      pluginId: plugin,
+      message: `Successfully ${operation}d plugin: ${pluginName}`,
+      pluginId,
       pluginName,
       scope: 'user',
     }

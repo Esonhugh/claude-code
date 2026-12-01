@@ -1,6 +1,5 @@
 import { isAnthropicTelemetryEnabled } from "../analytics/config.js";
 import { isTelemetryDisabled } from "../../utils/privacyLevel.js";
-import { getSettings_DEPRECATED } from "../../utils/settings/settings.js";
 import type { ModInput, ModOrigin } from "./types.js";
 
 export type ModTelemetryEvent = "telemetry.log" | "telemetry.mark";
@@ -48,6 +47,8 @@ export function modTelemetryArgs(
 
 /** The public API does not send rows itself; the first-party plugin owns sending.
  * Local analytics remains opt-in, and Privacy Mode suppresses that plugin.
+ * This build ships no telemetry plugin, so its enabledPlugins key
+ * (cc-plugin-telemetry@builtin) is not read.
  */
 export function modTelemetryCoreResult(
   origin: ModOrigin,
@@ -55,9 +56,6 @@ export function modTelemetryCoreResult(
   if (
     isAnthropicTelemetryEnabled() &&
     !isTelemetryDisabled() &&
-    getSettings_DEPRECATED()?.enabledPlugins?.[
-      "cc-plugin-telemetry@builtin"
-    ] !== false &&
     origin.tier !== "builtin" &&
     origin.tier !== "core"
   )

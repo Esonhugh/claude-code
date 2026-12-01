@@ -68,6 +68,7 @@ const trustedDiffArtifacts = [
   {provenance: shippedDiffProvenance, archiveSha256: shippedDiffArchiveSha256, module: shippedDiffProvenance.module, registerExport: shippedDiffProvenance.registerExport},
   referenceDiff292,
 ] as const
+export const TRUSTED_DIFF_ARCHIVE_SHA256S: readonly string[] = trustedDiffArtifacts.map(artifact => artifact.archiveSha256)
 
 /** Host package initialization only; a manifest or caller-provided scan cannot issue a declaration. */
 export async function loadOfficialShippedDiffDefinition(modulePath:string, root:string): Promise<BuiltinPluginDefinition> {
