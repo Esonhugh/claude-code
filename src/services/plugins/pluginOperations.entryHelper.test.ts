@@ -28,7 +28,7 @@ if (!process.env.PLUGIN_OPS_ENTRY_HELPER_TEST_CHILD) {
         new Response(child.stderr).text(),
       ])
       console.log(stdout, stderr)
-      expect(stderr).toMatch(/(?:^|\n) 3 pass(?:\n|$)/)
+      expect(stderr).toMatch(/(?:^|\n) 4 pass(?:\n|$)/)
       expect(code).toBe(0)
     } finally {
       rmSync(home, { recursive: true, force: true })
@@ -106,5 +106,29 @@ if (!process.env.PLUGIN_OPS_ENTRY_HELPER_TEST_CHILD) {
     expect(shown).toEqual({ command, archiveUrl })
     expect(accepted).toMatchObject({ success: true, alreadyUpToDate: true })
     expect(ran()).toBe(2)
+  })
+
+  test('a remote policy that lands while settings load refuses the helper before it is shown, like official 2.1.329', async () => {
+    const remote = await import('../remoteManagedSettings/index.js')
+    const settings = await import('../../utils/settings/settings.js')
+    const real = settings.getSettingsForSource
+    let loaded = false
+    const wait = spyOn(remote, 'waitForRemoteManagedSettingsToLoad').mockImplementation(async () => {
+      loaded = true
+    })
+    const policy = spyOn(settings, 'getSettingsForSource').mockImplementation(source =>
+      source === 'policySettings' && loaded ? ({ disableCommandPluginSources: true } as never) : real(source),
+    )
+    try {
+      let shown = false
+      await expect(
+        ops.updatePluginOp('helped@mkt', 'user', { confirmEntryHelper: async () => (shown = true) }),
+      ).rejects.toThrow("your organization's managed settings disable marketplace-declared commands")
+      expect(shown).toBe(false)
+      expect(ran()).toBe(2)
+    } finally {
+      wait.mockRestore()
+      policy.mockRestore()
+    }
   })
 }
