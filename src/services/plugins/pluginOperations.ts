@@ -1393,8 +1393,13 @@ async function performPluginUpdate({
         cacheResult.gitCommitSha,
       )
     } catch (error) {
-      // The cleanup in the finally below has not been reached yet.
-      await fs.rm(sourcePath, { recursive: true, force: true })
+      // The cleanup in the finally below has not been reached yet. Keep the
+      // versioning error; the startup sweep removes a download left behind.
+      await fs
+        .rm(sourcePath, { recursive: true, force: true })
+        .catch(cleanupError =>
+          logForDebugging(`Failed to remove ${sourcePath}: ${cleanupError}`),
+        )
       throw error
     }
   } else {
