@@ -2734,6 +2734,20 @@ export type MemoryPrefetch = {
   [Symbol.dispose](): void
 }
 
+// /compact, /model, … are recorded as user messages (the <command-name> echo
+// and its <local-command-stdout>), but they are not prompts. Counting them as
+// one would make SQLite recall think the session is past its first turn and
+// never resume after /compact, contrary to a compact summary not being a prompt.
+function isLocalCommandEcho(message: Message): boolean {
+  if (message.type !== 'user') return false
+  const text = getUserMessageText(message)?.trimStart() ?? ''
+  return (
+    text.startsWith('<command-name>') ||
+    text.startsWith('<local-command-stdout>') ||
+    text.startsWith('<local-command-stderr>')
+  )
+}
+
 /**
  * Starts the relevant memory search as an async prefetch.
  * Extracts the last real user prompt from messages (skipping isMeta system
@@ -2769,6 +2783,7 @@ export function startRelevantMemoryPrefetch(
         m !== lastUserMessage &&
         m.type === 'user' &&
         !m.isCompactSummary &&
+        !isLocalCommandEcho(m) &&
         ((!m.isMeta && !hasToolResultContent(m.message.content)) ||
           (m.origin !== undefined &&
             m.origin.kind !== 'human' &&
