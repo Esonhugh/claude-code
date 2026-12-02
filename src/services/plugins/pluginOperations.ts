@@ -92,6 +92,7 @@ import type {
 import { commandSourceConsentKey, isCommandPluginSource } from '../../utils/plugins/commandSource.js'
 import {
   getSettingsForSource,
+  removeFromOtherAppUserSettings,
   updateSettingsForSource,
 } from '../../utils/settings/settings.js'
 import { logForDebugging } from '../../utils/debug.js'
@@ -778,6 +779,16 @@ export async function uninstallPluginOp(
   // pluginConfigs.mcpServers is written ungated so its cleanup must run
   // ungated too.
   if (isLastScope) {
+    // Enabled state is kept per app (CLI, web, desktop): a key left in any of
+    // them would install the plugin again on that app's next start.
+    if (scope !== 'user') {
+      updateSettingsForSource('userSettings', existing =>
+        existing.enabledPlugins && Object.hasOwn(existing.enabledPlugins, pluginId)
+          ? { enabledPlugins: { [pluginId]: undefined } }
+          : null,
+      )
+    }
+    removeFromOtherAppUserSettings({ enabledPlugins: key => key === pluginId })
     deletePluginOptions(pluginId)
     if (deleteDataDir) {
       await deletePluginDataDir(pluginId, getPluginIdsForDataCleanup())

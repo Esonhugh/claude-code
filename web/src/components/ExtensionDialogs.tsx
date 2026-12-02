@@ -1,5 +1,14 @@
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react'
-import { type ChannelPlugin, ext, type InstalledPlugin, type Marketplace, type MarketPlugin, type Mod } from '../extApi'
+import {
+  type ChannelPlugin,
+  ext,
+  type InstallScope,
+  type MarketPlugin,
+  type Mod,
+  type PluginConfig,
+  type PluginList,
+  type PluginScope,
+} from '../extApi'
 import { type Control, errorText, type ExtProps, Switch } from './extShared'
 
 type McpServer = {
@@ -458,25 +467,142 @@ function CodexAppsRows({ z, flash, control }: ExtProps) {
   )
 }
 
-/** Plugins: installed / discover / marketplaces, plus Codex apps under the OpenAI provider. */
+const SCOPE_LABELS: Record<PluginScope, string> = {
+  user: '用户',
+  project: '项目',
+  local: '本地',
+  managed: '托管',
+  session: '本会话（--plugin-dir）',
+}
+
+const INSTALL_SCOPES: [InstallScope, string][] = [
+  ['user', '用户（所有项目）'],
+  ['project', '项目（共享）'],
+  ['local', '本地（仅自己）'],
+]
+
+/** A plugin's userConfig options, as `/plugin configure`. A secret is never shown; blank keeps it. */
+function PluginConfigForm({ z, flash, id, done }: Pick<ExtProps, 'z' | 'flash'> & { id: string; done: () => void }) {
+  const [config, setConfig] = useState<PluginConfig>()
+  const [values, setValues] = useState<Record<string, string>>({})
+  const [error, setError] = useState<string>()
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    ext.pluginConfig(id).then(c => {
+      setConfig(c)
+      setValues(c.inputs)
+    }, e => setError(errorText(e)))
+  }, [id])
+  if (error) return <p className="note">{error}</p>
+  if (!config) return <p className="note">{z('加载中…')}</p>
+  const save = async (e: FormEvent) => {
+    e.preventDefault()
+    setBusy(true)
+    try {
+      await ext.savePluginConfig(id, values)
+      flash(z('已保存配置'))
+      done()
+    } catch (err) {
+      flash(errorText(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const keys = Object.keys(config.schema)
+  return (
+    <form data-plug-config={id} onSubmit={save}>
+      <div className="xrow" style={{ border: 0, paddingTop: 0 }}>
+        <div>
+          <b>{config.displayName}</b> <span className="note mono">{config.pluginId}</span>
+        </div>
+      </div>
+      {!keys.length && <p className="note">{z('这个插件没有可设置的选项。')}</p>}
+      {keys.map(key => {
+        const field = config.schema[key]!
+        const set = config.configured.includes(key)
+        const choices = config.choices[key]
+        const input = choices ? (
+          <select name={key} value={values[key] ?? ''} onChange={e => setValues({ ...values, [key]: e.target.value })}>
+            {choices.map(c => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <input
+            name={key}
+            type={field.sensitive ? 'password' : field.type === 'number' ? 'number' : 'text'}
+            autoComplete="off"
+            placeholder={field.sensitive && set ? z('已设置，留空保持不变') : ''}
+            value={values[key] ?? ''}
+            onChange={e => setValues({ ...values, [key]: e.target.value })}
+          />
+        )
+        return (
+          <label className="xrow" key={key}>
+            <div>
+              <b>{field.title || key}</b>
+              {field.required && <span className="note"> {z('必填')}</span>}
+              {field.description && <small>{field.description}</small>}
+            </div>
+            <div className="acts">{input}</div>
+          </label>
+        )
+      })}
+      <div className="btns">
+        <button className="btn" type="button" onClick={done}>
+          {z('取消')}
+        </button>
+        {!!keys.length && (
+          <button className="btn primary" type="submit" disabled={busy}>
+            {z('保存配置')}
+          </button>
+        )}
+      </div>
+    </form>
+  )
+}
+
+function Problems({ z, data }: { z: ExtProps['z']; data: PluginList }) {
+  if (!data.errors.length && !data.notes.length) return null
+  return (
+    <div data-plug-errors>
+      {data.errors.map(e => (
+        <p className="note" key={`${e.source}:${e.message}`}>
+          <b className="mono">{e.source}</b> {e.message}
+        </p>
+      ))}
+      {data.notes.map(n => (
+        <p className="note" key={n}>
+          {n}
+        </p>
+      ))}
+    </div>
+  )
+}
+
+/** Plugins: installed and built-in / discover / marketplaces, plus Codex apps under the OpenAI provider. */
 export function PluginsBody({ z, flash, control, lang, openai }: ExtProps & { openai?: boolean }) {
   const [tab, setTab] = useState<'installed' | 'discover' | 'markets' | 'codex'>('installed')
-  const [data, setData] = useState<{ installed: InstalledPlugin[]; discover: MarketPlugin[]; marketplaces: Marketplace[] }>()
+  const [data, setData] = useState<PluginList>()
   const [error, setError] = useState<string>()
   const [busy, setBusy] = useState<string>()
   const [query, setQuery] = useState('')
   const [source, setSource] = useState('')
+  const [scope, setScope] = useState<InstallScope>('user')
+  const [configuring, setConfiguring] = useState<string>()
   const load = () => ext.plugins().then(setData, e => setError(errorText(e)))
   useEffect(() => {
     void load()
   }, [])
-  const run = async (key: string, action: () => Promise<unknown>, done?: string) => {
+  // The server reloads plugins in every running session after a change.
+  const run = async (key: string, action: () => Promise<unknown>, done?: string | ((result: unknown) => string)) => {
     setBusy(key)
     try {
-      await action()
+      const result = await action()
       await load()
-      await control?.({ subtype: 'reload_plugins' }).catch(() => undefined)
-      flash(z(done ?? '已重新加载插件'))
+      flash(typeof done === 'function' ? done(result) : z(done ?? '已重新加载插件'))
     } catch (e) {
       flash(errorText(e))
     } finally {
@@ -489,21 +615,46 @@ export function PluginsBody({ z, flash, control, lang, openai }: ExtProps & { op
     ...(openai ? ([['codex', 'ChatGPT 应用']] as const) : []),
     ['markets', '市场源'],
   ] as const
+  const configure = (id: string) => (
+    <button className="btn" type="button" data-plug-configure={id} disabled={!!busy} onClick={() => setConfiguring(id)}>
+      {z('配置')}
+    </button>
+  )
   let rows: ReactNode = null
   if (error) rows = <p className="note">{error}</p>
   else if (!data) rows = <p className="note">{z('加载中…')}</p>
-  else if (tab === 'installed') {
+  else if (configuring) {
+    rows = (
+      <PluginConfigForm
+        z={z}
+        flash={flash}
+        id={configuring}
+        done={() => {
+          setConfiguring(undefined)
+          void load()
+        }}
+      />
+    )
+  } else if (tab === 'installed') {
     rows = (
       <>
+        <Problems z={z} data={data} />
         {data.installed.map(x => (
-          <div className="xrow" key={x.id}>
+          <div className="xrow" key={x.id} data-plug-row={x.id}>
             <div>
               <b>{x.name}</b>{' '}
               <span className="note mono">
                 {x.marketplace && `@${x.marketplace}`}
                 {x.version && `${x.marketplace ? ' · ' : ''}v${x.version}`}
+                {` · ${z(SCOPE_LABELS[x.scope])}`}
               </span>
               <small>{x.description}</small>
+              {x.errors.map(e => (
+                <small className="note" key={e}>
+                  {z('加载失败：')}
+                  {e}
+                </small>
+              ))}
               <Tags list={partTags(x.parts)} />
             </div>
             <div className="acts">
@@ -512,9 +663,19 @@ export function PluginsBody({ z, flash, control, lang, openai }: ExtProps & { op
                   {z(`更新到 v${x.update}`)}
                 </button>
               )}
-              <button className="btn" type="button" data-plug-remove={x.id} disabled={!!busy} onClick={() => void run(x.id, () => ext.plugin(x.id, 'uninstall'))}>
-                {z('卸载')}
-              </button>
+              {x.configurable && configure(x.id)}
+              {x.removable && (
+                <button
+                  className="btn"
+                  type="button"
+                  data-plug-remove={x.id}
+                  title={z('卸载会同时从命令行、网页版和桌面版移除这个插件')}
+                  disabled={!!busy}
+                  onClick={() => void run(x.id, () => ext.plugin(x.id, 'uninstall'), z(`已在所有应用中卸载 ${x.name}`))}
+                >
+                  {z('卸载')}
+                </button>
+              )}
               <Switch
                 on={x.on}
                 label={z('启用')}
@@ -525,6 +686,25 @@ export function PluginsBody({ z, flash, control, lang, openai }: ExtProps & { op
           </div>
         ))}
         {!data.installed.length && <p className="note">{z('还没有安装插件。')}</p>}
+        {!!data.builtin.length && <h4 data-plug-builtin>{z('内置插件')}</h4>}
+        {data.builtin.map(x => (
+          <div className="xrow" key={x.id} data-plug-row={x.id}>
+            <div>
+              <b>{x.name}</b> <span className="note mono">@builtin</span>
+              <small>{x.description}</small>
+              <Tags list={partTags(x.parts)} />
+            </div>
+            <div className="acts">
+              {x.configurable && configure(x.id)}
+              <Switch
+                on={x.on}
+                label={z('启用')}
+                disabled={!!busy}
+                onToggle={() => void run(x.id, () => ext.plugin(x.id, x.on ? 'disable' : 'enable'))}
+              />
+            </div>
+          </div>
+        ))}
       </>
     )
   } else if (tab === 'codex' && openai) {
@@ -535,6 +715,13 @@ export function PluginsBody({ z, flash, control, lang, openai }: ExtProps & { op
       <>
         <div className="memsearch" style={{ marginBottom: 6 }}>
           <input id="plug-q" placeholder={z('搜索插件市场')} autoComplete="off" value={query} onChange={e => setQuery(e.target.value)} />
+          <select id="plug-scope" aria-label={z('安装到')} value={scope} onChange={e => setScope(e.target.value as InstallScope)}>
+            {INSTALL_SCOPES.map(([value, label]) => (
+              <option key={value} value={value}>
+                {z(`安装到${label}`)}
+              </option>
+            ))}
+          </select>
         </div>
         {data.discover
           .filter(x => !q || `${x.name} ${x.description}`.toLowerCase().includes(q))
@@ -553,7 +740,7 @@ export function PluginsBody({ z, flash, control, lang, openai }: ExtProps & { op
                     type="button"
                     data-plug-install={x.id}
                     disabled={!!busy}
-                    onClick={() => void run(x.id, () => ext.plugin(x.id, 'install'))}
+                    onClick={() => void run(x.id, () => ext.plugin(x.id, 'install', scope))}
                   >
                     {z(busy === x.id ? '安装中…' : '安装')}
                   </button>
@@ -574,8 +761,19 @@ export function PluginsBody({ z, flash, control, lang, openai }: ExtProps & { op
         setSource('')
       }, '已添加市场源')
     }
+    const removed = (name: string) => (result: unknown) => {
+      const ids = (result as { removedPluginIds?: string[] } | undefined)?.removedPluginIds ?? []
+      return z(`已在所有应用中移除 ${name}`) + (ids.length ? z(`，同时卸载了：${ids.join(', ')}`) : '')
+    }
+    const refreshedAll = (result: unknown) => {
+      const { failed } = result as { failed: { name: string; error: string }[] }
+      return failed.length
+        ? failed.map(f => z(`刷新失败：${f.name}: ${f.error}`)).join('\n')
+        : z('已刷新全部市场源')
+    }
     rows = (
       <>
+        <Problems z={z} data={{ ...data, errors: data.errors.filter(e => e.source === 'known_marketplaces.json'), notes: [] }} />
         {data.marketplaces.map(m => (
           <div className="xrow" key={m.name}>
             <div>
@@ -597,8 +795,9 @@ export function PluginsBody({ z, flash, control, lang, openai }: ExtProps & { op
                   className="btn"
                   type="button"
                   data-mk-remove={m.name}
+                  title={z('移除会同时从命令行、网页版和桌面版移除这个市场源及其插件')}
                   disabled={!!busy}
-                  onClick={() => void run(m.name, () => ext.marketplace(m.name, 'remove'), `已移除 ${m.name}`)}
+                  onClick={() => void run(m.name, () => ext.marketplace(m.name, 'remove'), removed(m.name))}
                 >
                   {z('移除')}
                 </button>
@@ -606,10 +805,17 @@ export function PluginsBody({ z, flash, control, lang, openai }: ExtProps & { op
             </div>
           </div>
         ))}
+        {data.marketplaces.length > 1 && (
+          <div className="btns">
+            <button className="btn" type="button" data-mk-refresh-all disabled={!!busy} onClick={() => void run('mk-all', () => ext.refreshMarketplaces(), refreshedAll)}>
+              {z('全部刷新')}
+            </button>
+          </div>
+        )}
         <form className="memsearch" id="mk-add" style={{ marginTop: 8 }} onSubmit={add}>
           <input
             id="mk-src"
-            placeholder={z('添加市场源：owner/repo 或 git URL')}
+            placeholder={z(data.localSources ? '添加市场源：owner/repo、git URL、ssh 地址或本地路径' : '添加市场源：owner/repo 或 git URL')}
             autoComplete="off"
             required
             value={source}
@@ -626,7 +832,16 @@ export function PluginsBody({ z, flash, control, lang, openai }: ExtProps & { op
     <>
       <div className="settabs">
         {tabs.map(([k, l]) => (
-          <button type="button" key={k} data-plugtab={k} aria-pressed={k === tab} onClick={() => setTab(k)}>
+          <button
+            type="button"
+            key={k}
+            data-plugtab={k}
+            aria-pressed={k === tab}
+            onClick={() => {
+              setConfiguring(undefined)
+              setTab(k)
+            }}
+          >
             {z(l)}
           </button>
         ))}
