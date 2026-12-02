@@ -10,7 +10,8 @@ import {
   PDF_MAX_PAGES_PER_READ,
 } from '../../constants/apiLimits.js'
 import { hasBinaryExtension } from '../../constants/files.js'
-import { memoryFreshnessNote } from '../../memdir/memoryAge.js'
+import { memoryFreshnessNote, memoryUnusedText, memoryUpdatedMs } from '../../memdir/memoryAge.js'
+import { unusedDaysOnUse } from '../../memdir/memoryUse.js'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../../services/analytics/growthbook.js'
 import { logEvent } from '../../services/analytics/index.js'
 import {
@@ -772,18 +773,31 @@ function formatFileLines(file: { content: string; startLine: number }): string {
 }
 
 /**
- * Side-channel from call() to mapToolResultToToolResultBlockParam: mtime
- * of auto-memory files, keyed by the `data` object identity. Avoids
- * adding a presentation-only field to the output schema (which flows
+ * Side-channel from call() to mapToolResultToToolResultBlockParam: the
+ * staleness note of an auto-memory file, keyed by the `data` object identity.
+ * Avoids adding a presentation-only field to the output schema (which flows
  * into SDK types) and avoids sync fs in the mapper. WeakMap auto-GCs
  * when the data object becomes unreachable after rendering.
  */
-const memoryFileMtimes = new WeakMap<object, number>()
+const memoryFileNotes = new WeakMap<object, string>()
 
 function memoryFileFreshnessPrefix(data: object): string {
-  const mtimeMs = memoryFileMtimes.get(data)
-  if (mtimeMs === undefined) return ''
-  return memoryFreshnessNote(mtimeMs)
+  return memoryFileNotes.get(data) ?? ''
+}
+
+/**
+ * A memory neither updated nor used for long gets the stronger caveat. Only a
+ * read by the main session counts as a use: background agents read every file.
+ */
+function memoryFileNote(filePath: string, content: string, mtimeMs: number, isMainSession: boolean): string {
+  if (path.basename(filePath) === 'MEMORY.md') return memoryFreshnessNote(mtimeMs)
+  const unusedDays = unusedDaysOnUse(
+    [{ path: filePath, updatedMs: memoryUpdatedMs(content, mtimeMs) }],
+    isMainSession,
+  ).get(filePath)
+  return unusedDays === undefined
+    ? memoryFreshnessNote(mtimeMs)
+    : `<system-reminder>${memoryUnusedText(unusedDays)}</system-reminder>\n`
 }
 
 async function validateContentTokens(
@@ -1091,7 +1105,7 @@ async function callInner(
     },
   }
   if (isAutoMemFile(fullFilePath)) {
-    memoryFileMtimes.set(data, mtimeMs)
+    memoryFileNotes.set(data, memoryFileNote(fullFilePath, content, mtimeMs, !context.agentId))
   }
 
   logFileOperation({

@@ -249,7 +249,8 @@ import {
   resolveCodexAppMentions,
   type ResolvedCodexAppMention,
 } from '../services/apps/pluginProjection.js'
-import { memoryAge, memoryFreshnessText } from '../memdir/memoryAge.js'
+import { memoryAge, memoryFreshnessText, memoryUnusedText, memoryUpdatedMs } from '../memdir/memoryAge.js'
+import { unusedDaysOnUse } from '../memdir/memoryUse.js'
 import { neutralizeMemoryContent } from '../memdir/neutralizeMemoryContent.js'
 import { findMemoryFilesForPrompt, hasCjk } from '../memdir/memoryIndex.js'
 import {
@@ -2685,7 +2686,7 @@ export async function readMemoriesForSurfacing(
           path: filePath,
           content,
           mtimeMs,
-          header: memoryHeader(filePath, mtimeMs),
+          updatedMs: memoryUpdatedMs(result.content, mtimeMs),
           limit: truncated ? result.lineCount : undefined,
         }
       } catch {
@@ -2693,15 +2694,20 @@ export async function readMemoriesForSurfacing(
       }
     }),
   )
-  return results.filter(r => r !== null)
+  const read = results.filter(r => r !== null)
+  const unused = unusedDaysOnUse(read)
+  return read.map(({ updatedMs: _, ...memory }) => ({
+    ...memory,
+    header: memoryHeader(memory.path, memory.mtimeMs, unused.get(memory.path)),
+  }))
 }
 
 /**
  * Header string for a relevant-memory block.  Exported so messages.ts
  * can fall back for resumed sessions where the stored header is missing.
  */
-export function memoryHeader(path: string, mtimeMs: number): string {
-  const staleness = memoryFreshnessText(mtimeMs)
+export function memoryHeader(path: string, mtimeMs: number, unusedDays?: number): string {
+  const staleness = unusedDays === undefined ? memoryFreshnessText(mtimeMs) : memoryUnusedText(unusedDays)
   return staleness
     ? `${staleness}\n\nMemory: ${path}:`
     : `Memory (saved ${memoryAge(mtimeMs)}): ${path}:`
@@ -2752,7 +2758,7 @@ export function startRelevantMemoryPrefetch(
   }
 
   // SQLite recall runs on a session's first prompt only; later turns search
-  // with SearchMemory. A compact summary is not a prompt, so recall resumes after /compact.
+  // with Recall. A compact summary is not a prompt, so recall resumes after /compact.
   // A later turn started by a channel message, peer or task notification is
   // meta, so lastUserMessage is still the old typed prompt: do not recall again.
   const lastUserIndex = messages.lastIndexOf(lastUserMessage)
