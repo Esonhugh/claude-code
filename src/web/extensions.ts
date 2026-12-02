@@ -19,13 +19,15 @@ import { getAutoMemPath, isAutoMemoryEnabled } from '../memdir/paths.js'
 import type { HookCommand, HookMatcher } from '../schemas/hooks.js'
 import { fetchOpenAIActivity } from '../services/api/usage.js'
 import { isChannelAllowlisted } from '../services/mcp/channelAllowlist.js'
+import { canonicalBuiltinPluginId, isBuiltinPluginId } from '../plugins/builtinPluginIds.js'
 import {
   installPluginOp,
+  type InstallableScope,
   setPluginEnabledOp,
   uninstallPluginOp,
   updatePluginOp,
 } from '../services/plugins/pluginOperations.js'
-import type { LoadedPlugin } from '../types/plugin.js'
+import { getPluginErrorMessage, type LoadedPlugin, type PluginError } from '../types/plugin.js'
 import { clearMemoryFileCaches, getMemoryFiles } from '../utils/claudemd.js'
 import { logForDebugging } from '../utils/debug.js'
 import { getClaudeConfigHomeDir } from '../utils/envUtils.js'
@@ -44,8 +46,30 @@ import { ESONHUGH_MARKETPLACE_NAME } from '../utils/plugins/esonhughMarketplace.
 import { OFFICIAL_MARKETPLACE_NAME } from '../utils/plugins/officialMarketplace.js'
 import { parseMarketplaceInput } from '../utils/plugins/parseMarketplaceInput.js'
 import { loadPluginMcpServers } from '../utils/plugins/mcpPluginIntegration.js'
+import {
+  clearInstalledPluginsCache,
+  getInstalledPluginsFilePath,
+  getInstalledPluginsReadRefusal,
+  getSetAsideInstalledPluginsNote,
+  getUnreadableInstalledPluginsNote,
+  isInstallationRelevantToCurrentProject,
+  loadInstalledPluginsV2,
+} from '../utils/plugins/installedPluginsManager.js'
+import { getTrustedPluginConfigs } from '../utils/plugins/mcpbHandler.js'
+import {
+  describePluginOptions,
+  PluginOptionRefusedError,
+  pluginDisplayName,
+  preparePluginOptionValues,
+  redactOptionValues,
+} from '../utils/plugins/pluginConfigure.js'
 import { loadAllPlugins } from '../utils/plugins/pluginLoader.js'
-import { getPluginStorageId } from '../utils/plugins/pluginOptionsStorage.js'
+import {
+  getPluginStorageId,
+  loadPluginOptions,
+  type PluginOptionSchema,
+  savePluginOptions,
+} from '../utils/plugins/pluginOptionsStorage.js'
 import type { EditableSettingSource } from '../utils/settings/constants.js'
 import {
   getInitialSettings,
@@ -219,9 +243,77 @@ function marketplaceUrl(source: { source: string; repo?: string; url?: string; p
   return source.url ?? (source.path ? tildify(source.path) : source.source)
 }
 
+/** Where a plugin is installed: `session` for `--plugin-dir`, which nothing here can remove. */
+export type PluginScope = InstallableScope | 'managed' | 'session'
+
+// The installation `/plugin` acts on when a plugin is installed more than once.
+const SCOPE_ORDER = ['local', 'project', 'user', 'managed'] as const
+
+/** The scope of the installation of `id` that applies here, from installed_plugins.json. */
+function installedScope(id: string): InstallableScope | 'managed' | undefined {
+  const scopes: string[] = (loadInstalledPluginsV2().plugins[id] ?? [])
+    .filter(isInstallationRelevantToCurrentProject)
+    .map(i => i.scope)
+  return SCOPE_ORDER.find(scope => scopes.includes(scope))
+}
+
+/** Why installed_plugins.json can't be used, or undefined when it can (or doesn't exist). */
+function installedRegistryError(): string | undefined {
+  const refusal = getInstalledPluginsReadRefusal()
+  if (refusal) return refusal
+  const path = getInstalledPluginsFilePath()
+  try {
+    JSON.parse(readFileSync(path, 'utf8'))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+    return `${tildify(path)} could not be read, so installed plugins are not shown: ${errorMessage(error)}`
+  }
+  return undefined
+}
+
+function readManifest(installPath: string): { version?: string; description?: string } {
+  try {
+    const manifest = JSON.parse(readFileSync(join(installPath, '.claude-plugin', 'plugin.json'), 'utf8'))
+    return typeof manifest === 'object' && manifest ? manifest : {}
+  } catch {
+    return {}
+  }
+}
+
+const isConfigurable = (plugin: LoadedPlugin | undefined) => Object.keys(plugin?.manifest.userConfig ?? {}).length > 0
+
+/**
+ * The Plugins dialog: what installed_plugins.json records (as `claude plugin
+ * list`), with this app's on/off, the built-ins, the marketplaces' plugins
+ * and the problems found on the way. Caches are dropped first, so changes
+ * made by the CLI or another app show.
+ */
 export async function listPlugins() {
-  const plugins = (await allPlugins()).filter(p => !p.isBuiltin)
-  const known = await loadKnownMarketplacesConfig()
+  clearAllCaches()
+  clearInstalledPluginsCache()
+  const errors: { source: string; message: string }[] = []
+  let loaded: LoadedPlugin[] = []
+  let loadErrors: PluginError[] = []
+  try {
+    const result = await loadAllPlugins()
+    loaded = [...result.enabled, ...result.disabled]
+    loadErrors = result.errors
+  } catch (error) {
+    errors.push({ source: 'plugins', message: errorMessage(error) })
+  }
+  const byId = new Map(loaded.filter(p => !p.isBuiltin).map(p => [getPluginStorageId(p), p]))
+  const registryError = installedRegistryError()
+  if (registryError) errors.push({ source: 'installed_plugins.json', message: registryError })
+  const notes = [getSetAsideInstalledPluginsNote(), getUnreadableInstalledPluginsNote()].filter(
+    (note): note is string => note !== null,
+  )
+
+  let known: Awaited<ReturnType<typeof loadKnownMarketplacesConfig>> = {}
+  try {
+    known = await loadKnownMarketplacesConfig()
+  } catch (error) {
+    errors.push({ source: 'known_marketplaces.json', message: errorMessage(error) })
+  }
   // The fork's own marketplace first, then Anthropic's, then the rest as added.
   const rank = (name: string) => [ESONHUGH_MARKETPLACE_NAME, OFFICIAL_MARKETPLACE_NAME].indexOf(name) >>> 0
   const marketplaces = await Promise.all(
@@ -234,12 +326,72 @@ export async function listPlugins() {
         data: await getMarketplaceCacheOnly(name).catch(() => null),
       })),
   )
-  const installedIds = new Set(plugins.map(getPluginStorageId))
   const latest = new Map<string, string>()
+  for (const m of marketplaces) {
+    for (const entry of m.data?.plugins ?? []) if (entry.version) latest.set(`${entry.name}@${m.name}`, entry.version)
+  }
+
+  const enabledSetting = getInitialSettings().enabledPlugins ?? {}
+  const errorPlugin = (e: PluginError) => ('plugin' in e ? e.plugin : undefined)
+  const errorsFor = (id: string) => loadErrors.filter(e => e.source === id || errorPlugin(e) === id).map(getPluginErrorMessage)
+  const row = (id: string, scope: PluginScope, plugin: LoadedPlugin | undefined, installPath?: string) => {
+    const manifest = plugin?.manifest ?? (installPath ? readManifest(installPath) : {})
+    const version = typeof manifest.version === 'string' ? manifest.version : ''
+    const newest = latest.get(id)
+    const setting = enabledSetting[id]
+    const at = id.indexOf('@')
+    return {
+      id,
+      name: plugin?.name ?? (at === -1 ? id : id.slice(0, at)),
+      marketplace: at === -1 ? '' : id.slice(at + 1),
+      version,
+      description: typeof manifest.description === 'string' ? manifest.description : '',
+      on: plugin ? plugin.enabled !== false : setting !== undefined && setting !== false,
+      parts: plugin ? pluginParts(plugin) : {},
+      scope,
+      removable: scope !== 'managed' && scope !== 'session',
+      configurable: isConfigurable(plugin),
+      errors: errorsFor(id),
+      ...(newest && version && newest !== version && { update: newest }),
+    }
+  }
+  const installed: ReturnType<typeof row>[] = []
+  for (const [id, records] of Object.entries(registryError ? {} : loadInstalledPluginsV2().plugins)) {
+    const scope = installedScope(id)
+    if (!scope) continue
+    installed.push(row(id, scope, byId.get(id), records.find(r => r.scope === scope)?.installPath))
+    byId.delete(id)
+  }
+  // Loaded without an install record: `--plugin-dir`, skills folders, managed.
+  // With no readable registry every plugin would look like that, so only the
+  // session ones are listed then.
+  for (const [id, plugin] of byId) {
+    const session = id.endsWith('@inline')
+    if (registryError && !session) continue
+    installed.push(row(id, session ? 'session' : 'managed', plugin))
+  }
+  const installedIds = new Set(installed.map(p => p.id))
+  // Errors with no row of their own: a plugin or marketplace that didn't load.
+  for (const e of loadErrors) {
+    const plugin = errorPlugin(e)
+    if (installedIds.has(e.source) || (plugin && installedIds.has(plugin))) continue
+    errors.push({ source: e.source, message: getPluginErrorMessage(e) })
+  }
+
+  const builtin = loaded
+    .filter(p => p.isBuiltin && canonicalBuiltinPluginId(getPluginStorageId(p)) === getPluginStorageId(p))
+    .map(p => ({
+      id: getPluginStorageId(p),
+      name: p.name,
+      description: p.manifest.description ?? '',
+      on: p.enabled !== false,
+      parts: pluginParts(p),
+      configurable: isConfigurable(p),
+    }))
+
   const discover = marketplaces.flatMap(m =>
     (m.data?.plugins ?? []).map(entry => {
       const id = `${entry.name}@${m.name}`
-      if (entry.version) latest.set(id, entry.version)
       const record = entry as Record<string, unknown>
       return {
         id,
@@ -252,23 +404,12 @@ export async function listPlugins() {
     }),
   )
   return {
-    installed: plugins.map(p => {
-      const id = getPluginStorageId(p)
-      const version = p.manifest.version
-      const newest = latest.get(id)
-      return {
-        id,
-        name: p.name,
-        marketplace: id.includes('@') ? id.slice(id.indexOf('@') + 1) : '',
-        version: version ?? '',
-        description: p.manifest.description ?? '',
-        on: p.enabled !== false,
-        parts: pluginParts(p),
-        ...(newest && version && newest !== version && { update: newest }),
-      }
-    }),
+    installed,
+    builtin,
     discover,
     marketplaces: marketplaces.map(({ name, url, official }) => ({ name, url, official })),
+    errors,
+    notes,
   }
 }
 
@@ -283,46 +424,184 @@ function opResult(result: { success: boolean; message: string }): { message: str
   return { message: result.message }
 }
 
+/**
+ * `/plugin`'s actions. Install goes to `scope` (user by default); uninstall
+ * and update act on the installation that applies here, wherever it is.
+ * Uninstall also drops the plugin from every app's settings (see
+ * uninstallPluginOp), so the CLI, web and desktop don't install it again.
+ */
 export async function pluginAction(
   action: 'install' | 'uninstall' | 'enable' | 'disable' | 'update',
   id: string,
+  scope: InstallableScope = 'user',
 ): Promise<{ message: string }> {
   checkPluginId(id)
+  clearInstalledPluginsCache()
+  if (isBuiltinPluginId(id) && action !== 'enable' && action !== 'disable') {
+    throw new ExtError('Built-in plugins can only be turned on or off', 422)
+  }
   switch (action) {
     case 'install':
-      return opResult(await installPluginOp(id, 'user'))
-    case 'uninstall':
-      return opResult(await uninstallPluginOp(id, 'user'))
+      return opResult(await installPluginOp(id, scope))
     case 'enable':
     case 'disable':
       return opResult(await setPluginEnabledOp(id, action === 'enable'))
-    case 'update':
-      return opResult(await updatePluginOp(id, 'user'))
+    case 'uninstall':
+    case 'update': {
+      const installedAt = installedScope(id)
+      if (!installedAt) {
+        const session = (await allPlugins()).some(p => getPluginStorageId(p) === id && id.endsWith('@inline'))
+        throw new ExtError(
+          session ? `${id} was loaded for this session with --plugin-dir; it isn't installed` : `${id} is not installed`,
+          422,
+        )
+      }
+      if (installedAt === 'managed') throw new ExtError(`${id} is managed by your organization`, 422)
+      return opResult(
+        action === 'uninstall' ? await uninstallPluginOp(id, installedAt) : await updatePluginOp(id, installedAt),
+      )
+    }
   }
 }
 
-/** `claude plugin marketplace add <source>` at user scope. */
-export async function addMarketplace(input: string): Promise<{ name: string }> {
-  const source = parseWebMarketplaceSource(input)
-  if (!source) throw new ExtError('Use owner/repo or an https URL')
-  const parsed = await parseMarketplaceInput(source)
-  if (!parsed) throw new ExtError('Invalid marketplace source')
-  if ('error' in parsed) throw new ExtError(String(parsed.error))
-  if (parsed.source !== 'github' && parsed.source !== 'git' && parsed.source !== 'url') {
-    throw new ExtError('Use owner/repo or an https URL')
+async function findPlugin(id: string): Promise<LoadedPlugin> {
+  checkPluginId(id)
+  const plugin = (await allPlugins()).find(p => getPluginStorageId(p) === id)
+  if (!plugin) throw new ExtError('Plugin not found', 404)
+  return plugin
+}
+
+/** `claude plugin configure <plugin> --json`: the options, and what is set (never a secret). */
+export async function pluginConfig(id: string) {
+  const plugin = await findPlugin(id)
+  const pluginId = getPluginStorageId(plugin)
+  const schema: PluginOptionSchema = plugin.manifest.userConfig ?? {}
+  return {
+    pluginId,
+    displayName: pluginDisplayName(plugin.manifest),
+    schema,
+    ...describePluginOptions(
+      schema,
+      loadPluginOptions(pluginId),
+      Object.assign({}, ...getTrustedPluginConfigs(pluginId).map(config => config.options)),
+    ),
   }
-  const { name, resolvedSource } = await addMarketplaceSource(parsed)
-  saveMarketplaceToSettings(name, { source: resolvedSource }, 'userSettings')
+}
+
+/**
+ * `claude plugin configure <plugin> --values-stdin`: the same checks, and
+ * sensitive values go to secure storage. A blank keeps a saved secret.
+ */
+export async function savePluginConfig(id: string, values: Record<string, string>): Promise<{ saved: string[] }> {
+  const plugin = await findPlugin(id)
+  const pluginId = getPluginStorageId(plugin)
+  const schema: PluginOptionSchema = plugin.manifest.userConfig ?? {}
+  try {
+    const final = preparePluginOptionValues(schema, values, loadPluginOptions(pluginId))
+    const saved = Object.keys(final)
+    if (saved.length > 0) {
+      // A cleared option is saved as '', which is not one of its choices.
+      savePluginOptions(
+        pluginId,
+        final,
+        Object.fromEntries(
+          Object.entries(schema).map(([key, field]) => [key, final[key] === '' ? { ...field, options: undefined } : field]),
+        ),
+      )
+    }
+    clearAllCaches()
+    return { saved }
+  } catch (error) {
+    const refused = error instanceof PluginOptionRefusedError
+    throw new ExtError(
+      redactOptionValues(schema, values, refused ? error.message : `Failed to save configuration: ${errorMessage(error)}`),
+      refused ? 422 : 500,
+    )
+  }
+}
+
+/**
+ * `claude plugin marketplace add <source>` at user scope. The page may only
+ * name `owner/repo` or an https URL; the desktop app, which nothing else can
+ * reach, may also name a folder, a file or an ssh remote, as the CLI does.
+ */
+export async function addMarketplace(input: string, { local = false } = {}): Promise<{ name: string }> {
+  let parsed: Awaited<ReturnType<typeof parseMarketplaceInput>>
+  if (local) {
+    const value = input.trim()
+    if (!value || value.length > 500 || value.startsWith('-')) throw new ExtError('Invalid marketplace source')
+    parsed = await parseMarketplaceInput(value)
+    if (!parsed) throw new ExtError('Use owner/repo, a URL, an ssh remote or a local path')
+    if ('error' in parsed) throw new ExtError(String(parsed.error))
+  } else {
+    const source = parseWebMarketplaceSource(input)
+    if (!source) throw new ExtError('Use owner/repo or an https URL')
+    parsed = await parseMarketplaceInput(source)
+    if (!parsed) throw new ExtError('Invalid marketplace source')
+    if ('error' in parsed) throw new ExtError(String(parsed.error))
+    if (parsed.source !== 'github' && parsed.source !== 'git' && parsed.source !== 'url') {
+      throw new ExtError('Use owner/repo or an https URL')
+    }
+  }
+  let added: Awaited<ReturnType<typeof addMarketplaceSource>>
+  try {
+    // Refused like `claude plugin marketplace add`, rather than re-pointing a marketplace.
+    added = await addMarketplaceSource(parsed, undefined, { refuseNameCollision: true, refuseInvalidName: true })
+  } catch (error) {
+    // A name taken by another marketplace, an invalid name, a failed fetch.
+    throw new ExtError(errorMessage(error), 422)
+  }
+  saveMarketplaceToSettings(added.name, { source: added.resolvedSource }, 'userSettings')
   clearAllCaches()
-  return { name }
+  return { name: added.name }
 }
 
-export async function marketplaceAction(action: 'refresh' | 'remove', name: string): Promise<void> {
+async function knownMarketplaces() {
+  try {
+    return await loadKnownMarketplacesConfig()
+  } catch (error) {
+    throw new ExtError(errorMessage(error), 422)
+  }
+}
+
+/**
+ * Refresh or remove one marketplace. Remove also uninstalls its plugins and
+ * drops it and them from every app's settings (see removeMarketplaceSource).
+ */
+export async function marketplaceAction(
+  action: 'refresh' | 'remove',
+  name: string,
+): Promise<{ removedPluginIds?: string[] }> {
   if (!NAME.test(name)) throw new ExtError('Invalid marketplace name')
-  if (!(name in (await loadKnownMarketplacesConfig()))) throw new ExtError('Marketplace not found', 404)
-  if (action === 'refresh') await refreshMarketplace(name)
-  else await removeMarketplaceSource(name)
+  if (!(name in (await knownMarketplaces()))) throw new ExtError('Marketplace not found', 404)
+  try {
+    if (action === 'refresh') {
+      await refreshMarketplace(name)
+      return {}
+    }
+    const { removedPluginIds } = await removeMarketplaceSource(name)
+    return { removedPluginIds }
+  } catch (error) {
+    throw new ExtError(errorMessage(error), 422)
+  } finally {
+    clearAllCaches()
+  }
+}
+
+/** `claude plugin marketplace update` with no name: each one, the failures reported. */
+export async function refreshAllMarketplaces(): Promise<{ refreshed: string[]; failed: { name: string; error: string }[] }> {
+  const refreshed: string[] = []
+  const failed: { name: string; error: string }[] = []
+  for (const name of Object.keys(await knownMarketplaces())) {
+    try {
+      await refreshMarketplace(name)
+      refreshed.push(name)
+    } catch (error) {
+      failed.push({ name, error: errorMessage(error) })
+    }
+  }
   clearAllCaches()
+  return { refreshed, failed }
 }
 
 // ---- channels (plugins that declare `channels`; defaults become --channels) ----

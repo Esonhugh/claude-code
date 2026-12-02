@@ -49,6 +49,7 @@ import {
 import {
   getInitialSettings,
   getSettingsForSource,
+  removeFromOtherAppUserSettings,
   settingsMergeCustomizer,
   updateSettingsForSource,
 } from '../settings/settings.js'
@@ -2251,6 +2252,13 @@ export async function removeMarketplaceSource(
       }
     }
   }
+
+  // The CLI, web and desktop each keep their own user settings; one that still
+  // declares the marketplace or its plugins would add them back.
+  removeFromOtherAppUserSettings({
+    extraKnownMarketplaces: key => key === name,
+    enabledPlugins: key => key.endsWith(`@${name}`),
+  })
 
   // Remove plugins from installed_plugins.json and mark orphaned paths.
   // Also wipe their stored options/secrets — after marketplace removal

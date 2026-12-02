@@ -12,6 +12,31 @@
 - `## 2.1.88 base` 是唯一基线条目，固定放在文件末尾，不作为 release note。
 - `bun run check:changelog` 是格式规范的可执行门禁；发布时还会校验 tag 版本与最新发布条目一致。
 
+## 2026-12-01 - web 与桌面版插件管理：卸载不再被 CLI 撤销，补齐内置插件、配置和安装作用域
+
+### 变更内容
+
+#### 新增
+
+- web 与桌面版插件对话框新增"内置插件"区，列出并开关 `cc-plugin-agents-md`、`cc-plugin-plugin-authoring` 等内置插件；telemetry、privacy 不列出，经接口启用返回 422（#1661）。
+- 插件"配置"表单（`GET/PUT /api/ext/plugins/:id/config`）：与 CLI `/plugin` 配置共用校验和安全存储，敏感值不回显，留空保持原值（#1661）。
+- 从 marketplace 安装时可选择安装到用户、项目或本地作用域（#1661）。
+- 桌面版添加 marketplace 时接受本地目录和 ssh 地址；网页版仍只接受 `owner/repo` 和 https URL（#1661）。
+- marketplace 页新增"全部刷新"；移除 marketplace 后提示同时卸载了哪些插件（接口返回 `removedPluginIds`）（#1661）。
+
+#### 修复
+
+- 在 CLI、网页版或桌面版卸载插件、移除 marketplace 时，同时清掉三个应用用户 `settings.json` 中对应的 `enabledPlugins` 与 `extraKnownMarketplaces`，下一次 CLI 启动不再把它装回来；界面注明"会从所有应用移除"。启用状态仍按应用独立（#1661）。
+- web 插件列表以 `installed_plugins.json` 为准：CLI 装的插件显示为已安装，未在本应用启用时显示为关闭；按插件实际的安装作用域卸载和更新，`--plugin-dir` 会话插件不再显示卸载按钮（#1661）。
+- marketplace 同名或名称非法时返回 422 且不改动已有 marketplace；`known_marketplaces.json`、`installed_plugins.json` 损坏或插件加载失败时在对话框中显示错误，不再整页 500 或静默丢弃；列表每次读取最新状态（#1661）。
+- 插件改动后通知该服务的所有存活会话重新加载插件，而不只是当前打开的会话（#1661）。
+
+### 测试覆盖
+
+- `src/services/plugins/pluginOperations.appProfiles.test.ts`：web 卸载后三份 settings 都被清理、重复清理不改写文件、解析失败的文件不动、独立进程的 CLI 启动不再装回（含对照）、project 作用域卸载、移除 marketplace 后 CLI 不再加回（#1661）。
+- `src/web/extensions.test.ts`：已安装列表与作用域、按实际作用域更新/卸载、内置插件开关与 telemetry/privacy 拒绝、配置读写与敏感值、会话插件、损坏注册表与加载失败、全部刷新与 `removedPluginIds`、仅桌面版接受本地来源、同名 marketplace 422，以及接口路由向所有存活会话广播 `reload_plugins`（#1661）。
+- `web/src/components/zhText.test.ts`：扩展对话框中的每条中文文案都有英文翻译（#1661）。
+
 ## 2026-12-01 - 内置插件改用 cc-plugin-* id，AGENTS.md 由插件加载（对齐官方版本）
 
 ### 变更内容

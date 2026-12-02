@@ -30,7 +30,7 @@ import { safeParseJSON } from '../json.js'
 import { logError } from '../log.js'
 import { withLockSync } from '../lockfile.js'
 import { getPlatform } from '../platform.js'
-import { getSettingsProfileDir, seedSettingsProfileFile } from '../settingsProfile.js'
+import { APP_SETTINGS_PROFILES, getSettingsProfileDir, seedSettingsProfileFile } from '../settingsProfile.js'
 import { clone, jsonStringify } from '../slowOperations.js'
 import { profileCheckpoint } from '../startupProfiler.js'
 import {
@@ -332,6 +332,76 @@ function getUserSettingsFilePath(): string {
 export function getSharedUserSettingsFilePath(): string | undefined {
   if (!getSettingsProfileDir()) return undefined
   return join(getSettingsRootPathForSource('userSettings'), getUserSettingsFilePath())
+}
+
+/**
+ * The user settings files of the other apps: the terminal CLI's shared file
+ * and the `web` and `desktop` profiles' copies, less the one this process
+ * reads. Only files that exist.
+ */
+export function getOtherAppUserSettingsFilePaths(): string[] {
+  const root = getSettingsRootPathForSource('userSettings')
+  const name = getUserSettingsFilePath()
+  const own = resolve(getSettingsFilePathForSource('userSettings')!)
+  return uniq([join(root, name), ...APP_SETTINGS_PROFILES.map(profile => join(root, profile, name))]).filter(
+    path => path !== own && getFsImplementation().existsSync(path),
+  )
+}
+
+type RecordSettingsKey = 'enabledPlugins' | 'extraKnownMarketplaces'
+
+/**
+ * Drops the keys `remove` picks from record fields of the other apps' user
+ * settings (see getOtherAppUserSettingsFilePaths), so an uninstall or a
+ * removed marketplace isn't declared back by the CLI, web or desktop. Each
+ * file is edited under the same lock as updateSettingsForSource and written
+ * only when something changed; one that doesn't parse is left alone. Returns
+ * the files it changed.
+ */
+export function removeFromOtherAppUserSettings(
+  remove: Partial<Record<RecordSettingsKey, (key: string) => boolean>>,
+): string[] {
+  const changed: string[] = []
+  for (const path of getOtherAppUserSettingsFilePaths()) {
+    try {
+      withLockSync(
+        path,
+        () => {
+          let content: string
+          try {
+            content = readFileSync(path)
+          } catch (e) {
+            if (isENOENT(e)) return
+            throw e
+          }
+          // A copy: safeParseJSON hands out its cached object.
+          const data = clone(safeParseJSON(content))
+          if (!data || typeof data !== 'object' || Array.isArray(data)) return
+          const settings = data as Record<string, unknown>
+          let dirty = false
+          for (const [field, pick] of Object.entries(remove) as [RecordSettingsKey, (key: string) => boolean][]) {
+            const record = settings[field]
+            if (!record || typeof record !== 'object' || Array.isArray(record)) continue
+            for (const key of Object.keys(record)) {
+              if (!pick(key)) continue
+              delete (record as Record<string, unknown>)[key]
+              dirty = true
+            }
+          }
+          if (!dirty) return
+          const next = jsonStringify(settings, null, 2) + '\n'
+          writeFileSyncAndFlush_DEPRECATED(path, next, { encoding: 'utf-8' })
+          markInternalWrite(path, next)
+          changed.push(path)
+        },
+        reason => logForDebugging(`Settings write to ${path} ran unlocked: ${reason}`),
+      )
+    } catch (error) {
+      logError(error)
+    }
+  }
+  if (changed.length > 0) resetSettingsCache()
+  return changed
 }
 
 export function getSettingsFilePathForSource(
