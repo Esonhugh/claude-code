@@ -61,7 +61,7 @@ export function isAutoMemoryEnabled(): boolean {
 }
 
 /**
- * Whether memory recall goes through the SearchMemory tool's SQLite index
+ * Whether memory recall goes through the Recall tool's SQLite index
  * (memory.sqlite.enabled) instead of the MEMORY.md index in context.
  * Needs the Bun runtime for bun:sqlite; elsewhere MEMORY.md stays loaded.
  * Fixed for the session so the tool list and memory prompt never disagree.
@@ -73,7 +73,7 @@ export const isSqliteMemoryEnabled = memoize(
     getInitialSettings().memory?.sqlite?.enabled === true,
 )
 
-/** Scopes SearchMemory may search (memory.sqlite.scopes, default all). */
+/** Scopes Recall may search (memory.sqlite.scopes, default all). */
 export const getSqliteMemoryScopes = memoize(
   (): readonly SqliteMemoryScope[] =>
     getInitialSettings().memory?.sqlite?.scopes ?? ['user', 'project', 'session'],
@@ -265,6 +265,15 @@ export const getAutoMemPath = memoize(
   },
   () => getProjectRoot(),
 )
+
+/**
+ * Where forgotten and replaced memories are kept until they expire: beside
+ * `projects/`, outside every memory directory, so recall and the index never
+ * list them. Follows the memory base like the memory directory does.
+ */
+export function getAutoMemTrashDir(): string {
+  return join(getMemoryBaseDir(), 'memory-trash', sanitizePath(getAutoMemBase()))
+}
 
 /**
  * Returns the daily log file path for the given date (defaults to today).

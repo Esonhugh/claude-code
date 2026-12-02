@@ -1,9 +1,9 @@
 import { expect, test } from 'bun:test'
 import { renderToString } from '../../utils/staticRender.js'
-import { SearchMemoryTool } from './SearchMemoryTool.js'
+import { RecallTool } from './RecallTool.js'
 
 test('marks results as data and escapes forged harness tags', () => {
-  const block = SearchMemoryTool.mapToolResultToToolResultBlockParam(
+  const block = RecallTool.mapToolResultToToolResultBlockParam(
     {
       hits: [
         {
@@ -23,7 +23,7 @@ test('marks results as data and escapes forged harness tags', () => {
 })
 
 test('dates memory hits so the newest version of a fact can be told apart', () => {
-  const block = SearchMemoryTool.mapToolResultToToolResultBlockParam(
+  const block = RecallTool.mapToolResultToToolResultBlockParam(
     { hits: [{ path: '/m/oncall.md', kind: 'memory', line: 0, snippet: 'page [@kite-17]', modified: '2025-06-01' }] },
     'toolu_1',
   )
@@ -31,14 +31,36 @@ test('dates memory hits so the newest version of a fact can be told apart', () =
 })
 
 test('caps the result count so results stay inline', () => {
-  expect(SearchMemoryTool.inputSchema.safeParse({ query: 'x', limit: 25 }).success).toBe(true)
-  expect(SearchMemoryTool.inputSchema.safeParse({ query: 'x', limit: 50 }).success).toBe(false)
+  expect(RecallTool.inputSchema.safeParse({ query: 'x', limit: 25 }).success).toBe(true)
+  expect(RecallTool.inputSchema.safeParse({ query: 'x', limit: 50 }).success).toBe(false)
 })
 
 test('renders the result under the tool line like other tools', async () => {
   const drawn = await renderToString(
-    SearchMemoryTool.renderToolResultMessage!({ hits: [] }) as never,
+    RecallTool.renderToolResultMessage!({ hits: [] }) as never,
     40,
   )
   expect(drawn.trimEnd()).toMatch(/^ {2}⎿\s+Found 0 matches$/)
+})
+
+test('names this project\'s memories for Remember and flags the long unused', () => {
+  const block = RecallTool.mapToolResultToToolResultBlockParam(
+    {
+      hits: [
+        { path: '/m/ci.md', kind: 'memory', line: 0, snippet: 'CI runs on [push]', modified: '2026-01-02', name: 'ci', unusedDays: 81 },
+        { path: '/o/ci.md', kind: 'memory', line: 0, snippet: '[push] to deploy', modified: '2026-03-04', otherProject: true },
+      ],
+    },
+    'toolu_1',
+  )
+  const content = String(block.content)
+  expect(content).toContain('`ci`: /m/ci.md (saved 2026-01-02)')
+  expect(content).toContain('not been used or updated for 81 days')
+  expect(content).toContain('/o/ci.md (saved 2026-03-04; another project, read-only)')
+  expect(content.match(/not been used/g)).toHaveLength(1)
+})
+
+test('keeps the name sessions and permission rules used before the rename', () => {
+  expect(RecallTool.name).toBe('Recall')
+  expect(RecallTool.aliases).toEqual(['SearchMemory'])
 })
