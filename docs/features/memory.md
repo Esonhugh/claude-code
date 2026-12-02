@@ -15,6 +15,8 @@
 
 auto memory 是一个文件夹：每条记忆一个 `.md` 文件，再加一个索引 `MEMORY.md`。默认每次请求都会带上 `MEMORY.md`，Claude 需要细节时再去读具体文件。
 
+写入、修正和删除记忆统一走 `Remember` 工具（`remember` / `forget`）：它同时维护文件头、`MEMORY.md` 索引行和检索索引，不用手工改文件；被替换或删除的旧版本放进配置目录的 `memory-trash/` 下，保留 30 天后自动清理。
+
 <details lang="en"><summary>English</summary>
 
 > Name: `memory` · Area: Context and memory · [Back to index](README.md)
@@ -29,6 +31,8 @@ Every new session starts with Claude remembering nothing. Memory lets it write d
 | **auto memory** | Claude | `~/.claude/projects/<project>/memory/` | things learned while working, such as "which app staging deploys to" |
 
 Auto memory is a folder: one `.md` file per memory plus an index, `MEMORY.md`. By default every request includes `MEMORY.md`, and Claude reads the individual files when it needs the details.
+
+Writing, correcting and deleting memories goes through the `Remember` tool (`remember` / `forget`), which keeps the frontmatter, the `MEMORY.md` line and the search index in step. Replaced and forgotten versions are kept under `memory-trash/` in the config directory for 30 days. With SQLite search on, Claude reads memory with the `Recall` tool, and a memory that is neither updated nor used for 60 days is flagged as possibly stale.
 
 </details>
 <details lang="zh-Hant"><summary>繁體中文</summary>
@@ -45,6 +49,8 @@ Auto memory is a folder: one `.md` file per memory plus an index, `MEMORY.md`. B
 | **auto memory** | Claude 自己寫 | `~/.claude/projects/<项目>/memory/` | 工作中學到的事，例如「staging 部署到哪個 app」 |
 
 auto memory 是一個資料夾：每條記憶一個 `.md` 檔案，再加一個索引 `MEMORY.md`。預設每次請求都會帶上 `MEMORY.md`，Claude 需要細節時再去讀具體檔案。
+
+寫入、修正和刪除記憶統一走 `Remember` 工具（`remember` / `forget`）：它同時維護檔案頭、`MEMORY.md` 索引行和檢索索引，不用手動改檔案；被替換或刪除的舊版本放進配置目錄的 `memory-trash/` 下，保留 30 天後自動清理。
 
 </details>
 
@@ -79,8 +85,9 @@ Staging deploys go to the fly.io app demo-staging; production is demo-prod.
 
 - 不再每次注入 `MEMORY.md`；
 - 每次你发消息，自动附上**最相关的 5 个**记忆文件；
-- Claude 需要时用 `SearchMemory` 工具查本地全文索引（SQLite FTS5），还能查本项目以前的对话记录和其他项目的记忆。
-- 同一件事记过多次时，匹配程度相同的记忆按保存日期新的在前（自动附上和 `SearchMemory` 都是），`SearchMemory` 的结果标出每个记忆文件的保存日期，一次最多 25 条。
+- Claude 需要时用 `Recall` 工具查本地全文索引（SQLite FTS5），还能查本项目以前的对话记录和其他项目的记忆。
+- 同一件事记过多次时，匹配程度相同的记忆按保存日期新的在前（自动附上和 `Recall` 都是），`Recall` 的结果标出每个记忆文件的保存日期，一次最多 25 条。
+- 既没有更新、也没有被用过的记忆超过 60 天时，`Recall` 结果和自动附上的内容会带一句提醒，让 Claude 先核对再用，必要时用 `Remember` 修正或删除。
 
 记忆文件和 `MEMORY.md` 照常维护，随时关掉也不会丢东西。
 
@@ -99,9 +106,9 @@ Staging deploys go to the fly.io app demo-staging; production is demo-prod.
   ⎿  Memory index built (user, project, session): 2 files, 3 entries, 40KB at ~/.claude/memory-index.sqlite
 ```
 
-**3. 使用：** Claude 调用 `SearchMemory` 查找；下面一行 `Recalled 1 memory` 是根据你的消息自动附上的相关记忆：
+**3. 使用：** Claude 调用 `Recall` 查找；下面一行 `Recalled 1 memory` 是根据你的消息自动附上的相关记忆：
 
-![SearchMemory](images/memory-search.png)
+![Recall](images/memory-search.png)
 
 按 `ctrl+o` 可以看到附上的记忆内容：
 
@@ -140,7 +147,7 @@ Staging deploys go to the fly.io app demo-staging; production is demo-prod.
 
 ## 与官方的差异
 
-官方的 auto memory、后台提取、Session Memory 和离开回顾受服务端开关控制；本 fork 在交互会话里默认全部开启。SQLite 检索模式是本 fork 新增的。
+官方的 auto memory、后台提取、Session Memory 和离开回顾受服务端开关控制；本 fork 在交互会话里默认全部开启。SQLite 检索模式是本 fork 新增的；`Recall` / `Remember` 两个工具、按最近使用判断过时的提醒，以及配置目录下的 `memory-trash/` 回收站也是本 fork 新增的。
 
 ## 说明
 
