@@ -1,11 +1,20 @@
 import isEqual from 'lodash-es/isEqual.js'
 import { toError } from '../errors.js'
+import { getDisplayPath } from '../file.js'
 import { logError } from '../log.js'
-import { getSettingsForSource } from '../settings/settings.js'
+import type { SettingSource } from '../settings/constants.js'
+import {
+  getSettingsFilePathForSource,
+  getSettingsForSource,
+} from '../settings/settings.js'
 import { plural } from '../stringUtils.js'
 import { checkGitAvailable } from './gitAvailability.js'
 import { getMarketplace } from './marketplaceManager.js'
-import type { KnownMarketplace, MarketplaceSource } from './schemas.js'
+import {
+  isLocalMarketplaceSource,
+  type KnownMarketplace,
+  type MarketplaceSource,
+} from './schemas.js'
 import { formatSourceUrlForDisplay } from './sourceUrlRedaction.js'
 
 /**
@@ -533,6 +542,63 @@ export function formatSourceForDisplay(source: MarketplaceSource): string {
     default:
       return 'unknown source'
   }
+}
+
+/** Control and format characters would break the notice's line; show them as spaces. */
+function singleLine(text: string): string {
+  // Zero-width joiners are kept so emoji sequences stay whole.
+  return text.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, char =>
+    char === '\u200D' ? char : ' ',
+  )
+}
+
+const SCOPE_NAMES: Partial<Record<SettingSource, string>> = {
+  userSettings: 'user',
+  projectSettings: 'project',
+  localSettings: 'local',
+}
+
+/**
+ * Lines printed after `marketplace add` re-points a known marketplace name at a
+ * new source, like official 2.1.332: what changed, and how to undo it. A local
+ * previous source is undone by adding it again; a remote one is also declared
+ * in the settings file just written, so that entry has to go first.
+ */
+export function marketplaceRepointNotice({
+  name,
+  replacedSource,
+  resolvedSource,
+  settingSource,
+}: {
+  name: string
+  replacedSource: MarketplaceSource | undefined
+  resolvedSource: MarketplaceSource
+  settingSource: SettingSource
+}): string[] {
+  if (replacedSource === undefined) return []
+  const previous = singleLine(formatSourceForDisplay(replacedSource))
+  const current = singleLine(formatSourceForDisplay(resolvedSource))
+  let undo = ''
+  if (isLocalMarketplaceSource(replacedSource)) {
+    undo = ' To undo, add the previous source again.'
+  } else if (
+    replacedSource.source === 'github' ||
+    replacedSource.source === 'git' ||
+    replacedSource.source === 'url'
+  ) {
+    const path = getSettingsFilePathForSource(settingSource)
+    const file =
+      path === undefined
+        ? `${SCOPE_NAMES[settingSource]} settings`
+        : singleLine(getDisplayPath(path))
+    undo = ` To undo, remove '${name}' from extraKnownMarketplaces in ${file}, then add the previous source again.`
+  }
+  return [
+    previous === current
+      ? `Marketplace '${name}' was already added from a different source and now points at the new one.`
+      : `Marketplace '${name}' was already added from ${previous} and now points at ${current}.`,
+    `Plugins already installed from it now update from the new source.${undo}`,
+  ]
 }
 
 /**

@@ -75,6 +75,7 @@ import {
 import { removeAllPluginsForMarketplace } from './installedPluginsManager.js'
 import { getPluginIdsForDataCleanup } from './pluginFolderCollision.js'
 import {
+  areSourcesEqual,
   extractHostFromSource,
   formatSourceForDisplay,
   getHostPatternsFromAllowlist,
@@ -1963,6 +1964,8 @@ export async function addMarketplaceSource(
   name: string
   alreadyMaterialized: boolean
   resolvedSource: MarketplaceSource
+  /** The source the same-named marketplace had before this add re-pointed it. */
+  replacedSource?: MarketplaceSource
 }> {
   const resolvedSource = resolveMarketplaceSource(source)
 
@@ -2110,7 +2113,14 @@ export async function addMarketplaceSource(
 
   logForDebugging(`Added marketplace source: ${marketplace.name}`)
 
-  return { name: marketplace.name, alreadyMaterialized: false, resolvedSource }
+  return oldEntry && !areSourcesEqual(oldEntry.source, resolvedSource)
+    ? {
+        name: marketplace.name,
+        alreadyMaterialized: false,
+        resolvedSource,
+        replacedSource: oldEntry.source,
+      }
+    : { name: marketplace.name, alreadyMaterialized: false, resolvedSource }
 }
 
 /**
