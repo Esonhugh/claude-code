@@ -666,3 +666,65 @@ describe('SessionManager idle timeout with channels', () => {
     }
   })
 })
+
+describe('SessionManager session config (#796)', () => {
+  const managerWith = (spawns: SpawnSessionOptions[]) =>
+    new SessionManager({
+      spawn: opts => {
+        spawns.push(opts)
+        return spawn(process.execPath, ['-e', CHANNEL_CHILD], { cwd: opts.cwd, stdio: ['pipe', 'pipe', 'pipe'] })
+      },
+    })
+  const until = async (check: () => boolean) => {
+    for (let i = 0; i < 100 && !check(); i++) await Bun.sleep(20)
+    return check()
+  }
+
+  it('lists the channels each session listens on: its --channels, then each channel_enable that succeeded', async () => {
+    const manager = managerWith([])
+    try {
+      const a = manager.create({ cwd: '/', channels: ['plugin:telegram@claude-plugins-official'] })
+      const b = manager.create({ cwd: '/' })
+      expect(manager.channelHolds().map(h => [h.sessionId, h.channel])).toEqual([[a.id, 'plugin:telegram@claude-plugins-official']])
+      manager.write(b.id, JSON.stringify({ type: 'control_request', request_id: 'ch-1', request: { subtype: 'channel_enable', serverName: 'plugin:fakechat:fakechat' } }) + '\n')
+      expect(await until(() => manager.channelHolds().length === 2)).toBe(true)
+      expect(manager.channelHolds().find(h => h.sessionId === b.id)?.channel).toBe('plugin:fakechat:fakechat')
+    } finally {
+      await manager.destroyAll()
+    }
+  })
+
+  it('restarts with a new config\'s --channels and --settings, and keeps them when a restart has none', async () => {
+    const spawns: SpawnSessionOptions[] = []
+    const manager = managerWith(spawns)
+    try {
+      const s = manager.create({ cwd: '/', channels: ['plugin:telegram@claude-plugins-official'], settings: '{"disableAllHooks":true}' })
+      expect(spawns[0]).toMatchObject({ channels: ['plugin:telegram@claude-plugins-official'], settings: '{"disableAllHooks":true}' })
+
+      expect(manager.restart(s.id, { config: { channels: ['plugin:fakechat@lab'] } })).toBe('restarted')
+      expect(await until(() => spawns.length === 2)).toBe(true)
+      expect(spawns[1]!.channels).toEqual(['plugin:fakechat@lab'])
+      expect(spawns[1]!.settings).toBeUndefined()
+      expect(manager.channelHolds().map(h => h.channel)).toEqual(['plugin:fakechat@lab'])
+
+      manager.restart(s.id, { model: 'opus' })
+      expect(await until(() => spawns.length === 3)).toBe(true)
+      expect(spawns[2]).toMatchObject({ channels: ['plugin:fakechat@lab'], model: 'opus' })
+    } finally {
+      await manager.destroyAll()
+    }
+  })
+
+  it('keeps a coordinator\'s prompt flags when a restart does not name them', async () => {
+    const spawns: SpawnSessionOptions[] = []
+    const manager = managerWith(spawns)
+    try {
+      const s = manager.create({ cwd: '/', coordinator: { systemPrompt: 'lead', env: { CLAUDE_CODE_COORDINATOR_MODE: '1' } } })
+      manager.restart(s.id, { config: { settings: '{"enabledPlugins":{"a@m":false}}' } })
+      expect(await until(() => spawns.length === 2)).toBe(true)
+      expect(spawns[1]).toMatchObject({ systemPrompt: 'lead', env: { CLAUDE_CODE_COORDINATOR_MODE: '1' }, settings: '{"enabledPlugins":{"a@m":false}}' })
+    } finally {
+      await manager.destroyAll()
+    }
+  })
+})

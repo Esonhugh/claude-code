@@ -19,6 +19,22 @@ export type SpawnSessionOptions = {
   appendSystemPrompt?: string
   /** Extra environment for the child, such as CLAUDE_CODE_COORDINATOR_MODE. */
   env?: Record<string, string>
+  /**
+   * `--settings` JSON of this session (claude web's session config). A process reads only the
+   * first `--settings`, so it takes the place of the one in `sessionArgs`; the caller merges that in.
+   */
+  settings?: string
+}
+
+/** `args` without their `--settings` flag and value. */
+export function withoutSettingsFlag(args: string[]): string[] {
+  const out: string[] = []
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!
+    if (arg === '--settings') i++
+    else if (!arg.startsWith('--settings=')) out.push(arg)
+  }
+  return out
 }
 
 /**
@@ -65,6 +81,7 @@ export class DangerousBackend {
     systemPrompt,
     appendSystemPrompt,
     env: extraEnv,
+    settings,
   }: SpawnSessionOptions): ChildProcess {
     const [command, ...entry] = isInBundledMode()
       ? [process.execPath]
@@ -104,7 +121,9 @@ export class DangerousBackend {
         ...(this.options.addDirs ?? []).flatMap(dir => ['--add-dir', dir]),
         ...(this.options.replayUserMessages ? ['--replay-user-messages'] : []),
         ...(this.options.includeHookEvents ? ['--include-hook-events'] : []),
-        ...(this.options.sessionArgs ?? []),
+        ...(settings
+          ? [...withoutSettingsFlag(this.options.sessionArgs ?? []), '--settings', settings]
+          : (this.options.sessionArgs ?? [])),
       ],
       { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] },
     )
