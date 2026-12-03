@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test'
+import { expect, spyOn, test } from 'bun:test'
 import {
   existsSync,
   mkdirSync,
@@ -36,7 +36,7 @@ if (!process.env.PLUGIN_OPS_COMMAND_SOURCE_TEST_CHILD) {
         new Response(child.stderr).text(),
       ])
       console.log(stdout, stderr)
-      expect(stderr).toMatch(/(?:^|\n) 4 pass(?:\n|$)/)
+      expect(stderr).toMatch(/(?:^|\n) 6 pass(?:\n|$)/)
       expect(code).toBe(0)
     } finally {
       rmSync(home, { recursive: true, force: true })
@@ -136,5 +136,57 @@ if (!process.env.PLUGIN_OPS_COMMAND_SOURCE_TEST_CHILD) {
     expect(record()?.sourceCommand).toBe(command('second'))
     expect((await ops.updatePluginOp('made@mkt', 'user')).success).toBe(true)
     expect(ran()).toEqual(['first', 'second', 'second'])
+  })
+
+  // Official 2.1.332 EH/Ln: managed disableCommandPluginSources (unset:
+  // allowManagedHooksOnly) stops command-sourced plugins from installing,
+  // updating or loading, before any command is shown or run.
+  const settings = await import('../../utils/settings/settings.js')
+  const loader = await import('../../utils/plugins/pluginLoader.js')
+  const DISABLED =
+    "Command-sourced plugins are disabled by your organization's managed settings (disableCommandPluginSources / allowManagedHooksOnly). The plugin was not installed or updated and its command was not run."
+  const underPolicy = async <T>(policy: Record<string, unknown>, run: () => Promise<T>): Promise<T> => {
+    const original = settings.getSettingsForSource
+    const spy = spyOn(settings, 'getSettingsForSource').mockImplementation(
+      (source => (source === 'policySettings' ? policy : original(source))) as typeof original,
+    )
+    try {
+      return await run()
+    } finally {
+      spy.mockRestore()
+    }
+  }
+
+  test('the managed lockdown refuses a command-sourced install and update without asking', async () => {
+    let asked = false
+    const confirmCommandSource = async () => {
+      asked = true
+      return true
+    }
+    await underPolicy({ allowManagedHooksOnly: true }, async () => {
+      await expect(ops.installPluginOp('made@mkt', 'project', { confirmCommandSource })).rejects.toThrow(DISABLED)
+      expect(await ops.updatePluginOp('made@mkt', 'user', { confirmCommandSource })).toMatchObject({
+        success: false,
+        aborted: true,
+        message: DISABLED,
+      })
+    })
+    // An explicit false lifts allowManagedHooksOnly's lockdown.
+    await underPolicy({ allowManagedHooksOnly: true, disableCommandPluginSources: false }, async () => {
+      expect((await ops.updatePluginOp('made@mkt', 'user')).success).toBe(true)
+    })
+    expect(asked).toBe(false)
+    expect(ran()).toEqual(['first', 'second', 'second', 'second'])
+  })
+
+  test('the managed lockdown keeps an installed command-sourced plugin from loading', async () => {
+    const load = async () => {
+      loader.clearPluginCache()
+      return loader.loadAllPlugins()
+    }
+    const { enabled, errors } = await underPolicy({ disableCommandPluginSources: true }, load)
+    expect(enabled.map(p => p.name)).not.toContain('made')
+    expect(errors).toContainEqual(expect.objectContaining({ type: 'generic-error', plugin: 'made', error: DISABLED }))
+    expect((await load()).enabled.map(p => p.name)).toContain('made')
   })
 }

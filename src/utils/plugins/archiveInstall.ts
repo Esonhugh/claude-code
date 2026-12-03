@@ -27,20 +27,30 @@ class PluginArchiveError extends Error {}
 export class PluginRefusalError extends Error {}
 
 /**
- * Official 2.1.329 lj/Tot: managed disableCommandPluginSources (unset: follows
- * allowManagedHooksOnly) disables a marketplace-declared headersHelper unless
- * the managed settings declare that marketplace.
+ * Official 2.1.332 OEo: managed disableCommandPluginSources (unset: follows
+ * allowManagedHooksOnly) disables marketplace-declared commands.
+ */
+export function isMarketplaceCommandLockdown(): boolean {
+  const policy = getSettingsForSource('policySettings')
+  return policy?.disableCommandPluginSources !== undefined
+    ? policy.disableCommandPluginSources === true
+    : policy?.allowManagedHooksOnly === true
+}
+
+// Official 2.1.332 Ln: why a command-sourced plugin was neither installed nor loaded.
+export const COMMAND_SOURCES_DISABLED_MESSAGE =
+  "Command-sourced plugins are disabled by your organization's managed settings (disableCommandPluginSources / allowManagedHooksOnly). The plugin was not installed or updated and its command was not run."
+
+/**
+ * Official 2.1.329 lj/Tot: the lockdown disables a marketplace-declared
+ * headersHelper unless the managed settings declare that marketplace.
  */
 export function isEntryHelperDisabledByPolicy(
   marketplaceSource: MarketplaceSource | undefined,
   marketplaceName: string | undefined,
 ): boolean {
+  if (!isMarketplaceCommandLockdown()) return false
   const policy = getSettingsForSource('policySettings')
-  const lockdown =
-    policy?.disableCommandPluginSources !== undefined
-      ? policy.disableCommandPluginSources === true
-      : policy?.allowManagedHooksOnly === true
-  if (!lockdown) return false
   if (marketplaceSource === undefined) return true
   const declared = policy?.extraKnownMarketplaces ?? {}
   if (marketplaceSource.source === 'settings' && marketplaceName !== undefined)

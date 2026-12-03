@@ -55,7 +55,11 @@ import {
   loadKnownMarketplacesConfig,
   loadKnownMarketplacesConfigSafe,
 } from '../../utils/plugins/marketplaceManager.js'
-import { isEntryHelperDisabledByPolicy } from '../../utils/plugins/archiveInstall.js'
+import {
+  COMMAND_SOURCES_DISABLED_MESSAGE,
+  isEntryHelperDisabledByPolicy,
+  isMarketplaceCommandLockdown,
+} from '../../utils/plugins/archiveInstall.js'
 import { waitForRemoteManagedSettingsToLoad } from '../remoteManagedSettings/index.js'
 import { deletePluginDataDir } from '../../utils/plugins/pluginDirectories.js'
 import { getPluginIdsForDataCleanup } from '../../utils/plugins/pluginFolderCollision.js'
@@ -191,7 +195,8 @@ export type PluginUpdateResult = {
   oldVersion?: string
   alreadyUpToDate?: boolean
   scope?: PluginScope
-  // The user did not accept a command, so nothing was run.
+  // A command was refused or not accepted, so nothing was run; the CLI
+  // prints the message as is.
   aborted?: boolean
 }
 
@@ -595,7 +600,8 @@ export async function installPluginOp(
   }
 
   let commandSourceReviewed = false
-  if (isCommandPluginSource(entry.source) && confirmCommandSource) {
+  // Under the lockdown the command is not offered; the install refuses it.
+  if (isCommandPluginSource(entry.source) && confirmCommandSource && !isMarketplaceCommandLockdown()) {
     commandSourceReviewed = await confirmCommandSource(pluginId, entry.source)
     if (!commandSourceReviewed) {
       return {
@@ -1317,6 +1323,17 @@ export async function updatePluginOp(
     return {
       success: false,
       message: `Plugin "${pluginName}" is not installed at scope ${scopeDesc}`,
+      pluginId,
+      scope,
+    }
+  }
+
+  // Official 2.1.332: under the lockdown a command-sourced plugin is not updated.
+  if (isCommandPluginSource(entry.source) && isMarketplaceCommandLockdown()) {
+    return {
+      success: false,
+      message: COMMAND_SOURCES_DISABLED_MESSAGE,
+      aborted: true,
       pluginId,
       scope,
     }
