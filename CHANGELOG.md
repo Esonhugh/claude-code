@@ -25,6 +25,30 @@
 
 - `src/services/mcp/oauthCallbackPage.test.ts`：MCP 与 XAA 两个 listener 的路径、state、error、code 响应矩阵和状态码，错误文案的 HTML 转义，像素动画与 reduced-motion 静止帧输出（#1666）。
 
+## 2026-12-02 - 记忆工具改为 Recall + Remember：按使用判断过时、可恢复的回收站
+
+### 变更内容
+
+#### 新增
+
+- 新增 `Remember` 工具，用 `action: "remember"` / `"forget"` 写入、同名替换和删除记忆：同时维护文件头、`MEMORY.md` 索引行和检索索引，不再用 Write/Edit/Bash 手工改文件；替换和删除的旧版本放进 `<配置目录>/memory-trash/<项目>/`，保留 30 天后在下一次写入时清理（#1662）。
+- 过时提醒改为同时看更新和使用：`Recall` 命中、自动召回和主会话 Read 记忆文件时记录使用时间，连续 60 天既没有更新也没有被用过的记忆才提示先核对；使用记录独立于检索索引，重建索引和 schema 升级都不丢（#1662）。
+
+#### 变更
+
+- `SearchMemory` 改名为 `Recall`，旧名保留为工具别名和权限规则别名，旧会话和已有权限规则照常工作（#1662）。
+- 自动召回和 `Recall` 结果标出记忆名，便于直接交给 `Remember` 修正或删除；其他项目的记忆标为只读（#1662）。
+- explore / plan / verification 内置子代理禁用 `Remember`，避免并行代理中途改动记忆（#1662）。
+
+#### 文档
+
+- `docs/features/memory.md`（简中 / 繁中 / 英文）改为描述 `Recall` / `Remember`、60 天使用判断和 30 天回收站；`agent-sdk`、`claude-web` 设计与示例同步改名（#1662）。
+
+### 测试覆盖
+
+- 新增 `src/memdir/memoryStore.test.ts`：写入的文件头与索引行、同名替换进回收站、30 天清理、删除时去掉索引行并改写链接、无文件头的旧记忆、删除后检索不到、相似记忆提示、使用记录跨索引重建保留（#1662）。
+- 新增 `src/tools/RememberTool/RememberTool.test.ts`、更新 `src/tools/RecallTool/RecallTool.test.ts`：两个 action 的字段互斥、记忆名校验、结果文字、只读与并发标记、旧名别名（#1662）。
+
 ## 2026-12-01 - 新增 claude plugin eval：插件评测（规则与 LLM grader、MCP mock、HTML 报告）
 
 ### 变更内容

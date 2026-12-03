@@ -22,6 +22,7 @@ import {
 } from '../services/analytics/index.js'
 import { APPLY_PATCH_TOOL_NAME, isApplyPatchOnly } from '../tools/ApplyPatchTool/prompt.js'
 import { GREP_TOOL_NAME } from '../tools/GrepTool/prompt.js'
+import { REMEMBER_TOOL_NAME } from '../tools/RememberTool/constants.js'
 import { isReplModeEnabled } from '../tools/REPLTool/constants.js'
 import { codeModeHidesTools } from '../tools/REPLTool/codeModeGate.js'
 import type { Tools } from '../Tool.js'
@@ -39,7 +40,7 @@ import {
   MEMORY_SAVE_RULES,
   MEMORY_TYPES,
   MEMORY_TYPES_SUMMARY,
-  SEARCH_MEMORY_GUIDELINE,
+  RECALL_GUIDELINE,
   USER_CLAUDE_MD_RULE,
   WHAT_NOT_TO_SAVE_SECTION,
 } from './memoryTypes.js'
@@ -265,6 +266,30 @@ export function buildMemoryLines(
 }
 
 /**
+ * The `# Memory` section when the Remember tool writes memory: the tool owns
+ * the file format and the MEMORY.md line, so the section says what to save
+ * and which action to use instead of how to lay out a file.
+ */
+function buildRememberMemoryLines(memoryDir: string, extraGuidelines: string[]): string[] {
+  return [
+    '# Memory',
+    '',
+    `You have a persistent memory for this project: one file per fact in \`${memoryDir}\`. Save, correct and delete memories with the ${REMEMBER_TOOL_NAME} tool, which writes the file, its frontmatter and its \`${ENTRYPOINT_NAME}\` index line; do not write or remove memory files with other tools.`,
+    '',
+    '- A new fact: `remember` it under a new short kebab-case name.',
+    '- A memory that needs correcting: `remember` under its existing name with the full corrected text, which replaces the old content.',
+    '- A memory that is wrong or outdated, or that the user asks you to forget: `forget` it.',
+    '',
+    `For feedback and project memories, follow the fact with **Why:** and **How to apply:** lines. ${MEMORY_LINK_RULE} ${MEMORY_FILE_SIZE_RULE}`,
+    '',
+    MEMORY_TYPES_SUMMARY,
+    '',
+    `${MEMORY_SAVE_RULES} ${MEMORY_RECALL_RULE}`,
+    ...(extraGuidelines.length > 0 ? ['', ...extraGuidelines] : []),
+  ]
+}
+
+/**
  * Build the typed-memory prompt with MEMORY.md content included.
  * Used by agent memory (which has no getClaudeMds() equivalent).
  */
@@ -454,7 +479,7 @@ export async function loadMemoryPrompt(): Promise<string | null> {
     ...(coworkExtraGuidelines && coworkExtraGuidelines.trim().length > 0
       ? [coworkExtraGuidelines]
       : []),
-    ...(sqliteMemory ? [SEARCH_MEMORY_GUIDELINE, USER_CLAUDE_MD_RULE] : []),
+    ...(sqliteMemory ? [RECALL_GUIDELINE, USER_CLAUDE_MD_RULE] : []),
   ]
 
   if (feature('TEAMMEM')) {
@@ -493,12 +518,14 @@ export async function loadMemoryPrompt(): Promise<string | null> {
       memory_type:
         'auto' as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
     })
-    return buildMemoryLines(
-      'Memory',
-      autoDir,
-      extraGuidelines,
-      skipIndex,
-    ).join('\n')
+    // The Remember prompt only makes sense together with the tool, which is
+    // enabled only in SQLite memory mode. The default mode keeps MEMORY.md in
+    // context and the file-based instructions for reading and writing memory.
+    return sqliteMemory
+      ? buildRememberMemoryLines(autoDir, extraGuidelines).join('\n')
+      : buildMemoryLines('Memory', autoDir, extraGuidelines, skipIndex).join(
+          '\n',
+        )
   }
 
   logEvent('tengu_memdir_disabled', {

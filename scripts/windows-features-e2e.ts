@@ -84,7 +84,7 @@ const checks: { step: Step; expect: (out: string) => boolean }[] = [
   { step: { name: 'Grep', input: { pattern: 'gamma', path: project, output_mode: 'content' } }, expect: out => out.includes('notes.txt') },
   { step: { name: 'Glob', input: { pattern: '**/*.txt', path: project } }, expect: out => out.includes('notes.txt') },
   { step: { name: 'mcp__smoke__ping', input: {} }, expect: out => out.includes(`pong from ${process.platform}`) },
-  { step: { name: 'SearchMemory', input: { query: 'windows smoke' } }, expect: noError },
+  { step: { name: 'Recall', input: { query: 'windows smoke' } }, expect: noError },
   { step: { name: 'Terminal', input: { action: 'new-session', command: terminalShell } }, expect: out => out.includes('"isRunning":true') },
   { step: { name: 'Terminal', input: { action: 'send-keys', target: '$SESSION', text: 'echo smoke-pty', enter: true } }, expect: noError },
   { step: { name: 'Bash', input: { command: `bun -e 'await Bun.sleep(1500)'; echo waited`, description: 'e2e' } }, expect: out => out.includes('waited') },

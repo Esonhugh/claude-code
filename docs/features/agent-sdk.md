@@ -83,7 +83,7 @@ result success $0.0003 完成。
 | --- | --- | --- |
 | OpenAI / ChatGPT provider | `env` / `env` | `CLAUDE_CODE_USE_OPENAI: '1'`，再加 `OPENAI_API_KEY` 或 `OPENAI_AUTH_TOKEN`，可选 `OPENAI_BASE_URL`。也可以不传凭据，复用 `~/.codex/auth.json`（先在终端 `CLAUDE_CODE_USE_OPENAI=1 claude` 里 `/login` 一次，ChatGPT 账号也行） |
 | Daybreak 网络安全档位 | `settings` / `settings`（JSON 字符串） | `{ daybreak: 'blue' }`，可选 `blue` / `red` / `off` |
-| SQLite FTS5 记忆检索 | `settings` | `{ memory: { sqlite: { enabled: true } } }`，会话多出 `SearchMemory` 工具 |
+| SQLite FTS5 记忆检索 | `settings` | `{ memory: { sqlite: { enabled: true } } }`，会话多出 `Recall` 工具（旧名 `SearchMemory` 仍可用） |
 | Dynamic Workflow | `settings` | `{ enableWorkflows: true, workflowSizeGuideline: 'small' }`，关闭用 `enableWorkflows: false` |
 | Mods | `plugins` / `plugins` | `[{ type: 'local', path: '/abs/path/to/mod' }]` |
 | 独立会话通信 | `extraArgs` / `extra_args` | `{ name: 'sdk-worker' }`，其他会话可以用这个名字找到它 |
@@ -118,7 +118,7 @@ init model=gpt-5.6-sol
 result success 完成。
 
 $ bun fork-settings.mjs
-tools SearchMemory,Workflow        # 去掉 settings 时只有 Workflow
+tools Recall,Workflow              # 去掉 settings 时只有 Workflow
 
 $ bun mods-plugin.mjs
 plugins hello-mod,agents-md
