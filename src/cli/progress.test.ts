@@ -1,9 +1,11 @@
-import { afterEach, expect, spyOn, test } from 'bun:test'
+import { afterEach, expect, mock, spyOn, test } from 'bun:test'
 import { startProgress } from './progress.js'
 
 const isTTY = process.stdout.isTTY
 afterEach(() => {
   process.stdout.isTTY = isTTY
+  // A later spyOn on the same method reuses this spy, calls and all.
+  mock.restore()
 })
 
 function capture() {
