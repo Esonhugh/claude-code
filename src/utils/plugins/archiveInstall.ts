@@ -23,8 +23,19 @@ const PLUGIN_ROOT_NAMES = ['.claude-plugin', 'commands', 'skills', 'agents', 'ho
 
 class PluginArchiveError extends Error {}
 
-/** Official 2.1.329 STe: an install/update refusal the CLI prints as is. */
-export class PluginRefusalError extends Error {}
+/**
+ * Official 2.1.329 STe: an install/update refusal the CLI prints as is. Its
+ * failureCode is the one `--json` reports; official 2.1.332 tht reports any
+ * other refusal as command_source_refused.
+ */
+export class PluginRefusalError extends Error {
+  constructor(
+    message: string,
+    readonly failureCode = 'command_source_refused',
+  ) {
+    super(message)
+  }
+}
 
 /**
  * Official 2.1.332 OEo: managed disableCommandPluginSources (unset: follows
@@ -377,25 +388,28 @@ export async function installFromArchive(
     if (isEntryHelperDisabledByPolicy(marketplace, options.marketplaceName)) {
       throw new PluginRefusalError(
         `"${options.pluginName}" fetches its archive through a marketplace-declared headersHelper command, and your organization's managed settings disable marketplace-declared commands (disableCommandPluginSources / allowManagedHooksOnly). The plugin was not installed or updated and the command was not run; ask your admin to allow it or to declare the marketplace in managed settings.`,
+        'entry_helper_disabled_by_policy',
       )
     }
     if (entry.strict !== false && !settingsDeclared) {
       throw new PluginRefusalError(
         `Plugin "${options.pluginName}" declares a headersHelper but is not strict:false \u2014 an entry with headersHelper must inline its manifest so its capabilities can be reviewed before the command runs.`,
+        'entry_helper_not_inlined',
       )
     }
     const consented = options.consentedHelper
     if (!consented) {
       throw new PluginRefusalError(
         `Plugin "${options.pluginName}" fetches its archive through a headersHelper, which only runs when you install or update it from its own details view \u2014 open this plugin in /plugin (or run \`claude plugin install\`/\`update\`), where the command is shown first.`,
+        'entry_helper_unshown',
       )
     }
     const again = 'Reopen its details in /plugin to review it, then install again.'
     if (consented.command !== entry.headersHelper) {
-      throw new PluginRefusalError(`The headersHelper command for "${options.pluginName}" changed since it was shown. ${again}`)
+      throw new PluginRefusalError(`The headersHelper command for "${options.pluginName}" changed since it was shown. ${again}`, 'entry_helper_changed')
     }
     if (normalizedUrl(consented.archiveUrl) !== normalizedUrl(source.url)) {
-      throw new PluginRefusalError(`The archive URL for "${options.pluginName}" changed since its headersHelper command was shown. ${again}`)
+      throw new PluginRefusalError(`The archive URL for "${options.pluginName}" changed since its headersHelper command was shown. ${again}`, 'entry_archive_url_changed')
     }
   }
   const headers = {

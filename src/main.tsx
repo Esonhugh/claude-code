@@ -6784,11 +6784,19 @@ async function run(): Promise<CommanderCommand> {
     )
     .option(
       '-y, --yes',
-      'Accept the displayed marketplace-declared command of a command plugin source (it must be confirmed; pass -y when not interactive)',
+      'Accept the displayed marketplace-declared command without the confirmation prompt \u2014 a plugin installed by running a command, or one whose archive is fetched through a headersHelper command (required when stdin or stdout is not a TTY)',
     )
     .option(
       '--marketplace <source>',
       "Install <plugin> (its bare name) from the marketplace at this source: owner/repo, a git or https URL, or a path. A marketplace not added yet is added first, in user settings, under the same checks as 'plugin marketplace add'",
+    )
+    .option(
+      '--accept-command <sha256>',
+      'Accept the marketplace-declared command (a command-source install, or the headersHelper that fetches the archive) whose sha256 a previous --json run reported as shownCommand.sha256; counts as -y for exactly that command, for that plugin and marketplace catalog, and nothing else. If either changed (a refresh that moved the catalog counts), the run refuses and reports the command again, to be shown to a person again',
+    )
+    .option(
+      '--json',
+      'Print one machine-readable result line on stdout instead of the human message (same exit codes; a marketplace-declared command is still shown and must be confirmed \u2014 pass -y when not interactive)',
     )
     .addOption(coworkOption())
     .allowExcessArguments()
@@ -6800,6 +6808,8 @@ async function run(): Promise<CommanderCommand> {
           cowork?: boolean
           yes?: boolean
           marketplace?: string
+          acceptCommand?: string
+          json?: boolean
         },
         command: { args: string[] },
       ) => {
@@ -6939,13 +6949,27 @@ async function run(): Promise<CommanderCommand> {
     )
     .option(
       '-y, --yes',
-      'Accept the displayed marketplace-declared command of a command plugin source (it must be confirmed; pass -y when not interactive)',
+      'Accept the displayed marketplace-declared command without the confirmation prompt \u2014 a changed install command, or the headersHelper command that fetches its archive (required when stdin or stdout is not a TTY)',
+    )
+    .option(
+      '--accept-command <sha256>',
+      'Accept the marketplace-declared command (a command-source install, or the headersHelper that fetches the archive) whose sha256 a previous --json run reported as shownCommand.sha256; counts as -y for exactly that command, for that plugin and marketplace catalog, and nothing else. If either changed (a refresh that moved the catalog counts), the run refuses and reports the command again, to be shown to a person again',
+    )
+    .option(
+      '--json',
+      'Print one machine-readable result line on stdout instead of the human message (same exit codes; a marketplace-declared command is still shown and must be confirmed \u2014 pass -y when not interactive)',
     )
     .addOption(coworkOption())
     .action(
       async (
         plugin: string,
-        options: { scope?: string; cowork?: boolean; yes?: boolean },
+        options: {
+          scope?: string
+          cowork?: boolean
+          yes?: boolean
+          acceptCommand?: string
+          json?: boolean
+        },
       ) => {
         const { pluginUpdateHandler } = await import(
           './cli/handlers/plugins.js'

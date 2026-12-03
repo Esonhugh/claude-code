@@ -169,6 +169,7 @@ if (!process.env.PLUGIN_OPS_COMMAND_SOURCE_TEST_CHILD) {
         success: false,
         aborted: true,
         message: DISABLED,
+        failureCode: 'command_source_inactive',
       })
     })
     // An explicit false lifts allowManagedHooksOnly's lockdown.
