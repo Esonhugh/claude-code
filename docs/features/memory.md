@@ -15,7 +15,7 @@
 
 auto memory 是一个文件夹：每条记忆一个 `.md` 文件，再加一个索引 `MEMORY.md`。默认每次请求都会带上 `MEMORY.md`，Claude 需要细节时再去读具体文件。
 
-写入、修正和删除记忆统一走 `Remember` 工具（`remember` / `forget`）：它同时维护文件头、`MEMORY.md` 索引行和检索索引，不用手工改文件；被替换或删除的旧版本放进配置目录的 `memory-trash/` 下，保留 30 天后自动清理。
+写入、修正和删除记忆统一走 `Remember` 工具（`remember` / `forget`）：它同时维护文件头、`MEMORY.md` 索引行和检索索引，不用手工改文件；被替换或删除的旧版本放进配置目录的 `memory-trash/` 下，保留 30 天后自动清理。`Recall` 和 `Remember` 是一对，只在 SQLite 检索模式下提供；默认模式下 Claude 用普通文件工具直接读写记忆文件和 `MEMORY.md`。
 
 <details lang="en"><summary>English</summary>
 
@@ -32,7 +32,7 @@ Every new session starts with Claude remembering nothing. Memory lets it write d
 
 Auto memory is a folder: one `.md` file per memory plus an index, `MEMORY.md`. By default every request includes `MEMORY.md`, and Claude reads the individual files when it needs the details.
 
-Writing, correcting and deleting memories goes through the `Remember` tool (`remember` / `forget`), which keeps the frontmatter, the `MEMORY.md` line and the search index in step. Replaced and forgotten versions are kept under `memory-trash/` in the config directory for 30 days. With SQLite search on, Claude reads memory with the `Recall` tool, and a memory that is neither updated nor used for 60 days is flagged as possibly stale.
+Writing, correcting and deleting memories goes through the `Remember` tool (`remember` / `forget`), which keeps the frontmatter, the `MEMORY.md` line and the search index in step. Replaced and forgotten versions are kept under `memory-trash/` in the config directory for 30 days. `Recall` and `Remember` are a pair and exist only with SQLite search on; by default Claude reads and writes memory files and `MEMORY.md` with the ordinary file tools. With SQLite search on, a memory that is neither updated nor used for 60 days is flagged as possibly stale.
 
 </details>
 <details lang="zh-Hant"><summary>繁體中文</summary>
@@ -50,7 +50,7 @@ Writing, correcting and deleting memories goes through the `Remember` tool (`rem
 
 auto memory 是一個資料夾：每條記憶一個 `.md` 檔案，再加一個索引 `MEMORY.md`。預設每次請求都會帶上 `MEMORY.md`，Claude 需要細節時再去讀具體檔案。
 
-寫入、修正和刪除記憶統一走 `Remember` 工具（`remember` / `forget`）：它同時維護檔案頭、`MEMORY.md` 索引行和檢索索引，不用手動改檔案；被替換或刪除的舊版本放進配置目錄的 `memory-trash/` 下，保留 30 天後自動清理。
+寫入、修正和刪除記憶統一走 `Remember` 工具（`remember` / `forget`）：它同時維護檔案頭、`MEMORY.md` 索引行和檢索索引，不用手動改檔案；被替換或刪除的舊版本放進配置目錄的 `memory-trash/` 下，保留 30 天後自動清理。`Recall` 和 `Remember` 是一對，只在 SQLite 檢索模式下提供；預設模式下 Claude 用一般檔案工具直接讀寫記憶檔案和 `MEMORY.md`。
 
 </details>
 
@@ -83,6 +83,7 @@ Staging deploys go to the fly.io app demo-staging; production is demo-prod.
 
 记忆文件越来越多时，每次都带上整个 `MEMORY.md` 会浪费上下文。打开检索模式后：
 
+- `Recall` 和 `Remember` 两个工具才会出现在工具列表里；关掉后它们消失，`MEMORY.md` 重新注入，记忆照常用文件工具读写；
 - 不再每次注入 `MEMORY.md`；
 - 每次你发消息，自动附上**最相关的 5 个**记忆文件；
 - Claude 需要时用 `Recall` 工具查本地全文索引（SQLite FTS5），还能查本项目以前的对话记录和其他项目的记忆。
