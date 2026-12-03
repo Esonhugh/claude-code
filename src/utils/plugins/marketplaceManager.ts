@@ -113,6 +113,11 @@ import {
   validateOfficialNameSource,
 } from './schemas.js'
 import { publishDirectory } from './stagingDirectory.js'
+import {
+  formatSourceUrlForDisplay,
+  redactSourceUrl,
+  stripUrlSecrets,
+} from './sourceUrlRedaction.js'
 
 /**
  * Result of loading and caching a marketplace
@@ -1009,7 +1014,7 @@ export async function gitClone(
 
   const timeoutMs = getPluginGitTimeoutMs()
   logForDebugging(
-    `git clone: url=${redactUrlCredentials(gitUrl)} ref=${ref ?? 'default'} timeout=${timeoutMs}ms`,
+    `git clone: url=${redactSourceUrl(gitUrl)} ref=${ref ?? 'default'} timeout=${timeoutMs}ms`,
   )
 
   const result = await execFileNoThrowWithCwd(gitExe(), args, {
@@ -1022,7 +1027,7 @@ export async function gitClone(
   // returning. execa's shortMessage embeds the full command line (including
   // the credentialed URL), and result.stderr may also contain it on some git
   // versions.
-  const redacted = redactUrlCredentials(gitUrl)
+  const redacted = redactSourceUrl(gitUrl)
   if (gitUrl !== redacted) {
     if (result.error) result.error = result.error.replaceAll(gitUrl, redacted)
     if (result.stderr)
@@ -1070,12 +1075,12 @@ export async function gitClone(
         }
       }
     }
-    logForDebugging(`git clone succeeded: ${redactUrlCredentials(gitUrl)}`)
+    logForDebugging(`git clone succeeded: ${redactSourceUrl(gitUrl)}`)
     return result
   }
 
   logForDebugging(
-    `git clone failed: url=${redactUrlCredentials(gitUrl)} code=${result.code} error=${result.error ?? 'none'} stderr=${result.stderr}`,
+    `git clone failed: url=${redactSourceUrl(gitUrl)} code=${result.code} error=${result.error ?? 'none'} stderr=${result.stderr}`,
     { level: 'warn' },
   )
 
@@ -1309,7 +1314,7 @@ async function cacheMarketplaceFromGit(
   const refMessage = ref ? ` (ref: ${ref})` : ''
   safeCallProgress(
     onProgress,
-    `Cloning repository (timeout: ${timeoutSec}s): ${redactUrlCredentials(gitUrl)}${refMessage}`,
+    `Cloning repository (timeout: ${timeoutSec}s): ${redactSourceUrl(gitUrl)}${refMessage}`,
   )
   // Official 2.1.329 clones into "<name>..clone"; the publication lock keeps it
   // ours, and a leftover from a killed clone is removed first.
@@ -1349,40 +1354,6 @@ function redactHeaders(
 }
 
 /**
- * Redact userinfo (username:password) in a URL to avoid logging credentials.
- *
- * Marketplace URLs may embed credentials (e.g. GitHub PATs in
- * `https://user:token@github.com/org/repo`). Debug logs and progress output
- * are written to disk and may be included in bug reports, so credentials must
- * be redacted before logging.
- *
- * Redacts all credentials from http(s) URLs:
- *   https://user:token@github.com/repo → https://***:***@github.com/repo
- *   https://:token@github.com/repo     → https://:***@github.com/repo
- *   https://token@github.com/repo      → https://***@github.com/repo
- *
- * Both username and password are redacted unconditionally on http(s) because
- * it is impossible to distinguish `placeholder:secret` (e.g. x-access-token:ghp_...)
- * from `secret:placeholder` (e.g. ghp_...:x-oauth-basic) by parsing alone.
- * Non-http(s) schemes (ssh://git@...) and non-URL inputs (`owner/repo` shorthand)
- * pass through unchanged.
- */
-function redactUrlCredentials(urlString: string): string {
-  try {
-    const parsed = new URL(urlString)
-    const isHttp = parsed.protocol === 'http:' || parsed.protocol === 'https:'
-    if (isHttp && (parsed.username || parsed.password)) {
-      if (parsed.username) parsed.username = '***'
-      if (parsed.password) parsed.password = '***'
-      return parsed.toString()
-    }
-  } catch {
-    // Not a valid URL — safe as-is
-  }
-  return urlString
-}
-
-/**
  * Cache a marketplace from a URL
  *
  * Downloads a marketplace.json file from a URL and saves it locally.
@@ -1418,7 +1389,7 @@ async function cacheMarketplaceFromUrl(
 ): Promise<void> {
   const fs = getFsImplementation()
 
-  const redactedUrl = redactUrlCredentials(url)
+  const redactedUrl = stripUrlSecrets(url)
   safeCallProgress(onProgress, `Downloading marketplace from ${redactedUrl}`)
   logForDebugging(`Downloading marketplace from URL: ${redactedUrl}`)
   if (customHeaders && Object.keys(customHeaders).length > 0) {
@@ -2769,7 +2740,7 @@ export async function refreshMarketplace(
         const sourceDisplay =
           source.source === 'github'
             ? source.repo
-            : redactUrlCredentials(source.url)
+            : formatSourceUrlForDisplay(source.url)
         const reason =
           name === 'claude-code-plugins'
             ? `We've deprecated "claude-code-plugins" in favor of "claude-plugins-official".`
@@ -2873,8 +2844,4 @@ export async function setMarketplaceAutoUpdate(
   }
 
   logForDebugging(`Set autoUpdate=${autoUpdate} for marketplace: ${name}`)
-}
-
-export const _test = {
-  redactUrlCredentials,
 }
