@@ -96,7 +96,7 @@ import {
   getPluginSeedDirs,
   getPluginsDirectory,
 } from './pluginDirectories.js'
-import { parsePluginIdentifier } from './pluginIdentifier.js'
+import { parsePluginIdentifier, pluginCliCommand } from './pluginIdentifier.js'
 import { deletePluginOptions } from './pluginOptionsStorage.js'
 import {
   isLocalMarketplaceSource,
@@ -2625,12 +2625,13 @@ export async function refreshMarketplace(
       const cacheDir = resolve(getMarketplacesCacheDir())
       const resolvedLoc = resolve(installLocation)
       if (resolvedLoc !== cacheDir && !resolvedLoc.startsWith(cacheDir + sep)) {
+        const removeCommand = pluginCliCommand('marketplace remove', name)
         throw new Error(
           `Marketplace '${name}' has a corrupted installLocation ` +
             `(${installLocation}) — expected a path inside ${cacheDir}. ` +
             `This can happen after cross-platform path writes or manual edits ` +
             `to known_marketplaces.json. ` +
-            `Run: claude plugin marketplace remove "${name}" and re-add it.`,
+            `${removeCommand ? `Run \`${removeCommand}\`` : 'Remove the entry'} and re-add it.`,
         )
       }
     }
