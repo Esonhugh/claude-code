@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { LoadedPlugin } from '../../types/plugin.js'
@@ -20,6 +20,24 @@ async function pluginRoot(): Promise<string> {
   await mkdir(join(root, '.claude-plugin'))
   return root
 }
+
+// Cases that need two entries differing only by letter case (hooks.json and
+// HOOKS.json) cannot be built where the file system folds case, as on default
+// macOS APFS: the second write reuses the first file. They run where names are
+// case-sensitive, e.g. Linux CI.
+async function namesAreCaseSensitive(): Promise<boolean> {
+  const probe = await mkdtemp(join(evidenceRoot, 'plugin-case-probe-'))
+  try {
+    await writeFile(join(probe, 'case-probe'), '')
+    await stat(join(probe, 'CASE-PROBE'))
+    return false
+  } catch {
+    return true
+  } finally {
+    await rm(probe, { recursive: true, force: true })
+  }
+}
+const caseSensitive = await namesAreCaseSensitive()
 
 function loadedPlugin(
   root: string,
@@ -218,7 +236,7 @@ describe('hooks module author validation', () => {
     ])
   })
 
-  test('reports names a hooks module loads that differ only by letter case, and links it cannot follow', async () => {
+  test.skipIf(!caseSensitive)('reports names a hooks module loads that differ only by letter case, and links it cannot follow', async () => {
     const root = await pluginRoot()
     const outside = await pluginRoot()
     await mkdir(join(root, 'hooks', 'Sub'), { recursive: true })
@@ -254,7 +272,7 @@ describe('hooks module author validation', () => {
     }])
   })
 
-  test('skips a hooks file whose name differs only by letter case from another and reports listed Windows aliases', async () => {
+  test.skipIf(!caseSensitive)('skips a hooks file whose name differs only by letter case from another and reports listed Windows aliases', async () => {
     const root = await pluginRoot()
     const hooks = JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo hi' }] }] } })
     await mkdir(join(root, 'hooks'))
@@ -272,13 +290,13 @@ describe('hooks module author validation', () => {
     ])
   })
 
-  test('checks the plugin.json path and the hooks paths it lists by letter case, and does not read a linked plugin.json, like official 2.1.329', async () => {
-    const rename = (others: string, spelled: string) => `${others} and ${spelled} differ only by letter case or Unicode form. macOS or Windows can open one for the other and Linux does not, so hooks can load that are not listed here. Rename so that ${spelled} is the one spelling, or the names are unalike.`
-    const hooksResults = async (root: string) => (await validatePluginContents(root))
-      .filter(result => result.fileType === 'hooks')
-      .map(({ filePath, errors, warnings }) => ({ file: filePath, errors, warnings }))
-    const hooks = JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo hi' }] }] } })
+  const caseRename = (others: string, spelled: string) => `${others} and ${spelled} differ only by letter case or Unicode form. macOS or Windows can open one for the other and Linux does not, so hooks can load that are not listed here. Rename so that ${spelled} is the one spelling, or the names are unalike.`
+  const hooksResults = async (root: string) => (await validatePluginContents(root))
+    .filter(result => result.fileType === 'hooks')
+    .map(({ filePath, errors, warnings }) => ({ file: filePath, errors, warnings }))
 
+  test.skipIf(!caseSensitive)('checks the plugin.json path by letter case, like official 2.1.329', async () => {
+    const rename = caseRename
     const manifestClash = await pluginRoot()
     await writeFile(join(manifestClash, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'cases', hooks: './h.json' }))
     await writeFile(join(manifestClash, '.claude-plugin', 'PLUGIN.json'), JSON.stringify({ name: 'other' }))
@@ -293,6 +311,11 @@ describe('hooks module author validation', () => {
     expect(await hooksResults(folderClash)).toEqual([
       { file: join(folderClash, '.claude-plugin'), errors: [{ path: '.claude-plugin', message: rename('".Claude-Plugin"', '".claude-plugin"') }], warnings: [] },
     ])
+  })
+
+  test('checks the hooks paths plugin.json lists by letter case, and does not read a linked plugin.json, like official 2.1.329', async () => {
+    const rename = caseRename
+    const hooks = JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo hi' }] }] } })
 
     const linked = await pluginRoot()
     await writeFile(join(linked, 'real.json'), JSON.stringify({ name: 'linked', hooks: './h.json' }))
