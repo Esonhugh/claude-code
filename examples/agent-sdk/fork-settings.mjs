@@ -14,6 +14,6 @@ const run = query({
 })
 for await (const message of run) {
   if (message.type === 'system' && message.subtype === 'init')
-    console.log('tools', message.tools.filter(t => ['SearchMemory', 'Workflow'].includes(t)).join(','))
+    console.log('tools', message.tools.filter(t => ['Recall', 'Workflow'].includes(t)).join(','))
   if (message.type === 'result') console.log('result', message.subtype, message.result)
 }
