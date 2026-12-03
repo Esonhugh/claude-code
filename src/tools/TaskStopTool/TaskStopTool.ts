@@ -1,7 +1,7 @@
 import { z } from 'zod/v4'
 import type { TaskStateBase } from '../../Task.js'
 import { buildTool, type ToolDef } from '../../Tool.js'
-import { resolveStopTaskId, stopTask } from '../../tasks/stopTask.js'
+import { resolveStopTaskId, stopRefusalStatus, stopTask } from '../../tasks/stopTask.js'
 import { lazySchema } from '../../utils/lazySchema.js'
 import { jsonStringify } from '../../utils/slowOperations.js'
 import { DESCRIPTION, TASK_STOP_TOOL_NAME } from './prompt.js'
@@ -86,7 +86,7 @@ export const TaskStopTool = buildTool({
     if (task.status !== 'running' && !isLiveLocalAgentTask(task)) {
       return {
         result: false,
-        message: `Task ${id} is not running (status: ${task.status})`,
+        message: `Task ${id} is not running (status: ${stopRefusalStatus(task)})`,
         errorCode: 3,
       }
     }
