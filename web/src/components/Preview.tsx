@@ -456,7 +456,7 @@ function PdfPage({ doc, n, width, aspect }: { doc: PdfDoc; n: number; width: num
       const textLayer = new lib.TextLayer({ textContentSource: p.streamTextContent(), container: layer, viewport: css })
       words = textLayer
       textLayer.render().catch(() => {})
-    })
+    }, () => {}) // the document was closed while the page loaded
     return () => {
       live = false
       task?.cancel()
@@ -501,7 +501,7 @@ function PdfView({ url, t }: { url: string; t: T }) {
             void d.getPage(1).then(p => {
               const v = p.getViewport({ scale: 1 })
               if (live) setAspect(v.height / v.width)
-            })
+            }, () => {})
             setDoc(d)
           },
           (err: unknown) => live && setError(err),
@@ -511,7 +511,8 @@ function PdfView({ url, t }: { url: string; t: T }) {
     )
     return () => {
       live = false
-      void destroy?.()
+      // Closing rejects the requests still in flight with pdf.js's own exceptions; none is an error here.
+      void destroy?.().catch(() => {})
     }
   }, [url])
 
