@@ -24,7 +24,7 @@ it('leaves Workspace out of the projects and chats navigation', () => {
   const props = {
     t, lang: 'en' as const, open: true, uiName: 'Fixture', env: {}, history: [], historyMore: false, folders: {},
     running: {}, view: sessionId, searchRef: { current: null }, onNew: nop, onOpen: nop, onPatched: nop,
-    onDeleted: nop, onMore: nop, onDialog: nop, account: null, projects: [], onProject: nop, onNewProject: nop,
+    onDeleted: nop, onMore: nop, onDialog: nop, onSessionConfig: nop, account: null, projects: [], onProject: nop, onNewProject: nop,
     onProjectSettings: nop, onProjectChanged: nop, archivedProjects: [], onProjectRestored: nop, onBrandIconError: nop, ...workspace,
   }
   const html = renderToStaticMarkup(createElement(Sidebar, props))

@@ -109,6 +109,9 @@ export type ChannelPlugin = {
   server: string
   pluginEnabled: boolean
   def: boolean
+  /** Running sessions listening on it, and the one receiving its messages (the last to turn it on). */
+  sessions?: string[]
+  receiver?: string | null
 }
 
 export type MemoryFile = {

@@ -1,6 +1,22 @@
 {
 "en": [
 [
+"本会话正在接收消息",
+"This session receives its messages"
+],
+[
+"」接收消息",
+"” receives its messages"
+],
+[
+"由「",
+"“"
+],
+[
+" 个会话已启用",
+" sessions have it on"
+],
+[
 "卸载会同时从命令行、网页版和桌面版移除这个插件",
 "Uninstalls it everywhere: CLI, web and desktop"
 ],
@@ -950,6 +966,10 @@
 ]
 ],
 "hant": [
+[
+"接收消息",
+"接收訊息"
+],
 [
 "添加市场源：owner/repo、git URL、ssh 地址或本地路径",
 "新增市場源：owner/repo、git URL、ssh 位址或本機路徑"

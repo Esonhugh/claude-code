@@ -4,6 +4,7 @@ import { tilde } from '../files'
 import type { ModelOption } from '../protocol'
 import { effortChoices, shownModels } from './Composer'
 import { Dialog } from './Dialog'
+import { configSummary, useProfiles } from './SessionConfig'
 import { FootMenu, type T } from './ui'
 
 /** The task default model choices; null inherits the coordinator's model (CLAUDE_CODE_SUBAGENT_MODEL unset). */
@@ -76,6 +77,9 @@ export function ProjectDialog({
   const [workerEffort, setWorkerEffort] = useState<string | null>(project?.worker_effort ?? null)
   const [moreModels, setMoreModels] = useState(false)
   const menu = taskDefaultMenu(models, workerModel, workerEffort, inheritModel, moreModels)
+  const { profiles } = useProfiles()
+  const [profileId, setProfileId] = useState<string | null>(project?.coordinator_profile_id ?? null)
+  const profile = profiles?.find(p => p.id === profileId)
   const [trustDir, setTrustDir] = useState<string>()
   const [error, setError] = useState<string>()
   const [busy, setBusy] = useState(false)
@@ -85,7 +89,14 @@ export function ProjectDialog({
     setBusy(true)
     setError(undefined)
     try {
-      const fields = { name: name.trim(), instructions: instructions.trim(), worker_model: workerModel, worker_effort: workerEffort }
+      const fields = {
+        name: name.trim(),
+        instructions: instructions.trim(),
+        worker_model: workerModel,
+        worker_effort: workerEffort,
+        // Not sent before the profiles load, or while it names a deleted one.
+        ...(profiles && { coordinator_profile_id: profile ? profileId : null }),
+      }
       onSaved(
         project
           ? await patchProject(project.id, fields)
@@ -210,6 +221,28 @@ export function ProjectDialog({
               </>
             )}
           </FootMenu>
+        </div>
+        <div className="setrow">
+          <div>
+            <b>{t('coordinatorProfile')}</b>
+            <small>
+              {t('coordinatorProfileHint')} {profile && `(${configSummary(t, profile.config)})`}
+            </small>
+          </div>
+          <select
+            id="pj-profile"
+            aria-label={t('coordinatorProfile')}
+            value={profile ? profile.id : ''}
+            disabled={!profiles}
+            onChange={e => setProfileId(e.target.value || null)}
+          >
+            <option value="">{t('noProfile')}</option>
+            {profiles?.map(p => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
         </div>
         {trustDir && (
           <div className="gate" role="alertdialog" aria-label={t('trustTitle')}>

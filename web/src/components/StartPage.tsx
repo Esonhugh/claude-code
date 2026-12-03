@@ -6,6 +6,7 @@ import { tilde } from '../files'
 import type { ModelOption, SessionEnv } from '../protocol'
 import type { HistoryEntry, StartOptions } from '../store'
 import { InputBox, ModeItems, ModelMenu, modelButtonLabel } from './Composer'
+import { configSummary, ProfilesDialog, useProfiles } from './SessionConfig'
 import { Clawd, FootMenu, modeOf, nextMode, type T } from './ui'
 
 function greeting(t: T): string {
@@ -156,6 +157,13 @@ export function StartPage({
   const skills = useEnabledSkills()
   const palette = mergeSkills(commands, skills)
   const listFiles = useCallback((q: string) => (cwd ? listFolderFiles(cwd, q) : Promise.resolve([])), [cwd])
+  const { profiles, reload: reloadProfiles } = useProfiles()
+  const [managingProfiles, setManagingProfiles] = useState(false)
+  const profile = profiles?.find(p => p.id === options.profileId)
+  // A deleted profile is no longer picked.
+  useEffect(() => {
+    if (profiles && options.profileId && !profile) setOptions({ profileId: undefined })
+  }, [profiles, options.profileId, profile])
   return (
     <section className="welcome" aria-label={t('newSession').replace(/^\+\s*/, '')}>
       {menuButton}
@@ -280,6 +288,51 @@ export function StartPage({
             )}
           </FootMenu>
           <span style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+            <FootMenu
+              menuClass="pop wl-pick wl-profiles"
+              right
+              fixed
+              label={t('profile')}
+              button={
+                <>
+                  <span className="mono">◇</span> {profile?.name ?? t('profile')} <span aria-hidden="true">▾</span>
+                </>
+              }
+            >
+              {close => (
+                <>
+                  {[undefined, ...(profiles ?? [])].map(p => (
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      key={p?.id ?? ''}
+                      aria-checked={(p?.id ?? undefined) === (profile?.id ?? undefined)}
+                      onClick={() => {
+                        setOptions({ profileId: p?.id })
+                        close()
+                      }}
+                    >
+                      <span className="mono">◇</span>
+                      <span>
+                        {p ? p.name : t('noProfile')}
+                        <small>{configSummary(t, p?.config ?? {})}</small>
+                      </span>
+                    </button>
+                  ))}
+                  <hr />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setManagingProfiles(true)
+                      close()
+                    }}
+                  >
+                    <span className="mono">⚙</span>
+                    <span>{t('manageProfiles')}</span>
+                  </button>
+                </>
+              )}
+            </FootMenu>
             <FootMenu menuClass="pop wl-pick wl-modes" right fixed button={modeOf(options.mode).label}>
               {close => (
                 <ModeItems
@@ -342,6 +395,9 @@ export function StartPage({
           )}
         </div>
       </div>
+      {managingProfiles && (
+        <ProfilesDialog t={t} mcpServers={env.mcpServers} onClose={() => setManagingProfiles(false)} onChanged={reloadProfiles} />
+      )}
     </section>
   )
 }

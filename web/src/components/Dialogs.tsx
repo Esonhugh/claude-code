@@ -96,6 +96,8 @@ export function AppDialog({
   t,
   lang,
   control,
+  sessionId,
+  sessionTitle,
   onClose,
   onUseSkill,
   onOpenSession,
@@ -106,6 +108,8 @@ export function AppDialog({
   lang: Lang
   /** Control requests to the session on screen, when it is running. */
   control?: Control
+  sessionId?: string
+  sessionTitle?: (id: string) => string | undefined
   onClose: () => void
   onUseSkill: (name: string) => void
   onOpenSession: (id: string) => void
@@ -118,6 +122,8 @@ export function AppDialog({
     z: text => zh(lang, text),
     lang,
     control,
+    sessionId,
+    sessionTitle,
     flash: text => {
       setFlashText(text)
       clearTimeout(timer.current)

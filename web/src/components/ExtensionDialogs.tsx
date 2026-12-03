@@ -205,7 +205,7 @@ export function McpBody({ z, flash, control }: ExtProps) {
 }
 
 /** Channels: plugin MCP servers that push messages in; enable for this session or by default (`--channels`). */
-export function ChannelsBody({ z, flash, control }: ExtProps) {
+export function ChannelsBody({ z, flash, control, sessionId, sessionTitle }: ExtProps) {
   const [channels, setChannels] = useState<ChannelPlugin[]>()
   const [market, setMarket] = useState<MarketPlugin[]>([])
   const [servers, setServers] = useState<McpServer[]>([])
@@ -310,6 +310,12 @@ export function ChannelsBody({ z, flash, control }: ExtProps) {
             </>
           )}
           <small>{sub}</small>
+          {c?.receiver && (
+            <small data-ch-receiver={c.receiver}>
+              {c.receiver === sessionId ? z('本会话正在接收消息') : z(`由「${sessionTitle?.(c.receiver) ?? c.receiver.slice(0, 8)}」接收消息`)}
+              {(c.sessions?.length ?? 0) > 1 && ` · ${z(`${c.sessions!.length} 个会话已启用`)}`}
+            </small>
+          )}
         </div>
         <div className="acts">
           {st === 'active' ? (

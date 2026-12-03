@@ -86,6 +86,7 @@ h1, h2, h3 { text-wrap: balance; margin: 0 }
 .welcome .wl-models { left: auto; right: 0; width: min(340px, calc(100vw - 32px)) }
 .welcome .wl-models > button { grid-template-columns: minmax(0, 1fr) } .welcome .wl-models > button > small { grid-column: 1 }
 .welcome .wl-modes { left: auto; right: 0; width: 300px; max-height: none } .welcome .wl-modes > button { grid-template-columns: 16px minmax(0, 1fr) } .welcome .wl-modes > button > small { grid-column: 2 }
+.welcome .wl-profiles { left: auto; right: 0; width: 280px }
 .wl-recent { margin-top: 18px; display: flex; flex-direction: column; gap: 8px }
 .wl-recent .rh { display: flex; justify-content: space-between; align-items: center; font-size: 13px; color: var(--muted) }
 .wl-recent .rh { gap: 12px } .wl-recent .rh > span { min-width: 0; overflow-wrap: anywhere }
@@ -1127,6 +1128,12 @@ body.proj .main, body.proj .side, body.proj .artview, body.proj #panel-btn { dis
 .pjform input, .pjform textarea { border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; background: var(--bg); color: var(--fg); font: inherit; width: 100% }
 .pjform textarea { min-height: 84px; resize: vertical }
 .pjform .setrow.col { grid-template-columns: minmax(0, 1fr) }
+.cfg-editor { display: grid; grid-template-columns: minmax(0, 1fr) }
+.cfg-editor .grp-h { margin-left: 0 }
+.cfg-add { display: flex; gap: 6px; padding: 8px 0 }
+.cfg-add input { flex: 1; min-width: 0 }
+.cfg-check { cursor: pointer }
+.cfg-check input { width: auto }
 .pv-seg { display: none }
 @media (max-width: 1100px) { body.proj .app { grid-template-columns: minmax(0, 1fr) } }
 @media (max-width: 760px) {
