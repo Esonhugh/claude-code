@@ -1732,6 +1732,11 @@ export function isMcpServerDisabled(name: string): boolean {
   ) {
     return true
   }
+  // Fork: a claude web session's own on/off list, read from --settings only so it never persists.
+  const sessionServers = getSettingsForSource('flagSettings')?.sessionMcpServers
+  if (sessionServers && Object.hasOwn(sessionServers, name)) {
+    return sessionServers[name] === false
+  }
   const projectConfig = getCurrentProjectConfig()
   if (isDefaultDisabledBuiltin(name)) {
     const enabledServers = projectConfig.enabledMcpServers || []

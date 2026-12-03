@@ -1438,6 +1438,13 @@ export const SettingsSchema = lazySchema(() =>
             'Unset: follows allowManagedHooksOnly \u2014 an org that restricts hook execution to managed ' +
             'settings gets command sources disabled too. Only honored from managed settings.',
         ),
+      sessionMcpServers: z
+        .record(z.string(), z.boolean())
+        .optional()
+        .describe(
+          'MCP server name to on/off for this process only, set by claude web for one session. ' +
+            'Wins over disabledMcpServers / enabledMcpServers; managed allow and deny lists still apply. Only honored from --settings.',
+        ),
       disableSideloadFlags: z
         .boolean()
         .optional()
