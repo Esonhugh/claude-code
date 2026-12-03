@@ -518,7 +518,14 @@ export async function loadMemoryPrompt(): Promise<string | null> {
       memory_type:
         'auto' as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
     })
-    return buildRememberMemoryLines(autoDir, extraGuidelines).join('\n')
+    // The Remember prompt only makes sense together with the tool, which is
+    // enabled only in SQLite memory mode. The default mode keeps MEMORY.md in
+    // context and the file-based instructions for reading and writing memory.
+    return sqliteMemory
+      ? buildRememberMemoryLines(autoDir, extraGuidelines).join('\n')
+      : buildMemoryLines('Memory', autoDir, extraGuidelines, skipIndex).join(
+          '\n',
+        )
   }
 
   logEvent('tengu_memdir_disabled', {

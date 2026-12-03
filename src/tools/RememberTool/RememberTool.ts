@@ -101,7 +101,11 @@ ${find}: correct that memory instead of saving a second one, and forget one that
     )
   },
   isEnabled() {
-    return isAutoMemoryEnabled()
+    // Recall and Remember come as a pair: the index is what makes memory
+    // searchable, so the tools exist only when SQLite memory mode is on.
+    // Without it, MEMORY.md stays in context and memory files are read and
+    // written with the ordinary file tools.
+    return isAutoMemoryEnabled() && isSqliteMemoryEnabled()
   },
   isConcurrencySafe() {
     return false
