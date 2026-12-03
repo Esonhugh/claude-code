@@ -12,6 +12,18 @@
 - `## 2.1.88 base` 是唯一基线条目，固定放在文件末尾，不作为 release note。
 - `bun run check:changelog` 是格式规范的可执行门禁；发布时还会校验 tag 版本与最新发布条目一致。
 
+## 2026-12-03 - 插件缓存 GC 单测不再在临时目录堆积用例目录
+
+### 变更内容
+
+#### 修复
+
+- `src/utils/plugins/cacheUtils.gc.test.ts` 的用例通过后删除自己分配的 `cc-cache-gc-case-*` 目录（每个约 18 MB 转译缓存），只在失败时保留作排查证据；此前每次运行留下约 380 MB，多次运行后占满磁盘（#1696）。
+
+### 测试覆盖
+
+- `bun test src/utils/plugins/cacheUtils.gc.test.ts` 全部通过，运行前后 `$TMPDIR` 中 `cc-cache-gc-case-*` 的数量不变（#1696）。
+
 ## 2026-12-03 - MCP OAuth 回调结果页对齐官方版本
 
 ### 变更内容

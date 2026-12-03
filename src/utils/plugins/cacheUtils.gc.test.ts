@@ -1,5 +1,5 @@
 import { expect, test, spyOn } from 'bun:test'
-import { mkdirSync, mkdtempSync, realpathSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, normalize, relative, sep } from 'node:path'
 
@@ -37,6 +37,7 @@ if (process.env.CLAUDE_CACHE_GC_TEST_CHILD !== '1') {
         },
         stdout: 'pipe', stderr: 'pipe', timeout: 30000,
       })
+      let passed = false
       try {
         const [exitCode, stdout, stderr] = await Promise.all([
           child.exited,
@@ -48,14 +49,16 @@ if (process.env.CLAUDE_CACHE_GC_TEST_CHILD !== '1') {
         expect(stdout).toContain(`PL1_A_CASE_SETTLED ${selected}`)
         expect(stderr).toMatch(/(?:^|\n) 1 pass(?:\n|$)/)
         expect(stderr).toMatch(/(?:^|\n) 0 fail(?:\n|$)/)
+        passed = true
       } finally {
         if (child.exitCode === null) {
           child.kill('SIGKILL')
           await child.exited
         }
+        // Each run holds a ~18 MB transpiler cache; keep it only as evidence of a failure.
+        // Never scan or remove another test, user, or Claude process's directories.
+        if (passed) rmSync(run, { recursive: true, force: true })
       }
-      // Retain only this uniquely allocated run for failure/audit evidence.
-      // Never scan or remove another test, user, or Claude process's directories.
     }, 35000)
   }
 } else {
