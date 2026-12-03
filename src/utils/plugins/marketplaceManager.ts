@@ -23,7 +23,7 @@ import { writeFile } from 'fs/promises'
 import isEqual from 'lodash-es/isEqual.js'
 import memoize from 'lodash-es/memoize.js'
 import mergeWith from 'lodash-es/mergeWith.js'
-import { basename, dirname, isAbsolute, join, resolve, sep } from 'path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../../services/analytics/growthbook.js'
 import { logForDebugging } from '../debug.js'
 import { isEnvTruthy } from '../envUtils.js'
@@ -775,7 +775,7 @@ export async function probeMarketplaceCheckout(
   )
   if (result.code !== 0) {
     logForDebugging(
-      `Marketplace checkout probe: ls-remote exited ${result.code}: ${redactUrlCredentials(result.stderr)}`,
+      `Marketplace checkout probe: ls-remote exited ${result.code}: ${result.stderr.replaceAll(gitUrl, redactSourceUrl(gitUrl))}`,
     )
     return 'unreachable'
   }
@@ -2486,10 +2486,33 @@ export async function refreshAllMarketplaces(): Promise<string[]> {
 }
 
 /**
+ * The other registered marketplace whose cache directory holds `location`:
+ * the one named after its top-level directory, or the one installed there.
+ */
+function registeredOwnerOf(
+  config: KnownMarketplacesConfig,
+  name: string,
+  cacheDir: string,
+  location: string,
+): string | undefined {
+  const top = (path: string) =>
+    relative(cacheDir, path).split(/[\\/]/)[0]!.normalize('NFC').toLowerCase()
+  const dir = top(location)
+  if (!dir || dir === name.normalize('NFC').toLowerCase()) return undefined
+  return Object.keys(config).find(
+    other =>
+      other !== name &&
+      (other.normalize('NFC').toLowerCase() === dir ||
+        (!isLocalMarketplaceSource(config[other]!.source) &&
+          top(resolve(config[other]!.installLocation)) === dir)),
+  )
+}
+
+/**
  * Refresh a single marketplace cache
  *
  * Updates a specific marketplace from its source by doing an in-place update.
- * For git sources, runs git pull in the existing directory.
+ * For git sources, re-clones when the remote moved and replaces the clone.
  * For URL sources, re-downloads to the existing file.
  * Clears the memoization cache and updates the lastUpdated timestamp.
  *
@@ -2556,6 +2579,17 @@ export async function refreshMarketplace(
             `(${installLocation}) — expected a path inside ${cacheDir}. ` +
             `This can happen after cross-platform path writes or manual edits ` +
             `to known_marketplaces.json. ` +
+            `${removeCommand ? `Run \`${removeCommand}\`` : 'Remove the entry'} and re-add it.`,
+        )
+      }
+      // A refresh replaces the whole clone, so it must not land in a
+      // directory another registered marketplace owns.
+      const owner = registeredOwnerOf(config, name, cacheDir, resolvedLoc)
+      if (owner !== undefined) {
+        const removeCommand = pluginCliCommand('marketplace remove', name)
+        throw new Error(
+          `Marketplace '${name}' has a corrupted installLocation ` +
+            `(${installLocation}) — it belongs to the registered marketplace '${owner}'. ` +
             `${removeCommand ? `Run \`${removeCommand}\`` : 'Remove the entry'} and re-add it.`,
         )
       }

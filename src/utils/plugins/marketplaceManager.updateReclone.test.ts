@@ -39,7 +39,7 @@ if (!process.env.MARKETPLACE_RECLONE_TEST_CHILD) {
         new Response(child.stderr).text(),
       ])
       console.log(stdout, stderr)
-      expect(stderr).toMatch(/(?:^|\n) 7 pass(?:\n|$)/)
+      expect(stderr).toMatch(/(?:^|\n) 8 pass(?:\n|$)/)
       expect(code).toBe(0)
     } finally {
       rmSync(home, { recursive: true, force: true })
@@ -162,6 +162,29 @@ if (!process.env.MARKETPLACE_RECLONE_TEST_CHILD) {
     )
     // Official does not repair a clone that already matches the remote.
     expect(readFileSync(manifest, 'utf-8')).toBe('junk')
+  })
+
+  test('an installLocation inside another marketplace is refused, not replaced', async () => {
+    writeFileSync(manifest, JSON.stringify({ name: 'gm', owner: { name: 'x' }, plugins: [] }))
+    const other = join(root, 'other')
+    mkdirSync(join(other, '.claude-plugin'), { recursive: true })
+    writeFileSync(
+      join(other, '.claude-plugin/marketplace.json'),
+      JSON.stringify({ name: 'om', owner: { name: 'x' }, plugins: [] }),
+    )
+    git(other, 'init', '-q', '-b', 'main')
+    git(other, 'add', '-A')
+    git(other, 'commit', '-qm', 'om')
+    await mm.addMarketplaceSource({ source: 'git', url: `file://${other}` })
+    const known = join(process.env.CLAUDE_CONFIG_DIR!, 'plugins/known_marketplaces.json')
+    const config = JSON.parse(readFileSync(known, 'utf-8'))
+    config.om.installLocation = clone
+    writeFileSync(known, JSON.stringify(config))
+    await expect(mm.refreshMarketplace('om')).rejects.toThrow(
+      `Marketplace 'om' has a corrupted installLocation (${clone}) — it belongs to the registered marketplace 'gm'. ` +
+        'Run `claude plugin marketplace remove om` and re-add it.',
+    )
+    expect(JSON.parse(readFileSync(manifest, 'utf-8')).name).toBe('gm')
   })
 
   test('a missing clone probes as stale and a remote failure as unreachable', async () => {
