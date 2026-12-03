@@ -25,7 +25,6 @@ import { mkdir } from 'fs/promises'
 import { createServer, type Server } from 'http'
 import { join } from 'path'
 import { parse } from 'url'
-import xss from 'xss'
 import { MCP_CLIENT_METADATA_URL } from '../../constants/oauth.js'
 import { openBrowser } from '../../utils/browser.js'
 import { getClaudeConfigHomeDir } from '../../utils/envUtils.js'
@@ -41,6 +40,10 @@ import { jsonParse, jsonStringify } from '../../utils/slowOperations.js'
 import { logEvent } from '../analytics/index.js'
 import type { AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS } from '../analytics/metadata.js'
 import { buildRedirectUri, findAvailablePort } from './oauthPort.js'
+import {
+  firstQueryValue,
+  mcpOAuthCallbackResponse,
+} from './oauthCallbackPage.js'
 import type { McpHTTPServerConfig, McpSSEServerConfig } from './types.js'
 import { getLoggingSafeMcpBaseUrl } from './utils.js'
 import { performCrossAppAccess, XaaTokenExchangeError } from './xaa.js'
@@ -1117,55 +1120,40 @@ export async function performMCPOAuthFlow(
 
       server = createServer((req, res) => {
         const parsedUrl = parse(req.url || '', true)
+        const query = parsedUrl.query
+        const outcome = mcpOAuthCallbackResponse(
+          parsedUrl.pathname ?? '',
+          {
+            code: firstQueryValue(query.code),
+            state: firstQueryValue(query.state),
+            error: firstQueryValue(query.error),
+            errorDescription: firstQueryValue(query.error_description),
+            errorUri: firstQueryValue(query.error_uri),
+          },
+          oauthState,
+          buildRedirectUri(port),
+        )
 
-        if (parsedUrl.pathname === '/callback') {
-          const code = parsedUrl.query.code as string
-          const state = parsedUrl.query.state as string
-          const error = parsedUrl.query.error
-          const errorDescription = parsedUrl.query.error_description as string
-          const errorUri = parsedUrl.query.error_uri as string
+        res.writeHead(outcome.status, { 'Content-Type': 'text/html' })
+        res.end(outcome.html)
 
-          // Validate OAuth state to prevent CSRF attacks
-          if (!error && state !== oauthState) {
-            res.writeHead(400, { 'Content-Type': 'text/html' })
-            res.end(
-              `<h1>Authentication Error</h1><p>Invalid state parameter. Please try again.</p><p>You can close this window.</p>`,
-            )
-            cleanup()
-            rejectOnce(new Error('OAuth state mismatch - possible CSRF attack'))
-            return
+        if (outcome.type === 'state_mismatch') {
+          cleanup()
+          rejectOnce(new Error('OAuth state mismatch - possible CSRF attack'))
+        } else if (outcome.type === 'provider_error') {
+          cleanup()
+          let errorMessage = `OAuth error: ${outcome.error}`
+          const errorDescription = firstQueryValue(query.error_description)
+          if (errorDescription) {
+            errorMessage += ` - ${errorDescription}`
           }
-
-          if (error) {
-            res.writeHead(200, { 'Content-Type': 'text/html' })
-            // Sanitize error messages to prevent XSS
-            const sanitizedError = xss(String(error))
-            const sanitizedErrorDescription = errorDescription
-              ? xss(String(errorDescription))
-              : ''
-            res.end(
-              `<h1>Authentication Error</h1><p>${sanitizedError}: ${sanitizedErrorDescription}</p><p>You can close this window.</p>`,
-            )
-            cleanup()
-            let errorMessage = `OAuth error: ${error}`
-            if (errorDescription) {
-              errorMessage += ` - ${errorDescription}`
-            }
-            if (errorUri) {
-              errorMessage += ` (See: ${errorUri})`
-            }
-            rejectOnce(new Error(errorMessage))
-            return
+          if (outcome.errorUri) {
+            errorMessage += ` (See: ${outcome.errorUri})`
           }
-
-          if (code) {
-            res.writeHead(200, { 'Content-Type': 'text/html' })
-            res.end(
-              `<h1>Authentication Successful</h1><p>You can close this window. Return to Claude Code.</p>`,
-            )
-            cleanup()
-            resolveOnce(code)
-          }
+          rejectOnce(new Error(errorMessage))
+        } else if (outcome.type === 'code') {
+          cleanup()
+          resolveOnce(outcome.code)
         }
       })
 

@@ -23,6 +23,19 @@
 
 - `LocalWorkflowTask.stop.test.ts` 覆盖暂停通知的完整文本、重复暂停只排一条、没有工具调用来源时不排通知、停止暂停中的 workflow 不排停止通知，以及 `stopRefusalStatus` 对暂停和已结束任务的返回值。
 
+## 2026-12-03 - MCP OAuth 回调结果页对齐官方版本
+
+### 变更内容
+
+#### 修复
+
+- MCP OAuth 和 XAA IdP 登录完成后，浏览器里的本地回调页改为官方 2.1.322 的样式：像素动画、serif 标题、失败时的错误详情框、跟随系统的浅色/深色主题，成功页 1.5 秒后尝试自动关闭（#1666）。
+- MCP OAuth 回调 listener 对 `/callback` 以外的路径返回 404 页面并提示正确的 `redirect_uri`，此前不返回响应、连接一直挂起；state 校验先于 provider 的 `error`，与官方一致（#1666）。
+
+### 测试覆盖
+
+- `src/services/mcp/oauthCallbackPage.test.ts`：MCP 与 XAA 两个 listener 的路径、state、error、code 响应矩阵和状态码，错误文案的 HTML 转义，像素动画与 reduced-motion 静止帧输出（#1666）。
+
 ## 2026-12-02 - 记忆工具改为 Recall + Remember：按使用判断过时、可恢复的回收站
 
 ### 变更内容
