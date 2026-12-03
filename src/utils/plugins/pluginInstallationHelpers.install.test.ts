@@ -262,7 +262,9 @@ if (!process.env.PL3_INSTALL_TEST_CHILD) {
       }),
     ).toMatchObject({ ok: true })
     const versionDir = join(pluginsDir, 'cache/evil/cloned/1.0.0')
-    expect(readdirSync(versionDir).sort()).toEqual(['.claude-plugin', 'skills'])
+    // The publishing session records itself as the version's user, as official 2.1.332.
+    expect(readdirSync(versionDir).sort()).toEqual(['.claude-plugin', '.in_use', 'skills'])
+    expect(readdirSync(join(versionDir, '.in_use'))).toEqual([String(process.pid)])
     installed.clearInstalledPluginsCache()
     expect(
       installed.loadInstalledPluginsV2().plugins['cloned@evil']?.[0],

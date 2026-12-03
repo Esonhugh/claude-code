@@ -56,8 +56,10 @@ import {
   parsePluginIdentifier,
   scopeToSettingSource,
 } from './pluginIdentifier.js'
+import { markPluginVersionsInUse } from './pluginInUseMarkers.js'
 import {
   cachePlugin,
+  getPluginCachePath,
   getVersionedCachePath,
   getVersionedZipCachePath,
   loadAllPluginsCacheOnly,
@@ -209,6 +211,8 @@ export async function cacheAndRegisterPlugin(
       )
     }
     finalPath = publishedPath
+    // As official, the session that publishes a version records itself as its user.
+    await markPluginVersionsInUse([finalPath], getPluginCachePath())
     addInstalledPlugin(
       pluginId,
       {
