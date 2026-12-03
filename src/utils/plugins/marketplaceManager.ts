@@ -38,6 +38,7 @@ import { execFileNoThrow, execFileNoThrowWithCwd } from '../execFileNoThrow.js'
 import { pathExists } from '../file.js'
 import { getFsImplementation } from '../fsOperations.js'
 import { gitExe } from '../git.js'
+import { isValidGitSha, readGitHead, resolveRef } from '../git/gitFilesystem.js'
 import { lock } from '../lockfile.js'
 import { logError } from '../log.js'
 import { sequential } from '../sequential.js'
@@ -698,187 +699,109 @@ function getPluginGitTimeoutMs(): number {
   return DEFAULT_PLUGIN_GIT_TIMEOUT_MS
 }
 
-export async function gitPull(
-  cwd: string,
+/**
+ * Whether an existing marketplace clone already matches its remote, checked
+ * with `git ls-remote` instead of a pull (official 2.1.332):
+ * - 'current': local HEAD is the commit the remote advertises for ref/HEAD;
+ * - 'stale': missing or unreadable clone, sparse paths changed, or the
+ *   remote moved (including a force-push);
+ * - 'unreachable': ls-remote failed.
+ * A stale or unreachable clone is replaced by a fresh one.
+ */
+export async function probeMarketplaceCheckout(
+  cachePath: string,
+  gitUrl: string,
   ref?: string,
-  options?: { disableCredentialHelper?: boolean; sparsePaths?: string[] },
-): Promise<{ code: number; stderr: string }> {
-  logForDebugging(`git pull: cwd=${cwd} ref=${ref ?? 'default'}`)
-  const env = { ...process.env, ...GIT_NO_PROMPT_ENV }
+  sparsePaths?: string[],
+  options?: { disableCredentialHelper?: boolean },
+): Promise<'current' | 'stale' | 'unreachable'> {
+  // Sparse→Full needs a re-clone; Full→Sparse and SparseA→SparseB are
+  // applied in place. Also fails when cachePath is missing or not a repo.
+  const reconcile = await reconcileSparseCheckout(cachePath, sparsePaths)
+  if (reconcile.code !== 0) {
+    logForDebugging(
+      `Marketplace checkout probe: ${reconcile.stderr || 'not a git checkout'}, re-cloning`,
+    )
+    return 'stale'
+  }
+  const gitDir = join(cachePath, '.git')
+  const head = await readGitHead(gitDir)
+  const local =
+    head === null
+      ? null
+      : head.type === 'branch'
+        ? await resolveRef(gitDir, `refs/heads/${head.name}`)
+        : head.sha
+  if (!local) {
+    logForDebugging('Marketplace checkout probe: no readable HEAD, cloning')
+    return 'stale'
+  }
+  if (ref !== undefined && isValidGitSha(ref)) {
+    return ref === local ? 'current' : 'stale'
+  }
+
+  const patterns =
+    ref === undefined
+      ? ['HEAD']
+      : [`refs/heads/${ref}`, `refs/tags/${ref}^{}`, `refs/tags/${ref}`]
   const credentialArgs = options?.disableCredentialHelper
     ? ['-c', 'credential.helper=']
     : []
-
-  if (ref) {
-    const fetchResult = await execFileNoThrowWithCwd(
-      gitExe(),
-      [...credentialArgs, 'fetch', 'origin', ref],
-      { cwd, timeout: getPluginGitTimeoutMs(), stdin: 'ignore', env },
-    )
-
-    if (fetchResult.code !== 0) {
-      return enhanceGitPullErrorMessages(fetchResult)
-    }
-
-    const checkoutResult = await execFileNoThrowWithCwd(
-      gitExe(),
-      [...credentialArgs, 'checkout', ref],
-      { cwd, timeout: getPluginGitTimeoutMs(), stdin: 'ignore', env },
-    )
-
-    if (checkoutResult.code !== 0) {
-      return enhanceGitPullErrorMessages(checkoutResult)
-    }
-
-    const pullResult = await execFileNoThrowWithCwd(
-      gitExe(),
-      [...credentialArgs, 'pull', 'origin', ref],
-      { cwd, timeout: getPluginGitTimeoutMs(), stdin: 'ignore', env },
-    )
-    if (pullResult.code !== 0) {
-      return enhanceGitPullErrorMessages(pullResult)
-    }
-    await gitSubmoduleUpdate(cwd, credentialArgs, env, options?.sparsePaths)
-    return pullResult
-  }
-
-  const result = await execFileNoThrowWithCwd(
-    gitExe(),
-    [...credentialArgs, 'pull', 'origin', 'HEAD'],
-    { cwd, timeout: getPluginGitTimeoutMs(), stdin: 'ignore', env },
-  )
-  if (result.code !== 0) {
-    return enhanceGitPullErrorMessages(result)
-  }
-  await gitSubmoduleUpdate(cwd, credentialArgs, env, options?.sparsePaths)
-  return result
-}
-
-/**
- * Sync submodule working dirs after a successful pull. gitClone() uses
- * --recurse-submodules, but gitPull() didn't — the parent repo's submodule
- * pointer would advance while the working dir stayed at the old commit,
- * making plugin sources in submodules unresolvable after marketplace update.
- * Non-fatal: a failed submodule update logs a warning; most marketplaces
- * don't use submodules at all. (gh-30696)
- *
- * Skipped for sparse clones — gitClone's sparse path intentionally omits
- * --recurse-submodules to preserve partial-clone bandwidth savings, and
- * .gitmodules is a root file that cone-mode sparse-checkout always
- * materializes, so the .gitmodules gate alone can't distinguish sparse repos.
- *
- * Perf: git-submodule is a bash script that spawns ~20 subprocesses (~35ms+)
- * even when no submodules exist. .gitmodules is a tracked file — pull
- * materializes it iff the repo has submodules — so gate on its presence to
- * skip the spawn for the common case.
- *
- * --init performs first-contact clone of newly-added submodules, so maintain
- * parity with gitClone's non-sparse path: StrictHostKeyChecking=yes for
- * fail-closed SSH (unknown hosts reject rather than silently populate
- * known_hosts), and --depth 1 for shallow clone (matching --shallow-submodules).
- * --depth only affects not-yet-initialized submodules; existing shallow
- * submodules are unaffected.
- */
-async function gitSubmoduleUpdate(
-  cwd: string,
-  credentialArgs: string[],
-  env: NodeJS.ProcessEnv,
-  sparsePaths: string[] | undefined,
-): Promise<void> {
-  if (sparsePaths && sparsePaths.length > 0) return
-  const hasGitmodules = await getFsImplementation()
-    .stat(join(cwd, '.gitmodules'))
-    .then(
-      () => true,
-      () => false,
-    )
-  if (!hasGitmodules) return
+  const started = performance.now()
   const result = await execFileNoThrowWithCwd(
     gitExe(),
     [
       '-c',
       'core.sshCommand=ssh -o BatchMode=yes -o StrictHostKeyChecking=yes',
       ...credentialArgs,
-      'submodule',
-      'update',
-      '--init',
-      '--recursive',
-      '--depth',
-      '1',
+      'ls-remote',
+      '--',
+      gitUrl,
+      ...patterns,
     ],
-    { cwd, timeout: getPluginGitTimeoutMs(), stdin: 'ignore', env },
+    {
+      cwd: cachePath,
+      timeout: getPluginGitTimeoutMs(),
+      stdin: 'ignore',
+      env: { ...process.env, ...GIT_NO_PROMPT_ENV },
+    },
+  )
+  logPluginFetch(
+    'marketplace_probe',
+    gitUrl,
+    result.code === 0 ? 'success' : 'failure',
+    performance.now() - started,
+    result.code === 0 ? undefined : classifyFetchError(result.stderr),
   )
   if (result.code !== 0) {
     logForDebugging(
-      `git submodule update failed (non-fatal): ${result.stderr}`,
-      { level: 'warn' },
+      `Marketplace checkout probe: ls-remote exited ${result.code}: ${redactUrlCredentials(result.stderr)}`,
     )
-  }
-}
-
-/**
- * Enhance error messages for git pull failures
- */
-function enhanceGitPullErrorMessages(result: {
-  code: number
-  stderr: string
-  error?: string
-}): { code: number; stderr: string } {
-  if (result.code === 0) {
-    return result
+    return 'unreachable'
   }
 
-  // Detect execa timeout kills via the error field (stderr won't contain "timed out"
-  // when the process is killed by SIGTERM — the timeout info is only in error)
-  if (result.error?.includes('timed out')) {
-    const timeoutSec = Math.round(getPluginGitTimeoutMs() / 1000)
-    return {
-      ...result,
-      stderr: `Git pull timed out after ${timeoutSec}s. Try increasing the timeout via CLAUDE_CODE_PLUGIN_GIT_TIMEOUT_MS environment variable.\n\nOriginal error: ${result.stderr}`,
-    }
+  const advertised = new Map<string, string>()
+  for (const line of result.stdout.split('\n')) {
+    const tab = line.indexOf('\t')
+    if (tab !== -1) advertised.set(line.slice(tab + 1).trim(), line.slice(0, tab))
   }
-
-  // Detect SSH host key verification failures (check before the generic
-  // 'Could not read from remote' catch — that string appears in both cases).
-  // OpenSSH emits "Host key verification failed" for BOTH host-not-in-known_hosts
-  // and host-key-has-changed — the latter also includes the "REMOTE HOST
-  // IDENTIFICATION HAS CHANGED" banner, which needs different remediation.
-  if (result.stderr.includes('REMOTE HOST IDENTIFICATION HAS CHANGED')) {
-    return {
-      ...result,
-      stderr: `SSH host key for this marketplace's git host has changed (server key rotation or possible MITM). Remove the stale entry with: ssh-keygen -R <host>\nThen connect once manually to accept the new key.\n\nOriginal error: ${result.stderr}`,
-    }
+  const remote =
+    ref === undefined
+      ? advertised.get('HEAD')
+      : (advertised.get(`refs/heads/${ref}`) ??
+        advertised.get(`refs/tags/${ref}^{}`) ??
+        advertised.get(`refs/tags/${ref}`))
+  if (remote === undefined) {
+    logForDebugging(
+      `Marketplace checkout probe: ${ref ?? 'HEAD'} not advertised by the remote, re-cloning`,
+    )
+    return 'stale'
   }
-  if (result.stderr.includes('Host key verification failed')) {
-    return {
-      ...result,
-      stderr: `SSH host key verification failed while updating marketplace. The host key is not in your known_hosts file. Connect once manually to add it (e.g., ssh -T git@<host>), or remove and re-add the marketplace with an HTTPS URL.\n\nOriginal error: ${result.stderr}`,
-    }
-  }
-
-  // Detect SSH authentication failures
-  if (
-    result.stderr.includes('Permission denied (publickey)') ||
-    result.stderr.includes('Could not read from remote repository')
-  ) {
-    return {
-      ...result,
-      stderr: `SSH authentication failed while updating marketplace. Please ensure your SSH keys are configured.\n\nOriginal error: ${result.stderr}`,
-    }
-  }
-
-  // Detect network issues
-  if (
-    result.stderr.includes('timed out') ||
-    result.stderr.includes('Could not resolve host')
-  ) {
-    return {
-      ...result,
-      stderr: `Network error while updating marketplace. Please check your internet connection.\n\nOriginal error: ${result.stderr}`,
-    }
-  }
-
-  return result
+  const current = remote === local
+  logForDebugging(
+    `Marketplace checkout probe: local ${local.slice(0, 12)} remote ${remote.slice(0, 12)} — ${current ? 'up to date' : 're-cloning'}`,
+  )
+  return current ? 'current' : 'stale'
 }
 
 /**
@@ -1203,15 +1126,15 @@ function safeCallProgress(
 /**
  * Reconcile the on-disk sparse-checkout state with the desired config.
  *
- * Runs before gitPull to handle transitions:
+ * Runs before the clone freshness probe to handle transitions:
  * - Full→Sparse or SparseA→SparseB: run `sparse-checkout set --cone` (idempotent)
  * - Sparse→Full: return non-zero so caller falls back to a re-clone. Avoids
  *   `sparse-checkout disable` on a --filter=blob:none partial clone, which would
  *   trigger a lazy fetch of every blob in the monorepo.
  * - Full→Full (common case): single local `git config --get` check, no-op.
  *
- * Failures here (ENOENT, not a repo) are harmless — gitPull will also fail and
- * trigger the clone path, which establishes the correct state from scratch.
+ * Failures here (ENOENT, not a repo) are harmless — the probe treats them as
+ * a stale clone and takes the clone path, which establishes the correct state from scratch.
  */
 export async function reconcileSparseCheckout(
   cwd: string,
@@ -1245,10 +1168,10 @@ export async function reconcileSparseCheckout(
 /**
  * Cache a marketplace from a git repository
  *
- * Clones or updates a git repository containing marketplace data.
- * If the repository already exists at cachePath, pulls the latest changes.
- * If pulling fails, re-clones into a staging directory and replaces cachePath
- * only when the clone succeeds; a failed clone keeps the existing directory.
+ * Clones a git repository containing marketplace data. An existing clone
+ * that already matches its remote is left as is; otherwise the repository is
+ * cloned fresh into a staging directory that replaces cachePath only when the
+ * clone succeeds, so a failed clone keeps the existing directory.
  *
  * Example repository structure:
  * ```
@@ -1272,40 +1195,30 @@ async function cacheMarketplaceFromGit(
   onProgress?: MarketplaceProgressCallback,
   options?: { disableCredentialHelper?: boolean },
 ): Promise<void> {
-  // Attempt incremental update; fall back to re-clone if the repo is absent,
-  // stale, or otherwise not updatable. Using pull-first avoids a stat-before-operate
-  // TOCTOU check: gitPull returns non-zero when cachePath is missing or has no .git.
   const timeoutSec = Math.round(getPluginGitTimeoutMs() / 1000)
   safeCallProgress(
     onProgress,
     `Refreshing marketplace cache (timeout: ${timeoutSec}s)…`,
   )
 
-  // Reconcile sparse-checkout config before pulling. If this requires a re-clone
-  // (Sparse→Full transition) or fails (missing dir, not a repo), skip straight
-  // to the clone fallback.
-  const reconcileResult = await reconcileSparseCheckout(cachePath, sparsePaths)
-  if (reconcileResult.code === 0) {
-    const pullStarted = performance.now()
-    const pullResult = await gitPull(cachePath, ref, {
-      disableCredentialHelper: options?.disableCredentialHelper,
-      sparsePaths,
-    })
-    logPluginFetch(
-      'marketplace_pull',
-      gitUrl,
-      pullResult.code === 0 ? 'success' : 'failure',
-      performance.now() - pullStarted,
-      pullResult.code === 0 ? undefined : classifyFetchError(pullResult.stderr),
-    )
-    if (pullResult.code === 0) return
-    logForDebugging(`git pull failed, will re-clone: ${pullResult.stderr}`, {
-      level: 'warn',
-    })
-  } else {
+  const probe = await probeMarketplaceCheckout(
+    cachePath,
+    gitUrl,
+    ref,
+    sparsePaths,
+    options,
+  )
+  if (probe === 'current') return
+  if (
+    probe === 'unreachable' &&
+    isEnvTruthy(process.env.CLAUDE_CODE_PLUGIN_KEEP_MARKETPLACE_ON_FAILURE) &&
+    (await pathExists(join(cachePath, '.claude-plugin', 'marketplace.json')))
+  ) {
     logForDebugging(
-      `sparse-checkout reconcile requires re-clone: ${reconcileResult.stderr}`,
+      'Marketplace remote unreachable, keeping existing clone (CLAUDE_CODE_PLUGIN_KEEP_MARKETPLACE_ON_FAILURE)',
+      { level: 'warn' },
     )
+    return
   }
 
   // Clone the repository (one attempt — no internal retry loop) into a sibling
@@ -1336,7 +1249,9 @@ async function cacheMarketplaceFromGit(
         `Failed to clone marketplace repository: ${result.stderr}`,
       )
     }
-  }, undefined, staging)
+  }, undefined, staging, () =>
+    safeCallProgress(onProgress, 'Replacing the existing marketplace clone…'),
+  )
   safeCallProgress(onProgress, 'Clone complete, validating marketplace…')
 }
 
@@ -2747,7 +2662,7 @@ export async function refreshMarketplace(
       // The repo may have been restructured or deprecated
       try {
         await readCachedMarketplace(installLocation)
-      } catch {
+      } catch (validationError) {
         const sourceDisplay =
           source.source === 'github'
             ? source.repo
@@ -2756,11 +2671,17 @@ export async function refreshMarketplace(
           name === 'claude-code-plugins'
             ? `We've deprecated "claude-code-plugins" in favor of "claude-plugins-official".`
             : `This marketplace may have been deprecated or moved to a new location.`
+        const removeCommand = pluginCliCommand('marketplace remove', name)
         throw new Error(
           `The marketplace.json file is no longer present in this repository.\n\n` +
             `${reason}\n` +
-            `Source: ${sourceDisplay}\n\n` +
-            `You can remove this marketplace with: claude plugin marketplace remove "${name}"`,
+            `Source: ${sourceDisplay}` +
+            (removeCommand
+              ? `\n\nYou can remove this marketplace with: ${removeCommand}`
+              : `\n\nYou can remove this marketplace from /plugin or by editing known_marketplaces.json.`) +
+            (validationError instanceof ConfigParseError
+              ? `\n\nDetails: the repository does have a marketplace.json, but it isn't a valid marketplace file: ${validationError.message}`
+              : ''),
         )
       }
     } else if (source.source === 'url') {
