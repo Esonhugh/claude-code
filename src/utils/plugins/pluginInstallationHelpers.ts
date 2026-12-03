@@ -567,6 +567,10 @@ export async function installResolvedPlugin({
   const closure = [...resolution.closure]
   const members: Member[] = []
   for (const id of closure) members.push(await toMember(id))
+  // As official 2.1.332, the root is registered first and its dependencies
+  // dependents-first (reverse post-order), so installed_plugins.json and the
+  // install note list them in that order; settings keep the closure order.
+  members.reverse()
 
   // Same project key that uninstall, update and relevance checks match on.
   const projectPath = scope !== 'user' ? getOriginalCwd() : undefined
@@ -648,7 +652,7 @@ export async function installResolvedPlugin({
   }
 
   let depNote = formatDependencyCountSuffix(
-    closure.filter(id => id !== pluginId),
+    members.map(member => member.id).filter(id => id !== pluginId),
   )
   if (notFound.length > 0) {
     const loaded = new Set(
