@@ -16,6 +16,7 @@ import { logError } from '../../utils/log.js'
 import { getManagedPluginNames } from '../../utils/plugins/managedPlugins.js'
 import { formatOrphanedDependenciesNote } from '../../utils/plugins/dependencyResolver.js'
 import { parsePluginIdentifier } from '../../utils/plugins/pluginIdentifier.js'
+import { getPluginReadFromFolder } from '../../utils/plugins/pluginLoader.js'
 import type {
   CommandPluginSource,
   PluginScope,
@@ -464,6 +465,16 @@ export async function updatePluginCli(
       throw new Error(result.message)
     }
 
+    if (result.alreadyUpToDate) {
+      // A plugin read in place from a directory marketplace has no cached copy to refresh.
+      const pluginId = result.pluginId || plugin
+      const folder = await getPluginReadFromFolder(pluginId)
+      if (folder) {
+        writeToStdout(
+          `${parsePluginIdentifier(pluginId).name} is read from its folder, ${folder}: nothing to update. Edits there take effect at the next session start or /reload-plugins.\n`,
+        )
+      }
+    }
     writeToStdout(`${figures.tick} ${result.message}\n`)
 
     if (!result.alreadyUpToDate) {
