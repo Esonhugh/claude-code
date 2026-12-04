@@ -12,6 +12,19 @@
 - `## 2.1.88 base` 是唯一基线条目，固定放在文件末尾，不作为 release note。
 - `bun run check:changelog` 是格式规范的可执行门禁；发布时还会校验 tag 版本与最新发布条目一致。
 
+## 2026-12-03 - 插件缓存 GC 单测不再在临时目录堆积用例目录
+
+### 变更内容
+
+#### 修复
+
+- `src/utils/plugins/cacheUtils.gc.test.ts` 的子进程不再生成私有转译缓存（`BUN_RUNTIME_TRANSPILER_CACHE_PATH=0`），用例通过后异步删除自己分配的 `cc-cache-gc-case-*` 目录，只在失败时保留作排查证据；目录分配后立即打印 `PLUGIN_CACHE_GC_OWNED_ROOT`，初始化中途失败也能定位。此前每个用例留下约 18 MB 转译缓存，每次运行约 380 MB，多次运行后占满磁盘（#1696）。
+
+### 测试覆盖
+
+- 新增用例在独立临时根下运行一个子进程用例，断言其退出后自有目录已删除；去掉清理语句时该用例失败（#1696）。
+- `bun test src/utils/plugins/cacheUtils.gc.test.ts` 连续两次 21 个用例全部通过，运行后 `$TMPDIR` 中不残留 `cc-cache-gc-*` 目录（#1696）。
+
 ## 2026-12-03 - 暂停 workflow 时通知 Claude，停止暂停中的 workflow 时报告 paused
 
 ### 变更内容
