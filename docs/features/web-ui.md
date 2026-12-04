@@ -149,6 +149,7 @@ Sessions start in ~/.claude/web/workspace and run with your local credentials an
 | 会话 | 标为未读 / 已读 | `U` | 未读的会话点开后自动变成已读 |
 | 会话 | 置顶此会话 / 取消置顶 | `P` | 移到“置顶”段，刷新后保留 |
 | 会话 | 重命名 | `R` | 行内编辑，`Enter` 保存，`Esc` 取消 |
+| 会话 | 会话配置 | `C` | 选配置方案、单独开关插件、MCP 服务器、channel 和 hooks，见 [Claude Web 会话配置](web-session-config.md) |
 | 会话 | 移至项目 › | | 子菜单里选一个项目；会话从“最近目录”移到项目的任务列表，搜索仍能找到 |
 | 会话 | 封存 / 取消封存 | `A` | 封存后从列表移走，搜索仍能找到；在搜索结果里右键已封存的会话，同一位置是“取消封存”，放回列表 |
 | 会话 | 删除 | `D` | 菜单里再确认一次；先结束会话，再删除它的 transcript 和上传目录 `~/.claude/web/uploads/<session id>/` |
