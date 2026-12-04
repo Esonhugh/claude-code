@@ -285,7 +285,7 @@
   "retry": "↻ 重試",
   "forkHere": "⑂ 從這裡分支",
   "forkFailed": "無法分支：{error}",
-  "openFolder": "在檔案管理器中開啟：{path}",
+  "openInFileManager": "在檔案管理器中開啟：{path}",
   "openLocalFailed": "無法開啟：{error}",
   "openLocal": "本機開啟",
   "openLocalTip": "用這台電腦上的預設應用程式開啟",

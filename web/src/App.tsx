@@ -2054,7 +2054,7 @@ export function App() {
               <button
                 type="button"
                 className="chip mono cwd"
-                title={t('openFolder', { path: chatCwd ?? '' })}
+                title={t('openInFileManager', { path: chatCwd ?? '' })}
                 onClick={() => view && openOnMachine(view, chatCwd)}
               >
                 {tilde(chatCwd ?? '')}

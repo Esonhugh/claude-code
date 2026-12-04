@@ -970,6 +970,42 @@ describe('i18n', () => {
     expect(Object.keys(zhHant).sort()).toEqual(keys)
   })
 
+  it('defines each key once per object in every locale file', async () => {
+    // JSON.parse keeps the last of two equal keys, so read the raw text.
+    const duplicateKeys = (source: string): string[] => {
+      const found: string[] = []
+      const stack: { keys: Set<string>; isObject: boolean; expectKey: boolean }[] = []
+      for (let i = 0; i < source.length; i++) {
+        const c = source[i]
+        if (c === '"') {
+          let j = i + 1
+          while (source[j] !== '"') j += source[j] === '\\' ? 2 : 1
+          const top = stack.at(-1)
+          if (top?.isObject && top.expectKey) {
+            const key = JSON.parse(source.slice(i, j + 1)) as string
+            if (top.keys.has(key)) found.push(key)
+            top.keys.add(key)
+            top.expectKey = false
+          }
+          i = j
+        } else if (c === '{' || c === '[') {
+          stack.push({ keys: new Set(), isObject: c === '{', expectKey: c === '{' })
+        } else if (c === '}' || c === ']') {
+          stack.pop()
+        } else if (c === ',') {
+          const top = stack.at(-1)
+          if (top?.isObject) top.expectKey = true
+        }
+      }
+      return found
+    }
+    expect(duplicateKeys('{"a": 1, "b": {"a": [{"c": 2}, {"c": 3}]}, "a": "x"}')).toEqual(['a'])
+    for (const lang of ['en', 'zh-Hans', 'zh-Hant']) {
+      const source = await Bun.file(new URL(`./locales/${lang}.json`, import.meta.url)).text()
+      expect({ lang, duplicates: duplicateKeys(source) }).toEqual({ lang, duplicates: [] })
+    }
+  })
+
   it('fills placeholders', () => {
     expect(translate('en', 'wantsToUse', { tool: 'Bash' })).toBe('Claude wants to use Bash')
   })
