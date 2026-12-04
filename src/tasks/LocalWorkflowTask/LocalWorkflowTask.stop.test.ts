@@ -8,6 +8,7 @@ import {
   pauseWorkflowTask,
   registerWorkflowTask,
 } from './LocalWorkflowTask.js'
+import { stopRefusalStatus } from '../stopTask.js'
 
 const plan: WorkflowDryRunPlan = {
   name: 'stop', description: 'probe workflow',
@@ -53,14 +54,38 @@ test('the user stopping a running workflow queues a passive notice and keeps the
   expect(await queued()).toHaveLength(1)
 })
 
-test('stopping a paused workflow or one with no tool call queues nothing', async () => {
+test('the user pausing a workflow queues a passive pause notice', async () => {
+  const { id } = registerWorkflowTask({ plan, setAppState, toolUseId: 'toolu_4', workflowRunId: 'wf_pause', scriptPath: '/s/probe.js' })
+  pauseWorkflowTask(id, setAppState)
+  pauseWorkflowTask(id, setAppState)
+  expect(task(id)).toMatchObject({ status: 'pending', pausedAt: expect.any(Number) })
+  expect(stopRefusalStatus(task(id))).toBe('paused')
+
+  const [notice, ...rest] = await queued()
+  expect(rest).toEqual([])
+  expect(notice).toMatchObject({ mode: 'task-notification', priority: 'next', passive: true, taskId: id, sdkTaskNotificationSent: true })
+  expect(notice!.value).toBe(`<task-notification>
+<task-id>${id}</task-id>
+<summary>Task "probe workflow" was paused by the user</summary>
+<note>It is not running, and no result follows until it is resumed. The user can resume it from /workflows.</note>
+<recovery>Its finished agent calls are saved. Only if the user asks you to resume it, call: Workflow({scriptPath: '/s/probe.js', resumeFromRunId: 'wf_pause'})</recovery>
+</task-notification>`)
+})
+
+test('stopping a paused workflow or one with no tool call queues no stop notice', async () => {
   const paused = registerWorkflowTask({ plan, setAppState, toolUseId: 'toolu_3' }).id
   pauseWorkflowTask(paused, setAppState)
+  expect(await queued()).toHaveLength(1)
+  clearCommandQueue()
   const untracked = registerWorkflowTask({ plan, setAppState }).id
+  pauseWorkflowTask(untracked, setAppState)
+  expect(await queued()).toEqual([])
+  const running = registerWorkflowTask({ plan, setAppState }).id
   killWorkflowTask(paused, setAppState)
-  killWorkflowTask(untracked, setAppState)
+  killWorkflowTask(running, setAppState)
 
   expect(task(paused)).toMatchObject({ status: 'killed', notified: false })
-  expect(task(untracked)).toMatchObject({ status: 'killed', notified: true })
+  expect(task(running)).toMatchObject({ status: 'killed', notified: true })
+  expect(stopRefusalStatus(task(paused))).toBe('killed')
   expect(await queued()).toEqual([])
 })
