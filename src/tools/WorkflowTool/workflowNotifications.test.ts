@@ -84,7 +84,13 @@ for (const entry of ['plan', 'script'] as const) {
       const notifications = dequeueAllMatching(command => command.mode === 'task-notification')
       const sdk = drainSdkEvents().filter(event => event.subtype === 'task_notification')
       if (status === 'paused') {
-        expect(notifications).toEqual([])
+        // Like official 2.1.332, the pause leaves one passive notice for the next prompt; the run isn't over.
+        expect(notifications).toHaveLength(1)
+        expect(notifications[0]).toMatchObject({ priority: 'next', passive: true })
+        const text = String(notifications[0]!.value)
+        expect(text).toContain(`<task-id>${finished.id}</task-id>`)
+        expect(text).toContain('<summary>Task "Description &lt;safe&gt;" was paused by the user</summary>')
+        expect(text).not.toContain('<status>')
         expect(sdk).toEqual([])
         expect(finished.notified).toBe(false)
         return

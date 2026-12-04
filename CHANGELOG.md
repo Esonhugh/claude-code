@@ -12,6 +12,17 @@
 - `## 2.1.88 base` 是唯一基线条目，固定放在文件末尾，不作为 release note。
 - `bun run check:changelog` 是格式规范的可执行门禁；发布时还会校验 tag 版本与最新发布条目一致。
 
+## 2026-12-03 - 暂停 workflow 时通知 Claude，停止暂停中的 workflow 时报告 paused
+
+### 变更内容
+
+- 在 `/workflows` 或后台任务列表里暂停 workflow 时，和官方 2.1.332 一样排入一条被动通知：Claude 在你下一条消息里收到 `Task "<描述>" was paused by the user`、"恢复前不会有结果"的说明和续跑用的 `Workflow({scriptPath, resumeFromRunId})`；暂停本身不开新一轮回复（#1408）。
+- 对暂停中的 workflow 调用 `TaskStop` 时，错误信息和官方一样写 `(status: paused)`，之前写的是 `(status: pending)`（#1408）。
+
+### 测试覆盖
+
+- `LocalWorkflowTask.stop.test.ts` 覆盖暂停通知的完整文本、重复暂停只排一条、没有工具调用来源时不排通知、停止暂停中的 workflow 不排停止通知，以及 `stopRefusalStatus` 对暂停和已结束任务的返回值。
+
 ## 2026-12-03 - MCP OAuth 回调结果页对齐官方版本
 
 ### 变更内容
