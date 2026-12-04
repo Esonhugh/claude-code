@@ -18,11 +18,12 @@
 
 #### 修复
 
-- `src/utils/plugins/cacheUtils.gc.test.ts` 的用例通过后删除自己分配的 `cc-cache-gc-case-*` 目录（每个约 18 MB 转译缓存），只在失败时保留作排查证据；此前每次运行留下约 380 MB，多次运行后占满磁盘（#1696）。
+- `src/utils/plugins/cacheUtils.gc.test.ts` 的子进程不再生成私有转译缓存（`BUN_RUNTIME_TRANSPILER_CACHE_PATH=0`），用例通过后异步删除自己分配的 `cc-cache-gc-case-*` 目录，只在失败时保留作排查证据；目录分配后立即打印 `PLUGIN_CACHE_GC_OWNED_ROOT`，初始化中途失败也能定位。此前每个用例留下约 18 MB 转译缓存，每次运行约 380 MB，多次运行后占满磁盘（#1696）。
 
 ### 测试覆盖
 
-- `bun test src/utils/plugins/cacheUtils.gc.test.ts` 全部通过，运行前后 `$TMPDIR` 中 `cc-cache-gc-case-*` 的数量不变（#1696）。
+- 新增用例在独立临时根下运行一个子进程用例，断言其退出后自有目录已删除；去掉清理语句时该用例失败（#1696）。
+- `bun test src/utils/plugins/cacheUtils.gc.test.ts` 连续两次 21 个用例全部通过，运行后 `$TMPDIR` 中不残留 `cc-cache-gc-*` 目录（#1696）。
 
 ## 2026-12-03 - MCP OAuth 回调结果页对齐官方版本
 
