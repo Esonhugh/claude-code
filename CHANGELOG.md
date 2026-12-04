@@ -36,6 +36,19 @@
 - 新增 `src/services/mcp/config.sessionMcpServers.test.ts`、`src/server/backends/dangerousBackend.test.ts`、`src/web/sessionConfig.test.ts`、`web/src/sessionConfig.test.ts`：MCP 覆盖、去掉 web 自身的 `--settings`、配置合并与 channel 接收者（#796）。
 - 更新 `src/web/projectsDb.test.ts`、`src/web/webServer.test.ts`、`src/server/server.test.ts`：迁移幂等、方案增删改、会话配置接口、协调者方案、重启时保留或替换配置（#796）。
 
+## 2026-12-03 - MCP OAuth 回调结果页对齐官方版本
+
+### 变更内容
+
+#### 修复
+
+- MCP OAuth 和 XAA IdP 登录完成后，浏览器里的本地回调页改为官方 2.1.322 的样式：像素动画、serif 标题、失败时的错误详情框、跟随系统的浅色/深色主题，成功页 1.5 秒后尝试自动关闭（#1666）。
+- MCP OAuth 回调 listener 对 `/callback` 以外的路径返回 404 页面并提示正确的 `redirect_uri`，此前不返回响应、连接一直挂起；state 校验先于 provider 的 `error`，与官方一致（#1666）。
+
+### 测试覆盖
+
+- `src/services/mcp/oauthCallbackPage.test.ts`：MCP 与 XAA 两个 listener 的路径、state、error、code 响应矩阵和状态码，错误文案的 HTML 转义，像素动画与 reduced-motion 静止帧输出（#1666）。
+
 ## 2026-12-02 - 记忆工具改为 Recall + Remember：按使用判断过时、可恢复的回收站
 
 ### 变更内容
