@@ -12,6 +12,22 @@
 - `## 2.1.88 base` 是唯一基线条目，固定放在文件末尾，不作为 release note。
 - `bun run check:changelog` 是格式规范的可执行门禁；发布时还会校验 tag 版本与最新发布条目一致。
 
+## 2026-12-05 - command 插件策略锁定回退与上下文消息形态文档说明（#1668、#1680）
+
+### 变更内容
+
+#### 修复
+
+- 对齐托管策略下的 command 来源插件锁定判断与 `--json` 错误码：`isMarketplaceCommandLockdown()` 在未显式配置 `disableCommandPluginSources` 时补充回退至 `policy.disableAllHooks === true`，并在 `installFromCommand()` 拒绝时携带 `failureCode: "command_source_inactive"`，与 `updatePluginOp` 保持一致（#1668）。
+
+#### 文档
+
+- 在 `docs/features/mods.md` 的简体中文、英文与繁体中文三语章节中补充说明后台任务通知、`# Environment` 与延迟工具列表保留 `role: "user"` `<system-reminder>` 形态的原因：兼容经由 Bedrock、Vertex 与第三方 API 网关的请求路径，并避免会话恢复重序列化带来额外的 prompt cache 未命中（#1680）。
+
+### 测试覆盖
+
+- 更新 `src/services/plugins/pluginOperations.commandSource.test.ts` 与 `src/services/plugins/pluginCliCommands.json.test.ts`，覆盖 `disableAllHooks: true` 锁定、`disableCommandPluginSources: false` 解除覆盖，以及 `command_source_inactive` JSON/stderr 输出（#1668）。
+
 ## 2026-12-05 - plugin CLI 退出行为、结构化 JSON 输出与内置 Anthropic Directory 对齐（#1691、#1694、#1674）
 
 ### 变更内容

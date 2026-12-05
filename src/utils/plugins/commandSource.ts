@@ -243,7 +243,9 @@ export async function installFromCommand(
   },
 ): Promise<{ contentVersion: string; sourceProducerPath: string }> {
   // Official 2.1.332 Pji: the lockdown wins over any consent.
-  if (isMarketplaceCommandLockdown()) throw new PluginRefusalError(COMMAND_SOURCES_DISABLED_MESSAGE)
+  if (isMarketplaceCommandLockdown()) {
+    throw new PluginRefusalError(COMMAND_SOURCES_DISABLED_MESSAGE, 'command_source_inactive')
+  }
   assertConsent(source, options.consent, options.pluginId)
   if (source.mode === 'link' && getPlatform() === 'windows') {
     throw new Error(

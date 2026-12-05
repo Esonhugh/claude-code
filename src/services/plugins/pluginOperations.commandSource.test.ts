@@ -331,21 +331,26 @@ if (
       asked = true
       return true
     }
-    await underPolicy({ allowManagedHooksOnly: true }, async () => {
-      await expect(ops.installPluginOp('made@mkt', 'project', { confirmCommandSource })).rejects.toThrow(DISABLED)
-      expect(await ops.updatePluginOp('made@mkt', 'user', { confirmCommandSource })).toMatchObject({
-        success: false,
-        aborted: true,
-        message: DISABLED,
-        failureCode: 'command_source_inactive',
+    for (const policy of [{ allowManagedHooksOnly: true }, { disableAllHooks: true }]) {
+      await underPolicy(policy, async () => {
+        await expect(ops.installPluginOp('made@mkt', 'project', { confirmCommandSource })).rejects.toMatchObject({
+          message: DISABLED,
+          failureCode: 'command_source_inactive',
+        })
+        expect(await ops.updatePluginOp('made@mkt', 'user', { confirmCommandSource })).toMatchObject({
+          success: false,
+          aborted: true,
+          message: DISABLED,
+          failureCode: 'command_source_inactive',
+        })
       })
-    })
-    // An explicit false lifts allowManagedHooksOnly's lockdown.
-    await underPolicy({ allowManagedHooksOnly: true, disableCommandPluginSources: false }, async () => {
-      expect((await ops.updatePluginOp('made@mkt', 'user')).success).toBe(true)
-    })
+      // An explicit false lifts allowManagedHooksOnly / disableAllHooks lockdown.
+      await underPolicy({ ...policy, disableCommandPluginSources: false }, async () => {
+        expect((await ops.updatePluginOp('made@mkt', 'user')).success).toBe(true)
+      })
+    }
     expect(asked).toBe(false)
-    expect(ran()).toEqual(['first', 'second', 'second', 'second'])
+    expect(ran()).toEqual(['first', 'second', 'second', 'second', 'second'])
   })
 
   test('the managed lockdown keeps an installed command-sourced plugin from loading', async () => {
