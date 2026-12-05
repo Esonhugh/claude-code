@@ -32,6 +32,10 @@ import { has1mContext } from '../context.js'
 import { getGlobalConfig } from '../config.js'
 import { isAnt } from 'src/utils/userType.js'
 import {
+  getGeminiModelDiscoveryCacheKey,
+  getGeminiModelOptions,
+} from './geminiModelOptions.js'
+import {
   getFirstPartyModelCacheKey,
   getGatewayModelOptions,
   getModelDiscoveryCacheKey,
@@ -272,15 +276,22 @@ function getOpusPlanOption(): ModelOption {
 // Each user tier (ant, Max/Team Premium, Pro/Team Standard/Enterprise, PAYG 1P, PAYG 3P) has its own list.
 function getCachedModelOptions(): ModelOption[] | undefined {
   const config = getGlobalConfig()
-  if (getAPIProvider() !== 'openai') {
-    const cacheKey = getFirstPartyModelCacheKey()
+  const provider = getAPIProvider()
+  if (provider === 'openai') {
+    const cacheKey = getModelDiscoveryCacheKey()
+    return config.additionalModelOptionsCacheKey === cacheKey
+      ? (config.additionalModelOptionsCache ?? [])
+      : undefined
+  }
+  if (provider === 'gemini') {
+    const cacheKey = getGeminiModelDiscoveryCacheKey()
     return cacheKey && config.additionalModelOptionsCacheKey === cacheKey
       ? config.additionalModelOptionsCache
       : undefined
   }
-  const cacheKey = getModelDiscoveryCacheKey()
-  return config.additionalModelOptionsCacheKey === cacheKey
-    ? (config.additionalModelOptionsCache ?? [])
+  const cacheKey = getFirstPartyModelCacheKey()
+  return cacheKey && config.additionalModelOptionsCacheKey === cacheKey
+    ? config.additionalModelOptionsCache
     : undefined
 }
 
@@ -437,6 +448,11 @@ function getProviderModelOptions(fastMode: boolean): ModelOption[] {
   const discoveredModelOptions = getCachedModelOptions()
   if (getAPIProvider() === 'openai') {
     return discoveredModelOptions ?? getOpenAIModelOptions()
+  }
+  if (getAPIProvider() === 'gemini') {
+    return discoveredModelOptions && discoveredModelOptions.length > 0
+      ? discoveredModelOptions
+      : getGeminiModelOptions()
   }
 
   if (isAnt()) {

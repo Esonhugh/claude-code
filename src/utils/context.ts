@@ -10,12 +10,18 @@ import { getFirstPartyModelCacheKey } from './model/firstPartyModelCacheKey.js'
 import { CANONICAL_MODEL_IDS } from './model/configs.js'
 import { firstPartyNameToCanonical, getCanonicalName } from './model/model.js'
 import { getModelCapability } from './model/modelCapabilities.js'
+import { getGeminiCatalogContextWindow } from './model/geminiModelOptions.js'
 import { getGatewayModelContextWindow, getOpenAICatalogContextWindow } from './model/openaiModelOptions.js'
 import { isAnt } from 'src/utils/userType.js'
 
 
 function isOpenAI1MModel(model: string): boolean {
   return /^(gpt-5\.6-(sol|terra|luna)|gpt-6-astra)(\[1m\])?$/i.test(model)
+}
+
+function isGemini1MModel(model: string): boolean {
+  const normalized = model.replace(/^models\//i, '')
+  return /^gemini-(?:2\.5|3(?:\.\d+)?|4(?:\.\d+)?)-/i.test(normalized)
 }
 
 const recognizedModels = new Set<string>([
@@ -235,6 +241,14 @@ export function getContextWindowForModel(
   const catalogWindow = getOpenAICatalogContextWindow(is1mContextDisabled() ? model.replace(/\[1m\]$/i, '') : model)
   if (catalogWindow) return catalogWindow
 
+  const geminiCatalogWindow = getGeminiCatalogContextWindow(model)
+  if (geminiCatalogWindow && geminiCatalogWindow >= 100_000) {
+    return geminiCatalogWindow > MODEL_CONTEXT_WINDOW_DEFAULT &&
+      is1mContextDisabled()
+      ? MODEL_CONTEXT_WINDOW_DEFAULT
+      : geminiCatalogWindow
+  }
+
   // [1m] is a client-side opt-in, not permission to exceed an API input limit.
   if (has1mContext(model)) {
     return isOpenAI1MModel(model) ? 922_000 : 1_000_000
@@ -275,6 +289,9 @@ export function getContextWindowForModel(
     // Official total window is 1,050,000: input 922,000 + output 128,000.
     // Local compaction decisions must use the input ceiling, not the total.
     return is1mContextDisabled() ? MODEL_CONTEXT_WINDOW_DEFAULT : 922_000
+  }
+  if (isGemini1MModel(model)) {
+    return is1mContextDisabled() ? MODEL_CONTEXT_WINDOW_DEFAULT : 1_000_000
   }
 
   if (betas?.includes(CONTEXT_1M_BETA_HEADER) && modelSupports1M(model)) {

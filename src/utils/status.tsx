@@ -5,6 +5,7 @@ import { color, Text } from '../ink.js'
 import type { MCPServerConnection } from '../services/mcp/types.js'
 import {
   getAccountInformation,
+  getGeminiBaseUrl,
   isAnthropicAuthEnabled,
   isClaudeAISubscriber,
 } from './auth.js'
@@ -402,6 +403,7 @@ export function buildAPIProviderProperties(): Property[] {
       vertex: 'Google Vertex AI',
       foundry: 'Microsoft Foundry',
       openai: 'OpenAI',
+      gemini: 'Google Gemini',
     }[apiProvider]
 
     properties.push({
@@ -470,6 +472,14 @@ export function buildAPIProviderProperties(): Property[] {
       properties.push({
         label: 'OpenAI base URL',
         value: openAIBaseUrl,
+      })
+    }
+  } else if (apiProvider === 'gemini') {
+    const geminiBaseUrl = getGeminiBaseUrl()
+    if (geminiBaseUrl) {
+      properties.push({
+        label: 'Gemini base URL',
+        value: geminiBaseUrl,
       })
     }
   } else if (apiProvider === 'foundry') {

@@ -189,7 +189,10 @@ function EffortPicker({
     )
       ? GATEWAY_EFFORT_LEVELS
       : getSupportedEffortLevelsForModel(model).filter(
-          level => level !== 'minimal' || getAPIProvider() === 'openai',
+          level =>
+            level !== 'minimal' ||
+            getAPIProvider() === 'openai' ||
+            getAPIProvider() === 'gemini',
         )
     // A configured level (settings or CLAUDE_CODE_EFFORT_LEVEL) is sent as-is
     // even when the model allowlist lacks it, so the slider shows and marks it.

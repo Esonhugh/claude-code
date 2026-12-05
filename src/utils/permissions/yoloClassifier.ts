@@ -1682,7 +1682,9 @@ function getClassifierModel(): string {
   }
   const envModel = vetAutoModeModelEnv(process.env.CLAUDE_CODE_AUTO_MODE_MODEL)
   if (envModel) return envModel
-  if (getAPIProvider() === 'openai') return mainModel
+  if (getAPIProvider() === 'openai' || getAPIProvider() === 'gemini') {
+    return mainModel
+  }
   const sonnet5 = sonnet5ClassifierProbe === 'demoted' ? undefined : getDefaultSonnet5Classifier(mainModel)
   return sonnet5 ?? getFallbackClassifierModel(mainModel)
 }

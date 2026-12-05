@@ -12,6 +12,25 @@
 - `## 2.1.88 base` 是唯一基线条目，固定放在文件末尾，不作为 release note。
 - `bun run check:changelog` 是格式规范的可执行门禁；发布时还会校验 tag 版本与最新发布条目一致。
 
+## 2026-12-06 - 新增 Google Gemini provider 与 API key 交互配置支持（#1712）
+
+### 变更内容
+
+#### 新增
+
+- 新增 Google Gemini provider 支持（`CLAUDE_CODE_USE_GEMINI=1`）：当未配置 `GEMINI_API_KEY` 时，交互启动自动弹出 `GeminiAuthFlow` 引导配置 `GEMINI_API_KEY`（掩码输入）与 `GEMINI_BASE_URL`（默认 Google 官方接口 `https://generativelanguage.googleapis.com`，可自定义代理网关），保存至 `~/.gemini/auth.json`（权限 `0600`），并支持通过 `/login` 重新配置（#1712）。
+- 新增原生 Gemini REST/SSE 兼容客户端 `src/services/api/gemini-compat.ts`：对接 `v1beta/models/{model}:streamGenerateContent?alt=sse` 与 `:countTokens`（通过 `x-goog-api-key` 请求头鉴权），实现 JSON Schema 递归清洗、系统提示与多轮消息转换、工具调用与多模态返回、`thoughtSignature` 跨轮次保留与凭据切换清理、按代数隔离的 `thinkingLevel`（Gemini 3/4）/ `thinkingBudget`（Gemini 2.5）思考配置，以及 Google Search grounding 到 `WebSearch` 结果块的映射（#1712）。
+- 优化 Gemini 缓存与用量统计：默认在 Gemini 下关闭延迟工具搜索以保持 `tools` 前缀静态、剥离易变 `x-anthropic-billing-header`、输出 wire prefix 调试诊断日志，按非重复口径映射 `cachedContentTokenCount` 与 `thoughtsTokenCount`，并支持 Gemini 2.5/3 可选显式缓存（`CLAUDE_CODE_GEMINI_EXPLICIT_CACHE=1` + `CLAUDE_CODE_GEMINI_CACHE_TTL`）（#1712）。
+- 补齐 Gemini provider 全链路对齐：新增 `GET /models` 动态模型发现（`src/utils/model/geminiModelOptions.ts`）与内置目录回退、默认模型别名（`opus`→`gemini-4-carbon`、`sonnet`→`gemini-4-neon`、`haiku`→`gemini-4-hydrogen`）、独立设置项 `geminiModel`、1M 上下文窗口、Gemini 4/3/2.5 缓存折扣价格表，以及 `/status`、`/model`、`/effort` 与 SDK schema 支持（#1712）。
+
+#### 文档
+
+- 新增三语功能文档 `docs/features/gemini-provider.md` 并在 `docs/features/README.md` 三语索引中链接（#1712）。
+
+### 测试覆盖
+
+- 新增 `src/services/api/gemini-compat.test.ts`、`src/services/gemini-auth/storage.test.ts`、`src/utils/model/geminiModelOptions.test.ts` 并扩展 `src/utils/status.apiProvider.test.ts`，覆盖 URL 归一化、Schema 清洗、消息与工具转换、`thoughtSignature` 往返与清理、`thinkingConfig`、缓存用量与可选显式缓存、SSE 流与错误重试、凭据优先级与 `0600` 权限、模型发现、上下文窗口、价格计算与 `/status` 输出（#1712）。
+
 ## 2026-12-05 - 移除内置 anthropic-plugin-directory 并记录本 fork 有意差异（#1674）
 
 ### 变更内容

@@ -70,10 +70,13 @@ export function listSdkBackgroundTasks(state: AppState) {
     }))
 }
 
-// Official Claude Code reads the same `model` key, so an OpenAI model id saved
-// there would be sent to Anthropic. The OpenAI provider keeps its own key.
-function savedModelKey(): 'model' | 'openaiModel' {
-  return getAPIProvider() === 'openai' ? 'openaiModel' : 'model'
+// Official Claude Code reads the same `model` key, so an OpenAI or Gemini model
+// id saved there would be sent to Anthropic. Each provider keeps its own key.
+function savedModelKey(): 'model' | 'openaiModel' | 'geminiModel' {
+  const provider = getAPIProvider()
+  if (provider === 'openai') return 'openaiModel'
+  if (provider === 'gemini') return 'geminiModel'
+  return 'model'
 }
 
 export function onChangeAppState({

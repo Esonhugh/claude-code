@@ -53,6 +53,7 @@ import { isEnvTruthy, isRunningOnHomespace } from './utils/envUtils.js'
 import { type FpsMetrics, FpsTracker } from './utils/fpsTracker.js'
 import { updateGithubRepoPathMapping } from './utils/githubRepoPathMapping.js'
 import { applyConfigEnvironmentVariables } from './utils/managedEnv.js'
+import { shouldShowGeminiAutoLogin } from './utils/geminiAutoLogin.js'
 import { shouldShowOpenAIAutoLogin } from './utils/openaiAutoLogin.js'
 import type { PermissionMode } from './utils/permissions/PermissionMode.js'
 import { getBaseRenderOptions } from './utils/renderOptions.js'
@@ -257,6 +258,13 @@ export async function showSetupScreens(
     const { OpenAIOAuthFlow } = await import('./components/OpenAIOAuthFlow.js')
     await showSetupDialog(root, done => (
       <OpenAIOAuthFlow onDone={done} onExit={() => gracefulShutdownSync(0)} />
+    ))
+  }
+
+  if (shouldShowGeminiAutoLogin()) {
+    const { GeminiAuthFlow } = await import('./components/GeminiAuthFlow.js')
+    await showSetupDialog(root, done => (
+      <GeminiAuthFlow onDone={done} onExit={() => gracefulShutdownSync(0)} />
     ))
   }
 

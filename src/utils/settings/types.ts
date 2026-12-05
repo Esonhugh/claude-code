@@ -423,6 +423,12 @@ export const SettingsSchema = lazySchema(() =>
         .describe(
           'Default model when CLAUDE_CODE_USE_OPENAI is set. Kept apart from model, which official Claude Code also reads',
         ),
+      geminiModel: z
+        .string()
+        .optional()
+        .describe(
+          'Default model when CLAUDE_CODE_USE_GEMINI is set. Kept apart from model, which official Claude Code also reads',
+        ),
       fallbackModel: z
         .array(z.string())
         .optional()

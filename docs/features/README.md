@@ -40,6 +40,7 @@
 | 领域 | 功能 | 说明 |
 | --- | --- | --- |
 | 模型与 Provider | [OpenAI / Codex provider](openai-provider.md) | 把 Claude Code 的模型换成 OpenAI（GPT / Codex）：用 ChatGPT 账号登录或 API key，工具、界面、命令照常使用 |
+|  | [Google Gemini provider](gemini-provider.md) | 把 Claude Code 的模型换成 Google Gemini（`CLAUDE_CODE_USE_GEMINI=1`）：首次启动主动配置 `GEMINI_API_KEY` 与 `GEMINI_BASE_URL`（默认 Google 接口），原生支持流式工具调用、思考签名、Google Search grounding 与前缀缓存 |
 |  | [OpenAI 网络安全档位（Daybreak）](openai-provider.md#网络安全访问档位daybreak) | OpenAI provider 下用 `/daybreak blue\|red\|off` 切换 OpenAI 的网络安全访问档位，请求自动带上 `access_programs` |
 |  | [模型自动发现与 Gateway](model-discovery.md) | 走自己的 API 网关或 OpenAI 兼容服务时，自动把网关提供的模型列进 `/model`，不用手打模型名 |
 |  | [请求韧性：重试、回退模型与默认模型](request-resilience.md) | API 过载或断线时自动重试；主模型一直过载就换备用模型；可以让无人值守任务一直等到额度恢复 |
@@ -131,6 +132,7 @@ An [interactive scatter plot](https://claude.ai/artifact/5c7HFWBN11ZAVcFHConfbm)
 | Area | Feature | Description |
 | --- | --- | --- |
 | Models and providers | [OpenAI / Codex provider](openai-provider.md) | Swap Claude Code's model for OpenAI (GPT / Codex): sign in with a ChatGPT account or an API key; tools, UI and commands work as usual |
+|  | [Google Gemini provider](gemini-provider.md) | Swap Claude Code's model for Google Gemini (`CLAUDE_CODE_USE_GEMINI=1`): proactively configures `GEMINI_API_KEY` and `GEMINI_BASE_URL` (defaulting to Google's API) with native streaming tool calling, thought signatures, Google Search grounding, and prefix caching |
 |  | [OpenAI cybersecurity access tier (Daybreak)](openai-provider.md#网络安全访问档位daybreak) | With the OpenAI provider, `/daybreak blue\|red\|off` switches OpenAI's cybersecurity access tier and requests carry `access_programs` automatically |
 |  | [Model discovery and gateways](model-discovery.md) | When you use your own API gateway or an OpenAI-compatible service, the gateway's models appear in `/model` automatically, no typing model names |
 |  | [Request resilience: retries, fallback and default models](request-resilience.md) | Retries automatically on API overload or dropped connections; switches to a fallback model if the main one stays overloaded; unattended tasks can wait until quota comes back |
@@ -223,6 +225,7 @@ An [interactive scatter plot](https://claude.ai/artifact/5c7HFWBN11ZAVcFHConfbm)
 | 領域 | 功能 | 說明 |
 | --- | --- | --- |
 | 模型與 Provider | [OpenAI / Codex provider](openai-provider.md) | 把 Claude Code 的模型換成 OpenAI（GPT / Codex）：用 ChatGPT 帳號登入或 API key，工具、介面、命令照常使用 |
+|  | [Google Gemini provider](gemini-provider.md) | 把 Claude Code 的模型換成 Google Gemini（`CLAUDE_CODE_USE_GEMINI=1`）：首次啟動主動設定 `GEMINI_API_KEY` 與 `GEMINI_BASE_URL`（預設 Google 介面），原生支援串流工具呼叫、思考簽章、Google Search grounding 與前綴快取 |
 |  | [OpenAI 網路安全檔位（Daybreak）](openai-provider.md#网络安全访问档位daybreak) | OpenAI provider 下用 `/daybreak blue\|red\|off` 切換 OpenAI 的網路安全訪問檔位，請求自動帶上 `access_programs` |
 |  | [模型自動發現與 Gateway](model-discovery.md) | 走自己的 API 閘道或 OpenAI 相容服務時，自動把閘道提供的模型列進 `/model`，不用手打模型名 |
 |  | [請求韌性：重試、回退模型與預設模型](request-resilience.md) | API 過載或斷線時自動重試；主模型一直過載就換備用模型；可以讓無人值守任務一直等到額度恢復 |
