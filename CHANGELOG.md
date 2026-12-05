@@ -12,6 +12,322 @@
 - `## 2.1.88 base` 是唯一基线条目，固定放在文件末尾，不作为 release note。
 - `bun run check:changelog` 是格式规范的可执行门禁；发布时还会校验 tag 版本与最新发布条目一致。
 
+## 2026-12-05 - marketplace 声明保护、密码 SSH/scp 来源过滤、@ref 显示与 command 来源记录和链接约束
+
+### 变更内容
+
+#### 修复
+
+- `claude plugin marketplace add` 与 `/plugin` 界面添加 marketplace 时检查 `policySettings` 与 `userSettings` 的 `extraKnownMarketplaces` 声明，拒绝把已声明的远端 marketplace 改指向不同远端源，且克隆阶段使用临时目录避免失败或拒绝前破坏现有缓存；`saveMarketplaceToSettings` 递归清理被替换来源的残留字段，`getTrustedExtraKnownMarketplaces` 按同目标合并且跨源替换时整对象覆盖，并为 marketplace 名称读取补全 `Object.hasOwn` 防护（#1672）。
+- 过滤和拒绝内嵌密码的 SSH/scp git marketplace URL（包括 `ssh://`、`git+ssh://`、`ssh+git://` 以及 `user:pass@host:path`），覆盖配置读取、插件加载、缓存只读查询、seed 注册与 `extraKnownMarketplaces` / `getDeclaredMarketplaces`，同时保留合法的 `user@host:path`、仓库路径中的 `@` 与已有 `known_marketplaces.json` 条目（#1685）。
+- `claude plugin marketplace list` 在配置了 `ref` 时为 `GitHub` 与 `Git` 来源附加 `@<ref>`（`Git` 来源同步保留 URL 凭据与查询参数脱敏），`--json` 字段结构保持不变（#1684）。
+- `command` 来源插件记录 12 位十六进制 `contentVersion`（有基础版本时追加 `-<digest>`，无基础版本时直接使用 `<digest>`）与规范化后的 `sourceProducerPath`；更新时依据 `contentVersion` 和迁移逻辑检测 producer 变更或移动；`mode: "link"` 支持 ZIP 缓存安全物化 staging；安装失败时在设置中显式保留 `enabledPlugins: {}`（#1693）。
+- `command` 来源 `mode: "link"` 在创建链接目标目录前校验全部顶层条目（忽略 `.git`）：顶层指向自身或目录外（`self-link` / 外部路径）以 `PluginRefusalError` 拒绝；顶层断链报错拒绝；允许顶层内部链接与子目录内嵌套外部链接，行为与官方 2.1.337 一致（#1693）。
+- 修复插件路径校验在大小写不敏感文件系统（macOS）上的用例失败，以及 `pluginLoader.pluginUrl` 用例间设置 mock 泄露问题（#1675）。
+
+#### 变更
+
+- 新增并更新云端代理工作区初始化与环境校验脚本配置，便于自动化环境准备（#1701）。
+
+### 测试覆盖
+
+- 新增 `src/utils/plugins/marketplaceManager.declarationRefusal.test.ts`（18 用例）：声明拒绝矩阵、托管策略覆盖、缓存安全、`buildReplacementPatch` 与 `Object.prototype` 名称防护（#1672）。
+- 新增 `src/utils/plugins/marketplaceManager.passwordedGit.test.ts`（20 用例）：密码 SSH/scp git URL 过滤、合法写法保留、与 `#1672`/`#1684`/`#1673` 组合场景（#1685）。
+- 新增 `src/cli/handlers/plugins.marketplaceRef.test.ts`（7 用例）：`GitHub` 与 `Git` 来源 `@ref` 显示与 `--json` 保持原结构（#1684）。
+- 新增 `src/utils/plugins/commandSource.record.test.ts` 与扩展 `src/services/plugins/pluginOperations.commandSource.test.ts`（含 `mode: "link"` 顶层符号链接越界/断链拒绝、目录与 ZIP 缓存生命周期 18+6 用例、托管锁定与版本计算）（#1693）。
+- 新增 `src/cli/handlers/plugins.issues.e2e.test.ts`（70 用例）：覆盖 `#1672`、`#1684`、`#1685`、`#1693` 的端到端功能、边界与跨特性组合测试。
+- 更新 `src/utils/plugins/validatePlugin.test.ts`、`src/utils/plugins/pluginLoader.pluginUrl.test.ts`（#1675）。
+
+## 2026-12-04 - Web 语言包拆开重复的 openFolder 键
+
+### 变更内容
+
+#### 修复
+
+- Web 界面语言包里 `openFolder` 被定义了两次，解析时后者覆盖前者，开始页「打开文件夹…」实际显示成带路径的「在文件管理器中打开：{path}」。带路径的那条文案改用新键 `openInFileManager`，三种语言同步，会话工作目录按钮的提示改用新键（#1699）。
+
+### 测试覆盖
+
+- `web/src/protocol.test.ts`：逐对象扫描三种语言包原文，任一对象出现重复键即失败；重复的 `openFolder` 曾使该测试失败（#1699）。
+
+## 2026-12-03 - plugin install/update 新增 --json 与 --accept-command，command 来源遵守托管锁定
+
+### 变更内容
+
+#### 新增
+
+- `claude plugin install` 和 `claude plugin update` 新增 `--json`：在 stdout 输出一行结果（`command`、`outcome`、`failureCode` 等字段），退出码不变；不再打印 `Installing plugin…` 和 `Checking for updates…` 进度行，失败时错误信息仍写到 stderr。设置了 `CLAUDE_CODE_RESULT_NONCE` 时原样写回结果行，并从环境中移除，后续运行的命令读不到（#1668）。
+- 因 headersHelper 或 command 来源的命令未被接受而失败时，结果行带 `shownCommand`（命令、插件、marketplace 目录版本和 `sha256`）；新增 `--accept-command <sha256>`，只接受这个 sha256 对应的那一条命令，命令或 marketplace 目录变了就不再匹配，会重新显示命令并拒绝（#1668）。
+
+#### 修复
+
+- 托管设置 `disableCommandPluginSources`（未设置时沿用 `allowManagedHooksOnly`）现在也约束 command 来源插件：安装和更新直接拒绝且不运行命令，已安装的插件不再加载，启用中的插件报告原因（#1668）。
+- 非交互终端下 `plugin install` 拒绝 headersHelper 时，`Aborted — the command was not run.` 改为写到 stdout，与官方一致；判断是否为终端改为同时检查 stdin 和 stdout（#1668）。
+- 对齐官方 2.1.337 的 `command` 来源 PTY 交互确认提示为 `Run this command now? [y/N] `；交互中输入 `n` 拒绝时，`install`（普通与 `--json`）在 stdout 输出 `Aborted.`（`failureCode: "command_source_declined"`），`update`（普通与 `--json`）在 stderr 输出 `Aborted — the command was not run.` 且 `--json` 省略 `pluginId`（`failureCode: "command_source_refused"`）（#1668）。
+
+### 测试覆盖
+
+- 新增 `src/services/plugins/pluginJsonResult.test.ts`：shownCommand 的 sha256 和目录版本与官方实测值一致、`--accept-command` 忽略大小写和首尾空白、shownCommand 仅在命令被拒时保留、nonce 只读一次、隐藏字符转义（#1668）。
+- 新增 `src/services/plugins/pluginCliCommands.json.test.ts` 与 `src/services/plugins/pluginCliCommands.commandConfirm.test.ts`：install/update 在 headersHelper 未确认、`--accept-command`、非终端与 PTY 输入 `n` 拒绝时的提示词、stdout、stderr 和退出码（#1668）。
+- `src/services/plugins/pluginOperations.commandSource.test.ts` 新增托管锁定下安装、更新被拒且不询问，以及已安装插件不加载的用例（#1668）。
+
+## 2026-12-03 - plugin update/cache：directory 插件说明行、依赖记录顺序、.in_use 在用标记对齐官方
+
+### 变更内容
+
+#### 变更
+
+- `claude plugin update` 更新从 directory marketplace 原地读取的插件且没有新版本时，先输出一行 `<name> is read from its folder, <路径>: nothing to update. Edits there take effect at the next session start or /reload-plugins.`，与官方 2.1.332 相同；实际升级了版本时不输出（#1652）。
+- 带依赖的安装先登记根插件，再按“依赖方在前、被依赖方在后”的顺序登记依赖：`installed_plugins.json`、安装提示 `(+ N dependencies: …)` 和 `marketplace remove` 的 “Also uninstalled” 列表都按这个顺序；settings 里 `enabledPlugins` 的顺序不变（#1652）。
+
+#### 修复
+
+- 插件缓存加入官方的 `.in_use` 在用标记：会话加载已启用、来自版本缓存的插件，以及发布新的缓存版本时，写入 `<版本目录>/.in_use/<pid>`（内容 `{"pid","procStart"}`），进程退出时删除文件、保留目录；过期孤立版本的回收会跳过仍有存活进程标记的版本，进程已退出或 pid 被复用的标记视为过期并删除。另一个会话更新或卸载插件后，14 天回收不再删掉正在运行的会话所用的版本（#1652）。
+
+### 测试覆盖
+
+- 新增 `src/services/plugins/pluginCliCommands.update.test.ts`：无更新时输出原地读取说明行，marketplace 条目版本变了但 plugin.json 未变仍输出，plugin.json 升级后不输出（#1652）。
+- 更新 `src/services/plugins/pluginOperations.dependencies.test.ts`：r → [x, y]、x → [z] 的安装提示、`installed_plugins.json` 顺序、settings 顺序和 `marketplace remove` 返回的卸载顺序（#1652）。
+- 新增 `src/utils/plugins/pluginInUseMarkers.test.ts`，更新 `src/utils/plugins/cacheUtils.gc.test.ts`、`src/utils/plugins/pluginInstallationHelpers.install.test.ts`：标记的路径范围、内容、`process.exit` 时删除、软链接版本不标记、过期与空标记的判定，以及回收保留有存活标记的版本、删除标记过期或无标记的版本（#1652）。
+
+## 2026-12-03 - plugin marketplace add：同名 marketplace 换来源时提示原来源和撤销方法（对齐官方版本）
+
+### 变更内容
+
+#### 修复
+
+- `claude plugin marketplace add` 以及交互式 REPL `/plugin marketplace add` 用已添加的 marketplace 名字、不同来源再次添加时，成功行（REPL 为 `Added marketplace: <name>`）后增加两行：`Marketplace '<name>' was already added from <原来源> and now points at <新来源>.`，以及撤销方法。原来源是本地目录或文件时提示 `To undo, add the previous source again.`；原来源是 GitHub、git 或 URL 时提示先从本次写入的 settings 文件（如 `.claude/settings.json`、`~/.claude/settings.json`）的 `extraKnownMarketplaces` 删除该名字再加回原来源。来源不变（`already on disk`）时不提示，文案与官方 2.1.337 一致（#1648）。
+
+### 测试覆盖
+
+- `src/utils/plugins/marketplaceManager.repoint.test.ts`：`addMarketplaceSource` 在同名换源时返回原来源、新名字和来源不变时不返回；两种撤销提示、project / local settings 路径、其他来源不带撤销提示、显示文本相同时的通用文案（#1648）。
+
+## 2026-12-03 - git marketplace 更新改为重新克隆并替换旧克隆
+
+### 变更内容
+
+#### 修复
+
+- `claude plugin marketplace update` 更新 git 来源的 marketplace 时与官方 2.1.332 一致：先用 `git ls-remote` 比较本地 HEAD 与远端；一致时不动本地克隆，有新提交、强推、sparse 路径变化或本地克隆损坏时克隆到暂存目录再替换旧克隆，并依次显示 `Cloning repository (timeout: 120s): <url>`、`Replacing the existing marketplace clone…`、`Clone complete, validating marketplace…`；不再在旧克隆上 `git pull`（#1649）。
+- 克隆失败时保留原有克隆，marketplace 仍可继续使用；设置 `CLAUDE_CODE_PLUGIN_KEEP_MARKETPLACE_ON_FAILURE` 时，远端不可达且旧克隆仍有 `marketplace.json` 则直接保留旧克隆（#1649）。
+- 更新后 `marketplace.json` 无效时，删除提示改为不带引号的 `claude plugin marketplace remove <名称>`（名称无法安全粘贴时提示改用 /plugin 或编辑 `known_marketplaces.json`），并追加 `Details: the repository does have a marketplace.json, but it isn't a valid marketplace file: ...` 说明具体解析错误；文件缺失时不显示 `Details`（#1649）。
+- `installLocation` 被改成另一个已注册 marketplace 的目录时，更新直接报 `it belongs to the registered marketplace '<名称>'` 并提示 `` Run `claude plugin marketplace remove <名称>` and re-add it. ``，不再重新克隆而覆盖那个 marketplace 的克隆（#1649）。
+
+### 测试覆盖
+
+- 新增 `src/utils/plugins/marketplaceManager.updateReclone.test.ts`：远端无变化时不重新克隆、新提交和强推后替换为全新克隆及进度文字、缺少 `.git` 的克隆被替换、远端不可达时保留旧克隆且不留暂存目录、无效 `marketplace.json` 的完整错误文字、`installLocation` 指向另一个 marketplace 时拒绝且不覆盖其克隆、`ls-remote` 探测的 stale / unreachable 结果（#1649）。
+
+## 2026-12-03 - marketplace installLocation 损坏时的删除提示对齐官方
+
+### 变更内容
+
+#### 修复
+
+- `claude plugin marketplace update` 发现 `installLocation` 不在 marketplace 缓存目录内时，提示改为与官方 2.1.332 一致的 `` Run `claude plugin marketplace remove <名称>` and re-add it. ``（名称不带引号）；名称无法安全粘贴时改为 `Remove the entry and re-add it.`（#1681）。
+
+### 测试覆盖
+
+- 新增 `src/utils/plugins/marketplaceManager.corruptedLocation.test.ts`：可粘贴名称与不可粘贴名称两种提示的完整文字（#1681）。
+
+## 2026-12-03 - marketplace 来源 URL 显示时隐藏凭据和查询参数
+
+### 变更内容
+
+#### 修复
+
+- `claude plugin marketplace list`、`/plugin` 的 marketplace 列表、添加/更新失败提示中的 URL 和 git 来源不再原样显示：去掉 `user:password@`、`#fragment`，查询参数只保留 `ref`、`branch`、`tag`、`path`、`file`、`file_path`、`version`、`format` 且值为普通字符的项，其余显示为 `***`；userinfo 后路径或查询里还有 `@`、无法判断凭据边界时整体显示为 `[redacted URL]`。`ssh://git@host`、`git@host:path` 和 GitHub `owner/repo` 写法保持不变，与官方 2.1.332 一致（#1673）。
+- 下载 marketplace 时的 `Downloading marketplace from …` 进度行和连接失败、超时、HTTP 错误提示只显示去掉凭据、查询和 fragment 的地址，git clone 进度行和调试日志同样去掉凭据与查询；`known_marketplaces.json`、settings 和 `list --json` 仍保存真实 URL，与官方一致（#1673）。
+
+### 测试覆盖
+
+- `src/utils/plugins/sourceUrlRedaction.test.ts`：userinfo、多个查询参数与白名单、编码后的 key、fragment、末尾 `/`、`[redacted URL]`、`ssh://` 与 scp 写法、GitHub 简写不变，以及只差凭据的两个来源格式化结果相同（#1648 换源提示据此显示 “from a different source”）（#1673）。
+
+## 2026-12-03 - web 预览：关闭 PDF 时不再留下未处理的 pdf.js 错误
+
+### 变更内容
+
+#### 修复
+
+- `claude web` 预览 PDF 时，在页面加载完之前关闭预览或切换到别的文件，不再在浏览器里留下 `Uncaught (in promise)`：文档关闭后仍在途中的取页请求、首页尺寸读取和关闭本身的失败都被忽略（#1670）。
+
+### 测试覆盖
+
+- `src/web/web.binary.test.ts` 的 `attaches files and previews documents by type` 在 PDF 翻页后立刻切到 RTF，原先偶发因 `pageerror` 失败；本修复不新增用例（#1670）。
+
+## 2026-12-03 - claude rm 识别经过符号链接的 worktree 路径
+
+### 变更内容
+
+#### 修复
+
+- `claude rm` 判断 worktree 是否仍被 git 登记时同时比较 `realpath` 解析后的路径，macOS 上 `/var` 下的 worktree 删除失败时重新给出 `--force-remove-worktree` 提示，不再误判为未登记（#1686）。
+
+### 测试覆盖
+
+- `src/cli/bg.test.ts`：现有 removeJob 用例在 macOS 上恢复通过，新增经符号链接记录 worktree 路径的情况（#1686）。
+
+## 2026-12-03 - progress 单测还原 stdout spy
+
+### 变更内容
+
+#### 修复
+
+- `src/cli/progress.test.ts` 在每个用例后还原 `process.stdout.write` 和 `console` 的 spy，同进程运行的 `bg.test.ts` 不再收到残留的 `Adding marketplace…` 输出（#1688）。
+
+### 测试覆盖
+
+- `bun test src/cli/progress.test.ts src/cli/bg.test.ts`：`respawn --all` 用例通过（#1688）。
+
+## 2026-12-03 - 插件：支持 archive 来源（下载、sha256、headers 与 headersHelper）与托管策略（对齐官方版本）
+
+### 变更内容
+
+#### 新增
+
+- marketplace 条目可以使用 `archive` 来源：只接受 https 地址，拒绝 localhost、云元数据地址、内网、回环和链路本地地址（包括嵌在 IPv6 里的 IPv4 地址）；最多跟随 5 次重定向且每次都重新检查；下载上限 256 MiB、超时 120 秒；校验 `sha256`；解压后只有一层目录时自动去掉这层目录。此前安装这类插件会报 `Source type "archive" is not supported`（#1624、#1629）。
+- `archive` 条目可以写 `headers`，下载时一并发送；marketplace 自身的 `headers` 只发给同源地址；会影响路由或身份的请求头会被丢弃（#1629）。
+- 插件没有声明版本时，用 archive `sha256` 的前 12 位十六进制作为版本。此前会缓存到 `unknown/`，之后 `plugin update` 总是提示已是最新（#1630）。
+- `archive` 条目可以用 `headersHelper` 运行本地命令生成请求头。运行前先显示 `Fetching this plugin's archive sends helper-minted headers to <url>; the local command it runs (headersHelper) is: <cmd>`，需要 `-y` 或在 `Run this command now? [y/N]` 回答 `y`；非终端环境又没有 `-y` 时以退出码 1 结束，安装提示 `Aborted — the command was not run.`，更新提示 `Aborted — the headersHelper command was not confirmed, so it was not run.`。命令在配置目录下运行，超时 10 秒，输出必须是值为字符串的 JSON 对象。启动时的自动安装、依赖安装和 `/plugin` 界面都不会运行它（#1633）。
+- 新增托管设置 `disableCommandPluginSources`，未设置时跟随 `allowManagedHooksOnly`；开启后只有托管 `extraKnownMarketplaces` 里列出的 marketplace 才能运行 `headersHelper`。远程托管设置同样生效，检查会等远程设置加载完成（#1641、#1644）。
+
+#### 修复
+
+- `claude plugin validate` 增加三项检查：`headersHelper` 没有配 `strict: false` 报错；`headersHelper` 没有配 `sha256` 给出警告；`headers` 里有影响路由的请求头给出警告（#1624）。
+- `headersHelper` 含不可打印字符、连续 4 个及以上空格或超过 500 个字符时，加载时把该条目判为无效，提示 `This plugin's marketplace entry is invalid: headersHelper: …`（#1636）。
+- 因策略拒绝安装时，直接打印拒绝原因，不再带 `✘ Failed to install plugin …:` 前缀（#1641）。
+
+### 测试覆盖
+
+- `src/utils/plugins/archiveInstall.test.ts`：archive 下载的地址与重定向检查、大小与超时上限、sha256 校验、目录剥离、headers 来源规则、无版本时的 sha256 版本号，以及托管策略下拒绝运行 `headersHelper`（#1629、#1630、#1633、#1641）。
+- `src/utils/plugins/validatePlugin.test.ts`：`headersHelper`、`sha256`、路由请求头的三项校验，以及 `headersHelper` 字符与长度限制（#1624、#1636）。
+- `src/services/plugins/pluginOperations.entryHelper.test.ts`：安装和更新前的 `headersHelper` 确认、`-y`、非终端环境的中止提示，以及远程托管设置加载后的检查（#1633、#1644）。
+
+## 2026-12-03 - 插件命令输出与 marketplace 对齐官方：进度行、成功行、改名、更新作用域、skills 目录插件与 plugin init
+
+### 变更内容
+
+#### 新增
+
+- `~/.claude/skills/*` 和 `./.claude/skills/*` 下的文件夹作为 `<name>@skills-dir` 插件加载，项目级目录需要先信任工作区；`claude plugin list` 新增 `Skills-directory plugins (.claude/skills/*):` 分组；与已有插件重名时不加载这份副本（#1562）。
+- 新增 `claude plugin init <name>`（别名 `plugin new`）：`--with` 可选 `skills`、`agents`、`hooks`、`mcp`、`lsp`、`output-style`、`channel`；`--author`、`--author-email` 默认取 git 配置；`-f` 覆盖已有目录；托管策略可以禁用该命令（#1562）。
+
+#### 修复
+
+- 在终端里，插件命令的进度行完成后会被擦掉，成功行去掉 `Successfully`，例如 `✔ Installed plugin: ok@mk (scope: user)`；更新所有 marketplace 时显示 `Updating marketplaces...`，结束时显示 `Updated N marketplace` 或 `Updated N marketplaces`（#1612、#1613）。
+- 非终端环境下，进度行后面不再换行，`Adding marketplace…` 使用省略号 `…`（#1610）。
+- 命令失败时，错误前只保留一行进度；SSH 克隆失败的提示写出实际的 git 主机，不再一律写 GitHub（#1619）。
+- marketplace 克隆的临时目录改为 `temp_git_<时间>_<随机串>..clone`（#1621）。
+- `claude plugin marketplace list` 对本地目录来源显示 `Source: Folder (…)`（#1616）。
+- marketplace 给插件改名后，已启用的插件按新名称加载，settings 和安装记录迁移到新 id；改名目标为 `null` 时停止加载；改名的插件不算作下架（#1611）。
+- `claude plugin update` 不带 `--scope` 时依次在 local、project、user 中查找已安装的作用域；输出只在指定了作用域时才带 ` at <scope> scope`；帮助文本写为 `(default: auto-detect)`（#1632）。
+- `/plugin` 删除 marketplace 的确认框列出安装记录里该 marketplace 的全部插件，文案与官方一致：`This will also uninstall N plugins and delete their settings and saved data:`（#1608）。
+- marketplace 注册文件损坏时，安装失败并提示 `Marketplace configuration file is corrupted: …`（#1638）。
+- `strictKnownMarketplaces` 和 `blockedMarketplaces` 接受 `{"source":"pluginDirectory"}`；不允许任何外部 marketplace 时提示 `No external marketplaces are allowed.`（#1623）。
+- `plugin.json` 里可以写 `$schema` 字段（#1562）。
+
+### 测试覆盖
+
+- `src/services/plugins/pluginCliCommands.progress.test.ts`、`src/cli/exit.test.ts`、`src/cli/progress.test.ts`：终端与非终端下的进度行、成功行和失败输出（#1610、#1612、#1619）。
+- `src/utils/plugins/marketplaceManager.sshHost.test.ts`、`src/utils/plugins/marketplaceManager.cloneStaging.test.ts`：SSH 提示里的 git 主机和克隆临时目录名（#1619、#1621）。
+- `src/cli/handlers/plugins.list.test.ts`：`marketplace list` 的本地目录来源显示（#1616）。
+- `src/utils/plugins/pluginBlocklist.renames.test.ts`：插件改名的加载、迁移、`null` 目标和下架判断（#1611）。
+- `src/services/plugins/pluginOperations.lifecycle.test.ts`：`plugin update` 自动识别作用域，以及注册文件损坏时的安装报错（#1632、#1638）。
+- `src/commands/plugin/ManageMarketplaces.test.ts`：删除 marketplace 时确认框列出的插件（#1608）。
+- `src/utils/plugins/marketplacePolicy.pluginDirectory.test.ts`：`pluginDirectory` 策略项（#1623）。
+- `src/utils/plugins/skillsDirPlugins.test.ts`、`src/utils/plugins/loadPluginHooks.duplicateName.test.ts`：skills 目录插件的加载、信任和重名处理（#1562）。
+- `#1613` 只调整输出文案，由上面的进度与成功行测试覆盖。
+
+## 2026-12-03 - MCP：Skill over MCP 默认关闭，载入前用 skills/get 再确认（对齐官方版本）
+
+### 变更内容
+
+#### 变更
+
+- MCP 服务器提供的 skill 默认不再加载，需要设置 `CLAUDE_CODE_EXPERIMENTAL_SKILL_OVER_MCP=1`，且服务器协议版本不低于 `2026-07-28`；ReadMcpResourceDir 和 Codex Apps 的 skill 不受影响（#1635）。
+
+#### 修复
+
+- MCP skill 清单的校验与官方一致：`resources` 必须写明 uri、digest 和 size；名称为 kebab-case 且与 URI 最后一段相同；必须包含 `SKILL.md`；不能有重复或越出 skill 目录的资源；最多 512 个资源、总计 16 MiB、`SKILL.md` 不超过 1 MiB；载入时核对大小和 sha256（#1635）。
+- 载入 MCP skill 前先调用 `skills/get` 再确认一次，内容变化时提示 `MCP skill changed since it was listed`，服务器已不提供时提示 `MCP skill is no longer served`；比较名称时不做 URL 解码（#1642）。
+
+### 测试覆盖
+
+- `src/skills/mcpSkills.test.ts`：默认关闭与开关、协议版本、清单校验的各项上限、载入时的大小与 sha256 核对，以及 `skills/get` 再确认的两种失败提示（#1635、#1642）。
+
+## 2026-12-03 - 终端重绘保留滚动历史、全屏 transcript 搜索修复、Code Mode REPL 跟进官方
+
+### 变更内容
+
+#### 修复
+
+- 主屏幕整屏重绘不再清掉终端的滚动历史，Ghostty 使用与官方相同的清屏序列；alt screen 的行为不变（#1617）。
+- 恢复会话里格式不对的工具结果不再让 `/` 搜索和全屏展开检查出错（#1626）。
+- 全屏 transcript（`CLAUDE_CODE_NO_FLICKER=1` 时按 `ctrl+o`）里的搜索和读取行不再折叠，`/` 可以搜到它们；Code Mode 下 Grep、Glob、NotebookEdit 显示为 `Search(...)`（#1628）。
+- `/clear` 会一并清掉 Poll 结果里的 `tools-used-before-summary` 记录（#1557）。
+- Code Mode REPL 中超出上限的待处理调用返回普通错误（#1557）。
+- Code Mode REPL 的异步通道因超时或中断丢失上下文后，下一个结果会带上新的上下文提示（#1557）。
+- 队列里只有系统事件时，空闲提示符下的 Ctrl-C 和 Esc 不再被吞掉（#1557）。
+- Code Mode REPL 脚本结束时取消了未触发的定时器，会在 stderr 给出警告（#1557）。
+- Code Mode REPL 脚本失败时只显示一行错误，不再重复显示代码行（#1557）。
+- 异步通道调用结束后才到达的 `self.log` 作为迟到事件送达（#1557）。
+
+### 测试覆盖
+
+- `src/ink/terminal.clearTerminal.test.ts`：主屏幕与 alt screen 的清屏序列，以及 Ghostty 的序列（#1617）。
+- `src/components/Messages.searchSchema.test.tsx`、`src/utils/terminal.test.ts`、`src/remote/remoteDisplayTools.test.ts`：格式不对的工具结果、全屏 transcript 的搜索与 `Search(...)` 显示（#1626、#1628）。
+- `src/commands/clear/caches.test.ts`、`src/hooks/useCancelRequest.test.tsx`、`src/tools/REPLTool/REPLTool.test.ts`、`src/tools/REPLTool/UI.test.tsx`、`src/tools/REPLTool/asyncLane.test.ts`、`src/tools/REPLTool/executor/host.test.ts`：`/clear` 清理、取消按键、待处理调用上限、上下文提示、定时器警告、失败输出和迟到日志（#1557）。
+
+## 2026-12-03 - Mods：模块发布前打开的 pane 不再丢失，主线程卡顿时 hook 不再误判超时
+
+### 变更内容
+
+#### 修复
+
+- Mod 在 `session.start` 返回之后、模块发布之前打开的 pane 现在会正常显示（#1559）。
+- 主线程卡顿超过截止时间、且先处理了 `next()` 时，卡顿的时间不再算作 hook 的耗时；每次调用最多补偿一次（#1564）。
+
+### 测试覆盖
+
+- `src/services/mods/uiPanes.test.ts`：模块发布前打开的 pane（#1559）。
+- `src/services/mods/dispatchHostStallNext.test.ts`：主线程卡顿时 hook 截止时间的补偿（#1564）。
+
+## 2026-12-03 - claude web 与桌面：工作区文件、Mod 面板页签、自定义图标、用量额度、工具卡片，Coordinator 跟进官方
+
+### 变更内容
+
+#### 新增
+
+- 项目页新增只读的「工作区文件」页签，Windows、Linux、macOS 都可用；隐藏点文件、`credentials` 和 `secrets` 等敏感文件，以及 `node_modules`、`dist`、`build`、`target`、`__pycache__`、`vendor` 目录（#1551）。
+- 每个 Mod pane 在侧栏显示为单独的页签（#1553）。
+- 可以自定义图标：浏览器读取 `~/.claude/web/icon.png`，桌面应用读取 `~/.claude/desktop/icon.png`；文件不超过 1 MiB、每边不超过 1024 像素，缩放到 128 像素，重启后生效；设置了 `CLAUDE_CONFIG_DIR` 时以它代替 `~/.claude`（#1553）。
+- 设置里的用量页显示 OAuth 额度的重置时间（`{time} 重置`），以及「ChatGPT 积分余额」和「可用重置券」（#1545）。
+- 侧栏可以查看 tmux 快照、已发送的输入和工具的 JSON；图片可以放大查看；明确信任工作区后会记住这个选择（#1553）。
+
+#### 变更
+
+- GitHub 项目面板改为示例 Mod `examples/mods/github-project`，不随应用打包也不默认启用；项目标题栏的 GitHub 按钮和 `POST /api/projects/:id/github` 接口已移除（#1553）。
+- Coordinator 跟进官方：worker 的 `model` 参数生效，设置 `CLAUDE_CODE_COORDINATOR_FORCE_WORKER_INHERIT_MODEL` 时仍沿用 coordinator 的模型；只供用户调用的 skill、隐藏的 skill 和 MCP prompt 返回 "not available in coordinator mode"；`/subtask` 不再显示；coordinator 调用 Bash 时提示交给 worker；提示词同步更新，只在嵌套深度大于 1 时提到 Agent 和并行分派，并新增 "Executing user-approved actions" 一节（#1517）。
+
+#### 修复
+
+- web 对话里的 Bash 卡片折叠时显示命令的第一行非空内容，展开后依次显示说明、完整命令和结果，保留命令原有格式（#1550）。
+- Skill 卡片折叠时显示 skill 名称和参数，展开后显示完整内容和结果；输入格式不对或来自旧版本时仍按通用卡片显示（#1550）。
+- 嵌套 Coordinator 的通知归到发起它的那次运行下（#1549）。
+- 模型 id 含空格或非 ASCII 字符（例如 `Opus 5.5`）时不再返回 400 `Invalid request`（#1512）。
+- Coordinator 会话回收后保留原来的 id；同时打开同一会话时共用一个进程；切换模型时清除 effort 设置；服务端在会话开始时发送上下文窗口大小；设置请求按会话区分；重启时取消未完成的审批（#1514）。
+- 宽度超过 760px 时详情面板的遮罩不再挡住上方的点击；390px 宽度下标题栏会换行（#1553）。
+
+### 测试覆盖
+
+- `src/web/webServer.test.ts`：含空格和非 ASCII 字符的模型 id、会话回收与并发打开、工作区文件接口、图标和移除的 GitHub 接口（#1512、#1514、#1551、#1553）。
+- `src/web/projectsDb.test.ts`、`web/src/protocol.test.ts`：会话 id 保留、上下文窗口和按会话区分的设置请求（#1514）。
+- `src/commands/subtask/subtask.test.ts`、`src/coordinator/coordinatorMode.test.ts`、`src/services/tools/toolExecution.unknownTool.test.ts`、`src/tools/AgentTool/builtInAgents.test.ts`、`src/utils/processUserInput/processSlashCommand.test.ts`：Coordinator 的 worker 模型、不可用的 skill 与 prompt、`/subtask` 和提示词（#1517）。
+- `src/cli/hostControlRequests.chatgptUsage.test.ts`、`src/cli/print.sdkControlRequests.test.ts`、`src/services/api/usage.test.ts`、`src/services/api/usage-claude.test.ts`、`src/web/account.test.ts`、`web/src/components/Settings.test.ts`：OAuth 重置时间和 ChatGPT 积分、重置券（#1545）。
+- `src/tasks/LocalShellTask/foregroundSdkEvents.test.ts`、`src/tools/AgentTool/agentReport.background.test.ts`、`src/utils/task/sdkTaskEvents.test.ts`、`src/web/history.test.ts`、`web/src/projects.test.ts`：嵌套 Coordinator 通知的归属（#1549）。
+- `web/src/components/Message.test.ts`：Bash 和 Skill 工具卡片（#1550、#1553）。
+- `src/utils/configPathTrust.test.ts`、`web/src/components/WorkspaceFiles.test.ts`、`web/src/components/WorkspacePlacement.test.ts`：工作区文件页签与隐藏规则（#1551）。
+- `examples/mods/github-project/tests/github-project.test.ts`、`src/web/web.binary.test.ts`、`web/src/components/ModClient.test.ts`、`web/src/components/ProjectView.test.ts`、`web/src/components/SidePanel.test.ts`、`web/src/tmux.test.ts`：示例 Mod、Mod pane 页签、侧栏查看内容和布局（#1553）。
+
 ## 2026-12-03 - claude web 按会话配置插件、MCP、channel 和 hooks，支持配置方案
 
 ### 变更内容
