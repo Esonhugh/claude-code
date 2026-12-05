@@ -285,7 +285,7 @@
   "retry": "↻ Retry",
   "forkHere": "⑂ Fork from here",
   "forkFailed": "Could not fork: {error}",
-  "openFolder": "Open in the file manager: {path}",
+  "openInFileManager": "Open in the file manager: {path}",
   "openLocalFailed": "Could not open: {error}",
   "openLocal": "Open locally",
   "openLocalTip": "Open with the default app on this computer",
