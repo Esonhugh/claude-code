@@ -21,7 +21,7 @@ import { OFFICIAL_MARKETPLACE_NAME } from './officialMarketplace.js'
 export type PluginFetchSource =
   | 'install_counts'
   | 'marketplace_clone'
-  | 'marketplace_pull'
+  | 'marketplace_probe'
   | 'marketplace_url'
   | 'plugin_clone'
   | 'mcpb'
