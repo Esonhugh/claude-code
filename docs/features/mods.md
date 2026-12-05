@@ -16,7 +16,7 @@ Mod 是一种插件：你写一个 JavaScript / TypeScript 文件，**在 Claude
 
 写法是「中间件」：每个事件交给你的函数，你可以看一眼直接放行（`next(event)`），也可以改掉参数、拒绝，或者返回自己的结果。
 
-> Mod 运行在本机、拥有较高权限，只加载你信任的插件。
+> Mod 运行在本机、拥有较高权限，只加载你信任的插件。后台通知、环境块与延迟工具列表等被动上下文仍保留 `role: "user"` 内的 `<system-reminder>` 形态（有意与官方 `role: "system"` 差异保持兼容，具体原因见下文[对齐与差异](#对齐官方-21329-的加载校验与重载)）。
 
 <details lang="en"><summary>English</summary>
 
@@ -34,7 +34,7 @@ A Mod is a plugin: you write one JavaScript or TypeScript file that **hooks into
 
 Mods are written as middleware: each event is passed to your function, which can glance at it and let it through (`next(event)`), change its arguments, refuse it, or return its own result.
 
-> Mods run on your machine with broad permissions. Only load ones you trust.
+> Mods run on your machine with broad permissions. Only load ones you trust. Intentional difference (#1680): passive context such as task notifications, `# Environment`, and deferred-tool announcements continues to use `<system-reminder>` inside `role: "user"` messages rather than emitting `role: "system"` entries inside `messages[]`. Official builds gate `role: "system"` behind `anthropic-beta: per-turn-control-2026-07-01` (`opus-5-5` only, falling back to `role: "user"` on `4-5`/`4-6` or HTTP 400), whereas this fork commonly routes through Bedrock, Vertex, and third-party gateways that reject `role: "system"` inside `messages[]`, while preserving equivalent tail-append prompt-cache prefix reuse without risking session-resume cache misses.
 
 </details>
 <details lang="zh-Hant"><summary>繁體中文</summary>
@@ -53,7 +53,7 @@ Mod 是一種插件：你寫一個 JavaScript / TypeScript 檔案，**在 Claude
 
 寫法是「中介層」：每個事件交給你的函式，你可以看一眼直接放行（`next(event)`），也可以改掉參數、拒絕，或者返回自己的結果。
 
-> Mod 執行在本機、擁有較高權限，只載入你信任的插件。
+> Mod 執行在本機、擁有較高權限，只載入你信任的插件。有意差異（#1680）：背景工作通知、`# Environment` 與延遲工具清單等被動上下文維持包在 `role: "user"` 的 `<system-reminder>` 中，而不改為 `messages[]` 內的 `role: "system"`。官方僅在 `opus-5-5` 透過 `anthropic-beta: per-turn-control-2026-07-01` 啟用 `role: "system"`（`4-5`/`4-6` 或 HTTP 400 會退回 `user`），而本 fork 常經由 Bedrock、Vertex 與各類 API 閘道轉發（大多拒絕 `messages[]` 中的 `role: "system"`），且既有寫法同為對話尾端追加、不破壞前綴快取並可避免舊會話重載時反覆觸發快取未命中。
 
 </details>
 
@@ -546,6 +546,7 @@ if (receipt.deny === undefined && receipt.isError !== true && receipt.result.typ
 - `{"modules":[]}` 判为非法：``hooks.json must have `hooks` (the hook matchers) or `modules` (hooks modules), or both``。
 - 整个 plugin 目录或入口模块被删除时保留已加载的版本，不报 `ENOENT`，文件回来后再重载。Windows 上 plugin 根目录的监看路径比对已修正。
 - 与官方仍有的差异：官方重载时另发一条空的 `system/ui_status`，本 fork 不发；`/reload-plugins` 的汇总文案不同；TUI 里被 Mod 拒绝的工具行，官方显示 `Not run · permission denied` 和 `Reason: ...`，本 fork 显示 `Error reading file`。`hooks.json` 和 `plugin.json` 几乎同时变化时，通知里的文件名取决于 watcher 事件顺序，官方同样不固定。
+- 有意不对齐的上下文消息形态（#1680）：官方在 2.1.332 起把环境块（`# Environment ...`）、deferred tools 列表与 `<task-notification>` 等后台/被动通知拆成 `messages` 数组里独立的 `role: "system"` 消息，并在服务端配合 beta 头 `anthropic-beta: per-turn-control-2026-07-01` 控制（当前仅 `opus-5-5` 启用，`4-5`/`4-6` 或遇到 HTTP 400 时仍会回退为 `role: "user"`）。本 fork 常见部署路径经过 Bedrock、Vertex 与各类第三方 API 网关，多数网关会拒绝 `messages` 内的非首个 `system` 角色，因此有意继续保留 `role: "user"` 内的 `<system-reminder>` 封装形态；两者均在对话尾部追加而不改写历史前缀，可保持前缀缓存复用且避免恢复旧会话重序列化导致的缓存失效。
 
 **`$.store`**
 

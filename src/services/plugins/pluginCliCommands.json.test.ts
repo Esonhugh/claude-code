@@ -4,8 +4,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pluginUninstallHandler } from '../../cli/handlers/plugins.js'
 import * as shutdown from '../../utils/gracefulShutdown.js'
+import { COMMAND_SOURCES_DISABLED_MESSAGE } from '../../utils/plugins/archiveInstall.js'
 import { changedCommandSourceMessage, unreviewedCommandSourceMessage } from '../../utils/plugins/commandSource.js'
 import * as marketplaces from '../../utils/plugins/marketplaceManager.js'
+import * as settingsModule from '../../utils/settings/settings.js'
 import {
   disableAllPlugins,
   disablePlugin,
@@ -391,5 +393,42 @@ test('uninstall, enable, disable, and disable --all --json emit parity schemas a
     all: true,
     message: 'Disabled 2 plugins',
     nonce: 'nonce-1694',
+  })
+})
+
+test('install --json under policySettings.disableAllHooks emits command_source_inactive and omits ✘ Failed prefix (#1668)', async () => {
+  const src = { source: 'command' as const, command: 'echo /tmp/never-run', mode: 'copy' as const }
+  const origGetSettings = settingsModule.getSettingsForSource
+  spyOn(settingsModule, 'getSettingsForSource').mockImplementation(
+    ((source: Parameters<typeof origGetSettings>[0]) =>
+      source === 'policySettings'
+        ? { disableAllHooks: true }
+        : source === 'userSettings'
+          ? {}
+          : origGetSettings(source)) as typeof origGetSettings,
+  )
+  spyOn(marketplaces, 'loadKnownMarketplacesConfig').mockResolvedValue({
+    m: {
+      source: { source: 'directory', path: '/tmp/fake-mkt' },
+      installLocation: '/tmp/fake-mkt',
+      lastUpdated: new Date(0).toISOString(),
+    },
+  })
+  spyOn(marketplaces, 'getPluginById').mockResolvedValue({
+    entry: { name: 'made', source: src, strict: true },
+    marketplaceInstallLocation: '/tmp/fake-mkt',
+  })
+
+  await installPlugin('made@m', 'user', { json: true }).catch(() => {})
+  expect(exitCode).toBe(1)
+  expect(err).toBe(`${COMMAND_SOURCES_DISABLED_MESSAGE}\n`)
+  expect(err).not.toContain('Failed to install')
+  expect(resultLine()).toEqual({
+    command: 'install',
+    outcome: 'failed',
+    plugin: 'made@m',
+    scope: 'user',
+    message: COMMAND_SOURCES_DISABLED_MESSAGE,
+    failureCode: 'command_source_inactive',
   })
 })
