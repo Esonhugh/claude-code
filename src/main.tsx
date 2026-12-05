@@ -6850,6 +6850,10 @@ async function run(): Promise<CommanderCommand> {
       '-y, --yes',
       'Skip the --prune confirmation prompt (required when input or output is piped or redirected)',
     )
+    .option(
+      '--json',
+      'Print one machine-readable result line on stdout instead of the human message (same exit codes; not with --prune)',
+    )
     .addOption(coworkOption())
     .action(
       async (
@@ -6860,6 +6864,7 @@ async function run(): Promise<CommanderCommand> {
           keepData?: boolean
           prune?: boolean
           yes?: boolean
+          json?: boolean
         },
       ) => {
         const { pluginUninstallHandler } = await import(
@@ -6905,9 +6910,16 @@ async function run(): Promise<CommanderCommand> {
       '-s, --scope <scope>',
       `Installation scope: ${VALID_INSTALLABLE_SCOPES.join(', ')} (default: auto-detect)`,
     )
+    .option(
+      '--json',
+      'Print one machine-readable result line on stdout instead of the human message (same exit codes)',
+    )
     .addOption(coworkOption())
     .action(
-      async (plugin: string, options: { scope?: string; cowork?: boolean }) => {
+      async (
+        plugin: string,
+        options: { scope?: string; cowork?: boolean; json?: boolean },
+      ) => {
         const { pluginEnableHandler } = await import(
           './cli/handlers/plugins.js'
         )
@@ -6924,11 +6936,20 @@ async function run(): Promise<CommanderCommand> {
       '-s, --scope <scope>',
       `Installation scope: ${VALID_INSTALLABLE_SCOPES.join(', ')} (default: auto-detect)`,
     )
+    .option(
+      '--json',
+      'Print one machine-readable result line on stdout instead of the human message (same exit codes)',
+    )
     .addOption(coworkOption())
     .action(
       async (
         plugin: string | undefined,
-        options: { scope?: string; cowork?: boolean; all?: boolean },
+        options: {
+          scope?: string
+          cowork?: boolean
+          all?: boolean
+          json?: boolean
+        },
       ) => {
         const { pluginDisableHandler } = await import(
           './cli/handlers/plugins.js'

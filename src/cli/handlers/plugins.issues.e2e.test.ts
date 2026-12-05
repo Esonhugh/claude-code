@@ -949,7 +949,15 @@ describe('Tier 1: Feature Coverage', () => {
 
     const textRes = await runCliHandler(() => marketplaceListHandler({}))
     expect(textRes.code).toBe(0)
-    expect(textRes.stdout).toContain('No marketplaces configured')
+    expect(textRes.stdout).toBe(
+      [
+        'Configured marketplaces:\n',
+        '  \u276f anthropic-plugin-directory',
+        '    Source: Built in (Anthropic Directory)',
+        '',
+        '',
+      ].join('\n'),
+    )
     expect(textRes.stdout).not.toContain('ssh-pw')
     expect(textRes.stdout).not.toContain('scp-pw')
 

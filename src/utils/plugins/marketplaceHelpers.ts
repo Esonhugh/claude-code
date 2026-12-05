@@ -227,6 +227,8 @@ export function areSourcesEqual(a: MarketplaceSource, b: MarketplaceSource): boo
         a.name === (b as typeof a).name &&
         isEqual(a.plugins, (b as typeof a).plugins)
       )
+    case 'pluginDirectory':
+      return true
     default:
       return false
   }
@@ -431,6 +433,8 @@ function areSourcesEquivalentForBlocklist(
         return source.path === (blocked as typeof source).path
       case 'settings':
         return source.name === (blocked as typeof source).name
+      case 'pluginDirectory':
+        return true
       default:
         return false
     }
@@ -539,6 +543,8 @@ export function formatSourceForDisplay(source: MarketplaceSource): string {
       return 'skills-dir'
     case 'settings':
       return `settings:${source.name} (${source.plugins.length} ${plural(source.plugins.length, 'plugin')})`
+    case 'pluginDirectory':
+      return 'pluginDirectory'
     default:
       return 'unknown source'
   }

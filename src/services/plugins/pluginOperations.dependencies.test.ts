@@ -128,6 +128,8 @@ if (!process.env.PLUGIN_OPS_DEPENDENCIES_TEST_CHILD) {
   test('a plugin other enabled plugins depend on cannot be disabled alone', async () => {
     expect(await ops.disablePluginOp('base@mk')).toEqual({
       reverseDependents: ['child', 'two'],
+      disableFirst: ['child@mk', 'two@mk'],
+      failureCode: 'required_by_dependents',
       success: false,
       message:
         'base is still required by child, two. Disable those plugins first, or disable everything together: claude plugin disable child@mk && claude plugin disable two@mk && claude plugin disable base@mk',
@@ -148,6 +150,8 @@ if (!process.env.PLUGIN_OPS_DEPENDENCIES_TEST_CHILD) {
     expect((await ops.disablePluginOp('ghost@mk')).success).toBe(true)
     expect(await ops.enablePluginOp('ghost@mk')).toEqual({
       success: false,
+      failureCode: 'dependency_missing',
+      dependencies: ['nope@mk'],
       message:
         'ghost depends on nope@mk, which is not installed. Install it first: claude plugin install nope@mk',
     })

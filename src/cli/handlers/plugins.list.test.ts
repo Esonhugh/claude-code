@@ -129,10 +129,19 @@ if (!process.env.PLUGIN_LIST_TEST_CHILD) {
     expect((await ops.installPluginOp('nope', 'user')).message).toBe('Plugin "nope" not found in any configured marketplace')
   })
 
-  // As official 2.1.329 (evidence /home/ubuntu/health/mr/pd-off.txt).
+  // As official 2.1.337 (#1674): anthropic-plugin-directory is always listed first.
   test('the marketplace listing calls a directory source a folder', async () => {
     expect(await run(() => marketplaceListHandler({}))).toBe(
-      ['Configured marketplaces:\n', '  \u276f mk', `    Source: Folder (${market})`, '', ''].join('\n'),
+      [
+        'Configured marketplaces:\n',
+        '  \u276f anthropic-plugin-directory',
+        '    Source: Built in (Anthropic Directory)',
+        '',
+        '  \u276f mk',
+        `    Source: Folder (${market})`,
+        '',
+        '',
+      ].join('\n'),
     )
   })
 

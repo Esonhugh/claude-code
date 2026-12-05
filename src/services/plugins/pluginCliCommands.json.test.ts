@@ -2,9 +2,18 @@ import { afterAll, afterEach, beforeEach, expect, mock, spyOn, test } from 'bun:
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pluginUninstallHandler } from '../../cli/handlers/plugins.js'
 import * as shutdown from '../../utils/gracefulShutdown.js'
+import { changedCommandSourceMessage, unreviewedCommandSourceMessage } from '../../utils/plugins/commandSource.js'
 import * as marketplaces from '../../utils/plugins/marketplaceManager.js'
-import { installPlugin, updatePluginCli } from './pluginCliCommands.js'
+import {
+  disableAllPlugins,
+  disablePlugin,
+  enablePlugin,
+  installPlugin,
+  uninstallPlugin,
+  updatePluginCli,
+} from './pluginCliCommands.js'
 import { _resetResultNonceForTesting } from './pluginJsonResult.js'
 import * as operations from './pluginOperations.js'
 
@@ -197,4 +206,190 @@ test('update --json reports an unconfirmed headersHelper and prints the refusal 
   await updatePluginCli('a@m', undefined, { json: true, yes: true })
   expect(exitCode).toBe(0)
   expect(resultLine()).toMatchObject({ outcome: 'ok', updateOutcome: 'updated' })
+})
+
+test('install pre-confirm prints disclosure before Installing line and bare refusal on stderr (#1691)', async () => {
+  const src = { source: 'command' as const, command: 'echo /path/to/plugin', mode: 'copy' as const }
+  spyOn(operations, 'findEntryHelperForInstall').mockResolvedValue(undefined)
+  spyOn(operations, 'findCommandSourceForInstall').mockResolvedValue({ pluginId: 'cmdp2@m', source: src })
+  const install = spyOn(operations, 'installPluginOp')
+  await installPlugin('cmdp2@m', 'user').catch(() => {})
+  expect(install).not.toHaveBeenCalled()
+  expect(exitCode).toBe(1)
+  expect(out).toBe(
+    `"cmdp2" is installed by running a command from marketplace "m" on this machine:\n  echo /path/to/plugin\n  (mode "copy": its output directory is copied into the plugin cache)\n${NOT_A_TERMINAL}Installing plugin "cmdp2@m"...\n`,
+  )
+  expect(err).toBe(`${unreviewedCommandSourceMessage('cmdp2@m', src)}\n`)
+
+  reset()
+  await installPlugin('cmdp2@m', 'user', { json: true }).catch(() => {})
+  expect(exitCode).toBe(1)
+  expect(out).not.toContain('Installing plugin')
+  expect(resultLine()).toMatchObject({
+    command: 'install',
+    outcome: 'failed',
+    plugin: 'cmdp2@m',
+    scope: 'user',
+    message: unreviewedCommandSourceMessage('cmdp2@m', src),
+    failureCode: 'command_source_refused',
+    shownCommand: { kind: 'command_source', pluginId: 'cmdp2@m', command: 'echo /path/to/plugin', mode: 'copy' },
+  })
+  expect(resultLine().pluginId).toBeUndefined()
+  expect(err).toBe(`${unreviewedCommandSourceMessage('cmdp2@m', src)}\n`)
+})
+
+test('update command change refusal prints official 2.1.337 message without ✘ Failed prefix (#1691)', async () => {
+  const nextSrc = { source: 'command' as const, command: 'printf /tmp/p', mode: 'copy' as const }
+  spyOn(operations, 'updatePluginOp').mockImplementation(async (_plugin, scope, options) => {
+    await options!.confirmCommandSource!('cmdp@m', nextSrc, 'echo /tmp/p')
+    return {
+      success: false,
+      aborted: true,
+      message: changedCommandSourceMessage('cmdp@m', nextSrc),
+      pluginId: 'cmdp@m',
+      scope: scope ?? 'user',
+      failureCode: 'command_source_refused',
+    }
+  })
+  await updatePluginCli('cmdp@m', 'project', { json: true })
+  expect(exitCode).toBe(1)
+  expect(err).toBe(`${changedCommandSourceMessage('cmdp@m', nextSrc)}\n`)
+  expect(resultLine()).toMatchObject({
+    command: 'update',
+    outcome: 'failed',
+    plugin: 'cmdp@m',
+    scope: 'project',
+    failureCode: 'command_source_refused',
+    shownCommand: { kind: 'command_source', previousAcceptance: 'changed' },
+  })
+})
+
+test('install --json already installed reports installedVersion and optional availableVersion (#1694)', async () => {
+  spyOn(operations, 'findEntryHelperForInstall').mockResolvedValue(undefined)
+  spyOn(operations, 'findCommandSourceForInstall').mockResolvedValue(undefined)
+  spyOn(operations, 'installPluginOp').mockResolvedValue({
+    success: true,
+    message: 'Plugin "inpl@m" is already installed (scope: user)',
+    pluginId: 'inpl@m',
+    scope: 'user',
+    installedVersion: '1.0.0',
+    availableVersion: '2.0.0',
+  })
+  await installPlugin('inpl@m', 'user', { json: true }).catch(() => {})
+  expect(exitCode).toBe(0)
+  expect(resultLine()).toEqual({
+    command: 'install',
+    outcome: 'ok',
+    plugin: 'inpl@m',
+    pluginId: 'inpl@m',
+    scope: 'user',
+    message: 'Plugin "inpl@m" is already installed (scope: user)',
+    installedVersion: '1.0.0',
+    availableVersion: '2.0.0',
+  })
+})
+
+test('uninstall, enable, disable, and disable --all --json emit parity schemas and failure metadata (#1694)', async () => {
+  process.env.CLAUDE_CODE_RESULT_NONCE = 'nonce-1694'
+  spyOn(operations, 'uninstallPluginOp').mockResolvedValueOnce({
+    success: true,
+    message: 'Successfully uninstalled plugin: p (scope: user)',
+    pluginId: 'p@m',
+    scope: 'user',
+  })
+  await uninstallPlugin('p@m', 'user', true, false, false, true).catch(() => {})
+  expect(exitCode).toBe(0)
+  expect(resultLine()).toEqual({
+    command: 'uninstall',
+    outcome: 'ok',
+    plugin: 'p@m',
+    pluginId: 'p@m',
+    scope: 'user',
+    keptData: true,
+    message: 'Successfully uninstalled plugin: p (scope: user)',
+    nonce: 'nonce-1694',
+  })
+
+  reset()
+  spyOn(operations, 'uninstallPluginOp').mockResolvedValueOnce({
+    success: false,
+    message: 'Plugin "p@m" is enabled at project scope',
+    failureCode: 'enabled_at_project_scope',
+    installedScope: 'project',
+  })
+  await uninstallPlugin('p@m', 'user', false, false, false, true).catch(() => {})
+  expect(exitCode).toBe(1)
+  expect(resultLine()).toEqual({
+    command: 'uninstall',
+    outcome: 'failed',
+    plugin: 'p@m',
+    scope: 'user',
+    message: 'Plugin "p@m" is enabled at project scope',
+    failureCode: 'enabled_at_project_scope',
+    installedScope: 'project',
+    nonce: 'nonce-1694',
+  })
+
+  reset()
+  await pluginUninstallHandler('p@m', { json: true, prune: true }).catch(() => {})
+  expect(exitCode).toBe(1)
+  expect(out).toBe('')
+  expect(err).toBe('--json cannot be used with --prune\n')
+
+  reset()
+  spyOn(operations, 'disablePluginOp').mockResolvedValueOnce({
+    success: false,
+    message: 'alpha is still required by beta.',
+    failureCode: 'required_by_dependents',
+    reverseDependents: ['beta'],
+    disableFirst: ['beta@m'],
+  })
+  await disablePlugin('alpha@m', undefined, { json: true }).catch(() => {})
+  expect(exitCode).toBe(1)
+  expect(resultLine()).toEqual({
+    command: 'disable',
+    outcome: 'failed',
+    plugin: 'alpha@m',
+    message: 'alpha is still required by beta.',
+    failureCode: 'required_by_dependents',
+    reverseDependents: ['beta'],
+    disableFirst: ['beta@m'],
+    nonce: 'nonce-1694',
+  })
+  expect('scope' in resultLine()).toBe(false)
+
+  reset()
+  spyOn(operations, 'enablePluginOp').mockResolvedValueOnce({
+    success: false,
+    message: 'Plugin "p@m" is already enabled at project scope',
+    failureCode: 'already_in_goal_state',
+    alreadyInGoalState: true,
+  })
+  await enablePlugin('p@m', 'project', { json: true }).catch(() => {})
+  expect(exitCode).toBe(1)
+  expect(resultLine()).toEqual({
+    command: 'enable',
+    outcome: 'failed',
+    plugin: 'p@m',
+    scope: 'project',
+    message: 'Plugin "p@m" is already enabled at project scope',
+    failureCode: 'already_in_goal_state',
+    alreadyInGoalState: true,
+    nonce: 'nonce-1694',
+  })
+
+  reset()
+  spyOn(operations, 'disableAllPluginsOp').mockResolvedValueOnce({
+    success: true,
+    message: 'Disabled 2 plugins',
+  })
+  await disableAllPlugins({ json: true }).catch(() => {})
+  expect(exitCode).toBe(0)
+  expect(resultLine()).toEqual({
+    command: 'disable',
+    outcome: 'ok',
+    all: true,
+    message: 'Disabled 2 plugins',
+    nonce: 'nonce-1694',
+  })
 })

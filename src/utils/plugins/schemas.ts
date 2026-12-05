@@ -134,6 +134,13 @@ export function validateOfficialNameSource(
 ): string | null {
   const normalizedName = name.toLowerCase()
 
+  if (normalizedName === 'anthropic-plugin-directory') {
+    if (source.source === 'pluginDirectory') {
+      return null
+    }
+    return `The name '${name}' is reserved for the built-in Anthropic Plugin Directory.`
+  }
+
   // Only validate reserved names
   if (!ALLOWED_OFFICIAL_MARKETPLACE_NAMES.has(normalizedName)) {
     return null // Not a reserved name, no source validation needed

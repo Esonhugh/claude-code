@@ -150,6 +150,11 @@ import {
   readCachedMarketplace,
 } from './marketplaceManager.js'
 import { getPluginSeedDirs, getPluginsDirectory } from './pluginDirectories.js'
+import {
+  ANTHROPIC_PLUGIN_DIRECTORY_NAME,
+  buildPluginDirectoryKnownMarketplace,
+  readCachedPluginDirectoryCatalog,
+} from './pluginDirectory.js'
 import { markPluginVersionsInUse } from './pluginInUseMarkers.js'
 import { parsePluginIdentifier } from './pluginIdentifier.js'
 import { validatePathWithinBase } from './pluginInstallationHelpers.js'
@@ -2323,6 +2328,13 @@ async function loadPluginsFromMarketplaces({
   await Promise.all(
     [...uniqueMarketplaces].map(async name => {
       if (marketplaceRefusals.has(name)) return
+      if (name === ANTHROPIC_PLUGIN_DIRECTORY_NAME) {
+        marketplaceCatalogs.set(
+          name,
+          await readCachedPluginDirectoryCatalog({ includeOff: true }),
+        )
+        return
+      }
       if (contractOnly) {
         const config = knownMarketplaces[name]
         const declared = getSettingsWithErrors().settings.extraKnownMarketplaces?.[name]?.source
@@ -2457,7 +2469,11 @@ async function loadPluginsFromMarketplaces({
       }
 
       // Check if marketplace source is allowed by enterprise policy
-      const marketplaceConfig = knownMarketplaces[marketplaceName!]
+      const marketplaceConfig =
+        knownMarketplaces[marketplaceName!] ??
+        (marketplaceName === ANTHROPIC_PLUGIN_DIRECTORY_NAME
+          ? buildPluginDirectoryKnownMarketplace()
+          : undefined)
 
       // Fail-closed: if enterprise policy is active and we can't look up the
       // marketplace source (config corrupted/empty, or entry missing), block

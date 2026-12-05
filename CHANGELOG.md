@@ -12,6 +12,24 @@
 - `## 2.1.88 base` 是唯一基线条目，固定放在文件末尾，不作为 release note。
 - `bun run check:changelog` 是格式规范的可执行门禁；发布时还会校验 tag 版本与最新发布条目一致。
 
+## 2026-12-05 - plugin CLI 退出行为、结构化 JSON 输出与内置 Anthropic Directory 对齐（#1691、#1694、#1674）
+
+### 变更内容
+
+#### 新增
+
+- 为 `claude plugin uninstall`、`claude plugin enable`、`claude plugin disable`（含 `--all`）新增 `--json` 输出支持；禁止 `--json` 与 `--prune` 混用并输出 `--json cannot be used with --prune`；对齐缺失/冲突依赖（`dependency_missing`、`dependency_disabled`、`required_by_dependents` 与 `disableFirst`）、作用域不匹配（`installedScope`、`enabled_at_project_scope`）、幂等状态（`already_in_goal_state`）、名称歧义（`ambiguous_marketplace`）及 `plugin install --json` 已安装版本的 `installedVersion`/`availableVersion` 字段（#1694）。
+- 支持内置 `anthropic-plugin-directory`：`claude plugin marketplace list` 文本模式始终将其列为首位并区分启用、关闭、组织禁止及部分隐藏四种状态，同时保持 `--json` 仅返回外部已配置 marketplace（空时输出 `[]`）；`marketplace remove`/`add` 可读写 `plugin-directory-marketplace.json` 开关状态，`marketplace update` 在离线目录不可达时返回明确网络错误，并可离线读取 `plugin-directory-cache-v2.json` 供安装与 `plugin list --available --json` 使用；在 `validateOfficialNameSource` 中保留 `anthropic-plugin-directory` 名称仅限 `pluginDirectory` 来源使用（#1674）。
+
+#### 修复
+
+- 对齐官方 2.1.337 的 `command` 来源安装/更新拒绝行为：在显示 `Installing plugin "..."...` 进度前先展示命令说明与确认提示，未确认/拒绝时通过 `PluginRefusalError` 直接向 stderr 输出精确拒绝文案（不再附带 `✘ Failed to install/update plugin ...:` 前缀），并在 `--json` 与测试中同步该结构化错误（#1691）。
+
+### 测试覆盖
+
+- 更新 `src/utils/plugins/commandSource.test.ts` 与 `src/services/plugins/pluginCliCommands.json.test.ts`：覆盖 `unreviewedCommandSourceMessage`、`changedCommandSourceMessage`、预确认提示顺序、`install --json` 已安装版本字段，以及 `uninstall`/`enable`/`disable`/`disable --all --json` 全量成功与失败结构化字段（#1691、#1694）。
+- 新增 `src/utils/plugins/pluginDirectory.test.ts` 并更新 `marketplaceManager.passwordedGit.test.ts`、`plugins.marketplaceRef.test.ts`、`plugins.list.test.ts`、`plugins.issues.e2e.test.ts`、`pluginOperations.dependencies.test.ts`：验证内置 `anthropic-plugin-directory` 开关与四种展示状态、离线 v2 缓存加载、策略屏蔽与依赖失败码对齐（#1674、#1694）。
+
 ## 2026-12-05 - marketplace 声明保护、密码 SSH/scp 来源过滤、@ref 显示与 command 来源记录和链接约束
 
 ### 变更内容
