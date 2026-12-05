@@ -6,6 +6,11 @@ import { isAbsolute, join, relative, sep } from 'path'
 import { getCwd } from '../cwd.js'
 import { getFsImplementation } from '../fsOperations.js'
 import { getPlatform } from '../platform.js'
+import {
+  COMMAND_SOURCES_DISABLED_MESSAGE,
+  isMarketplaceCommandLockdown,
+  PluginRefusalError,
+} from './archiveInstall.js'
 import type { CommandPluginSource } from './schemas.js'
 
 const DEFAULT_TIMEOUT_SECONDS = 60
@@ -210,6 +215,8 @@ export async function installFromCommand(
     copyDir: (src: string, dest: string) => Promise<void>
   },
 ): Promise<{ contentVersion: string }> {
+  // Official 2.1.332 Pji: the lockdown wins over any consent.
+  if (isMarketplaceCommandLockdown()) throw new PluginRefusalError(COMMAND_SOURCES_DISABLED_MESSAGE)
   assertConsent(source, options.consent, options.pluginId)
   if (source.mode === 'link' && getPlatform() === 'windows') {
     throw new Error(

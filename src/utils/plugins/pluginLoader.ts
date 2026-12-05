@@ -45,7 +45,11 @@ import {
   symlink,
 } from 'fs/promises'
 import { publishDirectory } from './stagingDirectory.js'
-import { installFromArchive } from './archiveInstall.js'
+import {
+  COMMAND_SOURCES_DISABLED_MESSAGE,
+  installFromArchive,
+  isMarketplaceCommandLockdown,
+} from './archiveInstall.js'
 import {
   expandSessionPluginPaths,
   fetchSessionPluginUrl,
@@ -149,7 +153,7 @@ import { markPluginVersionsInUse } from './pluginInUseMarkers.js'
 import { parsePluginIdentifier } from './pluginIdentifier.js'
 import { validatePathWithinBase } from './pluginInstallationHelpers.js'
 import { calculatePluginVersion } from './pluginVersioning.js'
-import { installFromCommand } from './commandSource.js'
+import { installFromCommand, isCommandPluginSource } from './commandSource.js'
 import {
   type CommandMetadata,
   PluginHooksSchema,
@@ -2403,6 +2407,18 @@ async function loadPluginsFromMarketplaces({
       const installEntry = (['local', 'project', 'user', 'managed'] as const)
         .flatMap(scope => relevantInstalls.filter(inst => inst.scope === scope))
         .at(0)
+      // Official 2.1.332: under the lockdown a command-sourced plugin is not
+      // loaded, and an enabled one says why.
+      if (
+        (isCommandPluginSource(result.entry.source) || installEntry?.sourceCommand !== undefined) &&
+        isMarketplaceCommandLockdown()
+      )
+        return notLoaded({
+          type: 'generic-error',
+          source: pluginId,
+          plugin: result.entry.name,
+          error: COMMAND_SOURCES_DISABLED_MESSAGE,
+        })
       return cacheOnly
         ? loadPluginFromMarketplaceEntryCacheOnly(
             result.entry,

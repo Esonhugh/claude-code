@@ -55,7 +55,11 @@ import {
   loadKnownMarketplacesConfig,
   loadKnownMarketplacesConfigSafe,
 } from '../../utils/plugins/marketplaceManager.js'
-import { isEntryHelperDisabledByPolicy } from '../../utils/plugins/archiveInstall.js'
+import {
+  COMMAND_SOURCES_DISABLED_MESSAGE,
+  isEntryHelperDisabledByPolicy,
+  isMarketplaceCommandLockdown,
+} from '../../utils/plugins/archiveInstall.js'
 import { waitForRemoteManagedSettingsToLoad } from '../remoteManagedSettings/index.js'
 import { deletePluginDataDir } from '../../utils/plugins/pluginDirectories.js'
 import { getPluginIdsForDataCleanup } from '../../utils/plugins/pluginFolderCollision.js'
@@ -178,6 +182,8 @@ export type PluginOperationResult = {
   reverseDependents?: string[]
   // The user did not accept a command, so nothing was run.
   aborted?: boolean
+  // Official 2.1.332's code for a failure, reported by `--json`.
+  failureCode?: string
 }
 
 /**
@@ -191,8 +197,11 @@ export type PluginUpdateResult = {
   oldVersion?: string
   alreadyUpToDate?: boolean
   scope?: PluginScope
-  // The user did not accept a command, so nothing was run.
+  // A command was refused or not accepted, so nothing was run; the CLI
+  // prints the message as is.
   aborted?: boolean
+  // Official 2.1.332's code for a failure, reported by `--json`.
+  failureCode?: string
 }
 
 // ============================================================================
@@ -370,10 +379,12 @@ export function getPluginInstallationFromV2(pluginId: string): {
  */
 type CommandSourceConfirmation = {
   // Shows a `command` source to the user and returns whether they accept
-  // running it. Callers that cannot show it leave this out.
+  // running it. Callers that cannot show it leave this out. An update passes
+  // the command accepted at install, which this one replaces.
   confirmCommandSource?: (
     pluginId: string,
     source: CommandPluginSource,
+    acceptedCommand?: string,
   ) => Promise<boolean>
   // Shows an `archive` entry's headersHelper and returns whether they accept
   // running it. Without it the helper is not run.
@@ -572,6 +583,7 @@ export async function installPluginOp(
     return {
       success: false,
       message: `Plugin "${pluginName}" not found in ${location}${stale}`,
+      failureCode: 'not_found',
     }
   }
 
@@ -595,12 +607,14 @@ export async function installPluginOp(
   }
 
   let commandSourceReviewed = false
-  if (isCommandPluginSource(entry.source) && confirmCommandSource) {
+  // Under the lockdown the command is not offered; the install refuses it.
+  if (isCommandPluginSource(entry.source) && confirmCommandSource && !isMarketplaceCommandLockdown()) {
     commandSourceReviewed = await confirmCommandSource(pluginId, entry.source)
     if (!commandSourceReviewed) {
       return {
         success: false,
         message: `${pluginId} is installed by running a command on this machine (\`${commandSourceConsentKey(entry.source)}\`) that was not accepted, so it was not run.`,
+        failureCode: 'command_source_refused',
       }
     }
   }
@@ -1278,6 +1292,7 @@ export async function updatePluginOp(
       message: `Plugin "${pluginName}" not found`,
       pluginId,
       scope,
+      failureCode: 'not_found',
     }
   }
 
@@ -1293,6 +1308,7 @@ export async function updatePluginOp(
       message: `Plugin "${pluginName}" is not installed`,
       pluginId,
       scope,
+      failureCode: 'not_installed',
     }
   }
 
@@ -1319,6 +1335,19 @@ export async function updatePluginOp(
       message: `Plugin "${pluginName}" is not installed at scope ${scopeDesc}`,
       pluginId,
       scope,
+      failureCode: 'not_installed_at_scope',
+    }
+  }
+
+  // Official 2.1.332: under the lockdown a command-sourced plugin is not updated.
+  if (isCommandPluginSource(entry.source) && isMarketplaceCommandLockdown()) {
+    return {
+      success: false,
+      message: COMMAND_SOURCES_DISABLED_MESSAGE,
+      aborted: true,
+      pluginId,
+      scope,
+      failureCode: 'command_source_inactive',
     }
   }
 
@@ -1328,12 +1357,13 @@ export async function updatePluginOp(
     commandSourceConsentKey(entry.source) !== commandSourceConsent &&
     confirmCommandSource
   ) {
-    if (!(await confirmCommandSource(pluginId, entry.source))) {
+    if (!(await confirmCommandSource(pluginId, entry.source, installation.sourceCommand))) {
       return {
         success: false,
         message: `${pluginId}'s marketplace now installs it by running \`${commandSourceConsentKey(entry.source)}\`, which was not accepted, so it was not run.`,
         pluginId,
         scope,
+        failureCode: 'command_source_refused',
       }
     }
     commandSourceConsent = commandSourceConsentKey(entry.source)
