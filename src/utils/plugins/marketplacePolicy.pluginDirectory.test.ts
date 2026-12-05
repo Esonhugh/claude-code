@@ -1,5 +1,5 @@
-import { expect, mock, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { afterAll, expect, mock, test } from 'bun:test'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as settings from '../settings/settings.js'
@@ -8,18 +8,33 @@ import { SettingsSchema } from '../settings/types.js'
 const config = mkdtempSync(join(tmpdir(), 'mkt-policy-config-'))
 mkdirSync(config, { recursive: true })
 writeFileSync(join(config, 'settings.json'), JSON.stringify({ enabledPlugins: { 'x@gone': true } }))
+const previousConfigDir = process.env.CLAUDE_CONFIG_DIR
 process.env.CLAUDE_CONFIG_DIR = config
 
-let policy: Record<string, unknown> = {}
+// The module mock outlives this file: later test files in the same bun
+// process import the mocked settings module. With no policy set it falls
+// through to the real per-source settings, so their policySettings (e.g.
+// setCachedSettingsForSource) still apply.
+let policy: Record<string, unknown> | undefined
 const { getSettingsForSource } = settings
 mock.module('../settings/settings.js', () => ({
   ...settings,
   getSettingsForSource: (source: string) =>
-    source === 'policySettings' ? policy : getSettingsForSource(source as never),
+    source === 'policySettings' && policy !== undefined
+      ? policy
+      : getSettingsForSource(source as never),
 }))
 const { addMarketplaceSource } = await import('./marketplaceManager.js')
 const { formatSourceForDisplay } = await import('./marketplaceHelpers.js')
 const { clearPluginCache, loadAllPluginsCacheOnly } = await import('./pluginLoader.js')
+
+afterAll(() => {
+  policy = undefined
+  clearPluginCache()
+  if (previousConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR
+  else process.env.CLAUDE_CONFIG_DIR = previousConfigDir
+  rmSync(config, { recursive: true, force: true })
+})
 
 // Managed settings written for official 2.1.329 may list the built-in
 // Directory sentinel; the rest of the list must still be enforced.
