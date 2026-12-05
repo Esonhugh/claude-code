@@ -28,7 +28,7 @@
     "build": "remotion bundle",
     "audio": "bun ./scripts/make-audio.mjs",
     "fonts": "bash ./scripts/make-fonts.sh",
-    "render": "remotion render Release299 out/release-2.1.299.mp4 --crf=27",
+    "render": "remotion render Release299 out/release-2.1.299.mp4 --crf=28",
     "render:cover": "remotion still Release299Cover out/cover-2.1.299.png",
     "lint": "eslint src && tsc"
   },

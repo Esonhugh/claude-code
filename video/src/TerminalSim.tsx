@@ -195,19 +195,21 @@ const SimLine: React.FC<{ step: SimStep; frame: number }> = ({ step, frame }) =>
         </div>
       );
     case "codex-apps-pane": {
-      const selectedRow = frame >= step.moveAt ? 3 : 0;
-      const linearEnabled = frame >= step.toggleAt;
-      const toggleGlow = linearEnabled ? interpolate(frame - step.toggleAt, [0, 4, 26], [0, 1, 0.45], clamp) : 0;
+      const selectedRow = frame >= step.moveAt ? 4 : 0;
+      const githubEnabled = frame >= step.toggleAt;
+      const toggleGlow = githubEnabled ? interpolate(frame - step.toggleAt, [0, 4, 26], [0, 1, 0.45], clamp) : 0;
       const apps = [
-        { name: "GitHub", favorite: true, enabled: true, statusGlyph: "✓", statusColor: tui.success, usability: "ready", isLinear: false },
-        { name: "Gmail", favorite: false, enabled: true, statusGlyph: "✓", statusColor: tui.success, usability: "ready", isLinear: false },
-        { name: "Google Drive", favorite: false, enabled: true, statusGlyph: "→", statusColor: tui.suggestion, usability: "checking now", isLinear: false },
-        { name: "Linear", favorite: false, enabled: linearEnabled, statusGlyph: "◯", statusColor: tui.inactive, usability: "not yet verified", isLinear: true },
+        { name: "Apple Music", enabled: true, statusGlyph: "◯", statusColor: tui.inactive, usability: "not yet verified", isTarget: false },
+        { name: "Automations", enabled: true, statusGlyph: "◯", statusColor: tui.inactive, usability: "not yet verified", isTarget: false },
+        { name: "ChatGPT Space", enabled: true, statusGlyph: "◯", statusColor: tui.inactive, usability: "not yet verified", isTarget: false },
+        { name: "Finances", enabled: true, statusGlyph: "◯", statusColor: tui.inactive, usability: "not yet verified", isTarget: false },
+        { name: "GitHub", enabled: githubEnabled, statusGlyph: "◯", statusColor: tui.inactive, usability: "not yet verified", isTarget: true },
+        { name: "Gmail", enabled: true, statusGlyph: "✓", statusColor: tui.success, usability: "ready", isTarget: false },
       ];
 
       return (
-        <div style={{ ...appear, marginTop: 8, borderTop: `2px solid ${tui.suggestion}`, paddingTop: 10, fontSize: 24, lineHeight: 1.42 }}>
-          <div style={{ display: "flex", gap: 24, alignItems: "center" }}>
+        <div style={{ ...appear, marginTop: 8, borderTop: `2px solid ${tui.suggestion}`, paddingTop: 10, fontSize: 22, lineHeight: 1.36 }}>
+          <div style={{ display: "flex", gap: 24, alignItems: "center", fontSize: 23 }}>
             <span style={{ color: tui.suggestion, fontWeight: 700 }}>Plugins</span>
             <span style={{ color: tui.text }}>Discover</span>
             <span style={{ color: tui.text }}>Installed</span>
@@ -215,53 +217,44 @@ const SimLine: React.FC<{ step: SimStep; frame: number }> = ({ step, frame }) =>
             <span style={{ backgroundColor: tui.suggestion, color: "#141414", fontWeight: 700, padding: "0 12px" }}>Codex Apps</span>
             <span style={{ color: tui.text }}>Errors</span>
           </div>
-          <div style={{ marginTop: 10, padding: "3px 14px", border: `1px solid ${tui.subtle}`, borderRadius: 6, color: tui.inactive, fontSize: 22 }}>
+          <div style={{ marginTop: 8, padding: "3px 14px", border: `1px solid ${tui.subtle}`, borderRadius: 6, color: tui.inactive, fontSize: 21 }}>
             ⌕ Search…
           </div>
+          <div style={{ marginTop: 8, paddingLeft: 24, color: tui.inactive, fontSize: 20 }}>Codex Apps</div>
           {apps.map((app, i) => {
             const isSelected = i === selectedRow;
-            const showFavoriteHeader = i === 0;
-            const showAppsHeader = i === 1;
             const dimOpacity = isSelected ? 1 : 0.72;
-            const enableHighlight = app.isLinear && linearEnabled;
+            const enableHighlight = app.isTarget && githubEnabled;
             return (
-              <Fragment key={app.name}>
-                {showFavoriteHeader && (
-                  <div style={{ marginTop: 8, paddingLeft: 24, color: tui.inactive, fontSize: 21 }}>Favorite</div>
-                )}
-                {showAppsHeader && (
-                  <div style={{ marginTop: 6, paddingLeft: 24, color: tui.inactive, fontSize: 21 }}>Codex Apps</div>
-                )}
-                <div style={{ display: "flex", alignItems: "center", color: isSelected ? tui.suggestion : tui.text }}>
-                  <span style={{ whiteSpace: "pre" }}>{isSelected ? "❯ " : "  "}</span>
-                  <span style={{ color: isSelected ? tui.suggestion : tui.text }}>{app.name}</span>
-                  {app.favorite && <span style={{ color: tui.warning, marginLeft: 8 }}>★</span>}
-                  <span style={{ marginLeft: 10, backgroundColor: tui.userMessageBackground, padding: "0 8px", color: tui.text, opacity: dimOpacity }}>
-                    Codex App
+              <div key={app.name} style={{ display: "flex", alignItems: "center", color: isSelected ? tui.suggestion : tui.text }}>
+                <span style={{ whiteSpace: "pre", fontWeight: 700 }}>{isSelected ? "❯ " : "  "}</span>
+                <span style={{ color: isSelected ? tui.suggestion : tui.text, fontWeight: 700 }}>{app.name}</span>
+                <span style={{ marginLeft: 10, backgroundColor: tui.userMessageBackground, padding: "0 8px", color: tui.text, opacity: dimOpacity }}>
+                  Codex App
+                </span>
+                <span style={{ marginLeft: 10, color: isSelected ? tui.text : tui.inactive, fontWeight: isSelected ? 700 : 400 }}>
+                  {"· "}
+                  <span
+                    style={{
+                      padding: enableHighlight ? "1px 8px" : undefined,
+                      borderRadius: 6,
+                      backgroundColor: enableHighlight ? `rgba(78,186,101,${0.25 * toggleGlow})` : undefined,
+                      boxShadow: enableHighlight ? `0 0 ${24 * toggleGlow}px rgba(78,186,101,${toggleGlow})` : undefined,
+                    }}
+                  >
+                    <span style={{ color: app.enabled ? tui.success : tui.inactive }}>{app.enabled ? "✓" : "◯"}</span>{" "}
+                    <span>{app.enabled ? "enabled" : "disabled"}</span>
                   </span>
-                  <span style={{ marginLeft: 10, color: isSelected ? tui.text : tui.inactive }}>
-                    {"· "}
-                    <span
-                      style={{
-                        padding: enableHighlight ? "1px 8px" : undefined,
-                        borderRadius: 6,
-                        backgroundColor: enableHighlight ? `rgba(78,186,101,${0.25 * toggleGlow})` : undefined,
-                        boxShadow: enableHighlight ? `0 0 ${24 * toggleGlow}px rgba(78,186,101,${toggleGlow})` : undefined,
-                      }}
-                    >
-                      <span style={{ color: app.enabled ? tui.success : tui.inactive }}>{app.enabled ? "✓" : "◯"}</span>{" "}
-                      <span>{app.enabled ? "enabled" : "disabled"}</span>
-                    </span>
-                  </span>
-                  <span style={{ marginLeft: 10, color: isSelected ? tui.text : tui.inactive }}>
-                    {"· "}
-                    <span style={{ color: app.statusColor }}>{app.statusGlyph}</span> {app.usability}
-                  </span>
-                </div>
-              </Fragment>
+                </span>
+                <span style={{ marginLeft: 10, color: isSelected ? tui.text : tui.inactive, fontWeight: isSelected ? 700 : 400 }}>
+                  {"· "}
+                  <span style={{ color: app.statusColor }}>{app.statusGlyph}</span> {app.usability}
+                </span>
+              </div>
             );
           })}
-          <div style={{ marginTop: 10, paddingLeft: 12, color: tui.inactive, fontSize: 19 }}>
+          <div style={{ marginTop: 2, paddingLeft: 12, color: tui.inactive, fontSize: 20 }}>↓ more below</div>
+          <div style={{ marginTop: 8, paddingLeft: 12, color: tui.inactive, fontSize: 19 }}>
             Status comes from successful read-only calls; write actions are never used as health checks.
           </div>
           <div style={{ marginTop: 4, paddingLeft: 12, color: tui.inactive, fontStyle: "italic", fontSize: 20 }}>
