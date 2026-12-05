@@ -37,6 +37,8 @@ export async function createSession(body: {
   temporary?: boolean
   /** The user accepted the trust confirmation for `cwd`. */
   trust?: boolean
+  /** A new session's profile (#796); a resumed session keeps the config it has. */
+  profile_id?: string
 }): Promise<CreatedSession> {
   const res = await fetch('/api/sessions', {
     method: 'POST',
@@ -414,6 +416,7 @@ export type Project = {
   coordinator_session_id: string | null
   coordinator_model?: string | null
   coordinator_effort?: string | null
+  coordinator_profile_id?: string | null
   created_at: number
   updated_at: number
   /** Set while the project is archived: listed only in a sidebar search. */
@@ -431,6 +434,8 @@ export type ProjectFields = {
   worker_model?: string | null
   worker_effort?: string | null
   permission_mode?: string
+  /** The session profile its coordinator starts with; null: none. */
+  coordinator_profile_id?: string | null
 }
 
 /** Every project, the archived ones included. */
@@ -506,3 +511,47 @@ export const loadTaskTranscript = (projectId: string, taskId: string, after: num
 
 export const reviewTask = (projectId: string, taskId: string) =>
   sendJson(`${tasksPath(projectId, taskId)}/review`, 'POST') as Promise<ProjectTask>
+
+/** What one session loads over the global settings (src/web/sessionConfig.ts); a missing field keeps the global one. */
+export type SessionConfig = {
+  /** `plugin@marketplace` → on/off; mods go with their plugin. */
+  plugins?: Record<string, boolean>
+  /** MCP server name → on/off. */
+  mcp?: Record<string, boolean>
+  /** `plugin:<name>@<marketplace>`; set, they replace the new-session default channels. */
+  channels?: string[]
+  /** false: hooks and mods off; true: as the global settings. */
+  hooks?: boolean
+}
+
+export type SessionProfile = { id: string; name: string; config: SessionConfig; created_at: number; updated_at: number }
+
+/** A session's profile and its own entries over it; `effective` is what its process loads. */
+export type SessionConfigState = {
+  profile_id: string | null
+  overrides: SessionConfig
+  effective: SessionConfig
+  /** After a save: the running process restarted (or will once its turn ends); null when none runs. */
+  restart?: 'restarted' | 'pending' | null
+}
+
+async function sendJsonResult<R>(path: string, method: string, body?: unknown): Promise<R> {
+  const res = await fetch(path, {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    ...(body !== undefined && { body: JSON.stringify(body) }),
+  })
+  if (!res.ok) throw new Error(await errorText(res))
+  return (res.status === 204 ? undefined : await res.json()) as R
+}
+
+export const listProfiles = () => getJson<SessionProfile[]>('/api/session-profiles')
+export const createProfile = (name: string, config: SessionConfig) =>
+  sendJsonResult<SessionProfile>('/api/session-profiles', 'POST', { name, config })
+export const updateProfile = (id: string, patch: { name?: string; config?: SessionConfig }) =>
+  sendJsonResult<SessionProfile>(`/api/session-profiles/${encodeURIComponent(id)}`, 'PATCH', patch)
+export const deleteProfile = (id: string) =>
+  sendJsonResult<void>(`/api/session-profiles/${encodeURIComponent(id)}`, 'DELETE')
+export const getSessionConfig = (id: string) => getJson<SessionConfigState>(`/api/sessions/${encodeURIComponent(id)}/config`)
+export const saveSessionConfig = (id: string, body: { profile_id: string | null; overrides: SessionConfig }) =>
+  sendJsonResult<SessionConfigState>(`/api/sessions/${encodeURIComponent(id)}/config`, 'PUT', body)

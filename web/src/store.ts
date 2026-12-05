@@ -38,6 +38,8 @@ export type StartOptions = {
   effort?: string
   /** Applied to the new session like effort; null is auto. */
   contextWindow?: number | null
+  /** The session profile a new session starts with (#796). */
+  profileId?: string
 }
 
 export type AppState = {

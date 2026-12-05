@@ -93,6 +93,7 @@ export function Sidebar({
   onProjectChanged,
   archivedProjects,
   onProjectRestored,
+  onSessionConfig,
 }: {
   t: T
   lang: Lang
@@ -115,6 +116,8 @@ export function Sidebar({
   onDeleted: (id: string) => void
   onMore: () => void
   onDialog: (kind: DialogKind) => void
+  /** Opens a session's config (plugins, MCP, channels, hooks). */
+  onSessionConfig: (entry: HistoryEntry) => void
   /** The account card (Account.tsx). */
   account: ReactNode
   projects: SidebarProject[]
@@ -263,6 +266,8 @@ export function Sidebar({
       patch(entry, { pinned }, { pinnedAt: pinned ? Date.now() : undefined }).catch(fail)
     } else if (action === 'rename') {
       setRenaming(entry.id)
+    } else if (action === 'config') {
+      onSessionConfig(entry)
     } else if (action === 'archive') {
       patch(entry, { archived: true, pinned: false }, { archived: true, pinnedAt: undefined }).then(
         () => flash(t('flashArchived', { name: entry.title })),
@@ -327,7 +332,7 @@ export function Sidebar({
           ? menu.project.archived_at
             ? { a: 'unarchive' }
             : { r: 'rename', s: 'settings', a: 'archive', d: 'delete' }
-          : { u: 'unread', p: 'pin', r: 'rename', a: menu.entry.archived ? 'unarchive' : 'archive', d: 'delete' }
+          : { u: 'unread', p: 'pin', r: 'rename', c: 'config', a: menu.entry.archived ? 'unarchive' : 'archive', d: 'delete' }
       const action = keys[e.key.toLowerCase()]
       if (!action) return
       e.preventDefault()
@@ -640,6 +645,7 @@ export function Sidebar({
         {menuItem('unread', entry.unread ? '●' : '○', entry.unread ? t('markRead') : t('markUnread'), 'U')}
         {menuItem('pin', '⇡', entry.pinnedAt ? t('unpinSession') : t('pinSession'), 'P')}
         {menuItem('rename', '✎', t('renameLabel'), 'R')}
+        {menuItem('config', '⚙', t('sessionConfig'), 'C')}
         <button
           type="button"
           className="mi"

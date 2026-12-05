@@ -49,9 +49,17 @@ type Session = SessionInfo & {
   queued?: string[]
   /** When a channel was last turned on (`--channels` at spawn, or channel_enable). */
   channelSince?: number
-  /** channel_enable requests waiting for their response. */
-  channelRequests?: Set<string>
+  /** channel_enable requests waiting for their response, by request id, with the server they enable. */
+  channelRequests?: Map<string, string>
+  /**
+   * Each channel this process listens on and when it was turned on: `plugin:<name>@<marketplace>`
+   * entries of `--channels`, and the `serverName` of each successful channel_enable.
+   */
+  channelHolds?: Map<string, number>
 }
+
+/** A channel a running session listens on (`SessionManager.channelHolds`). */
+export type ChannelHold = { sessionId: string; channel: string; since: number }
 
 /** Sees every stream-json line of every session (claude web keeps a project's tasks from them). */
 export type SessionObserver = {
@@ -103,25 +111,38 @@ function closed(child: ChildProcess): Promise<void> {
   })
 }
 
+function spawnHolds(channels: string[]): Map<string, number> {
+  const now = Date.now()
+  return new Map(channels.map(channel => [channel, now]))
+}
+
 /** Keeps a task's lines in order, with only its latest progress snapshot. */
 /** Keeps a `can_use_tool` request until it is answered (`control_response`) or cancelled. */
 /** A channel_enable request (from the client) and its success (from the child) turn a channel on. */
 function recordChannelLine(session: Session, line: string): void {
-  let msg: { type?: string; request_id?: unknown; response?: { subtype?: unknown; request_id?: unknown } }
+  let msg: {
+    type?: string
+    request_id?: unknown
+    request?: { serverName?: unknown }
+    response?: { subtype?: unknown; request_id?: unknown }
+  }
   try {
     msg = JSON.parse(line)
   } catch {
     return
   }
   if (msg.type === 'control_request' && typeof msg.request_id === 'string') {
-    ;(session.channelRequests ??= new Set()).add(msg.request_id)
-  } else if (
-    msg.type === 'control_response' &&
-    typeof msg.response?.request_id === 'string' &&
-    session.channelRequests?.delete(msg.response.request_id) &&
-    msg.response.subtype === 'success'
-  ) {
-    session.channelSince = Date.now()
+    const server = typeof msg.request?.serverName === 'string' ? msg.request.serverName : ''
+    ;(session.channelRequests ??= new Map()).set(msg.request_id, server)
+  } else if (msg.type === 'control_response' && typeof msg.response?.request_id === 'string') {
+    const requestId = msg.response.request_id
+    const server = session.channelRequests?.get(requestId)
+    if (server === undefined) return
+    session.channelRequests!.delete(requestId)
+    if (msg.response.subtype !== 'success') return
+    const now = Date.now()
+    session.channelSince = now
+    if (server) (session.channelHolds ??= new Map()).set(server, now)
   }
 }
 
@@ -332,6 +353,7 @@ export class SessionManager {
     sessionId,
     sessionKey,
     channels,
+    settings,
     coordinator,
     onCreated,
   }: {
@@ -347,6 +369,8 @@ export class SessionManager {
     sessionKey?: string
     /** `--channels` entries for the new session's process. */
     channels?: string[]
+    /** Its own `--settings` JSON (claude web's session config). */
+    settings?: string
     /** Prompt flags and environment of a project's coordinator. */
     coordinator?: CoordinatorOptions
     /** Called with the new manager entry, never when an existing session is reused. */
@@ -378,6 +402,7 @@ export class SessionManager {
       ...(autoCompactWindow && { autoCompactWindow }),
       ...(resume && { resume: true }),
       ...(channels?.length && { channels }),
+      ...(settings && { settings }),
       ...coordinator,
     }
     const child = this.backend.spawn(spawnOptions)
@@ -396,6 +421,7 @@ export class SessionManager {
       spawnOptions,
       busy: false,
       ...(channels?.length && { channelSince: Date.now() }),
+      ...(channels?.length && { channelHolds: spawnHolds(channels) }),
     }
     this.sessions.set(id, session)
     this.wire(session, child)
@@ -415,20 +441,30 @@ export class SessionManager {
    */
   restart(
     id: string,
-    options: Pick<SpawnSessionOptions, 'permissionMode' | 'model' | 'effort' | 'autoCompactWindow'> & { coordinator: CoordinatorOptions },
+    options: Pick<SpawnSessionOptions, 'permissionMode' | 'model' | 'effort' | 'autoCompactWindow'> & {
+      /** New prompt flags and environment of a coordinator; unset keeps the ones it has. */
+      coordinator?: CoordinatorOptions
+      /** New `--channels` and `--settings` (a changed session config); unset keeps the ones it has. */
+      config?: Pick<SpawnSessionOptions, 'channels' | 'settings'>
+    },
   ): 'restarted' | 'pending' | undefined {
     const session = this.sessions.get(id)
     if (!session || session.status === 'stopping') return undefined
-    const { sessionId, cwd, channels } = session.spawnOptions
+    const { sessionId, cwd, systemPrompt, appendSystemPrompt, env } = session.spawnOptions
+    const { channels, settings } = options.config ?? session.spawnOptions
+    const coordinator = options.coordinator ?? { systemPrompt, appendSystemPrompt, env }
     session.restartWith = {
       sessionId,
       cwd,
-      ...(channels && { channels }),
+      ...(channels?.length && { channels }),
+      ...(settings && { settings }),
       ...(options.permissionMode && { permissionMode: options.permissionMode }),
       ...(options.model && { model: options.model }),
       ...(options.effort && { effort: options.effort }),
       ...(options.autoCompactWindow && { autoCompactWindow: options.autoCompactWindow }),
-      ...options.coordinator,
+      ...(coordinator.systemPrompt && { systemPrompt: coordinator.systemPrompt }),
+      ...(coordinator.appendSystemPrompt && { appendSystemPrompt: coordinator.appendSystemPrompt }),
+      ...(coordinator.env && { env: coordinator.env }),
       ...((session.spawnOptions.resume || session.ran) && { resume: true }),
     }
     if (session.busy || session.queued) return 'pending'
@@ -459,6 +495,8 @@ export class SessionManager {
     session.exited = closed(child)
     session.spawnOptions = options
     session.busy = false
+    // Channels turned on in the old process went with it; the new one holds its `--channels`.
+    session.channelHolds = options.channels?.length ? spawnHolds(options.channels) : undefined
     // The old process's permission requests die with it: the page takes their dialogs down, the tasks they blocked unblock.
     for (const requestId of session.asks.keys()) {
       const line = JSON.stringify({ type: 'control_cancel_request', request_id: requestId })
@@ -620,6 +658,16 @@ export class SessionManager {
       this.observer?.line?.(id, line, 'client')
       stdin.write(line + '\n')
     }
+  }
+
+  /** Every channel each running session listens on. */
+  channelHolds(): ChannelHold[] {
+    const holds: ChannelHold[] = []
+    for (const session of this.sessions.values()) {
+      if (session.status === 'stopping') continue
+      for (const [channel, since] of session.channelHolds ?? []) holds.push({ sessionId: session.id, channel, since })
+    }
+    return holds
   }
 
   async destroy(id: string): Promise<boolean> {

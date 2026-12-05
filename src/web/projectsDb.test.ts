@@ -5,15 +5,23 @@ import { join } from 'path'
 import { coordinatorSpawn } from './coordinator.js'
 import {
   coordinatorSessionIds,
+  createSessionProfile,
   deleteSessionMeta,
+  deleteSessionProfile,
+  effectiveSessionConfig,
+  getSessionProfile,
+  listSessionProfiles,
   openProjectsDb,
   patchSessionMeta,
   patchSessionSettings,
   ProjectStore,
   readFolders,
   readSessionMeta,
+  readSessionConfig,
   readSessionSettings,
   touchFolders,
+  updateSessionProfile,
+  writeSessionConfig,
 } from './projectsDb.js'
 
 const input = { name: 'A', cwd: '/tmp', instructions: '', worker_model: null, worker_effort: null, permission_mode: 'default' }
@@ -22,11 +30,11 @@ describe('projects database', () => {
   it('migrates once and keeps rows across reopen', () => {
     const path = join(mkdtempSync(join(tmpdir(), 'web-pdb-')), 'web', 'projects.sqlite')
     const db = openProjectsDb(path)
-    expect((db.query('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(7)
+    expect((db.query('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(8)
     const created = new ProjectStore(db).create(input)
     db.close()
     const again = openProjectsDb(path)
-    expect((again.query('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(7)
+    expect((again.query('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(8)
     expect(new ProjectStore(again).get(created.id)).toEqual(created)
     again.close()
   })
@@ -41,6 +49,9 @@ describe('projects database', () => {
     store.update(auto.id, { coordinator_session_id: 'c2' })
     patchSessionSettings(db, 'c1', 'anthropic', { context_window: 300_000 })
     // Back to the schema before the column.
+    db.run('ALTER TABLE projects DROP COLUMN coordinator_profile_id')
+    db.run('DROP TABLE session_config')
+    db.run('DROP TABLE session_profiles')
     db.run('ALTER TABLE projects DROP COLUMN coordinator_context_window')
     db.run('PRAGMA user_version = 6')
     db.close()
@@ -130,6 +141,76 @@ describe('sidebar marks', () => {
     touchFolders(db, new Map([['/a', 200], ['/b', 50]]))
     touchFolders(db, new Map([['/a', 100]]))
     expect(readFolders(db)).toEqual(new Map([['/a', 200], ['/b', 50]]))
+  })
+})
+
+describe('session profiles and session config', () => {
+  it('adds the tables to a database from before them, keeping its projects', () => {
+    const path = join(mkdtempSync(join(tmpdir(), 'web-pdb-')), 'web', 'projects.sqlite')
+    const db = openProjectsDb(path)
+    const project = new ProjectStore(db).create(input)
+    db.run('ALTER TABLE projects DROP COLUMN coordinator_profile_id')
+    db.run('DROP TABLE session_config')
+    db.run('DROP TABLE session_profiles')
+    db.run('PRAGMA user_version = 7')
+    db.close()
+    const again = openProjectsDb(path)
+    expect((again.query('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(8)
+    expect(new ProjectStore(again).get(project.id)).toEqual({ ...project, coordinator_profile_id: null })
+    expect(listSessionProfiles(again)).toEqual([])
+    again.close()
+  })
+
+  it('creates, renames, edits and lists profiles by name', () => {
+    const db = openProjectsDb(':memory:')
+    const b = createSessionProfile(db, 'beta', { hooks: false }, 1)
+    const a = createSessionProfile(db, 'Alpha', { channels: ['plugin:fakechat@lab'] }, 2)
+    expect(listSessionProfiles(db).map(p => p.name)).toEqual(['Alpha', 'beta'])
+    expect(updateSessionProfile(db, b.id, { name: 'Beta' }, 3)).toEqual({ ...b, name: 'Beta', updated_at: 3 })
+    expect(updateSessionProfile(db, a.id, { config: { mcp: { github: false } } }, 4)?.config).toEqual({ mcp: { github: false } })
+    expect(updateSessionProfile(db, 'missing', { name: 'x' })).toBeUndefined()
+  })
+
+  it('overlays a session\'s own entries on its profile; a deleted profile leaves only those', () => {
+    const db = openProjectsDb(':memory:')
+    const profile = createSessionProfile(db, 'p', { plugins: { 'a@m': true, 'b@m': true }, channels: ['plugin:fakechat@lab'] })
+    writeSessionConfig(db, 's1', { profile_id: profile.id, overrides: { plugins: { 'b@m': false }, hooks: false } })
+    expect(effectiveSessionConfig(db, readSessionConfig(db, 's1'))).toEqual({
+      plugins: { 'a@m': true, 'b@m': false },
+      channels: ['plugin:fakechat@lab'],
+      hooks: false,
+    })
+    expect(deleteSessionProfile(db, profile.id)).toBe(true)
+    expect(getSessionProfile(db, profile.id)).toBeUndefined()
+    expect(readSessionConfig(db, 's1')).toEqual({ profile_id: null, overrides: { plugins: { 'b@m': false }, hooks: false } })
+    expect(effectiveSessionConfig(db, readSessionConfig(db, 's1'))).toEqual({ plugins: { 'b@m': false }, hooks: false })
+  })
+
+  it('a session without a row runs with no config; deleting the session drops its row', () => {
+    const db = openProjectsDb(':memory:')
+    expect(readSessionConfig(db, 's1')).toBeUndefined()
+    expect(effectiveSessionConfig(db, undefined)).toEqual({})
+    writeSessionConfig(db, 's1', { profile_id: null, overrides: { hooks: false } })
+    deleteSessionMeta(db, 's1')
+    expect(readSessionConfig(db, 's1')).toBeUndefined()
+  })
+
+  it('a coordinator\'s profile is cleared when the profile is deleted', () => {
+    const db = openProjectsDb(':memory:')
+    const store = new ProjectStore(db)
+    const profile = createSessionProfile(db, 'p', {})
+    const project = store.create(input)
+    expect(store.update(project.id, { coordinator_profile_id: profile.id })?.coordinator_profile_id).toBe(profile.id)
+    deleteSessionProfile(db, profile.id)
+    expect(store.get(project.id)?.coordinator_profile_id).toBeNull()
+  })
+
+  it('drops what a stored config cannot parse', () => {
+    const db = openProjectsDb(':memory:')
+    db.run("INSERT INTO session_config (session_id, overrides, updated_at) VALUES ('s1', '{\"plugins\":{\"bad id\":true}}', 0)")
+    db.run("INSERT INTO session_config (session_id, overrides, updated_at) VALUES ('s2', 'not json', 0)")
+    expect(readSessionConfig(db, 's1')).toEqual({ profile_id: null, overrides: {} })
+    expect(readSessionConfig(db, 's2')).toEqual({ profile_id: null, overrides: {} })
   })
 })
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { compactHint, followScroll, modeOf, type T } from './ui'
+import { compactHint, followScroll, menuFooterSpace, modeOf, type T } from './ui'
 
 describe('followScroll', () => {
   const at = (scrollTop: number) => ({ scrollHeight: 2000, clientHeight: 500, scrollTop })
@@ -37,5 +37,20 @@ describe('modeOf', () => {
   it('names the default mode as the TUI footer does', () => {
     expect(modeOf('default').label).toBe('manual mode on')
     expect(modeOf(undefined).label).toBe('manual mode on')
+  })
+})
+
+describe('menuFooterSpace', () => {
+  it('leaves menus without a footer unchanged', () => {
+    expect(menuFooterSpace(260, 0)).toEqual({ short: false, scrollPaddingBottom: '' })
+  })
+
+  it('unsticks the effort footer on short menus so model rows stay reachable', () => {
+    expect(menuFooterSpace(200, 95)).toEqual({ short: true, scrollPaddingBottom: '' })
+    expect(menuFooterSpace(280, 165)).toEqual({ short: true, scrollPaddingBottom: '' })
+  })
+
+  it('reserves scroll-padding-bottom for the sticky footer on taller menus', () => {
+    expect(menuFooterSpace(438, 95)).toEqual({ short: false, scrollPaddingBottom: '101px' })
   })
 })

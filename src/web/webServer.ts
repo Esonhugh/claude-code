@@ -18,10 +18,12 @@ import { ensureModelStringsInitialized } from '../utils/model/modelStrings.js'
 import type { ServerLogger } from '../server/serverLog.js'
 import type { SessionInfo } from '../server/types.js'
 import {
+  type ChannelHold,
   type SessionManager,
   SessionManagerError,
   type SessionSocket,
 } from '../server/sessionManager.js'
+import { getFlagSettingsPath } from '../bootstrap/state.js'
 import { getGlobalConfig, isPathTrusted, savePathTrusted } from '../utils/config.js'
 import { getClaudeConfigHomeDir } from '../utils/envUtils.js'
 import { formatPeerAddress } from '../utils/peerProtocol.js'
@@ -52,15 +54,26 @@ import {
 import { type AccountBackend, createAccountApi } from './account.js'
 import { coordinatorSpawn } from './coordinator.js'
 import {
+  coordinatorSessionIds,
+  createSessionProfile,
   deleteSessionMeta,
+  deleteSessionProfile,
+  effectiveSessionConfig,
+  getSessionProfile,
+  listSessionProfiles,
   openProjectsDb,
   patchSessionMeta,
   patchSessionSettings,
   type Project,
   ProjectStore,
+  readSessionConfig,
   readSessionSettings,
   type SessionSettings,
+  type StoredSessionConfig,
+  updateSessionProfile,
+  writeSessionConfig,
 } from './projectsDb.js'
+import { type SessionConfig, sessionConfigSchema, sessionSpawnConfig, withChannelReceivers } from './sessionConfig.js'
 import { deleteTranscript, loadSidebar } from './sidebar.js'
 import { parseLine, type Task, TaskStore, transcriptTokens } from './tasks.js'
 import * as ext from './extensions.js'
@@ -189,6 +202,9 @@ const createSessionBodySchema = lazySchema(() =>
     model: z.string().regex(MODEL).optional(),
     // An effort level, passed to `--effort` (a resumed session keeps the one the page showed).
     effort: z.string().regex(EFFORT).optional(),
+    // A new session's config (#796): a profile and its own entries over it. A resumed session keeps the stored one.
+    profile_id: z.string().regex(PROFILE_ID).nullable().optional(),
+    config: sessionConfigSchema().optional(),
   }),
 )
 
@@ -210,6 +226,8 @@ const projectFieldsSchema = lazySchema(() =>
     // CLAUDE_CODE_SUBAGENT_EFFORT; null inherits the coordinator's.
     worker_effort: z.string().regex(EFFORT).nullable().optional(),
     permission_mode: z.enum(PERMISSION_MODES).optional(),
+    // The session profile the coordinator starts with; null: none.
+    coordinator_profile_id: z.string().regex(PROFILE_ID).nullable().optional(),
   }),
 )
 const createProjectBodySchema = lazySchema(() =>
@@ -260,6 +278,9 @@ const SNIPPET_PATH = /^\/api\/history\/([^/]+)\/snippet$/
 const FORK_PATH = /^\/api\/history\/([^/]+)\/fork$/
 const PROJECT_PATH = /^\/api\/projects\/([^/]+)(?:\/(coordinator|tasks|unarchive)(?:\/([^/]+)(?:\/(transcript|review))?)?)?$/
 const EFFORT = /^[a-z]{1,20}$/
+const PROFILE_ID = /^[\w-]{1,100}$/
+const SESSION_CONFIG_PATH = /^\/api\/sessions\/([^/]+)\/config$/
+const PROFILE_PATH = /^\/api\/session-profiles(?:\/([^/]+))?$/
 
 // Served as text so a file from the workspace never runs as a page on this origin.
 // Markup and script would run as this origin (with the page's API), so they are shown as text.
@@ -345,6 +366,17 @@ const marketplaceBodySchema = lazySchema(() =>
     .or(z.object({ name: z.string().max(200), action: z.enum(['refresh', 'remove']) }))
     .or(z.object({ action: z.literal('refresh-all') })),
 )
+const profileBodySchema = lazySchema(() =>
+  z.strictObject({ name: z.string().trim().min(1).max(100), config: sessionConfigSchema() }),
+)
+const patchProfileBodySchema = lazySchema(() =>
+  profileBodySchema()
+    .partial()
+    .refine(body => Object.keys(body).length > 0),
+)
+const sessionConfigBodySchema = lazySchema(() =>
+  z.strictObject({ profile_id: z.string().regex(PROFILE_ID).nullable(), overrides: sessionConfigSchema() }),
+)
 const channelBodySchema = lazySchema(() => z.object({ plugin: z.string().max(300), on: z.boolean() }))
 const memoryToggleSchema = lazySchema(() => z.object({ key: z.enum(['autoMemory', 'sqlite']), on: z.boolean() }))
 const modSourceSchema = lazySchema(() => z.object({ source: z.string().max(512 * 1024) }))
@@ -365,7 +397,8 @@ async function parseBody<T>(req: Request, schema: z.ZodType<T>): Promise<T> {
  *   POST /api/ext/plugins {id, action, scope?} → install/uninstall/enable/disable/update
  *   GET|PUT /api/ext/plugins/:id/config  → userConfig options, as `claude plugin configure`
  *   POST /api/ext/marketplaces {source} | {name, action} | {action: 'refresh-all'}
- *   GET  /api/ext/channels               → channel plugins and their defaults
+ *   GET  /api/ext/channels               → channel plugins, their defaults, the sessions listening
+ *                                          on each and the one receiving (the last to turn it on)
  *   PUT  /api/ext/channels {plugin, on}  → default `--channels` for new sessions
  *   GET  /api/ext/memory                 → memory files, auto memory, FTS index
  *   GET  /api/ext/memory/search?q=&scope=
@@ -383,7 +416,11 @@ async function handleExtApi(
   req: Request,
   url: URL,
   configDir: string,
-  { desktop, pluginsChanged }: { desktop: boolean; pluginsChanged: () => void },
+  {
+    desktop,
+    pluginsChanged,
+    channelHolds = () => [],
+  }: { desktop: boolean; pluginsChanged: () => void; channelHolds?: () => ChannelHold[] },
 ): Promise<Response> {
   const match = EXT_PATH.exec(url.pathname)
   if (!match) return errorResponse(404, 'Not found')
@@ -426,8 +463,9 @@ async function handleExtApi(
         pluginsChanged()
         return Response.json(result)
       }
-      case 'GET channels':
-        return Response.json(await ext.listChannels(configDir))
+      case 'GET channels': {
+        return Response.json(withChannelReceivers(await ext.listChannels(configDir), channelHolds()))
+      }
       case 'PUT channels': {
         const body = await parseBody(req, channelBodySchema())
         await ext.setDefaultChannel(configDir, body.plugin, body.on)
@@ -723,6 +761,18 @@ export function startWebServer(
     }
   }
 
+  /** The `--channels` and `--settings` a session starts with for its config (#796); `{}` changes nothing. */
+  const spawnConfig = (sessionConfig: SessionConfig) =>
+    sessionSpawnConfig(sessionConfig, {
+      defaultChannels: ext.readDefaultChannels(config.configDir ?? getClaudeConfigHomeDir()),
+      baseSettingsPath: getFlagSettingsPath(),
+      warn: message => logger.warn(message),
+    })
+  /** A coordinator's: its project's coordinator profile. The tasks it runs share its process. */
+  const coordinatorConfig = (project: Project) =>
+    spawnConfig((project.coordinator_profile_id && getSessionProfile(db(), project.coordinator_profile_id)?.config) || {})
+  const unknownProfile = (id: string | null | undefined) => !!id && !getSessionProfile(db(), id)
+
   // `/reload-plugins` in every running session after the Plugins dialog changed something.
   // The `web-ext-` id lets an attached page take the session's new commands from the answer.
   let reloadRequests = 0
@@ -976,7 +1026,8 @@ export function startWebServer(
   /**
    *   GET    /api/projects                  → projects, newest change first; ?archived=1 adds the archived ones
    *   POST   /api/projects                  → create; 409 { needs_trust } for an untrusted folder
-   *   PATCH  /api/projects/:id              → name, instructions, worker_model, worker_effort, permission_mode
+   *   PATCH  /api/projects/:id              → name, instructions, worker_model, worker_effort, permission_mode,
+   *                                           coordinator_profile_id
    *   DELETE /api/projects/:id              → archive and stop its coordinator
    *   DELETE /api/projects/:id?purge=1      → also delete it; its sessions go back to their folders
    *   POST   /api/projects/:id/coordinator  → { session_id, work_dir }: start or resume the coordinator
@@ -999,9 +1050,10 @@ export function startWebServer(
       const body = parsed.data
       const cwd = normalizeProjectDir(body.cwd)
       if (!cwd) return errorResponse(400, 'Not a directory')
+      if (unknownProfile(body.coordinator_profile_id)) return errorResponse(400, 'Unknown profile')
       const refused = checkTrust(cwd, body.trust)
       if (refused) return refused
-      const project = projects().create({
+      const created = projects().create({
         name: body.name,
         cwd,
         instructions: body.instructions ?? '',
@@ -1009,6 +1061,9 @@ export function startWebServer(
         worker_effort: body.worker_effort ?? null,
         permission_mode: body.permission_mode ?? 'default',
       })
+      const project = body.coordinator_profile_id
+        ? projects().update(created.id, { coordinator_profile_id: body.coordinator_profile_id })!
+        : created
       return Response.json(projectJson(project), { status: 201 })
     }
     const match = PROJECT_PATH.exec(pathname)
@@ -1029,12 +1084,14 @@ export function startWebServer(
     if (req.method === 'PATCH') {
       const parsed = patchProjectBodySchema().safeParse(await readJson(req))
       if (!parsed.success) return errorResponse(400, 'Invalid request')
+      if (unknownProfile(parsed.data.coordinator_profile_id)) return errorResponse(400, 'Unknown profile')
       const updated = projects().update(id, parsed.data)!
       const changed =
         updated.instructions !== project.instructions ||
         updated.worker_model !== project.worker_model ||
-        updated.worker_effort !== project.worker_effort
-      // A running coordinator picks up new instructions or task model by restarting with --resume,
+        updated.worker_effort !== project.worker_effort ||
+        updated.coordinator_profile_id !== project.coordinator_profile_id
+      // A running coordinator picks up new instructions, task model or profile by restarting with --resume,
       // with the model, effort and context window it had.
       if (changed && updated.coordinator_session_id) {
         sessionManager.restart(updated.coordinator_session_id, {
@@ -1043,6 +1100,7 @@ export function startWebServer(
           ...(updated.coordinator_effort && { effort: updated.coordinator_effort }),
           ...(updated.coordinator_context_window && { autoCompactWindow: updated.coordinator_context_window }),
           coordinator: coordinatorSpawn(updated),
+          config: coordinatorConfig(updated),
         })
       }
       return Response.json(projectJson(updated))
@@ -1114,7 +1172,7 @@ export function startWebServer(
         ...(project.coordinator_context_window && { autoCompactWindow: project.coordinator_context_window }),
         resume,
         ...(!resume && previous && { sessionId: previous }),
-        channels: ext.readDefaultChannels(config.configDir ?? getClaudeConfigHomeDir()),
+        ...coordinatorConfig(project),
         coordinator: coordinatorSpawn(project),
         onCreated: session => {
           fresh = !resume
@@ -1131,6 +1189,76 @@ export function startWebServer(
     }
   }
 
+  /**
+   * Session profiles (#796): named session configs a new session or a coordinator starts with.
+   * An edit reaches a session the next time its process starts.
+   *
+   *   GET    /api/session-profiles          → profiles by name
+   *   POST   /api/session-profiles          → create { name, config }
+   *   PATCH  /api/session-profiles/:id      → { name?, config? }
+   *   DELETE /api/session-profiles/:id      → sessions and coordinators using it keep only their own entries
+   */
+  async function handleProfiles(req: Request, id: string | undefined): Promise<Response> {
+    if (id === undefined) {
+      if (req.method === 'GET') return Response.json(listSessionProfiles(db()))
+      if (req.method !== 'POST') return errorResponse(405, 'Method not allowed')
+      const parsed = profileBodySchema().safeParse(await readJson(req))
+      if (!parsed.success) return errorResponse(400, 'Invalid request')
+      return Response.json(createSessionProfile(db(), parsed.data.name, parsed.data.config), { status: 201 })
+    }
+    if (!PROFILE_ID.test(id)) return errorResponse(400, 'Invalid profile id')
+    if (req.method === 'PATCH') {
+      const parsed = patchProfileBodySchema().safeParse(await readJson(req))
+      if (!parsed.success) return errorResponse(400, 'Invalid request')
+      const profile = updateSessionProfile(db(), id, parsed.data)
+      return profile ? Response.json(profile) : errorResponse(404, 'Profile not found')
+    }
+    if (req.method === 'DELETE') {
+      return deleteSessionProfile(db(), id) ? new Response(null, { status: 204 }) : errorResponse(404, 'Profile not found')
+    }
+    return errorResponse(405, 'Method not allowed')
+  }
+
+  /**
+   *   GET /api/sessions/:id/config → { profile_id, overrides, effective }
+   *   PUT /api/sessions/:id/config { profile_id, overrides } → saved; a running session restarts with
+   *       --resume and the new config, keeping its model, effort, context window and permission mode
+   *
+   * A coordinator's config is its project's coordinator profile, so it has none of its own.
+   */
+  async function handleSessionConfig(req: Request, id: string): Promise<Response> {
+    if (!SESSION_ID.test(id)) return errorResponse(400, 'Invalid session id')
+    const json = (stored: StoredSessionConfig | undefined, extra: Record<string, unknown> = {}) =>
+      Response.json({
+        profile_id: stored?.profile_id ?? null,
+        overrides: stored?.overrides ?? {},
+        effective: effectiveSessionConfig(db(), stored),
+        ...extra,
+      })
+    if (req.method === 'GET') return json(readSessionConfig(db(), id))
+    if (req.method !== 'PUT') return errorResponse(405, 'Method not allowed')
+    if (coordinators.has(id) || coordinatorSessionIds(db()).has(id)) {
+      return errorResponse(400, "A coordinator runs with its project's coordinator profile")
+    }
+    const parsed = sessionConfigBodySchema().safeParse(await readJson(req))
+    if (!parsed.success) return errorResponse(400, 'Invalid request')
+    if (unknownProfile(parsed.data.profile_id)) return errorResponse(400, 'Unknown profile')
+    const stored: StoredSessionConfig = { profile_id: parsed.data.profile_id ?? null, overrides: parsed.data.overrides }
+    writeSessionConfig(db(), id, stored)
+    if (!sessionManager.get(id)) return json(stored, { restart: null })
+    // The model, effort, context window and permission mode the session runs with, as the page shows them.
+    const { provider, ...settings } = readSessionSettings(db(), id) ?? {}
+    const kept: Partial<Omit<SessionSettings, 'provider'>> = provider === (sessionProviders.get(id) ?? getAPIProvider()) ? settings : {}
+    const restart = sessionManager.restart(id, {
+      ...(kept.permission_mode && { permissionMode: kept.permission_mode }),
+      ...(kept.model && { model: kept.model }),
+      ...(kept.effort && { effort: kept.effort }),
+      ...(kept.context_window && { autoCompactWindow: kept.context_window }),
+      config: spawnConfig(effectiveSessionConfig(db(), stored)),
+    })
+    return json(stored, { restart: restart ?? null })
+  }
+
   async function createSession(req: Request): Promise<Response> {
     let raw: unknown
     try {
@@ -1142,7 +1270,8 @@ export function startWebServer(
     if (!parsed.success) {
       return errorResponse(400, `Invalid request: ${parsed.error.message}`)
     }
-    const { cwd, temporary, resume, permission_mode: permissionMode, model, effort, trust } = parsed.data
+    const { cwd, temporary, resume, permission_mode: permissionMode, model, effort, trust, profile_id: profileId, config: overrides } = parsed.data
+    if (!resume && unknownProfile(profileId)) return errorResponse(400, 'Unknown profile')
     let workDir = config.workspace
     let treeRoot: TreeRoot | undefined
     if (temporary && !cwd && !resume) {
@@ -1169,19 +1298,26 @@ export function startWebServer(
     }
     try {
       const spawned = !resume || !sessionManager.get(resume)
+      // A session without a config row starts as every session did before #796.
+      const stored: StoredSessionConfig | undefined = resume
+        ? readSessionConfig(db(), resume)
+        : profileId || overrides
+          ? { profile_id: profileId ?? null, overrides: overrides ?? {} }
+          : undefined
       const session = sessionManager.create({
         cwd: workDir,
         permissionMode,
         model,
         effort,
         resume,
-        channels: ext.readDefaultChannels(config.configDir ?? getClaudeConfigHomeDir()),
+        ...spawnConfig(effectiveSessionConfig(db(), stored)),
         onCreated: session => {
           if (treeRoot) sessionTreeRoots.set(session, { root: treeRoot })
         },
       })
       if (spawned) {
         sessionProviders.set(session.id, getAPIProvider())
+        if (!resume && stored) writeSessionConfig(db(), session.id, stored)
         if (model || effort || permissionMode) {
           saveSessionSettings(session.id, {
             ...(model && { model }),
@@ -1298,6 +1434,10 @@ export function startWebServer(
     if (pathname === '/api/sidebar' && req.method === 'GET') {
       return Response.json(await loadSidebar(db(), intParam(url, 'limit', 200, 2000) || 200))
     }
+    const profileMatch = PROFILE_PATH.exec(pathname)
+    if (profileMatch) return handleProfiles(req, profileMatch[1] && decodeURIComponent(profileMatch[1]))
+    const configMatch = SESSION_CONFIG_PATH.exec(pathname)
+    if (configMatch) return handleSessionConfig(req, decodeURIComponent(configMatch[1]!))
     const metaMatch = SESSION_META_PATH.exec(pathname)
     if (metaMatch && req.method === 'PATCH') {
       const id = decodeURIComponent(metaMatch[1]!)
@@ -1416,6 +1556,7 @@ export function startWebServer(
       return handleExtApi(req, url, config.configDir ?? getClaudeConfigHomeDir(), {
         desktop: !!config.stdio,
         pluginsChanged: reloadPluginsEverywhere,
+        channelHolds: () => sessionManager.channelHolds(),
       })
     }
     if (

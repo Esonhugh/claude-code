@@ -12,6 +12,30 @@
 - `## 2.1.88 base` 是唯一基线条目，固定放在文件末尾，不作为 release note。
 - `bun run check:changelog` 是格式规范的可执行门禁；发布时还会校验 tag 版本与最新发布条目一致。
 
+## 2026-12-03 - claude web 按会话配置插件、MCP、channel 和 hooks，支持配置方案
+
+### 变更内容
+
+#### 新增
+
+- `claude web` 的每个会话可以单独开关插件（含 Mod）、MCP 服务器、channel 和 hooks，不改全局设置：侧栏右键会话选“会话配置”（按键 `C`），运行中的会话保存后以 `--resume` 重启，对话不丢（#796）。
+- 新增配置方案：常用组合存成方案，在起始页“◇ 配置方案”菜单里选用；项目设置里可以给协调者指定方案。方案存在 `~/.claude/web/projects.sqlite`（迁移第 8 步），删除方案时引用它的会话和项目回到“无”（#796）。
+- Channels 弹窗的每一行标出由哪个会话接收消息，几个会话同时启用时显示数量（#796）。
+- 新增只在 `--settings`（flagSettings）里生效的 `sessionMcpServers` 设置，按服务器名覆盖单个进程的 MCP 启用 / 停用（#796）。
+
+#### 变更
+
+- 子进程只读第一个 `--settings`：会话有自己的配置时，`claude web --settings <文件>` 的内容与会话配置合并成一份 JSON 交给子进程；没有配置的会话和以前一样（#796）。
+
+#### 文档
+
+- 新增 `docs/features/web-session-config.md`（简中 / 繁中 / 英文），功能索引三张表和 `web-ui.md` 的会话菜单表同步（#796）。
+
+### 测试覆盖
+
+- 新增 `src/services/mcp/config.sessionMcpServers.test.ts`、`src/server/backends/dangerousBackend.test.ts`、`src/web/sessionConfig.test.ts`、`web/src/sessionConfig.test.ts`：MCP 覆盖、去掉 web 自身的 `--settings`、配置合并与 channel 接收者（#796）。
+- 更新 `src/web/projectsDb.test.ts`、`src/web/webServer.test.ts`、`src/server/server.test.ts`：迁移幂等、方案增删改、会话配置接口、协调者方案、重启时保留或替换配置（#796）。
+
 ## 2026-12-03 - 插件缓存 GC 单测不再在临时目录堆积用例目录
 
 ### 变更内容

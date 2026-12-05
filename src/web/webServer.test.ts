@@ -1786,3 +1786,92 @@ describe('claude web over stdio', () => {
     expect(await c.next(f => f.id === third)).toMatchObject({ t: 'wsopen' })
   })
 })
+
+describe('session config and profiles (#796)', () => {
+  const setup = async () => {
+    const r = start()
+    const headers = { cookie: await signIn(r), origin: r.origin }
+    const call = async (method: string, path: string, body?: unknown) => {
+      const res = await fetch(`${r.base}${path}`, { method, headers, ...(body !== undefined && { body: JSON.stringify(body) }) })
+      return { status: res.status, json: (res.status === 204 ? undefined : await res.json()) as Record<string, any> }
+    }
+    const waitFor = async (check: () => boolean) => {
+      for (let i = 0; i < 200 && !check(); i++) await Bun.sleep(10)
+      expect(check()).toBe(true)
+    }
+    mkdirSync(join(r.configDir, 'web'), { recursive: true })
+    writeFileSync(join(r.configDir, 'web', 'channels.json'), JSON.stringify({ channels: ['plugin:telegram@claude-plugins-official'] }))
+    return { r, call, waitFor }
+  }
+
+  it('creates, edits, lists and deletes profiles, refusing configs it cannot pass on', async () => {
+    const { call } = await setup()
+    expect((await call('GET', '/api/session-profiles')).json).toEqual([])
+    const created = await call('POST', '/api/session-profiles', { name: 'Quiet', config: { hooks: false } })
+    expect(created.status).toBe(201)
+    const id = created.json.id as string
+    expect((await call('POST', '/api/session-profiles', { name: 'Bad', config: { plugins: { 'no-marketplace': true } } })).status).toBe(400)
+    expect((await call('POST', '/api/session-profiles', { name: 'Bad', config: { extra: 1 } })).status).toBe(400)
+    expect((await call('PATCH', `/api/session-profiles/${id}`, { config: { channels: [] } })).json).toMatchObject({ name: 'Quiet', config: { channels: [] } })
+    expect((await call('PATCH', '/api/session-profiles/missing', { name: 'x' })).status).toBe(404)
+    expect((await call('GET', '/api/session-profiles')).json.map((p: { name: string }) => p.name)).toEqual(['Quiet'])
+    expect((await call('DELETE', `/api/session-profiles/${id}`)).status).toBe(204)
+    expect((await call('DELETE', `/api/session-profiles/${id}`)).status).toBe(404)
+  })
+
+  it('starts a session without a config as before, and one with a profile on its own --channels and --settings', async () => {
+    const { r, call } = await setup()
+    const plain = await call('POST', '/api/sessions', {})
+    expect(r.spawned[0]!.channels).toEqual(['plugin:telegram@claude-plugins-official'])
+    expect(r.spawned[0]!.settings).toBeUndefined()
+    expect((await call('GET', `/api/sessions/${plain.json.session_id}/config`)).json).toEqual({ profile_id: null, overrides: {}, effective: {} })
+
+    const profile = (await call('POST', '/api/session-profiles', { name: 'P', config: { plugins: { 'a@m': false }, channels: [] } })).json
+    expect((await call('POST', '/api/sessions', { profile_id: 'missing' })).status).toBe(400)
+    const configured = await call('POST', '/api/sessions', { profile_id: profile.id, config: { mcp: { github: false }, hooks: false } })
+    expect(configured.status).toBe(200)
+    expect(r.spawned[1]!.channels).toBeUndefined()
+    expect(JSON.parse(r.spawned[1]!.settings!)).toEqual({ enabledPlugins: { 'a@m': false }, sessionMcpServers: { github: false }, disableAllHooks: true })
+    expect((await call('GET', `/api/sessions/${configured.json.session_id}/config`)).json).toEqual({
+      profile_id: profile.id,
+      overrides: { mcp: { github: false }, hooks: false },
+      effective: { plugins: { 'a@m': false }, mcp: { github: false }, channels: [], hooks: false },
+    })
+  })
+
+  it('restarts a running session with a changed config, keeping the model it runs', async () => {
+    const { r, call, waitFor } = await setup()
+    const { session_id: id } = (await call('POST', '/api/sessions', { model: 'opus' })).json
+    const put = await call('PUT', `/api/sessions/${id}/config`, { profile_id: null, overrides: { channels: ['plugin:fakechat@lab'], hooks: false } })
+    expect(put.json).toMatchObject({ restart: 'restarted', effective: { channels: ['plugin:fakechat@lab'], hooks: false } })
+    await waitFor(() => r.spawned.length === 2)
+    expect(r.spawned[1]).toMatchObject({ sessionId: id, model: 'opus', channels: ['plugin:fakechat@lab'], settings: '{"disableAllHooks":true}' })
+    expect(r.manager.channelHolds().map(h => h.channel)).toEqual(['plugin:fakechat@lab'])
+
+    expect((await call('PUT', `/api/sessions/${id}/config`, { profile_id: 'missing', overrides: {} })).status).toBe(400)
+    expect((await call('PUT', `/api/sessions/${id}/config`, { overrides: {} })).status).toBe(400)
+  })
+
+  it('starts the coordinator with its project\'s profile and restarts it when the profile changes', async () => {
+    const { r, call, waitFor } = await setup()
+    const profile = (await call('POST', '/api/session-profiles', { name: 'P', config: { hooks: false } })).json
+    expect((await call('POST', '/api/projects', { name: 'X', cwd: r.workspace, coordinator_profile_id: 'missing' })).status).toBe(400)
+    const project = (await call('POST', '/api/projects', { name: 'X', cwd: r.workspace, coordinator_profile_id: profile.id })).json
+    expect(project.coordinator_profile_id).toBe(profile.id)
+    const { session_id: coordinator } = (await call('POST', `/api/projects/${project.id}/coordinator`)).json
+    expect(r.spawned[0]!.settings).toBe('{"disableAllHooks":true}')
+    expect(r.spawned[0]!.channels).toEqual(['plugin:telegram@claude-plugins-official'])
+    // Its config is the project's, not its own.
+    expect((await call('PUT', `/api/sessions/${coordinator}/config`, { profile_id: null, overrides: {} })).status).toBe(400)
+
+    await call('PATCH', `/api/projects/${project.id}`, { coordinator_profile_id: null })
+    await waitFor(() => r.spawned.length === 2)
+    expect(r.spawned[1]!.settings).toBeUndefined()
+    expect(r.spawned[1]!.appendSystemPrompt).toBe(r.spawned[0]!.appendSystemPrompt)
+
+    // A deleted profile leaves the project without one.
+    await call('PATCH', `/api/projects/${project.id}`, { coordinator_profile_id: profile.id })
+    await call('DELETE', `/api/session-profiles/${profile.id}`)
+    expect((await call('GET', '/api/projects')).json[0].coordinator_profile_id).toBeNull()
+  })
+})

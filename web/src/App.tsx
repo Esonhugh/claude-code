@@ -38,6 +38,7 @@ import { AgentsContext, ChatContext, FilesContext, joinTurns, Message, modelOpti
 import { canvasTabMods, closeCanvasTab, MOD_CLIENT, MOD_LAYOUT, MOD_SURFACE, ModCanvas, ModSite, ModSitesProvider, ModToasts, ModView } from './components/Mods'
 import { Preview } from './components/Preview'
 import { ProjectDialog } from './components/ProjectDialog'
+import { SessionConfigDialog } from './components/SessionConfig'
 import { ProjectView } from './components/ProjectView'
 import { type DialogKind, Sidebar, type SidebarProject } from './components/Sidebar'
 import { ProjectWorkspacePanel, SidePanel, type SideTab } from './components/SidePanel'
@@ -243,6 +244,7 @@ export function App() {
     return (navigation.current = { sequence: navigation.current.sequence + 1, projectId })
   }
   const [projectDialog, setProjectDialog] = useState<'new' | Project>()
+  const [sessionConfigFor, setSessionConfigFor] = useState<HistoryEntry>()
   const pendingRequests = useRef(new Map<string, { id: string; settle: (response: Record<string, unknown>) => void }>())
   // The last session's models, with the provider they came from: another provider's list is stale.
   const [knownModels, setKnownModels] = useState<{ provider?: string; models: ModelOption[] }>(() => {
@@ -1370,7 +1372,7 @@ export function App() {
     if (!pending.length && openNative(text, '')) return
     const target = beginNavigation()
     const current = () => navigation.current === target
-    const { cwd, mode, model, temporary, effort, contextWindow } = state.start
+    const { cwd, mode, model, temporary, effort, contextWindow, profileId } = state.start
     setTrustDir(undefined)
     let createdId: string | undefined
     try {
@@ -1378,6 +1380,7 @@ export function App() {
         ...(temporary ? { temporary: true } : cwd && { cwd, ...(trust && { trust }) }),
         ...(mode !== 'default' && { permission_mode: mode }),
         ...(model && { model }),
+        ...(profileId && { profile_id: profileId }),
       })
       const id = created.session_id
       createdId = id
@@ -2337,6 +2340,10 @@ export function App() {
           setSidebarOpen(false)
           setDialog(kind)
         }}
+        onSessionConfig={entry => {
+          setSidebarOpen(false)
+          setSessionConfigFor(entry)
+        }}
         projects={sidebarProjects}
         projectId={project?.id}
         onProject={p => void openProject(p)}
@@ -2575,6 +2582,8 @@ export function App() {
           t={t}
           lang={lang}
           control={control}
+          sessionId={state.view ?? undefined}
+          sessionTitle={id => state.history.find(h => h.id === id)?.title}
           onClose={() => {
             setDialog(undefined)
             setSettingsTab(undefined)
@@ -2605,6 +2614,16 @@ export function App() {
             usage: usageSource,
             models,
           }}
+        />
+      )}
+      {sessionConfigFor && (
+        <SessionConfigDialog
+          t={t}
+          sessionId={sessionConfigFor.id}
+          title={sessionConfigFor.title}
+          running={!!state.running[sessionConfigFor.id]}
+          mcpServers={state.chats[sessionConfigFor.id]?.env.mcpServers ?? env.mcpServers}
+          onClose={() => setSessionConfigFor(undefined)}
         />
       )}
       {projectDialog && (
