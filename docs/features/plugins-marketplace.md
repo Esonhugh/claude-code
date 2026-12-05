@@ -10,7 +10,7 @@
 
 **Marketplace（插件市场）**是插件的目录。它可以是一个 GitHub 仓库，也可以是本地文件夹。团队把常用插件放进自己的 marketplace，成员加一次就能浏览和安装。
 
-本 fork 启动时会自动登记 `Esonhugh-Marketplace`（底部提示 `✓ Esonhugh-Marketplace installed`），官方插件名称照常兼容。
+本 fork 启动时会自动登记 `Esonhugh-Marketplace`（底部提示 `✓ Esonhugh-Marketplace installed`），官方插件名称照常兼容。本仓库不连接 Anthropic 第一方在线插件目录服务，因此有意不内置官方的 `anthropic-plugin-directory`（`Built in (Anthropic Directory)`），未配置外部 marketplace 时 `claude plugin marketplace list` 直接输出 `No marketplaces configured`（#1674）。
 
 <details lang="en"><summary>English</summary>
 
@@ -22,7 +22,7 @@ A **plugin** is a packaged extension that can hold slash commands, [skills](skil
 
 A **marketplace** is a catalogue of plugins. It can be a GitHub repo or a local folder. A team puts the plugins it uses into its own marketplace, and members add it once to browse and install.
 
-At startup this fork registers `Esonhugh-Marketplace` automatically (the footer shows `✓ Esonhugh-Marketplace installed`); official plugin names work as usual.
+At startup this fork registers `Esonhugh-Marketplace` automatically (the footer shows `✓ Esonhugh-Marketplace installed`); official plugin names work as usual. Because this fork does not connect to Anthropic's first-party hosted plugin directory service, it intentionally omits the built-in `anthropic-plugin-directory` (`Built in (Anthropic Directory)`), so `claude plugin marketplace list` prints `No marketplaces configured` when no external marketplaces are configured (#1674).
 
 </details>
 <details lang="zh-Hant"><summary>繁體中文</summary>
@@ -35,7 +35,7 @@ At startup this fork registers `Esonhugh-Marketplace` automatically (the footer 
 
 **Marketplace（插件市場）**是插件的目錄。它可以是一個 GitHub 倉庫，也可以是本地資料夾。團隊把常用插件放進自己的 marketplace，成員加一次就能瀏覽和安裝。
 
-本 fork 啟動時會自動登記 `Esonhugh-Marketplace`（底部提示 `✓ Esonhugh-Marketplace installed`），官方插件名稱照常相容。
+本 fork 啟動時會自動登記 `Esonhugh-Marketplace`（底部提示 `✓ Esonhugh-Marketplace installed`），官方插件名稱照常相容。本倉庫不連接 Anthropic 第一方線上插件目錄服務，因此有意不內建官方的 `anthropic-plugin-directory`（`Built in (Anthropic Directory)`），未配置外部 marketplace 時 `claude plugin marketplace list` 直接輸出 `No marketplaces configured`（#1674）。
 
 </details>
 
@@ -291,6 +291,7 @@ claude --plugin-url https://example.com/my-plugin.zip   # 下载 zip，只对本
 - 在 `/plugin` 里安装插件后，要关闭菜单才生效，安装结果只显示 `✓ Installed <name>.`；官方 2.1.329 在菜单里就地启用并显示 `Plugin is now active.`。
 - `claude plugin eval` 和官方 2.1.332 的差异：`tracePath` 指向结果目录 `traces/` 中保留的 trace（官方指向运行后即删除的临时文件）；子进程的参数不同（插件和 MCP server 通过 `--mcp-config` 传入），靠独立配置目录隔离，没有系统级沙箱；没有 mock 的 server 不启动替身进程；没有写出 `Glob` / `Grep` 时子进程不提供这两个工具（官方总是提供）；agent mock 回放文件名的哈希与官方不同；认证失败时不保留临时目录；`-j` 大于 1 时各 run 的输出顺序不固定。
 - `claude plugin details` 显示的是插件加载器实际加载的内容。和官方 2.1.329 不同：manifest 写了 `skills` 时只加载写出的路径，不再加载默认的 `skills/` 目录；插件根目录下的 `SKILL.md` 不算作 skill。
+- 本 fork 有意不内置官方 2.1.332 的 `anthropic-plugin-directory`（`Built in (Anthropic Directory)`）：本仓库不连接官方第一方在线插件目录后端，未配置外部 marketplace 时 `claude plugin marketplace list` 直接输出 `No marketplaces configured`，不在列表中默认展示无法访问的内置官方目录（#1674）。
 
 ## 说明
 

@@ -78,10 +78,7 @@ if (!process.env[childEnv]) {
   const expectedListing = (rows: Array<[name: string, sourceLine: string]>) =>
     [
       'Configured marketplaces:\n',
-      ...[
-        ['anthropic-plugin-directory', 'Built in (Anthropic Directory)'] as const,
-        ...rows,
-      ].flatMap(([name, sourceLine]) => [
+      ...rows.flatMap(([name, sourceLine]) => [
         `  ${figures.pointer} ${name}`,
         `    Source: ${sourceLine}`,
         '',
