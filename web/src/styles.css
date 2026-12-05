@@ -699,6 +699,7 @@ body.hist #goal-wrap + .footwrap { margin-left: auto }
 /* Room for four models, More models and the effort row before the list scrolls. */
 .pop:has(.mm-effort) { max-height: min(440px, calc(100vh - 120px)) }
 .mm-effort { position: sticky; bottom: -6px; margin: 0 -6px -6px; padding: 2px 6px 6px; background: var(--surface); border-top: 1px solid var(--line) }
+.pop[data-short] .mm-effort { position: static }
 .footmenu > button { border: 0; background: transparent; text-align: left; padding: 6px 8px; border-radius: 6px; font: inherit; font-size: 13px; color: var(--fg); display: flex; gap: 8px; align-items: center; cursor: pointer }
 .footmenu > button:hover, .footmenu > button[aria-checked="true"] { background: var(--sunken) }
 .footmenu .mh { font-size: 11px; color: var(--muted); padding: 4px 8px 2px; text-transform: uppercase; letter-spacing: .06em }
