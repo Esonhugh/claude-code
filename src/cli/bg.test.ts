@@ -120,6 +120,17 @@ test('removeJob keeps a worktree with uncommitted or unpushed work and removes a
   expect(existsSync(locked.worktree!.worktreePath)).toBe(false)
   expect(existsSync(join(process.env.CLAUDE_CONFIG_DIR!, 'jobs', 'locked'))).toBe(false)
   expect(git(repo, 'branch', '--list', 'worktree-locked')).toContain('worktree-locked')
+
+  // A worktree recorded through a symlink (macOS /var is /private/var) is
+  // still the one git lists, so --force-remove-worktree stays available.
+  const { symlinkSync } = await import('fs')
+  const linked = worktreeJob('linked')
+  symlinkSync(repo, join(root, 'repo-link'))
+  linked.worktree!.worktreePath = join(root, 'repo-link', '.claude', 'worktrees', 'linked')
+  git(repo, 'worktree', 'lock', linked.worktree!.worktreePath)
+  const linkedFailed = await removeJob(linked)
+  expect(linkedFailed.kept?.withheld).toBeUndefined()
+  expect(linkedFailed.kept?.forceRemove).toMatch(/^[0-9a-f]{12}$/)
   delete process.env.CLAUDE_CONFIG_DIR
 })
 

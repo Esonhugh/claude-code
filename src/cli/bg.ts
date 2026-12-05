@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'crypto'
 import { existsSync } from 'fs'
-import { readFile, rm } from 'fs/promises'
+import { readFile, realpath, rm } from 'fs/promises'
 import type { Socket } from 'net'
 import { join } from 'path'
 import {
@@ -213,7 +213,9 @@ async function git(cwd: string, args: string[]): Promise<{ code: number; stdout:
 /** Whether git still lists `path` as a linked worktree of `repo`. */
 async function isRegisteredWorktree(repo: string, path: string): Promise<boolean> {
   const list = await git(repo, ['worktree', 'list', '--porcelain'])
-  return list.stdout.split('\n').some(line => line === `worktree ${path}`)
+  // git lists the resolved path (/private/var on macOS for a /var path).
+  const resolved = await realpath(path).catch(() => path)
+  return list.stdout.split('\n').some(line => line === `worktree ${path}` || line === `worktree ${resolved}`)
 }
 
 /**
