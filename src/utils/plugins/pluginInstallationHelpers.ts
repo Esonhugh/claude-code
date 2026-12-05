@@ -5,7 +5,7 @@
  * system to reduce code duplication and improve maintainability.
  */
 
-import { rename, rm } from 'fs/promises'
+import { readdir, rename, rm } from 'fs/promises'
 import { join, resolve, sep } from 'path'
 import { getOriginalCwd } from '../../bootstrap/state.js'
 import {
@@ -63,6 +63,7 @@ import {
   getVersionedCachePath,
   getVersionedZipCachePath,
   loadAllPluginsCacheOnly,
+  stageLinkModeCommandPluginForZip,
 } from './pluginLoader.js'
 import { isPluginBlockedByPolicy } from './pluginPolicy.js'
 import { calculatePluginVersion } from './pluginVersioning.js'
@@ -182,8 +183,9 @@ export async function cacheAndRegisterPlugin(
       entry.source,
       cached.manifest,
       pathForGitSha,
-      entry.version ?? cached.contentVersion,
+      entry.version,
       cached.gitCommitSha,
+      cached.contentVersion,
     )
     const now = getCurrentTimestamp()
     const versionedPath = getVersionedCachePath(pluginId, version)
@@ -203,9 +205,28 @@ export async function cacheAndRegisterPlugin(
       await publishDirectory(
         versionedPath,
         async staging => {
-          await rename(cached.path, staging)
-          // The commit SHA is already read; drop .git like copyPluginToVersionedCache.
-          await rm(join(staging, '.git'), { recursive: true, force: true })
+          if (
+            zipPath &&
+            isCommandPluginSource(source) &&
+            source.mode === 'link'
+          ) {
+            await stageLinkModeCommandPluginForZip(
+              cached.path,
+              staging,
+              cached.sourceProducerPath,
+            )
+            await rm(join(staging, '.git'), { recursive: true, force: true })
+            const stagedEntries = await readdir(staging)
+            if (stagedEntries.length === 0) {
+              throw new Error(
+                `Failed to cache plugin ${pluginId} as ZIP: staged directory is empty after materializing link source`,
+              )
+            }
+          } else {
+            await rename(cached.path, staging)
+            // The commit SHA is already read; drop .git like copyPluginToVersionedCache.
+            await rm(join(staging, '.git'), { recursive: true, force: true })
+          }
         },
         zipPath,
       )
@@ -223,6 +244,9 @@ export async function cacheAndRegisterPlugin(
         gitCommitSha,
         ...(isCommandPluginSource(source) && {
           sourceCommand: commandSourceConsentKey(source),
+          ...(cached.sourceProducerPath && {
+            sourceProducerPath: cached.sourceProducerPath,
+          }),
         }),
       },
       scope,

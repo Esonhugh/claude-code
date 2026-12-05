@@ -214,7 +214,7 @@ export async function installFromCommand(
     pluginId: string
     copyDir: (src: string, dest: string) => Promise<void>
   },
-): Promise<{ contentVersion: string }> {
+): Promise<{ contentVersion: string; sourceProducerPath: string }> {
   // Official 2.1.332 Pji: the lockdown wins over any consent.
   if (isMarketplaceCommandLockdown()) throw new PluginRefusalError(COMMAND_SOURCES_DISABLED_MESSAGE)
   assertConsent(source, options.consent, options.pluginId)
@@ -225,17 +225,39 @@ export async function installFromCommand(
   }
   const directory = await resolvePluginDirectory(source)
   if (source.mode === 'link') {
-    await getFsImplementation().mkdir(targetPath)
     const names = (await readdir(directory)).filter(name => name !== '.git')
+    for (const name of names) {
+      let resolved: string
+      try {
+        resolved = await realpath(join(directory, name))
+      } catch {
+        throw new Error(
+          `A top-level entry of the plugin directory its command produced could not be resolved (${name}); refusing to link it.`,
+        )
+      }
+      const rel = relative(directory, resolved)
+      if (!rel || rel.startsWith('..') || isAbsolute(rel)) {
+        throw new PluginRefusalError(
+          `A top-level entry of the plugin directory its command produced (${name}) points outside that directory; refusing to link it.`,
+        )
+      }
+    }
+    await getFsImplementation().mkdir(targetPath)
     for (const name of names) await symlink(join(directory, name), join(targetPath, name))
     const hash = createHash('sha256').update(directory)
     for (const name of names.sort()) hash.update(`\0${name}`)
-    return { contentVersion: hash.digest('hex').slice(0, 12) }
+    return {
+      contentVersion: hash.digest('hex').slice(0, 12),
+      sourceProducerPath: directory,
+    }
   }
   await options.copyDir(directory, targetPath)
   await getFsImplementation().rm(join(targetPath, '.git'), {
     recursive: true,
     force: true,
   })
-  return { contentVersion: (await hashDirectory(targetPath)).slice(0, 12) }
+  return {
+    contentVersion: (await hashDirectory(targetPath)).slice(0, 12),
+    sourceProducerPath: directory,
+  }
 }

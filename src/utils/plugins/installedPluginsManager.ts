@@ -895,6 +895,7 @@ export function updateInstallationPathOnDisk(
   newVersion: string,
   gitCommitSha?: string,
   sourceCommand?: string,
+  sourceProducerPath?: string,
 ): void {
   return withRegistryLock(() => {
     const diskData = loadInstalledPluginsFromDisk()
@@ -920,6 +921,9 @@ export function updateInstallationPathOnDisk(
       }
       if (sourceCommand !== undefined) {
         entry.sourceCommand = sourceCommand
+      }
+      if (sourceProducerPath !== undefined) {
+        entry.sourceProducerPath = sourceProducerPath
       }
 
       // Write to single file (V2 format with version=2)
@@ -1270,6 +1274,9 @@ export function addInstalledPlugin(
       lastUpdated: metadata.lastUpdated,
       gitCommitSha: metadata.gitCommitSha,
       ...(metadata.sourceCommand && { sourceCommand: metadata.sourceCommand }),
+      ...(metadata.sourceProducerPath && {
+        sourceProducerPath: metadata.sourceProducerPath,
+      }),
       ...(projectPath && { projectPath }),
       ...(asDependency && (!previous || previous.auto === true) && { auto: true }),
     }
