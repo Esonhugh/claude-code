@@ -8,7 +8,7 @@ const cases = new Set([
   'producer-minimum', 'fresh-formats', 'temp-age-boundaries', 'temp-exact-grammar',
   'installed-prefix', 'normalized-installed', 'record-empty', 'record-missing',
   'record-corrupt', 'record-unreadable', 'marker-containment', 'installed-outside-marker',
-  'version-age-boundaries', 'zip-and-symlink-container', 'marker-symlink',
+  'version-age-boundaries', 'in-use-markers', 'zip-and-symlink-container', 'marker-symlink',
   'version-symlink', 'directory-read-error', 'container-refill', 'ordinary-file-container', 'special-container',
 ])
 const DAY = 86_400_000, HOUR = 3_600_000
@@ -205,6 +205,26 @@ test(`PL1 A ${selected}`, async () => {
       const result = await Promise.all(rows.map(async row => ({ ...row, after: await tree(row.path) })))
       await observe(selected, result)
       for (const row of result) expect(row.after).toEqual(row.age > 14 * DAY ? null : row.before)
+    } else if (selected === 'in-use-markers') {
+      // Official 2.1.332 keeps an expired version a live session has marked in use.
+      const { getProcessStartMetadata } = await import('../genericProcessUtils.js')
+      const marked = async (name: string, owner?: object) => {
+        const path = join(cache, `${name}/plugin/1.0.0`)
+        await version(path, NOW, 30 * DAY)
+        if (owner) {
+          await real.mkdir(join(path, '.in_use'), { recursive: true })
+          await real.writeFile(join(path, '.in_use', String(process.pid)), JSON.stringify(owner))
+        }
+        return path
+      }
+      const live = await marked('live-session', { pid: process.pid, ...(await getProcessStartMetadata(process.pid)) })
+      const reused = await marked('reused-pid', { pid: process.pid, procStart: 'Thu Jan  1 00:00:00 1970' })
+      const unmarked = await marked('no-session')
+      const before = await tree(live)
+      await gc.cleanupOrphanedPluginVersionsInBackground()
+      const result = { live: await tree(live), reused: await tree(reused), unmarked: await tree(unmarked) }
+      await observe(selected, result)
+      expect(result).toEqual({ live: before, reused: null, unmarked: null })
     } else if (selected === 'zip-and-symlink-container') {
       const archive = join(cache, 'container/archived'), linked = join(cache, 'container/linked')
       const outside = join(ownedRoot, 'container-target')

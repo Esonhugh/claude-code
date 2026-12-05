@@ -23,6 +23,7 @@ import {
 } from './loadPluginHooks.js'
 import { clearPluginOutputStyleCache } from './loadPluginOutputStyles.js'
 import { clearPluginCache, getPluginCachePath } from './pluginLoader.js'
+import { isPluginVersionInUse } from './pluginInUseMarkers.js'
 import { clearPluginOptionsCache } from './pluginOptionsStorage.js'
 import { isPluginZipCacheEnabled } from './zipCache.js'
 import type { LoadedPlugin } from '../../types/plugin.js'
@@ -247,6 +248,15 @@ async function processOrphanedPluginVersion(versionPath: string, now: number): P
     return
   }
   if (now - orphanedAt > CLEANUP_AGE_MS) {
+    try {
+      if (await isPluginVersionInUse(versionPath)) {
+        logForDebugging(`Skipping orphan cleanup, in use by live session: ${versionPath}`)
+        return
+      }
+    } catch (error) {
+      logForDebugging(`Failed to check in-use markers, skipping orphan cleanup: ${versionPath}: ${error}`)
+      return
+    }
     try { await removeTreeNoFollow(versionPath) } catch (error) {
       logForDebugging(`Failed to delete orphaned version: ${versionPath}: ${error}`)
     }

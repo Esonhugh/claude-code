@@ -35,7 +35,7 @@ if (!process.env.PLUGIN_OPS_DEPENDENCIES_TEST_CHILD) {
         new Response(child.stderr).text(),
       ])
       console.log(stdout, stderr)
-      expect(stderr).toMatch(/(?:^|\n) 8 pass(?:\n|$)/)
+      expect(stderr).toMatch(/(?:^|\n) 9 pass(?:\n|$)/)
       expect(code).toBe(0)
     } finally {
       rmSync(home, { recursive: true, force: true })
@@ -276,5 +276,32 @@ if (!process.env.PLUGIN_OPS_DEPENDENCIES_TEST_CHILD) {
     )
     expect(project()['projdep@mk']).toBe(true)
     expect(enabled()['projdep@mk']).toBeUndefined()
+  })
+
+  test('a dependency install registers the root first, then dependents before their dependencies', async () => {
+    // Official 2.1.332 with r -> [x, y] and x -> [z]: installed_plugins.json,
+    // the install note and the "Also uninstalled" list read r, y, x, z;
+    // settings keep z, x, y, r.
+    const ordered = join(root, 'ord')
+    const deps: Record<string, string[]> = { r: ['x', 'y'], x: ['z'], y: [], z: [] }
+    for (const name of Object.keys(deps)) {
+      mkdirSync(join(ordered, name, '.claude-plugin'), { recursive: true })
+      writeFileSync(join(ordered, name, '.claude-plugin/plugin.json'), JSON.stringify({ name, version: '1.0.0' }))
+    }
+    mkdirSync(join(ordered, '.claude-plugin'), { recursive: true })
+    writeFileSync(join(ordered, '.claude-plugin/marketplace.json'), JSON.stringify({
+      name: 'ord',
+      owner: { name: 'x' },
+      plugins: Object.entries(deps).map(([name, dependencies]) => ({ name, source: `./${name}`, dependencies })),
+    }))
+    await mm.addMarketplaceSource({ source: 'directory', path: ordered })
+
+    expect((await ops.installPluginOp('r@ord', 'user')).message).toBe(
+      'Successfully installed plugin: r@ord (scope: user) (+ 3 dependencies: y, x, z)',
+    )
+    const ids = (all: Record<string, unknown>) => Object.keys(all).filter(id => id.endsWith('@ord'))
+    expect(Object.keys(auto()).filter(id => id.endsWith('@ord'))).toEqual(['r@ord', 'y@ord', 'x@ord', 'z@ord'])
+    expect(ids(enabled())).toEqual(['z@ord', 'x@ord', 'y@ord', 'r@ord'])
+    expect((await mm.removeMarketplaceSource('ord')).removedPluginIds).toEqual(['r@ord', 'y@ord', 'x@ord', 'z@ord'])
   })
 }

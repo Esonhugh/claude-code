@@ -145,6 +145,7 @@ import {
   readCachedMarketplace,
 } from './marketplaceManager.js'
 import { getPluginSeedDirs, getPluginsDirectory } from './pluginDirectories.js'
+import { markPluginVersionsInUse } from './pluginInUseMarkers.js'
 import { parsePluginIdentifier } from './pluginIdentifier.js'
 import { validatePathWithinBase } from './pluginInstallationHelpers.js'
 import { calculatePluginVersion } from './pluginVersioning.js'
@@ -502,6 +503,8 @@ export async function copyPluginToVersionedCache(
   }
 
   logForDebugging(`Successfully cached plugin ${pluginId} at ${cachePath}`)
+  // As official, the session that publishes a version records itself as its user.
+  await markPluginVersionsInUse([cachePath], getPluginCachePath())
   return cachePath
 }
 
@@ -3841,7 +3844,14 @@ async function assemblePluginLoadResult(
   )
 
   // 3. Cache plugin settings for synchronous access by the settings cascade
-  if (!contractOnly) cachePluginSettings(enabledPlugins)
+  if (!contractOnly) {
+    cachePluginSettings(enabledPlugins)
+    // Keep the orphan GC of other sessions off the cached versions this one runs from.
+    await markPluginVersionsInUse(
+      enabledPlugins.filter(p => !p.isBuiltin).map(p => p.path),
+      getPluginCachePath(),
+    )
+  }
 
   return {
     enabled: enabledPlugins,
