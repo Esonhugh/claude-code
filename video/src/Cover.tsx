@@ -42,7 +42,7 @@ export const Cover: React.FC = () => (
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 60 }}>
         <div style={{ flex: 1 }}>
           <div style={{ fontFamily: theme.mono, fontSize: 36, color: theme.accent, letterSpacing: 6 }}>
-            UNOFFICIAL CLAUDE CODE
+            CLI · WEB · ZERO-PORT DESKTOP
           </div>
           <Interactive.Div
             name="Cover Title"

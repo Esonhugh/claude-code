@@ -70,9 +70,6 @@ export const Outro: React.FC = () => {
       >
         github.com/Esonhugh/claude-code
       </Interactive.Div>
-      <div style={{ marginTop: 28, fontSize: 32, color: theme.muted, opacity: interpolate(frame, [repoAt + 10, repoAt + 25], [0, 1], clamp) }}>
-        非官方项目，未获 Anthropic 背书
-      </div>
     </AbsoluteFill>
   );
 };
