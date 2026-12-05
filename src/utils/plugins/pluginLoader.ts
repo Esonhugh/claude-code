@@ -34,6 +34,7 @@
 
 import {
   copyFile,
+  lstat,
   readdir,
   readFile,
   readlink,
@@ -383,7 +384,93 @@ export async function copyDir(
       // Keep the same structure in the destination as a relative link.
       const destRoot = join(dest, relative(src, root))
       const destTargetPath = join(destRoot, relative(resolvedRoot, resolvedTarget))
-      await symlink(relative(dirname(destPath), destTargetPath), destPath)
+      await symlink(relative(dirname(destPath), destTargetPath) || '.', destPath)
+    }
+  }
+}
+
+/**
+ * Materialize a link-mode command plugin directory into `stagingPath` as real
+ * directories and files so `createZipFromDirectory` (which intentionally skips
+ * symlinked directories) archives the approved producer's content cleanly
+ * while preserving `copyDir`'s external-symlink security boundary.
+ */
+export async function stageLinkModeCommandPluginForZip(
+  sourcePath: string,
+  stagingPath: string,
+  producerRoot?: string,
+): Promise<void> {
+  await getFsImplementation().mkdir(stagingPath)
+  const resolvedProducerRoot = producerRoot
+    ? await realpath(producerRoot).catch(() => resolve(producerRoot))
+    : undefined
+  const entries = await readdir(sourcePath, { withFileTypes: true })
+  for (const item of entries) {
+    if (item.name === '.git') continue
+    const srcEntry = join(sourcePath, item.name)
+    const destEntry = join(stagingPath, item.name)
+    if (item.isSymbolicLink()) {
+      const rawTarget = await readlink(srcEntry)
+      const target = resolve(sourcePath, rawTarget)
+      const targetParent = dirname(target)
+      const resolvedTargetParent = await realpath(targetParent).catch(() =>
+        resolve(targetParent),
+      )
+      if (resolvedProducerRoot) {
+        const producerPrefix = resolvedProducerRoot.endsWith(sep)
+          ? resolvedProducerRoot
+          : resolvedProducerRoot + sep
+        if (
+          resolvedTargetParent !== resolvedProducerRoot &&
+          !resolvedTargetParent.startsWith(producerPrefix)
+        ) {
+          logForDebugging(
+            `Skipping symlink ${srcEntry}: target ${target} is outside approved producer directory ${resolvedProducerRoot}`,
+            { level: 'warn' },
+          )
+          continue
+        }
+      }
+      let targetLstat
+      try {
+        targetLstat = await lstat(target)
+      } catch {
+        // Broken top-level symlink target — skip cleanly.
+        continue
+      }
+      if (targetLstat.isDirectory()) {
+        await copyDir(target, destEntry, targetParent)
+      } else if (targetLstat.isFile()) {
+        await copyFile(target, destEntry)
+      } else if (targetLstat.isSymbolicLink()) {
+        const resolvedRoot = resolvedProducerRoot ?? resolvedTargetParent
+        const resolvedTarget = await realpath(target).catch(async () =>
+          resolve(resolvedTargetParent, await readlink(target)),
+        )
+        const rootPrefix = resolvedRoot.endsWith(sep)
+          ? resolvedRoot
+          : resolvedRoot + sep
+        if (
+          !resolvedTarget.startsWith(rootPrefix) &&
+          resolvedTarget !== resolvedRoot
+        ) {
+          logForDebugging(
+            `Skipping symlink ${target}: it points outside the plugin directory`,
+            { level: 'warn' },
+          )
+          continue
+        }
+        const destTargetPath = join(
+          stagingPath,
+          relative(resolvedRoot, resolvedTarget),
+        )
+        const relLink = relative(stagingPath, destTargetPath) || '.'
+        await symlink(relLink, destEntry)
+      }
+    } else if (item.isDirectory()) {
+      await copyDir(srcEntry, destEntry, sourcePath)
+    } else if (item.isFile()) {
+      await copyFile(srcEntry, destEntry)
     }
   }
 }
@@ -409,7 +496,7 @@ export async function copyPluginToVersionedCache(
   version: string,
   entry?: PluginMarketplaceEntry,
   marketplaceDir?: string,
-  options: { replaceExisting?: boolean } = {},
+  options: { replaceExisting?: boolean; sourceProducerPath?: string } = {},
 ): Promise<string> {
   // When zip cache is enabled, the canonical format is a ZIP file
   const zipCacheMode = isPluginZipCacheEnabled()
@@ -474,6 +561,50 @@ export async function copyPluginToVersionedCache(
             )
           }
           throw e
+        }
+      } else if (
+        entry &&
+        isCommandPluginSource(entry.source) &&
+        entry.source.mode === 'link'
+      ) {
+        if (zipCacheMode) {
+          // ZIP cache archives intentionally skip symlinked directories, so
+          // materialize the approved producer entries into staging before
+          // publishDirectory zips it.
+          logForDebugging(
+            `Materializing link-mode command plugin ${pluginId} for ZIP versioned cache`,
+          )
+          await stageLinkModeCommandPluginForZip(
+            sourcePath,
+            stagingPath,
+            options.sourceProducerPath,
+          )
+        } else {
+          // Link-mode command sources populate sourcePath with top-level symlinks
+          // pointing to the user-approved producer directory (outside sourcePath).
+          // Replicate those symlinks directly without weakening copyDir's
+          // external-symlink guard for all other plugin sources.
+          logForDebugging(
+            `Replicating link-mode command plugin ${pluginId} symlinks to versioned cache`,
+          )
+          await getFsImplementation().mkdir(stagingPath)
+          const entries = await readdir(sourcePath, { withFileTypes: true })
+          for (const item of entries) {
+            if (item.name === '.git') continue
+            const srcEntry = join(sourcePath, item.name)
+            const destEntry = join(stagingPath, item.name)
+            if (item.isSymbolicLink()) {
+              const rawTarget = await readlink(srcEntry)
+              const target = isAbsolute(rawTarget)
+                ? rawTarget
+                : resolve(sourcePath, rawTarget)
+              await symlink(target, destEntry)
+            } else if (item.isDirectory()) {
+              await copyDir(srcEntry, destEntry, sourcePath)
+            } else if (item.isFile()) {
+              await copyFile(srcEntry, destEntry)
+            }
+          }
         }
       } else {
         // Fallback for remote plugins (already downloaded) or plugins without entry.source
@@ -987,6 +1118,7 @@ export async function cachePlugin(
   manifest: PluginManifest
   gitCommitSha?: string
   contentVersion?: string
+  sourceProducerPath?: string
 }> {
   const cachePath = getPluginCachePath()
 
@@ -998,6 +1130,7 @@ export async function cachePlugin(
   let shouldCleanup = false
   let gitCommitSha: string | undefined
   let contentVersion: string | undefined
+  let sourceProducerPath: string | undefined
 
   try {
     logForDebugging(
@@ -1034,11 +1167,16 @@ export async function cachePlugin(
         case 'pip':
           throw new Error('Python package plugins are not yet supported')
         case 'command':
-          ;({ contentVersion } = await installFromCommand(source, tempPath, {
-            consent: options?.commandSourceConsent,
-            pluginId: options?.pluginId ?? options?.manifest?.name ?? 'This plugin',
-            copyDir,
-          }))
+          ;({ contentVersion, sourceProducerPath } = await installFromCommand(
+            source,
+            tempPath,
+            {
+              consent: options?.commandSourceConsent,
+              pluginId:
+                options?.pluginId ?? options?.manifest?.name ?? 'This plugin',
+              copyDir,
+            },
+          ))
           break
         case 'archive': {
           const marketplaceName = options?.pluginId
@@ -1180,6 +1318,7 @@ export async function cachePlugin(
       manifest,
       ...(gitCommitSha && { gitCommitSha }),
       ...(contentVersion && { contentVersion }),
+      ...(sourceProducerPath && { sourceProducerPath }),
     }
   } catch (error) {
     if (shouldCleanup && (await pathExists(tempPath))) {
@@ -2784,8 +2923,9 @@ async function loadPluginFromMarketplaceEntry(
                     entry.source,
                     cached.manifest,
                     cached.path,
-                    installedVersion ?? entry.version ?? cached.contentVersion,
+                    entry.version,
                     cached.gitCommitSha,
+                    cached.contentVersion,
                   )
 
             // Copy to versioned cache
@@ -2796,6 +2936,7 @@ async function loadPluginFromMarketplaceEntry(
               actualVersion,
               entry,
               undefined,
+              { sourceProducerPath: cached.sourceProducerPath },
             )
           } finally {
             await rm(cached.path, { recursive: true, force: true })

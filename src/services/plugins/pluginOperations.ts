@@ -1414,7 +1414,12 @@ async function performPluginUpdate({
   pluginName: string
   entry: PluginMarketplaceEntry
   marketplaceInstallLocation: string
-  installation: { version?: string; installPath: string; sourceCommand?: string }
+  installation: {
+    version?: string
+    installPath: string
+    sourceCommand?: string
+    sourceProducerPath?: string
+  }
   scope: PluginScope
   projectPath: string | undefined
   commandSourceConsent: string | undefined
@@ -1426,6 +1431,7 @@ async function performPluginUpdate({
   let newVersion: string
   let shouldCleanupSource = false
   let gitCommitSha: string | undefined
+  let sourceProducerPath: string | undefined
 
   // Handle remote vs local plugins
   if (typeof entry.source !== 'string') {
@@ -1440,6 +1446,7 @@ async function performPluginUpdate({
     sourcePath = cacheResult.path
     shouldCleanupSource = true
     gitCommitSha = cacheResult.gitCommitSha
+    sourceProducerPath = cacheResult.sourceProducerPath
 
     // Calculate version from downloaded plugin. For git-subdir sources,
     // cachePlugin captured the commit SHA before discarding the ephemeral
@@ -1451,8 +1458,9 @@ async function performPluginUpdate({
         entry.source,
         cacheResult.manifest,
         cacheResult.path,
-        entry.version ?? cacheResult.contentVersion,
+        entry.version,
         cacheResult.gitCommitSha,
+        cacheResult.contentVersion,
       )
     } catch (error) {
       // The cleanup in the finally below has not been reached yet. Keep the
@@ -1564,13 +1572,19 @@ async function performPluginUpdate({
           pluginId,
           newVersion,
           entry,
+          undefined,
+          { sourceProducerPath },
         )
       }
-      // A newly accepted command must be recorded even when its output is
-      // unchanged, or the next update asks for it again.
+      // A newly accepted command, resolved producer path, or normalized version
+      // must be recorded even when the output is unchanged (heals/backfills
+      // legacy records and avoids re-prompting on the next update).
       if (
         isCommandPluginSource(entry.source) &&
-        commandSourceConsent !== installation.sourceCommand
+        (installation.version !== newVersion ||
+          commandSourceConsent !== installation.sourceCommand ||
+          (sourceProducerPath !== undefined &&
+            sourceProducerPath !== installation.sourceProducerPath))
       ) {
         updateInstallationPathOnDisk(
           pluginId,
@@ -1580,6 +1594,7 @@ async function performPluginUpdate({
           newVersion,
           undefined,
           commandSourceConsent,
+          sourceProducerPath,
         )
       }
       return {
@@ -1600,7 +1615,7 @@ async function performPluginUpdate({
       newVersion,
       entry,
       undefined,
-      { replaceExisting: true },
+      { replaceExisting: true, sourceProducerPath },
     )
 
     // Store old version path for potential cleanup
@@ -1618,6 +1633,7 @@ async function performPluginUpdate({
       isCommandPluginSource(entry.source)
         ? commandSourceConsentKey(entry.source)
         : undefined,
+      isCommandPluginSource(entry.source) ? sourceProducerPath : undefined,
     )
 
     if (oldVersionPath && oldVersionPath !== versionedPath) {
