@@ -43,6 +43,7 @@ import {
 import {
   createPluginId,
   loadMarketplacesWithGracefulDegradation,
+  marketplaceRepointNotice,
 } from '../../utils/plugins/marketplaceHelpers.js'
 import {
   addMarketplaceSource,
@@ -1297,7 +1298,7 @@ export async function marketplaceAddHandler(
     }
 
     progress = await startProgress('Adding marketplace…')
-    const { name, alreadyMaterialized, resolvedSource } =
+    const { name, alreadyMaterialized, resolvedSource, replacedSource } =
       await addMarketplaceSource(marketplaceSource, message => progress?.log(message))
     progress?.end()
 
@@ -1316,12 +1317,21 @@ export async function marketplaceAddHandler(
         sourceType as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
     })
 
+    const repointed = marketplaceRepointNotice({
+      name,
+      replacedSource,
+      resolvedSource,
+      settingSource,
+    })
     cliOk(
-      cliSuccess(
-        alreadyMaterialized
-          ? `Marketplace '${name}' already on disk — declared in ${scope} settings`
-          : `Successfully added marketplace: ${name} (declared in ${scope} settings)`,
-      ),
+      [
+        cliSuccess(
+          alreadyMaterialized
+            ? `Marketplace '${name}' already on disk — declared in ${scope} settings`
+            : `Successfully added marketplace: ${name} (declared in ${scope} settings)`,
+        ),
+        ...repointed.map(line => `  ${line}`),
+      ].join('\n'),
     )
   } catch (error) {
     handleMarketplaceError(error, 'add marketplace', progress)
