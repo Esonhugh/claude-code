@@ -659,3 +659,92 @@ export async function detectEmptyMarketplaceReason({
   // This typically means all plugins are already installed
   return 'all-plugins-installed'
 }
+
+const SSH_URL_SCHEME_RE = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//
+const WINDOWS_DRIVE_PATH_RE = /^[a-zA-Z]:[/\\]/
+const VALID_SCP_GIT_URL_RE =
+  /^[^/:\\@[\]\s]+@(?:\[[^[/\\@\]\s]+\]|[^/:\\@[\]\s]+):/
+const PASSWORDED_SCP_GIT_URL_RE =
+  /^[^/:\\@[\]\s]*:[^/]*@(?:\[[^[/\\@\]\s]+\]|[^/:\\@[\]\s]+):/
+
+/**
+ * Returns true if a git source URL embeds a password (a `:` in userinfo before
+ * `@`) in an `ssh://` (or `git+ssh://` / `ssh+git://`) URL or an scp-style git
+ * URL (`user:pass@host:path`).
+ *
+ * Inspects raw authority userinfo rather than `new URL(url).password` because
+ * WHATWG URL normalizes away empty passwords (e.g. `ssh://user:@host/...` ->
+ * `password === ''`) and throws on malformed ports.
+ */
+export function isPasswordedSshOrScpGitUrl(url: string): boolean {
+  const trimmed = url.trim()
+  if (!trimmed) {
+    return false
+  }
+
+  // 1. Explicit scheme:// URLs (RFC 3986). Only SSH transport schemes apply;
+  //    http://, https://, file://, git://, etc. MUST return false here so they
+  //    never fall through to scp-style detection.
+  const schemeMatch = SSH_URL_SCHEME_RE.exec(trimmed)
+  if (schemeMatch) {
+    const scheme = schemeMatch[1]!.toLowerCase()
+    if (scheme !== 'ssh' && scheme !== 'git+ssh' && scheme !== 'ssh+git') {
+      return false
+    }
+    const rest = trimmed.slice(schemeMatch[0].length)
+    // RFC 3986 Section 3.2: authority ends at first '/', '?', '#', or end.
+    const authorityEnd = rest.search(/[/?#]/)
+    const authority = authorityEnd === -1 ? rest : rest.slice(0, authorityEnd)
+    // Userinfo ends at the LAST '@' in authority (handles passwords containing '@').
+    const atIndex = authority.lastIndexOf('@')
+    if (atIndex === -1) {
+      return false
+    }
+    return authority.slice(0, atIndex).includes(':')
+  }
+
+  // 2. Local / Windows filesystem paths (including UNC paths) are never
+  //    scp-style git URLs.
+  if (
+    trimmed.startsWith('/') ||
+    trimmed.startsWith('./') ||
+    trimmed.startsWith('../') ||
+    trimmed.startsWith('~') ||
+    trimmed.startsWith('\\\\') ||
+    trimmed.startsWith('.\\') ||
+    trimmed.startsWith('..\\') ||
+    WINDOWS_DRIVE_PATH_RE.test(trimmed)
+  ) {
+    return false
+  }
+
+  // 3. Valid non-passworded scp-style URL (`user@host:path`, no `:` in user)
+  //    MUST short-circuit to false so `@` and `:` inside the repo path
+  //    (e.g. `git@example.com:org/repo@v1.git` or `git@example.com:repo@v1:2.git`)
+  //    can never trigger a false positive.
+  if (VALID_SCP_GIT_URL_RE.test(trimmed)) {
+    return false
+  }
+
+  // 4. Passworded scp-style URL: `[user]:[pass]@host:path` (supports IPv6
+  //    `[::1]`, empty user `:pw@`, empty pass `user:@`, URL-encoded `p%40w`,
+  //    and passwords containing literal `@` like `user:p@ss@host:path`).
+  return PASSWORDED_SCP_GIT_URL_RE.test(trimmed)
+}
+
+/**
+ * Returns true if a value is a `git` marketplace source whose URL is a
+ * passworded `ssh://` or scp-style git URL (Issue #1685).
+ * Non-`git` sources (`url`, `github`, `directory`, `file`, etc.) always return false.
+ */
+export function isPasswordedSshOrScpGitSource(source: unknown): boolean {
+  if (typeof source !== 'object' || source === null) {
+    return false
+  }
+  const candidate = source as { source?: unknown; url?: unknown }
+  return (
+    candidate.source === 'git' &&
+    typeof candidate.url === 'string' &&
+    isPasswordedSshOrScpGitUrl(candidate.url)
+  )
+}

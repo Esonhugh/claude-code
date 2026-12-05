@@ -82,6 +82,7 @@ import {
   formatSourceForDisplay,
   getHostPatternsFromAllowlist,
   getStrictKnownMarketplaces,
+  isPasswordedSshOrScpGitSource,
   isSourceAllowedByPolicy,
   isSourceInBlocklist,
 } from './marketplaceHelpers.js'
@@ -220,13 +221,25 @@ export function getDeclaredMarketplaces(): Record<string, DeclaredMarketplace> {
 
   // Lowest precedence: implicit < --add-dir < merged settings.
   // An explicit extraKnownMarketplaces entry for claude-plugins-official
-  // in --add-dir or settings wins.
+  // in --add-dir or settings wins. Merge raw settings BEFORE filtering
+  // passworded entries so a higher-precedence passworded entry shadows
+  // (rather than falling back to) lower-precedence --add-dir or implicit
+  // declarations.
   // @ts-ignore - recovered code
-  return {
+  const merged: Record<string, DeclaredMarketplace> = {
     ...implicit,
     ...(checkHasTrustDialogAccepted() ? getAddDirExtraMarketplaces() : {}),
     ...getTrustedExtraKnownMarketplacesRaw(),
   }
+  for (const [name, entry] of Object.entries(merged)) {
+    if (isPasswordedSshOrScpGitSource(entry.source)) {
+      logForDebugging(
+        `Ignoring declared marketplace "${name}": passworded SSH/scp git URL is not supported`,
+      )
+      delete merged[name]
+    }
+  }
+  return merged
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -369,7 +382,18 @@ function getTrustedExtraKnownMarketplacesRaw(): NonNullable<
 }
 
 export function getTrustedExtraKnownMarketplaces(): SettingsJson['extraKnownMarketplaces'] {
-  return getTrustedExtraKnownMarketplacesRaw()
+  const merged = getTrustedExtraKnownMarketplacesRaw()
+
+  for (const [name, entry] of Object.entries(merged)) {
+    if (isPasswordedSshOrScpGitSource(entry.source)) {
+      logForDebugging(
+        `Ignoring extraKnownMarketplaces entry "${name}": passworded SSH/scp git URL is not supported`,
+      )
+      delete merged[name]
+    }
+  }
+
+  return merged
 }
 
 /**
@@ -460,7 +484,7 @@ export function saveMarketplaceToSettings(
  *
  * @returns Configuration object mapping marketplace names to their metadata
  */
-export async function loadKnownMarketplacesConfig(): Promise<KnownMarketplacesConfig> {
+async function loadKnownMarketplacesConfigRaw(): Promise<KnownMarketplacesConfig> {
   const fs = getFsImplementation()
   const configFile = getKnownMarketplacesFile()
 
@@ -494,6 +518,21 @@ export async function loadKnownMarketplacesConfig(): Promise<KnownMarketplacesCo
     })
     throw new Error(errorMsg)
   }
+}
+
+export async function loadKnownMarketplacesConfig(): Promise<KnownMarketplacesConfig> {
+  const raw = await loadKnownMarketplacesConfigRaw()
+  const filtered: KnownMarketplacesConfig = {}
+  for (const [name, entry] of Object.entries(raw)) {
+    if (isPasswordedSshOrScpGitSource(entry.source)) {
+      logForDebugging(
+        `Ignoring marketplace "${name}" in known_marketplaces.json: passworded SSH/scp git URL is not supported`,
+      )
+      continue
+    }
+    filtered[name] = entry
+  }
+  return filtered
 }
 
 /**
@@ -549,6 +588,12 @@ export async function loadKnownMarketplacesForPluginLoading(): Promise<PluginLoa
   for (const [name, value] of Object.entries(entries)) {
     const parsed = KnownMarketplaceSchema().safeParse(value)
     if (parsed.success) {
+      if (isPasswordedSshOrScpGitSource(parsed.data.source)) {
+        logForDebugging(
+          `Ignoring marketplace "${name}" in known_marketplaces.json: passworded SSH/scp git URL is not supported`,
+        )
+        continue
+      }
       registrations[name] = parsed.data
       continue
     }
@@ -556,6 +601,12 @@ export async function loadKnownMarketplacesForPluginLoading(): Promise<PluginLoa
     logForDebugging(`Marketplace registration "${name}" in known_marketplaces.json is invalid: ${parsed.error.message}`, { level: 'error' })
     const entry = value as Record<string, unknown> | null
     if (typeof entry?.installLocation !== 'string') continue
+    if (isPasswordedSshOrScpGitSource(entry.source)) {
+      logForDebugging(
+        `Ignoring marketplace "${name}" in known_marketplaces.json: passworded SSH/scp git URL is not supported`,
+      )
+      continue
+    }
     const source = MarketplaceSourceSchema().safeParse(entry.source)
     registrations[name] = {
       installLocation: entry.installLocation,
@@ -635,7 +686,7 @@ export const updateKnownMarketplacesConfig = sequential(
       )
     }
     try {
-      const config = await loadKnownMarketplacesConfig()
+      const config = await loadKnownMarketplacesConfigRaw()
       if (mutate(config) === false) return
       await saveKnownMarketplacesConfig(config)
     } finally {
@@ -762,7 +813,17 @@ async function readSeedKnownMarketplaces(
       )
       return null
     }
-    return parsed.data
+    const filtered: KnownMarketplacesConfig = {}
+    for (const [name, entry] of Object.entries(parsed.data)) {
+      if (isPasswordedSshOrScpGitSource(entry.source)) {
+        logForDebugging(
+          `Ignoring seed marketplace "${name}": passworded SSH/scp git URL is not supported`,
+        )
+        continue
+      }
+      filtered[name] = entry
+    }
+    return filtered
   } catch (e) {
     if (!isENOENT(e)) {
       logForDebugging(
@@ -2063,6 +2124,12 @@ export async function addMarketplaceSource(
 }> {
   const resolvedSource = resolveMarketplaceSource(source)
 
+  if (isPasswordedSshOrScpGitSource(resolvedSource)) {
+    throw new Error(
+      'Invalid marketplace source format: SSH and scp git URLs with embedded passwords are not supported.',
+    )
+  }
+
   // Check policy FIRST, before any network/filesystem operations
   // This prevents downloading/cloning when the source is blocked
   if (!isSourceAllowedByPolicy(resolvedSource)) {
@@ -2406,7 +2473,7 @@ export async function getMarketplaceCacheOnly(
         ? config[name]
         : undefined
 
-    if (!entry) {
+    if (!entry || isPasswordedSshOrScpGitSource(entry.source)) {
       return null
     }
 
@@ -2524,7 +2591,10 @@ export async function getPluginByIdCacheOnly(pluginId: string): Promise<{
         ? config[marketplaceName]
         : undefined
 
-    if (!marketplaceConfig) {
+    if (
+      !marketplaceConfig ||
+      isPasswordedSshOrScpGitSource(marketplaceConfig.source)
+    ) {
       return null
     }
 
