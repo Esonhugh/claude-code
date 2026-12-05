@@ -73,6 +73,30 @@ export function workflowRecoveryBody(task: LocalWorkflowTaskState): string {
   return `\n<recovery>${escapeXml(`Its finished agent calls are saved. Only if the user asks you to resume it, call: ${call}`)}</recovery>`
 }
 
+/**
+ * The notice the model gets once the user pauses a workflow (official 2.1.332).
+ * Unlike a stop it has no status or tool-use-id: the task isn't over.
+ */
+export function enqueueWorkflowPauseNotice(task: LocalWorkflowTaskState): void {
+  if (task.toolUseId === undefined) return
+  const summary = `Task "${task.description}" was paused by the user`
+  const note = 'It is not running, and no result follows until it is resumed. The user can resume it from /workflows.'
+  void enqueuePendingNotification({
+    value: `<${TASK_NOTIFICATION_TAG}>
+<${TASK_ID_TAG}>${escapeXml(task.id)}</${TASK_ID_TAG}>
+<${SUMMARY_TAG}>${escapeXml(summary)}</${SUMMARY_TAG}>
+<note>${escapeXml(note)}</note>${workflowRecoveryBody(task)}
+</${TASK_NOTIFICATION_TAG}>`,
+    mode: 'task-notification',
+    skipAttachments: true,
+    priority: 'next',
+    passive: true,
+    taskId: task.id,
+    // A pause is not an SDK task event; the task is still open.
+    sdkTaskNotificationSent: true,
+  })
+}
+
 /** Official stop sweep: one notice per background agent and workflow a stop ended. */
 export function enqueueStopSweepNotices(
   stopped: readonly (LocalAgentTaskState | LocalWorkflowTaskState)[],

@@ -13,7 +13,7 @@ import type { WorkflowUsageLimitWaitStatus } from '../../tools/WorkflowTool/work
 import type { AppState } from '../../state/AppStateStore.js'
 import { generateTaskId, type SetAppState, type Task, type TaskStateBase } from '../../Task.js'
 import { isTerminalTaskStatus } from '../../taskStatus.js'
-import { enqueueStopSweepNotices } from '../userStopNotice.js'
+import { enqueueStopSweepNotices, enqueueWorkflowPauseNotice } from '../userStopNotice.js'
 import { endWorkflowProgressRows } from './workflowProgressRows.js'
 
 const MAX_RECENT_ACTIVITIES = 5
@@ -1191,8 +1191,10 @@ export function pauseWorkflowTask(
   taskId: string,
   setAppState: SetAppState,
 ): void {
+  let paused: LocalWorkflowTaskState | undefined
   withWorkflowTask(taskId, setAppState, task => {
     if (task.status !== 'running') return task
+    paused = task
     endWorkflowProgressRows(taskId, 'paused')
     abortWorkflowControllers(task, 'workflow-paused')
     const solidifiedTask = solidifyLiveAgentUsage(task, Object.keys(task.liveAgents ?? {}))
@@ -1209,6 +1211,8 @@ export function pauseWorkflowTask(
     }
     return appendEvent(pausedTask, progressEvent(pausedTask, 'paused'))
   })
+  // Like official 2.1.332, the model hears of the pause with the next prompt.
+  if (paused) enqueueWorkflowPauseNotice(paused)
 }
 
 /**

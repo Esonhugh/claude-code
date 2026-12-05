@@ -22,6 +22,15 @@ export class StopTaskError extends Error {
   }
 }
 
+/**
+ * The status a stop refusal names. A paused workflow is stored as pending with
+ * pausedAt; official 2.1.332 reports it as paused.
+ */
+export function stopRefusalStatus(task: TaskStateBase): string {
+  const pausedAt = task.type === 'local_workflow' ? (task as { pausedAt?: number }).pausedAt : undefined
+  return task.status === 'pending' && pausedAt !== undefined ? 'paused' : task.status
+}
+
 type StopTaskContext = {
   source?: 'model' | 'user'
   getAppState: () => AppState
@@ -67,7 +76,7 @@ export async function stopTask(
 
   if (task.status !== 'running' && !isLiveLocalAgentTask(task)) {
     throw new StopTaskError(
-      `Task ${taskId} is not running (status: ${task.status})`,
+      `Task ${taskId} is not running (status: ${stopRefusalStatus(task)})`,
       'not_running',
       task.status,
     )

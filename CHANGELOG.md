@@ -36,6 +36,30 @@
 - 新增 `src/services/mcp/config.sessionMcpServers.test.ts`、`src/server/backends/dangerousBackend.test.ts`、`src/web/sessionConfig.test.ts`、`web/src/sessionConfig.test.ts`：MCP 覆盖、去掉 web 自身的 `--settings`、配置合并与 channel 接收者（#796）。
 - 更新 `src/web/projectsDb.test.ts`、`src/web/webServer.test.ts`、`src/server/server.test.ts`：迁移幂等、方案增删改、会话配置接口、协调者方案、重启时保留或替换配置（#796）。
 
+## 2026-12-03 - 插件缓存 GC 单测不再在临时目录堆积用例目录
+
+### 变更内容
+
+#### 修复
+
+- `src/utils/plugins/cacheUtils.gc.test.ts` 的子进程不再生成私有转译缓存（`BUN_RUNTIME_TRANSPILER_CACHE_PATH=0`），用例通过后异步删除自己分配的 `cc-cache-gc-case-*` 目录，只在失败时保留作排查证据；目录分配后立即打印 `PLUGIN_CACHE_GC_OWNED_ROOT`，初始化中途失败也能定位。此前每个用例留下约 18 MB 转译缓存，每次运行约 380 MB，多次运行后占满磁盘（#1696）。
+
+### 测试覆盖
+
+- 新增用例在独立临时根下运行一个子进程用例，断言其退出后自有目录已删除；去掉清理语句时该用例失败（#1696）。
+- `bun test src/utils/plugins/cacheUtils.gc.test.ts` 连续两次 21 个用例全部通过，运行后 `$TMPDIR` 中不残留 `cc-cache-gc-*` 目录（#1696）。
+
+## 2026-12-03 - 暂停 workflow 时通知 Claude，停止暂停中的 workflow 时报告 paused
+
+### 变更内容
+
+- 在 `/workflows` 或后台任务列表里暂停 workflow 时，和官方 2.1.332 一样排入一条被动通知：Claude 在你下一条消息里收到 `Task "<描述>" was paused by the user`、"恢复前不会有结果"的说明和续跑用的 `Workflow({scriptPath, resumeFromRunId})`；暂停本身不开新一轮回复（#1408）。
+- 对暂停中的 workflow 调用 `TaskStop` 时，错误信息和官方一样写 `(status: paused)`，之前写的是 `(status: pending)`（#1408）。
+
+### 测试覆盖
+
+- `LocalWorkflowTask.stop.test.ts` 覆盖暂停通知的完整文本、重复暂停只排一条、没有工具调用来源时不排通知、停止暂停中的 workflow 不排停止通知，以及 `stopRefusalStatus` 对暂停和已结束任务的返回值。
+
 ## 2026-12-03 - MCP OAuth 回调结果页对齐官方版本
 
 ### 变更内容
