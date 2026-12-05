@@ -1,9 +1,9 @@
 import { AbsoluteFill, Easing, Img, Interactive, interpolate, Series, staticFile, useCurrentFrame } from "remotion";
 import { Sfx } from "../Sfx";
 import { clamp, theme } from "../theme";
-import { Caption, QUESTION_FRAMES, Question } from "./Chapter";
+import { Caption, QUESTION_FRAMES, Question, Shot } from "./Chapter";
 
-export const DESKTOP_FRAMES = QUESTION_FRAMES + 90 + 90;
+export const DESKTOP_FRAMES = QUESTION_FRAMES + 60 + 60 + 60;
 
 const settle = { ...clamp, easing: Easing.bezier(0.16, 1, 0.3, 1) };
 
@@ -30,7 +30,6 @@ const WindowShell: React.FC<{ dark: boolean }> = ({ dark }) => {
         flexDirection: "column",
       }}
     >
-      {/* Native Window Titlebar */}
       <div
         style={{
           height: 58,
@@ -80,9 +79,7 @@ const WindowShell: React.FC<{ dark: boolean }> = ({ dark }) => {
         </div>
       </div>
 
-      {/* Body */}
       <div style={{ flex: 1, display: "flex" }}>
-        {/* Sidebar */}
         <div
           style={{
             width: 300,
@@ -122,7 +119,6 @@ const WindowShell: React.FC<{ dark: boolean }> = ({ dark }) => {
           ))}
         </div>
 
-        {/* Main Content */}
         <div style={{ flex: 1, padding: "40px 56px", display: "flex", flexDirection: "column", justifyContent: "space-between" }}>
           <div>
             <div style={{ fontFamily: theme.mono, fontSize: 22, color: theme.accent, letterSpacing: 2 }}>
@@ -165,13 +161,13 @@ const WindowShell: React.FC<{ dark: boolean }> = ({ dark }) => {
 
 const DesktopWindowShot: React.FC = () => {
   const frame = useCurrentFrame();
-  const wipe = interpolate(frame, [26, 54], [0, 100], { ...clamp, easing: Easing.bezier(0.65, 0, 0.35, 1) });
+  const wipe = interpolate(frame, [14, 38], [0, 100], { ...clamp, easing: Easing.bezier(0.65, 0, 0.35, 1) });
 
   return (
     <AbsoluteFill style={{ justifyContent: "center", alignItems: "center" }}>
       <Sfx name="whoosh" volume={0.5} />
-      <Sfx name="whoosh" at={26} volume={0.45} />
-      <Sfx name="impact" at={54} volume={0.45} />
+      <Sfx name="whoosh" at={14} volume={0.45} />
+      <Sfx name="impact" at={38} volume={0.45} />
       <Interactive.Div
         name="Electron Window"
         style={{
@@ -181,7 +177,7 @@ const DesktopWindowShot: React.FC = () => {
           marginBottom: 90,
           borderRadius: 24,
           boxShadow: "0 45px 140px rgba(0,0,0,0.85), 0 0 60px rgba(217,119,87,0.22)",
-          scale: interpolate(frame, [0, 12], [0.9, 1], { ...settle, output: "perceptual-scale" }),
+          scale: interpolate(frame, [0, 10], [0.92, 1], { ...settle, output: "perceptual-scale" }),
           opacity: interpolate(frame, [0, 6], [0, 1], clamp),
         }}
       >
@@ -205,7 +201,7 @@ const DesktopWindowShot: React.FC = () => {
           />
         ) : null}
       </Interactive.Div>
-      <Caption label="claude web --stdio · 0 TCP 端口监听" badge="Electron · Win / macOS / Linux" at={14} />
+      <Caption label="claude web --stdio · 0 TCP 端口原生桌面端" badge="官方无桌面端" at={10} />
     </AbsoluteFill>
   );
 };
@@ -225,15 +221,15 @@ const profiles = [
     path: "~/.claude/web/settings.json",
     note: "网页修改 base URL 不再覆盖终端",
     color: theme.accent,
-    delay: 10,
+    delay: 6,
   },
   {
     name: "Desktop 应用",
     tag: "桌面端",
     path: "~/.claude/desktop/settings.json",
-    note: "自带备份目录 backups/，崩溃互不串用",
+    note: "自带备份目录 backups/，互不串用",
     color: theme.green,
-    delay: 20,
+    delay: 12,
   },
 ];
 
@@ -243,9 +239,9 @@ const IsolationCardsShot: React.FC = () => {
   return (
     <AbsoluteFill style={{ justifyContent: "center", alignItems: "center", fontFamily: theme.sans, color: theme.text }}>
       <Sfx name="tick" at={0} volume={0.6} />
-      <Sfx name="tick" at={10} volume={0.6} />
-      <Sfx name="tick" at={20} volume={0.6} />
-      <Sfx name="impact" at={26} volume={0.5} />
+      <Sfx name="tick" at={6} volume={0.6} />
+      <Sfx name="tick" at={12} volume={0.6} />
+      <Sfx name="impact" at={18} volume={0.5} />
       <div style={{ display: "flex", gap: 30, padding: "0 90px", marginBottom: 90, width: "100%", justifyContent: "center" }}>
         {profiles.map((p) => {
           const local = frame - p.delay;
@@ -261,8 +257,8 @@ const IsolationCardsShot: React.FC = () => {
                 border: `2px solid ${p.color}`,
                 boxShadow: "0 30px 90px rgba(0,0,0,0.65)",
                 opacity: interpolate(local, [0, 8], [0, 1], clamp),
-                translate: interpolate(local, [0, 12], ["0px 60px", "0px 0px"], settle),
-                scale: interpolate(local, [0, 12], [0.92, 1], { ...settle, output: "perceptual-scale" }),
+                translate: interpolate(local, [0, 10], ["0px 60px", "0px 0px"], settle),
+                scale: interpolate(local, [0, 10], [0.92, 1], { ...settle, output: "perceptual-scale" }),
               }}
             >
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
@@ -294,12 +290,12 @@ const IsolationCardsShot: React.FC = () => {
               >
                 {p.path}
               </div>
-              <div style={{ marginTop: 24, fontSize: 27, color: theme.muted, lineHeight: 1.45 }}>{p.note}</div>
+              <div style={{ marginTop: 24, fontSize: 26, color: theme.muted, lineHeight: 1.45 }}>{p.note}</div>
             </Interactive.Div>
           );
         })}
       </div>
-      <Caption label="三端配置完全隔离，各自独立备份" badge="CLAUDE_CODE_SETTINGS_PROFILE" at={24} />
+      <Caption label="三端配置完全隔离，改网页网关不串终端" badge="CLI · Web · Desktop" at={16} />
     </AbsoluteFill>
   );
 };
@@ -307,13 +303,24 @@ const IsolationCardsShot: React.FC = () => {
 export const DesktopScene: React.FC = () => (
   <Series>
     <Series.Sequence name="Desktop Question" durationInFrames={QUESTION_FRAMES}>
-      <Question index={1} question="浏览器还不够原生？" answer="零端口桌面版，三端各自独立。" />
+      <Question index={1} question="官方只有黑框终端？" answer="Web 看板 + 零端口桌面端，按会话独立配装。" />
     </Series.Sequence>
-    <Series.Sequence name="Electron Window" durationInFrames={90}>
+    <Series.Sequence name="Electron Window" durationInFrames={60}>
       <DesktopWindowShot />
     </Series.Sequence>
-    <Series.Sequence name="Config Isolation" durationInFrames={90}>
+    <Series.Sequence name="Config Isolation" durationInFrames={60}>
       <IsolationCardsShot />
+    </Series.Sequence>
+    <Series.Sequence name="Session Config" durationInFrames={60}>
+      <Shot
+        kind="image"
+        file="web-session-config-dialog.png"
+        width={1346}
+        height={881}
+        focus={{ x: 115, y: 295, w: 1110, h: 415 }}
+        label="按会话独立开关插件、MCP、Channel 与 Hooks"
+        badge="官方无 Web 端"
+      />
     </Series.Sequence>
   </Series>
 );

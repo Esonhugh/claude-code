@@ -59,16 +59,16 @@ export const Intro: React.FC = () => {
           padding: "6px 28px",
           fontFamily: theme.mono,
           fontWeight: 700,
-          fontSize: 42,
-          letterSpacing: 8,
+          fontSize: 38,
+          letterSpacing: 6,
           color: theme.bg,
           backgroundColor: theme.accent,
           opacity: frame >= slam + 12 ? 1 : 0,
-          rotate: "-3.5deg",
+          rotate: "-3deg",
           scale: interpolate(frame, [slam + 12, slam + 20], [1.8, 1], { ...clamp, output: "perceptual-scale" }),
         }}
       >
-        DEV RELEASE PREVIEW
+        BEYOND OFFICIAL · FORK EXCLUSIVE
       </Interactive.Div>
       <Sfx name="tick" at={slam + 12} />
       <Interactive.Div
@@ -87,13 +87,13 @@ export const Intro: React.FC = () => {
         name="Subtitle"
         style={{
           marginTop: 18,
-          fontSize: 46,
+          fontSize: 44,
           color: theme.muted,
           opacity: interpolate(frame, [slam + 30, slam + 48], [0, 1], clamp),
           translate: interpolate(frame, [slam + 30, slam + 48], ["0px 30px", "0px 0px"], { ...clamp, easing: Easing.bezier(0.16, 1, 0.3, 1) }),
         }}
       >
-        30+ 项新特性与官方对齐
+        官方没有的硬核独占特性 · 可读源码自由魔改
       </Interactive.Div>
     </AbsoluteFill>
   );

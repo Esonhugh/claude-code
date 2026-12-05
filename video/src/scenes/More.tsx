@@ -3,14 +3,14 @@ import { Sfx } from "../Sfx";
 import { clamp, theme } from "../theme";
 
 const items = [
-  { name: "plugin init", desc: "一行生成 skills / hooks / mcp 插件脚手架", shot: "plugins-marketplace-add.png" },
-  { name: "archive 插件源", desc: "HTTPS + SHA256 + headersHelper 防篡改", shot: "plugins-marketplace-discover.png" },
-  { name: "plugin details", desc: "精确统计每个组件的常驻与按需 Token 成本", shot: "plugins-marketplace-details.png" },
-  { name: "PreToolUse defer", desc: "-p / SDK 挂起高危工具，人工批准后继续", shot: "hooks-run.png" },
-  { name: "Refusal 自动续跑", desc: "安全拦截触发后自动补齐工具并重试一次", shot: "request-resilience-fallback.png" },
-  { name: "终端原生通知", desc: "Hook 返回 terminalSequence 驱动标题与进度条", shot: "terminal-status-done.png" },
-  { name: "Web 工作区文件", desc: "侧栏只读浏览项目文件，自动过滤敏感密钥", shot: "web-ui-preview.png" },
-  { name: "深色页白底打印", desc: "深色模式下打印自动切换白底浅色 Mermaid 图", shot: "web-tour-dark.png" },
+  { name: "API Key 看 /usage", desc: "打破订阅专属限制，API Key 与网关照查花费", shot: "usage-and-cost-usage.png" },
+  { name: "纯前端看 PPTX", desc: "claude web 免装 LibreOffice 预览幻灯片并批注", shot: "web-ui-preview.png" },
+  { name: "/skill-doctor", desc: "一键揪出从没用过却白占提示词的冗余 Skill", shot: "skills-doctor.png" },
+  { name: "自主 /goal", desc: "设定完成判据，未达标自动续跑直到测试全绿", shot: "goal-achieved.png" },
+  { name: "Direct Connect", desc: "claude server + cc:// 远端执行、本机审批", shot: "direct-connect-done.png" },
+  { name: "SSH 零凭据落盘", desc: "claude ssh 远端干活，API Key 永不离开本机", shot: "ssh-remote-run.png" },
+  { name: "Vim VISUAL & %", desc: "终端输入框补齐 Vim 可视选择与括号跳转", shot: "keybindings-vim-visual.png" },
+  { name: "可读 TS/TSX 源码", desc: "完整恢复源码树 + 二次开发文档，自由构建魔改", shot: "branding-custom.png" },
 ];
 
 export const MORE_HEADER_FRAMES = 30;
@@ -22,8 +22,8 @@ const Header: React.FC = () => {
   return (
     <AbsoluteFill style={{ justifyContent: "center", alignItems: "center", fontFamily: theme.sans, color: theme.text }}>
       <Sfx name="riser" volume={0.5} />
-      <div style={{ fontSize: 150, fontWeight: 900, scale: interpolate(frame, [0, 30], [0.9, 1.15], clamp), opacity: interpolate(frame, [0, 4], [0, 1], clamp) }}>
-        不止<span style={{ color: theme.accent, textShadow: `0 0 40px ${theme.accent}` }}>这些</span>。
+      <div style={{ fontSize: 138, fontWeight: 900, scale: interpolate(frame, [0, 30], [0.9, 1.15], clamp), opacity: interpolate(frame, [0, 4], [0, 1], clamp) }}>
+        还有<span style={{ color: theme.accent, textShadow: `0 0 40px ${theme.accent}` }}>独占绝活</span>。
       </div>
     </AbsoluteFill>
   );
@@ -55,16 +55,17 @@ const Item: React.FC<(typeof items)[number] & { index: number }> = ({ name, desc
       </div>
       <div
         style={{
-          fontSize: 132,
+          fontSize: 124,
           fontWeight: 900,
           textAlign: "center",
+          whiteSpace: "nowrap",
           scale: interpolate(frame, [0, 5], [1.35, 1], { ...clamp, output: "perceptual-scale" }),
           textShadow: `${split}px 0 0 rgba(111,211,230,0.8), ${-split}px 0 0 rgba(217,119,87,0.9), 0 8px 40px rgba(0,0,0,0.9)`,
         }}
       >
         {name}
       </div>
-      <div style={{ marginTop: 22, fontSize: 48, textAlign: "center", color: theme.accent2, opacity: interpolate(frame, [3, 6], [0, 1], clamp) }}>
+      <div style={{ marginTop: 22, fontSize: 46, textAlign: "center", color: theme.accent2, opacity: interpolate(frame, [3, 6], [0, 1], clamp) }}>
         {desc}
       </div>
     </AbsoluteFill>

@@ -7,10 +7,9 @@ export const MODS_FRAMES = QUESTION_FRAMES + 120;
 
 const settle = { ...clamp, easing: Easing.bezier(0.16, 1, 0.3, 1) };
 
-const ModsShowcase: React.FC = () => {
+const EcosystemShowcase: React.FC = () => {
   const frame = useCurrentFrame();
-  const weatherFill = interpolate(frame, [12, 72], [38, 76], clamp);
-  const diffStep = Math.floor(interpolate(frame, [30, 105], [1, 4], clamp));
+  const pulse = 0.5 + 0.5 * Math.sin(frame * 0.25);
 
   return (
     <AbsoluteFill style={{ justifyContent: "center", alignItems: "center", fontFamily: theme.sans, color: theme.text }}>
@@ -27,9 +26,8 @@ const ModsShowcase: React.FC = () => {
           marginBottom: 96,
         }}
       >
-        {/* Card 1: token-weather */}
         <Interactive.Div
-          name="Mod token-weather"
+          name="VS Code Wrapper"
           style={{
             padding: "30px 34px",
             borderRadius: 22,
@@ -41,51 +39,41 @@ const ModsShowcase: React.FC = () => {
           }}
         >
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <span style={{ fontFamily: theme.mono, fontSize: 32, fontWeight: 700, color: theme.cyan }}>token-weather</span>
-            <span style={{ fontFamily: theme.mono, fontSize: 20, color: theme.muted }}>examples/mods/</span>
+            <span style={{ fontFamily: theme.sans, fontSize: 32, fontWeight: 900, color: theme.cyan }}>VS Code 官方插件接管</span>
+            <span style={{ fontFamily: theme.mono, fontSize: 19, color: theme.muted }}>claudeProcessWrapper</span>
           </div>
-          <div style={{ marginTop: 10, fontSize: 26, color: theme.text }}>输入框上方实时预测上下文余量</div>
-          <div style={{ marginTop: 20, padding: "14px 18px", borderRadius: 12, backgroundColor: "rgba(12,11,10,0.85)" }}>
-            <div style={{ display: "flex", justifyContent: "space-between", fontFamily: theme.mono, fontSize: 20, color: theme.accent2 }}>
-              <span>Context Forecast · 晴转多云</span>
-              <span>{Math.round(weatherFill)}%</span>
-            </div>
-            <div style={{ marginTop: 10, height: 12, borderRadius: 6, backgroundColor: "#2c2a26", overflow: "hidden" }}>
-              <div style={{ width: `${weatherFill}%`, height: "100%", backgroundColor: theme.cyan }} />
-            </div>
+          <div style={{ marginTop: 10, fontSize: 25, color: theme.text }}>在官方 VS Code 面板直接跑 ChatGPT 与网关</div>
+          <div style={{ marginTop: 18, padding: "14px 18px", borderRadius: 12, backgroundColor: "rgba(12,11,10,0.85)", fontFamily: theme.mono, fontSize: 20 }}>
+            <div style={{ color: theme.cyan }}>claudeProcessWrapper → ./built-claude</div>
+            <div style={{ marginTop: 6, color: theme.green }}>/status · /usage · /memory 对话框全亮</div>
           </div>
         </Interactive.Div>
 
-        {/* Card 2: blast-radius */}
         <Interactive.Div
-          name="Mod blast-radius"
+          name="Unlocked Channels"
           style={{
             padding: "30px 34px",
             borderRadius: 22,
             backgroundColor: theme.panel,
-            border: `2px solid ${theme.red}`,
+            border: `2px solid ${theme.green}`,
             boxShadow: "0 24px 70px rgba(0,0,0,0.65)",
             opacity: interpolate(frame - 12, [0, 8], [0, 1], clamp),
             scale: interpolate(frame - 12, [0, 10], [0.92, 1], { ...settle, output: "perceptual-scale" }),
           }}
         >
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <span style={{ fontFamily: theme.mono, fontSize: 32, fontWeight: 700, color: theme.red }}>blast-radius</span>
-            <span style={{ fontFamily: theme.mono, fontSize: 20, color: theme.red }}>HOLD · 2.1.329</span>
+            <span style={{ fontFamily: theme.sans, fontSize: 32, fontWeight: 900, color: theme.green }}>免登录免灰度 Channels</span>
+            <span style={{ fontFamily: theme.mono, fontSize: 19, color: theme.green }}>Telegram · Discord</span>
           </div>
-          <div style={{ marginTop: 10, fontSize: 26, color: theme.text }}>拦截高危 Bash 命令并预览影响半径</div>
-          <div style={{ marginTop: 20, padding: "14px 18px", borderRadius: 12, backgroundColor: "rgba(12,11,10,0.85)", fontFamily: theme.mono, fontSize: 20 }}>
-            <div style={{ color: theme.red }}>● Bash(rm -rf dist/ && git clean -fdx)</div>
-            <div style={{ marginTop: 8, display: "flex", gap: 12 }}>
-              <span style={{ padding: "2px 12px", borderRadius: 6, backgroundColor: "rgba(143,214,148,0.2)", color: theme.green }}>Proceed</span>
-              <span style={{ padding: "2px 12px", borderRadius: 6, backgroundColor: "rgba(255,107,128,0.2)", color: theme.red }}>Cancel</span>
-            </div>
+          <div style={{ marginTop: 10, fontSize: 25, color: theme.text }}>不绑 Anthropic 账号，API Key 照样手机远程审批</div>
+          <div style={{ marginTop: 18, padding: "14px 18px", borderRadius: 12, backgroundColor: "rgba(12,11,10,0.85)", fontFamily: theme.mono, fontSize: 20 }}>
+            <div style={{ color: theme.accent2 }}>--channels telegram · 免官方内测资格</div>
+            <div style={{ marginTop: 6, color: theme.green, opacity: 0.7 + 0.3 * pulse }}>● 手机端推送确认 → 一键点 Allow</div>
           </div>
         </Interactive.Div>
 
-        {/* Card 3: replay-theater */}
         <Interactive.Div
-          name="Mod replay-theater"
+          name="Client Version Spoof"
           style={{
             padding: "30px 34px",
             borderRadius: 22,
@@ -97,19 +85,18 @@ const ModsShowcase: React.FC = () => {
           }}
         >
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <span style={{ fontFamily: theme.mono, fontSize: 32, fontWeight: 700, color: theme.purple }}>replay-theater</span>
-            <span style={{ fontFamily: theme.mono, fontSize: 20, color: theme.purple }}>Step {diffStep} / 4</span>
+            <span style={{ fontFamily: theme.sans, fontSize: 32, fontWeight: 900, color: theme.purple }}>versionNumber 自由伪装</span>
+            <span style={{ fontFamily: theme.mono, fontSize: 19, color: theme.purple }}>settings.json</span>
           </div>
-          <div style={{ marginTop: 10, fontSize: 26, color: theme.text }}>逐帧回放上一轮 Edit / Write 的每一处 Diff</div>
-          <div style={{ marginTop: 20, padding: "14px 18px", borderRadius: 12, backgroundColor: "rgba(12,11,10,0.85)", fontFamily: theme.mono, fontSize: 20 }}>
-            <div style={{ color: theme.muted }}>src/server/session.ts</div>
-            <div style={{ marginTop: 6, color: theme.green }}>+ enabledPlugins: mergedConfig</div>
+          <div style={{ marginTop: 10, fontSize: 25, color: theme.text }}>一行配置对齐最新客户端协议号，免等重编译</div>
+          <div style={{ marginTop: 18, padding: "14px 18px", borderRadius: 12, backgroundColor: "rgba(12,11,10,0.85)", fontFamily: theme.mono, fontSize: 20 }}>
+            <div style={{ color: theme.purple }}>ClaudeOAuthClientVersion: "2.1.327"</div>
+            <div style={{ marginTop: 6, color: theme.muted }}>CodexVersion: "0.170.0"</div>
           </div>
         </Interactive.Div>
 
-        {/* Card 4: Mods 2.1.329 runtime */}
         <Interactive.Div
-          name="Mod Runtime 2.1.329"
+          name="Branding and Mods"
           style={{
             padding: "30px 34px",
             borderRadius: 22,
@@ -121,28 +108,28 @@ const ModsShowcase: React.FC = () => {
           }}
         >
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <span style={{ fontFamily: theme.mono, fontSize: 32, fontWeight: 700, color: theme.accent }}>Mods Runtime</span>
-            <span style={{ fontFamily: theme.mono, fontSize: 20, color: theme.green }}>Hot Reload</span>
+            <span style={{ fontFamily: theme.sans, fontSize: 32, fontWeight: 900, color: theme.accent }}>品牌定制与内置市场</span>
+            <span style={{ fontFamily: theme.mono, fontSize: 19, color: theme.accent2 }}>Branding · Mods</span>
           </div>
-          <div style={{ marginTop: 10, fontSize: 26, color: theme.text }}>WASM 沙箱 + 动态主题 + 保存即热重载</div>
-          <div style={{ marginTop: 20, padding: "14px 18px", borderRadius: 12, backgroundColor: "rgba(12,11,10,0.85)", fontFamily: theme.mono, fontSize: 20, color: theme.accent2 }}>
-            <div>$.wasm.compile() · theme.set() · $.store</div>
-            <div style={{ marginTop: 6, color: theme.green }}>reloaded (1 hook: tool.call)</div>
+          <div style={{ marginTop: 10, fontSize: 25, color: theme.text }}>自定义产品名、ASCII 吉祥物、脚本状态栏与 Mod</div>
+          <div style={{ marginTop: 18, padding: "14px 18px", borderRadius: 12, backgroundColor: "rgba(12,11,10,0.85)", fontFamily: theme.mono, fontSize: 20 }}>
+            <div style={{ color: theme.accent2 }}>uiName + ~/.claude/clawd.txt + WASM Mods</div>
+            <div style={{ marginTop: 6, color: theme.green }}>✓ Esonhugh-Marketplace 开箱即用</div>
           </div>
         </Interactive.Div>
       </div>
-      <Caption label="一个 TS / WASM 文件，定制你的专属界面" badge="Mods · examples/mods/" at={24} />
+      <Caption label="保留全部肌肉记忆，打破官方账号与内测围墙" badge="Fork 独占生态" at={24} />
     </AbsoluteFill>
   );
 };
 
 export const ModsScene: React.FC = () => (
   <Series>
-    <Series.Sequence name="Mods Question" durationInFrames={QUESTION_FRAMES}>
-      <Question index={5} question="想给终端加自己的超能力？" answer="WASM、动态换肤、热重载，保存即生效。" />
+    <Series.Sequence name="Ecosystem Question" durationInFrames={QUESTION_FRAMES}>
+      <Question index={5} question="换掉官方二进制，外围生态全断？" answer="直驱 VS Code 官方插件，免灰度解锁全生态。" />
     </Series.Sequence>
-    <Series.Sequence name="Mods Showcase" durationInFrames={120}>
-      <ModsShowcase />
+    <Series.Sequence name="Ecosystem Showcase" durationInFrames={120}>
+      <EcosystemShowcase />
     </Series.Sequence>
   </Series>
 );

@@ -4,8 +4,8 @@ import { SimStep, TerminalSim, TuiColor } from "../TerminalSim";
 import { clamp, theme } from "../theme";
 
 export type Focus = { x: number; y: number; w: number; h: number };
-type ImageShot = { kind: "image"; file: string; after?: string; width: number; height: number; focus: Focus; label: string; badge: string };
-type SimShot = { kind: "sim"; steps: SimStep[]; footer: { text: string; color: TuiColor }; labelAt: number; label: string; badge: string; frames?: number };
+export type ImageShot = { kind: "image"; file: string; after?: string; width: number; height: number; focus: Focus; label: string; badge: string };
+export type SimShot = { kind: "sim"; steps: SimStep[]; footer: { text: string; color: TuiColor }; labelAt: number; label: string; badge: string; frames?: number };
 export type ChapterShot = ImageShot | SimShot;
 export type ChapterProps = { index: number; question: string; answer: string; shots: ChapterShot[] };
 
@@ -30,9 +30,10 @@ export const Question: React.FC<{ index: number; question: string; answer: strin
         name="Question"
         style={{
           marginTop: 18,
-          fontSize: 108,
+          fontSize: 88,
           fontWeight: 900,
           textAlign: "center",
+          whiteSpace: "nowrap",
           scale: interpolate(frame, [0, 8], [1.5, 1], { ...settle, output: "perceptual-scale" }),
           opacity: interpolate(frame, [0, 3], [0, 1], clamp),
         }}
@@ -43,10 +44,11 @@ export const Question: React.FC<{ index: number; question: string; answer: strin
         name="Answer"
         style={{
           marginTop: 26,
-          padding: "10px 38px",
-          fontSize: 68,
+          padding: "10px 34px",
+          fontSize: 56,
           fontWeight: 900,
           textAlign: "center",
+          whiteSpace: "nowrap",
           color: theme.bg,
           backgroundColor: theme.accent,
           boxShadow: `0 0 50px ${theme.accent}`,
@@ -61,7 +63,7 @@ export const Question: React.FC<{ index: number; question: string; answer: strin
   );
 };
 
-const Shot: React.FC<ImageShot> = ({ file, after, width, height, focus, label, badge }) => {
+export const Shot: React.FC<ImageShot> = ({ file, after, width, height, focus, label, badge }) => {
   const frame = useCurrentFrame();
   const push = interpolate(frame, [10, 26], [0, 1], { ...clamp, easing: Easing.bezier(0.65, 0, 0.35, 1) });
   const k0 = Math.min(1740 / width, 860 / height);
@@ -166,7 +168,7 @@ export const Caption: React.FC<{ label: string; badge: string; at: number }> = (
         style={{
           fontFamily: theme.sans,
           color: theme.text,
-          fontSize: 56,
+          fontSize: 54,
           fontWeight: 900,
           whiteSpace: "nowrap",
           textShadow: "0 6px 30px rgba(0,0,0,0.9)",

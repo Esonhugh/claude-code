@@ -3,9 +3,9 @@ import { Sfx } from "../Sfx";
 import { clamp, theme } from "../theme";
 
 const pains = [
-  "切个会话，MCP 和插件全得重配？",
-  "想试两条路，只能打断重来？",
-  "装个桌面版，还得后台监听端口？",
+  "官方锁死 Claude，连不上 ChatGPT 与网关？",
+  "只有黑框命令行，没有网页看板与桌面端？",
+  "后台暗藏问卷遥测，换了网关还在连官方？",
 ];
 
 export const LINE_FRAMES = 40;
@@ -31,9 +31,10 @@ export const Hook: React.FC = () => {
               name={`Pain ${i + 1}`}
               style={{
                 position: "relative",
-                fontSize: 92,
+                fontSize: 78,
                 fontWeight: 900,
                 textAlign: "center",
+                whiteSpace: "nowrap",
                 translate: `${jitter}px 0px`,
                 scale: interpolate(local, [0, 6], [1.25, 1], { ...clamp, output: "perceptual-scale" }),
                 opacity: interpolate(local, [0, 3, LINE_FRAMES - 6, LINE_FRAMES], [0, 1, 1, 0], clamp),
@@ -62,15 +63,15 @@ export const Hook: React.FC = () => {
       <Interactive.Div
         name="Answer"
         style={{
-          fontSize: 96,
+          fontSize: 88,
           fontWeight: 900,
           color: theme.accent,
           textShadow: `0 0 40px ${theme.accent}`,
           opacity: interpolate(frame, [answerAt, answerAt + 8], [0, 1], clamp),
-          letterSpacing: interpolate(frame, [answerAt, answerAt + 45], [4, 24], clamp),
+          letterSpacing: interpolate(frame, [answerAt, answerAt + 45], [4, 22], clamp),
         }}
       >
-        2.1.299，全给你备齐了。
+        官方没有的，我们全造出来了。
       </Interactive.Div>
     </AbsoluteFill>
   );

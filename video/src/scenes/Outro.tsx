@@ -6,9 +6,9 @@ import { clamp, theme } from "../theme";
 export const OUTRO_FRAMES = 180;
 
 const lines = [
-  { prompt: true, text: "git checkout dev && bun install && make build" },
-  { prompt: true, text: "./built-claude --version" },
-  { prompt: false, text: "2.1.299-dev (Unofficial Claude Code)" },
+  { prompt: true, text: "bun add --global @esonhugh/claude-code" },
+  { prompt: true, text: "claude web   # 终端 · 网页 · 零端口桌面三栖启动" },
+  { prompt: false, text: "EsonClaw 2.1.299-dev · OpenAI + Gateway + 0 Telemetry" },
 ];
 
 export const Outro: React.FC = () => {
@@ -20,20 +20,20 @@ export const Outro: React.FC = () => {
     <AbsoluteFill name="Outro" style={{ fontFamily: theme.sans, color: theme.text, justifyContent: "center", alignItems: "center" }}>
       <div style={{ display: "flex", alignItems: "center", gap: 48 }}>
         <Clawd cell={14} {...(frame >= repoAt ? clawdFrame(frame, fps, repoAt, JUMP_WAVE) : clawdFrame(frame, fps, 30, LOOK_AROUND))} />
-        <div style={{ fontSize: 92, fontWeight: 900 }}>
-          准备迎接 <span style={{ color: theme.accent }}>2.1.299</span>.
+        <div style={{ fontSize: 82, fontWeight: 900 }}>
+          官方没有的，<span style={{ color: theme.accent }}>现在就上手</span>.
         </div>
       </div>
       <div
         style={{
           marginTop: 44,
-          width: 1460,
+          width: 1520,
           backgroundColor: theme.panel,
           border: `2px solid ${theme.border}`,
           borderRadius: 24,
-          padding: "38px 52px",
+          padding: "38px 48px",
           fontFamily: theme.mono,
-          fontSize: 42,
+          fontSize: 38,
           boxShadow: "0 0 60px rgba(217,119,87,0.25)",
         }}
       >
@@ -43,7 +43,7 @@ export const Outro: React.FC = () => {
           const chars = Math.round(interpolate(frame, [start, start + typeFrames], [0, l.text.length], clamp));
           const cursor = chars < l.text.length || (i === lines.length - 1 && Math.floor(frame / 15) % 2 === 0);
           return (
-            <div key={l.text} style={{ minHeight: 68, opacity: frame >= start ? 1 : 0 }}>
+            <div key={l.text} style={{ minHeight: 66, opacity: frame >= start ? 1 : 0, whiteSpace: "nowrap" }}>
               {l.prompt
                 ? Array.from({ length: Math.ceil(typeFrames / 3) }, (_, k) => <Sfx key={k} name="tick" at={start + k * 3} volume={0.35} />)
                 : null}
