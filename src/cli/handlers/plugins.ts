@@ -55,6 +55,16 @@ import {
   saveMarketplaceToSettings,
 } from '../../utils/plugins/marketplaceManager.js'
 import { loadPluginMcpServers } from '../../utils/plugins/mcpPluginIntegration.js'
+import {
+  ANTHROPIC_PLUGIN_DIRECTORY_NAME,
+  PLUGIN_DIRECTORY_UNAVAILABLE_MESSAGE,
+  formatPluginDirectoryListLines,
+  getPluginDirectoryListStatus,
+  isPluginDirectoryAllowedByPolicy,
+  pluginDirectoryTurnOnCommand,
+  readCachedPluginDirectoryCatalog,
+  setPluginDirectoryEnabled,
+} from '../../utils/plugins/pluginDirectory.js'
 import { formatPluginProvides, formatPluginHosts, listPluginProvides } from '../../utils/plugins/pluginProvides.js'
 import {
   directoryProfileFails,
@@ -1084,6 +1094,26 @@ export async function pluginListHandler(options: {
             }
           }
         }
+        const directoryCatalog = await readCachedPluginDirectoryCatalog()
+        if (directoryCatalog) {
+          for (const entry of directoryCatalog.plugins) {
+            const pluginId = createPluginId(
+              entry.name,
+              ANTHROPIC_PLUGIN_DIRECTORY_NAME,
+            )
+            if (!isPluginInstalled(pluginId)) {
+              available.push({
+                pluginId,
+                name: entry.name,
+                description: entry.description,
+                marketplaceName: ANTHROPIC_PLUGIN_DIRECTORY_NAME,
+                version: entry.version,
+                source: entry.source,
+                installCount: installCounts?.get(pluginId),
+              })
+            }
+          }
+        }
       } catch {
         // Silently ignore marketplace loading errors
       }
@@ -1258,6 +1288,21 @@ export async function marketplaceAddHandler(
   if (options.cowork) setUseCoworkPlugins(true)
   let progress: Progress | undefined
   try {
+    if (source.trim() === ANTHROPIC_PLUGIN_DIRECTORY_NAME) {
+      if (!isPluginDirectoryAllowedByPolicy()) {
+        cliError(
+          `${figures.cross} Failed to add marketplace: Anthropic Directory is blocked by your organization's policy`,
+        )
+      }
+      const { alreadyInState } = await setPluginDirectoryEnabled(true)
+      clearAllCaches()
+      cliOk(
+        alreadyInState
+          ? `${figures.tick} Anthropic Directory is already on`
+          : `${figures.tick} Anthropic Directory is on. Its plugins are back in /plugin \u2192 Discover.`,
+      )
+    }
+
     const parsed = await parseMarketplaceInput(source)
 
     if (!parsed) {
@@ -1366,12 +1411,16 @@ export async function marketplaceListHandler(options: {
       cliOk(jsonStringify(marketplaces, null, 2))
     }
 
-    if (names.length === 0) {
-      cliOk('No marketplaces configured')
-    }
-
+    const directoryStatus = await getPluginDirectoryListStatus()
     // biome-ignore lint/suspicious/noConsole:: intentional console output
     console.log('Configured marketplaces:\n')
+    for (const line of formatPluginDirectoryListLines(directoryStatus)) {
+      // biome-ignore lint/suspicious/noConsole:: intentional console output
+      console.log(line)
+    }
+    // biome-ignore lint/suspicious/noConsole:: intentional console output
+    console.log('')
+
     names.forEach(name => {
       const marketplace = config[name]
       // biome-ignore lint/suspicious/noConsole:: intentional console output
@@ -1413,6 +1462,18 @@ export async function marketplaceRemoveHandler(
 ): Promise<void> {
   if (options.cowork) setUseCoworkPlugins(true)
   try {
+    if (name === ANTHROPIC_PLUGIN_DIRECTORY_NAME) {
+      await setPluginDirectoryEnabled(false)
+      clearAllCaches()
+      logEvent('tengu_marketplace_removed', {
+        marketplace_name:
+          name as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
+      })
+      cliOk(
+        `${figures.tick} Anthropic Directory is off. Plugins you installed from it stay installed and keep updating. Turn it back on: ${pluginDirectoryTurnOnCommand()}`,
+      )
+    }
+
     const { removedPluginIds } = await removeMarketplaceSource(name)
     clearAllCaches()
 
@@ -1449,6 +1510,9 @@ export async function marketplaceUpdateHandler(
   try {
     if (name) {
       progress = await startProgress(`Updating marketplace: ${name}...`)
+      if (name === ANTHROPIC_PLUGIN_DIRECTORY_NAME) {
+        throw new Error(PLUGIN_DIRECTORY_UNAVAILABLE_MESSAGE)
+      }
       await refreshMarketplace(name, message => progress?.log(message))
       progress?.end()
 
@@ -1650,9 +1714,13 @@ export async function pluginUninstallHandler(
     keepData?: boolean
     prune?: boolean
     yes?: boolean
+    json?: boolean
   },
 ): Promise<void> {
   if (options.cowork) setUseCoworkPlugins(true)
+  if (options.json && options.prune) {
+    cliError('--json cannot be used with --prune')
+  }
   const scope = options.scope || 'user'
   if (options.cowork && scope !== 'user') {
     cliError('--cowork can only be used with user scope')
@@ -1663,7 +1731,7 @@ export async function pluginUninstallHandler(
     )
   ) {
     cliError(
-      `Invalid scope: ${scope}. Must be one of: ${VALID_INSTALLABLE_SCOPES.join(', ')}.`,
+      `Unknown scope "${scope}". Use one of: ${VALID_INSTALLABLE_SCOPES.join(', ')}.`,
     )
   }
   const { name, marketplace } = parsePluginIdentifier(plugin)
@@ -1682,6 +1750,7 @@ export async function pluginUninstallHandler(
     options.keepData,
     options.prune,
     options.yes,
+    options.json,
   )
 }
 
@@ -1711,7 +1780,7 @@ export async function pluginPruneHandler(options: {
 // plugin enable (lines 5783–5818)
 export async function pluginEnableHandler(
   plugin: string,
-  options: { scope?: string; cowork?: boolean },
+  options: { scope?: string; cowork?: boolean; json?: boolean },
 ): Promise<void> {
   if (options.cowork) setUseCoworkPlugins(true)
   let scope: (typeof VALID_INSTALLABLE_SCOPES)[number] | undefined
@@ -1747,13 +1816,13 @@ export async function pluginEnableHandler(
       'auto') as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
   })
 
-  await enablePlugin(plugin, scope)
+  await enablePlugin(plugin, scope, { json: options.json })
 }
 
 // plugin disable (lines 5833–5902)
 export async function pluginDisableHandler(
   plugin: string | undefined,
-  options: { scope?: string; cowork?: boolean; all?: boolean },
+  options: { scope?: string; cowork?: boolean; all?: boolean; json?: boolean },
 ): Promise<void> {
   if (options.all && plugin) {
     cliError('Cannot use --all with a specific plugin')
@@ -1774,7 +1843,7 @@ export async function pluginDisableHandler(
     // Distinguishable from the specific-plugin branch by plugin_name IS NULL.
     logEvent('tengu_plugin_disable_command', {})
 
-    await disableAllPlugins()
+    await disableAllPlugins({ json: options.json })
     return
   }
 
@@ -1811,7 +1880,7 @@ export async function pluginDisableHandler(
       'auto') as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
   })
 
-  await disablePlugin(plugin!, scope)
+  await disablePlugin(plugin!, scope, { json: options.json })
 }
 
 // plugin update (lines 5918–5948)

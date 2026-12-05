@@ -36,9 +36,11 @@ import {
   disablePluginOp,
   enablePluginOp,
   type InstallableScope,
-  findPrunablePlugins,
+  findCommandSourceForInstall,
   findEntryHelperForInstall,
+  findPrunablePlugins,
   installPluginOp,
+  type PluginOperationResult,
   prunePluginsOp,
   uninstallPluginOp,
   updatePluginOp,
@@ -46,6 +48,7 @@ import {
   VALID_UPDATE_SCOPES,
 } from './pluginOperations.js'
 import { displayUrl, escapeShownCommand, PluginRefusalError } from '../../utils/plugins/archiveInstall.js'
+import { unreviewedCommandSourceMessage } from '../../utils/plugins/commandSource.js'
 import {
   acceptCommandMatches,
   catalogRevision,
@@ -70,6 +73,7 @@ class PluginOperationFailedError extends Error {
   constructor(
     message: string,
     readonly failureCode = 'op_failed',
+    readonly meta?: Partial<PluginOperationResult>,
   ) {
     super(message)
   }
@@ -103,15 +107,41 @@ function handlePluginCommandError(
   json?: JsonFailure,
 ): never {
   logError(error)
-  if (json && (command === 'install' || command === 'update')) {
+  if (
+    json &&
+    (command === 'install' ||
+      command === 'update' ||
+      command === 'uninstall' ||
+      command === 'enable' ||
+      command === 'disable' ||
+      command === 'disable-all')
+  ) {
+    const meta =
+      error instanceof PluginOperationFailedError ? error.meta : undefined
+    const normalizedCommand = command === 'disable-all' ? 'disable' : command
     writePluginJsonResult({
-      command,
+      command: normalizedCommand,
       outcome: 'failed',
-      plugin,
+      ...(command === 'disable-all' ? { all: true } : { plugin }),
       pluginId: json.pluginId,
       scope: json.scope,
       message: errorMessage(error),
       failureCode: failureCodeOf(error),
+      ...(meta?.alreadyInGoalState !== undefined && {
+        alreadyInGoalState: meta.alreadyInGoalState,
+      }),
+      ...(meta?.installedScope !== undefined && {
+        installedScope: meta.installedScope,
+      }),
+      ...(meta?.reverseDependents !== undefined && {
+        reverseDependents: meta.reverseDependents,
+      }),
+      ...(meta?.disableFirst !== undefined && {
+        disableFirst: meta.disableFirst,
+      }),
+      ...(meta?.dependencies !== undefined && {
+        dependencies: meta.dependencies,
+      }),
       shownCommand: json.shownCommand,
     })
   }
@@ -323,8 +353,35 @@ export async function installPlugin(
         )
       shownCommand = undefined
     }
-    await startInstalling()
+    const commandSource = await findCommandSourceForInstall(plugin, scope).catch(
+      async (error: unknown) => {
+        await startInstalling()
+        throw error
+      },
+    )
     let commandDecision: CommandDecision | undefined
+    if (commandSource) {
+      commandDecision = await confirmCommandSourceInTerminal(
+        commandSource.pluginId,
+        commandSource.source,
+        acceptance,
+      )
+      if (commandDecision === 'declined') {
+        abort('Aborted.', 'command_source_declined')
+      }
+      if (commandDecision === 'unconfirmed') {
+        await startInstalling()
+        throw new PluginRefusalError(
+          unreviewedCommandSourceMessage(
+            commandSource.pluginId,
+            commandSource.source,
+          ),
+          'command_source_refused',
+        )
+      }
+      shownCommand = undefined
+    }
+    await startInstalling()
     const result = await installPluginOp(plugin, scope, {
       confirmCommandSource: async (id, source) => {
         progress?.end()
@@ -332,11 +389,19 @@ export async function installPlugin(
         if (commandDecision === 'accepted') shownCommand = undefined
         return commandDecision === 'accepted'
       },
+      commandSourceApproved: commandDecision === 'accepted',
       entryHelper,
     })
     if (commandDecision === 'declined') abort('Aborted.', 'command_source_declined')
     if (!result.success) {
-      throw new PluginOperationFailedError(result.message, result.failureCode)
+      if (result.aborted) {
+        throw new PluginRefusalError(result.message, result.failureCode)
+      }
+      throw new PluginOperationFailedError(
+        result.message,
+        result.failureCode,
+        result,
+      )
     }
     progress?.end()
 
@@ -348,6 +413,12 @@ export async function installPlugin(
         pluginId: result.pluginId,
         scope: result.scope ?? scope,
         message: result.message,
+        ...(result.installedVersion !== undefined && {
+          installedVersion: result.installedVersion,
+        }),
+        ...(result.availableVersion !== undefined && {
+          availableVersion: result.availableVersion,
+        }),
       })
     // biome-ignore lint/suspicious/noConsole:: intentional console output
     else console.log(cliSuccess(result.message))
@@ -391,31 +462,49 @@ export async function uninstallPlugin(
   keepData = false,
   prune = false,
   yes = false,
+  json = false,
 ): Promise<void> {
+  if (json) takeResultNonce()
   try {
     const result = await uninstallPluginOp(plugin, scope, !keepData)
 
     if (!result.success) {
-      throw new Error(result.message)
+      throw new PluginOperationFailedError(
+        result.message,
+        result.failureCode,
+        result,
+      )
     }
 
-    // The plugin is gone either way; a failed scan only loses the follow-up.
-    let followUp: string
-    try {
-      followUp = prune
-        ? `\n${await prunePluginsOp(scope, { yes, deleteDataDir: !keepData, confirm: confirmPrune })}`
-        : formatOrphanedDependenciesNote(
-            (await findPrunablePlugins(scope)).orphans,
-            scope,
-          )
-    } catch (error) {
-      logError(error)
-      followUp = `\n(${prune ? 'prune' : 'orphan scan'} failed: ${errorMessage(error)})`
+    if (json) {
+      writePluginJsonResult({
+        command: 'uninstall',
+        outcome: 'ok',
+        plugin,
+        pluginId: result.pluginId,
+        scope: result.scope ?? scope,
+        keptData: Boolean(keepData),
+        message: result.message,
+      })
+    } else {
+      // The plugin is gone either way; a failed scan only loses the follow-up.
+      let followUp: string
+      try {
+        followUp = prune
+          ? `\n${await prunePluginsOp(scope, { yes, deleteDataDir: !keepData, confirm: confirmPrune })}`
+          : formatOrphanedDependenciesNote(
+              (await findPrunablePlugins(scope)).orphans,
+              scope,
+            )
+      } catch (error) {
+        logError(error)
+        followUp = `\n(${prune ? 'prune' : 'orphan scan'} failed: ${errorMessage(error)})`
+      }
+      // biome-ignore lint/suspicious/noConsole:: intentional console output
+      console.log(
+        prune ? `${figures.tick} ${result.message}${followUp}` : cliSuccess(`${result.message}${followUp}`),
+      )
     }
-    // biome-ignore lint/suspicious/noConsole:: intentional console output
-    console.log(
-      prune ? `${figures.tick} ${result.message}${followUp}` : cliSuccess(`${result.message}${followUp}`),
-    )
 
     const { name, marketplace } = parsePluginIdentifier(
       result.pluginId || plugin,
@@ -435,7 +524,13 @@ export async function uninstallPlugin(
     // eslint-disable-next-line custom-rules/no-process-exit
     process.exit(0)
   } catch (error) {
-    handlePluginCommandError(error, 'uninstall', plugin)
+    handlePluginCommandError(
+      error,
+      'uninstall',
+      plugin,
+      undefined,
+      json ? { scope } : undefined,
+    )
   }
 }
 
@@ -479,16 +574,34 @@ export async function prunePlugins(
 export async function enablePlugin(
   plugin: string,
   scope?: InstallableScope,
+  options: { json?: boolean } = {},
 ): Promise<void> {
+  const json = Boolean(options.json)
+  if (json) takeResultNonce()
   try {
     const result = await enablePluginOp(plugin, scope)
 
     if (!result.success) {
-      throw new Error(result.message)
+      throw new PluginOperationFailedError(
+        result.message,
+        result.failureCode,
+        result,
+      )
     }
 
-    // biome-ignore lint/suspicious/noConsole:: intentional console output
-    console.log(cliSuccess(result.message))
+    if (json) {
+      writePluginJsonResult({
+        command: 'enable',
+        outcome: 'ok',
+        plugin,
+        pluginId: result.pluginId,
+        scope: result.scope,
+        message: result.message,
+      })
+    } else {
+      // biome-ignore lint/suspicious/noConsole:: intentional console output
+      console.log(cliSuccess(result.message))
+    }
 
     const { name, marketplace } = parsePluginIdentifier(
       result.pluginId || plugin,
@@ -508,7 +621,13 @@ export async function enablePlugin(
     // eslint-disable-next-line custom-rules/no-process-exit
     process.exit(0)
   } catch (error) {
-    handlePluginCommandError(error, 'enable', plugin)
+    handlePluginCommandError(
+      error,
+      'enable',
+      plugin,
+      undefined,
+      json ? { scope } : undefined,
+    )
   }
 }
 
@@ -520,16 +639,34 @@ export async function enablePlugin(
 export async function disablePlugin(
   plugin: string,
   scope?: InstallableScope,
+  options: { json?: boolean } = {},
 ): Promise<void> {
+  const json = Boolean(options.json)
+  if (json) takeResultNonce()
   try {
     const result = await disablePluginOp(plugin, scope)
 
     if (!result.success) {
-      throw new Error(result.message)
+      throw new PluginOperationFailedError(
+        result.message,
+        result.failureCode,
+        result,
+      )
     }
 
-    // biome-ignore lint/suspicious/noConsole:: intentional console output
-    console.log(cliSuccess(result.message))
+    if (json) {
+      writePluginJsonResult({
+        command: 'disable',
+        outcome: 'ok',
+        plugin,
+        pluginId: result.pluginId,
+        scope: result.scope,
+        message: result.message,
+      })
+    } else {
+      // biome-ignore lint/suspicious/noConsole:: intentional console output
+      console.log(cliSuccess(result.message))
+    }
 
     const { name, marketplace } = parsePluginIdentifier(
       result.pluginId || plugin,
@@ -549,30 +686,59 @@ export async function disablePlugin(
     // eslint-disable-next-line custom-rules/no-process-exit
     process.exit(0)
   } catch (error) {
-    handlePluginCommandError(error, 'disable', plugin)
+    handlePluginCommandError(
+      error,
+      'disable',
+      plugin,
+      undefined,
+      json ? { scope } : undefined,
+    )
   }
 }
 
 /**
  * CLI command: Disable all enabled plugins non-interactively
  */
-export async function disableAllPlugins(): Promise<void> {
+export async function disableAllPlugins(
+  options: { json?: boolean } = {},
+): Promise<void> {
+  const json = Boolean(options.json)
+  if (json) takeResultNonce()
   try {
     const result = await disableAllPluginsOp()
 
     if (!result.success) {
-      throw new Error(result.message)
+      throw new PluginOperationFailedError(
+        result.message,
+        result.failureCode,
+        result,
+      )
     }
 
-    // biome-ignore lint/suspicious/noConsole:: intentional console output
-    console.log(cliSuccess(result.message))
+    if (json) {
+      writePluginJsonResult({
+        command: 'disable',
+        outcome: 'ok',
+        all: true,
+        message: result.message,
+      })
+    } else {
+      // biome-ignore lint/suspicious/noConsole:: intentional console output
+      console.log(cliSuccess(result.message))
+    }
 
     logEvent('tengu_plugin_disabled_all_cli', {})
 
     // eslint-disable-next-line custom-rules/no-process-exit
     process.exit(0)
   } catch (error) {
-    handlePluginCommandError(error, 'disable-all')
+    handlePluginCommandError(
+      error,
+      'disable-all',
+      undefined,
+      undefined,
+      json ? { scope: undefined } : undefined,
+    )
   }
 }
 

@@ -3,7 +3,13 @@ import { mkdtempSync } from 'node:fs'
 import { lstat, mkdir, mkdtemp, readFile, readlink, realpath, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { commandSourceConsentKey, installFromCommand } from './commandSource.js'
+import { PluginRefusalError } from './archiveInstall.js'
+import {
+  changedCommandSourceMessage,
+  commandSourceConsentKey,
+  installFromCommand,
+  unreviewedCommandSourceMessage,
+} from './commandSource.js'
 import { copyDir } from './pluginLoader.js'
 import type { CommandPluginSource } from './schemas.js'
 
@@ -32,6 +38,29 @@ describe('command plugin source', () => {
     await expect(installFromCommand(source, await target(), { consent: undefined, pluginId: 'made@m', copyDir })).rejects.toThrow(/has not been reviewed/)
     await expect(install(source, await target(), 'other command')).rejects.toThrow(/changed the command/)
     await expect(lstat(marker)).rejects.toThrow()
+  })
+
+  test('assertConsent throws PluginRefusalError with official 2.1.337 wording (#1691)', async () => {
+    const source: CommandPluginSource = { source: 'command', command: 'echo /path/to/plugin' }
+    expect(unreviewedCommandSourceMessage('cmdp2@lcm', source)).toBe(
+      'cmdp2@lcm is installed by running a command on this machine (`echo /path/to/plugin`) that has not been reviewed yet, so it was not run. Review and accept it from its /plugin details pane, or in a terminal: run `claude plugin install cmdp2@lcm`.',
+    )
+    expect(changedCommandSourceMessage('cmdp@lcm', { source: 'command', command: 'printf /a/b' })).toBe(
+      "cmdp@lcm's marketplace changed the command that installs it, or how its output is used (now `printf /a/b`), since it was accepted, so it was not run. Review and accept the new command: run `claude plugin update cmdp@lcm` in a terminal (add `--scope` for a project/local install).",
+    )
+    // Unsafe-to-paste ids omit the copyable CLI command
+    expect(unreviewedCommandSourceMessage('bad id@lcm', source)).toBe(
+      'bad id@lcm is installed by running a command on this machine (`echo /path/to/plugin`) that has not been reviewed yet, so it was not run. Review and accept it from its /plugin details pane.',
+    )
+
+    try {
+      await installFromCommand(source, await target(), { consent: undefined, pluginId: 'cmdp2@lcm', copyDir })
+      throw new Error('expected throw')
+    } catch (err) {
+      expect(err).toBeInstanceOf(PluginRefusalError)
+      expect((err as PluginRefusalError).failureCode).toBe('command_source_refused')
+      expect((err as Error).message).toBe(unreviewedCommandSourceMessage('cmdp2@lcm', source))
+    }
   })
 
   test('the link mode is part of what was reviewed', async () => {
