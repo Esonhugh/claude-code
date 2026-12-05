@@ -55,16 +55,6 @@ import {
   saveMarketplaceToSettings,
 } from '../../utils/plugins/marketplaceManager.js'
 import { loadPluginMcpServers } from '../../utils/plugins/mcpPluginIntegration.js'
-import {
-  ANTHROPIC_PLUGIN_DIRECTORY_NAME,
-  PLUGIN_DIRECTORY_UNAVAILABLE_MESSAGE,
-  formatPluginDirectoryListLines,
-  getPluginDirectoryListStatus,
-  isPluginDirectoryAllowedByPolicy,
-  pluginDirectoryTurnOnCommand,
-  readCachedPluginDirectoryCatalog,
-  setPluginDirectoryEnabled,
-} from '../../utils/plugins/pluginDirectory.js'
 import { formatPluginProvides, formatPluginHosts, listPluginProvides } from '../../utils/plugins/pluginProvides.js'
 import {
   directoryProfileFails,
@@ -1094,26 +1084,6 @@ export async function pluginListHandler(options: {
             }
           }
         }
-        const directoryCatalog = await readCachedPluginDirectoryCatalog()
-        if (directoryCatalog) {
-          for (const entry of directoryCatalog.plugins) {
-            const pluginId = createPluginId(
-              entry.name,
-              ANTHROPIC_PLUGIN_DIRECTORY_NAME,
-            )
-            if (!isPluginInstalled(pluginId)) {
-              available.push({
-                pluginId,
-                name: entry.name,
-                description: entry.description,
-                marketplaceName: ANTHROPIC_PLUGIN_DIRECTORY_NAME,
-                version: entry.version,
-                source: entry.source,
-                installCount: installCounts?.get(pluginId),
-              })
-            }
-          }
-        }
       } catch {
         // Silently ignore marketplace loading errors
       }
@@ -1288,21 +1258,6 @@ export async function marketplaceAddHandler(
   if (options.cowork) setUseCoworkPlugins(true)
   let progress: Progress | undefined
   try {
-    if (source.trim() === ANTHROPIC_PLUGIN_DIRECTORY_NAME) {
-      if (!isPluginDirectoryAllowedByPolicy()) {
-        cliError(
-          `${figures.cross} Failed to add marketplace: Anthropic Directory is blocked by your organization's policy`,
-        )
-      }
-      const { alreadyInState } = await setPluginDirectoryEnabled(true)
-      clearAllCaches()
-      cliOk(
-        alreadyInState
-          ? `${figures.tick} Anthropic Directory is already on`
-          : `${figures.tick} Anthropic Directory is on. Its plugins are back in /plugin \u2192 Discover.`,
-      )
-    }
-
     const parsed = await parseMarketplaceInput(source)
 
     if (!parsed) {
@@ -1411,16 +1366,12 @@ export async function marketplaceListHandler(options: {
       cliOk(jsonStringify(marketplaces, null, 2))
     }
 
-    const directoryStatus = await getPluginDirectoryListStatus()
+    if (names.length === 0) {
+      cliOk('No marketplaces configured')
+    }
+
     // biome-ignore lint/suspicious/noConsole:: intentional console output
     console.log('Configured marketplaces:\n')
-    for (const line of formatPluginDirectoryListLines(directoryStatus)) {
-      // biome-ignore lint/suspicious/noConsole:: intentional console output
-      console.log(line)
-    }
-    // biome-ignore lint/suspicious/noConsole:: intentional console output
-    console.log('')
-
     names.forEach(name => {
       const marketplace = config[name]
       // biome-ignore lint/suspicious/noConsole:: intentional console output
@@ -1462,18 +1413,6 @@ export async function marketplaceRemoveHandler(
 ): Promise<void> {
   if (options.cowork) setUseCoworkPlugins(true)
   try {
-    if (name === ANTHROPIC_PLUGIN_DIRECTORY_NAME) {
-      await setPluginDirectoryEnabled(false)
-      clearAllCaches()
-      logEvent('tengu_marketplace_removed', {
-        marketplace_name:
-          name as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-      })
-      cliOk(
-        `${figures.tick} Anthropic Directory is off. Plugins you installed from it stay installed and keep updating. Turn it back on: ${pluginDirectoryTurnOnCommand()}`,
-      )
-    }
-
     const { removedPluginIds } = await removeMarketplaceSource(name)
     clearAllCaches()
 
@@ -1510,9 +1449,6 @@ export async function marketplaceUpdateHandler(
   try {
     if (name) {
       progress = await startProgress(`Updating marketplace: ${name}...`)
-      if (name === ANTHROPIC_PLUGIN_DIRECTORY_NAME) {
-        throw new Error(PLUGIN_DIRECTORY_UNAVAILABLE_MESSAGE)
-      }
       await refreshMarketplace(name, message => progress?.log(message))
       progress?.end()
 

@@ -12,6 +12,22 @@
 - `## 2.1.88 base` 是唯一基线条目，固定放在文件末尾，不作为 release note。
 - `bun run check:changelog` 是格式规范的可执行门禁；发布时还会校验 tag 版本与最新发布条目一致。
 
+## 2026-12-05 - 移除内置 anthropic-plugin-directory 并记录本 fork 有意差异（#1674）
+
+### 变更内容
+
+#### 移除
+
+- 回退 PR #1708 中引入的内置 `anthropic-plugin-directory`（`Built in (Anthropic Directory)`）逻辑，删除 `src/utils/plugins/pluginDirectory.ts`、`src/utils/plugins/pluginDirectory.test.ts` 并恢复 `src/cli/handlers/plugins.ts`、`src/services/plugins/pluginOperations.ts`、`src/utils/plugins/pluginLoader.ts`、`src/utils/plugins/marketplaceHelpers.ts`、`src/utils/plugins/schemas.ts` 在该项上的行为：未配置外部 marketplace 时 `claude plugin marketplace list` 恢复输出 `No marketplaces configured`，也不默认在列表首位展示无法访问的官方第一方在线目录（#1674）。
+
+#### 文档
+
+- 在 `docs/features/plugins-marketplace.md` 的简体中文、英文与繁体中文三语引言及「已知问题」章节记录本 fork 有意不内置官方 `anthropic-plugin-directory` 的设计决策（#1674）。
+
+### 测试覆盖
+
+- 恢复 `src/cli/handlers/plugins.list.test.ts`、`src/cli/handlers/plugins.marketplaceRef.test.ts`、`src/cli/handlers/plugins.issues.e2e.test.ts`、`src/utils/plugins/marketplaceManager.passwordedGit.test.ts` 至不含内置 `anthropic-plugin-directory` 的预期并通过相关插件单测（#1674）。
+
 ## 2026-12-05 - command 插件策略锁定回退与上下文消息形态文档说明（#1668、#1680）
 
 ### 变更内容
@@ -28,14 +44,13 @@
 
 - 更新 `src/services/plugins/pluginOperations.commandSource.test.ts` 与 `src/services/plugins/pluginCliCommands.json.test.ts`，覆盖 `disableAllHooks: true` 锁定、`disableCommandPluginSources: false` 解除覆盖，以及 `command_source_inactive` JSON/stderr 输出（#1668）。
 
-## 2026-12-05 - plugin CLI 退出行为、结构化 JSON 输出与内置 Anthropic Directory 对齐（#1691、#1694、#1674）
+## 2026-12-05 - plugin CLI 退出行为与结构化 JSON 输出对齐（#1691、#1694）
 
 ### 变更内容
 
 #### 新增
 
 - 为 `claude plugin uninstall`、`claude plugin enable`、`claude plugin disable`（含 `--all`）新增 `--json` 输出支持；禁止 `--json` 与 `--prune` 混用并输出 `--json cannot be used with --prune`；对齐缺失/冲突依赖（`dependency_missing`、`dependency_disabled`、`required_by_dependents` 与 `disableFirst`）、作用域不匹配（`installedScope`、`enabled_at_project_scope`）、幂等状态（`already_in_goal_state`）、名称歧义（`ambiguous_marketplace`）及 `plugin install --json` 已安装版本的 `installedVersion`/`availableVersion` 字段（#1694）。
-- 支持内置 `anthropic-plugin-directory`：`claude plugin marketplace list` 文本模式始终将其列为首位并区分启用、关闭、组织禁止及部分隐藏四种状态，同时保持 `--json` 仅返回外部已配置 marketplace（空时输出 `[]`）；`marketplace remove`/`add` 可读写 `plugin-directory-marketplace.json` 开关状态，`marketplace update` 在离线目录不可达时返回明确网络错误，并可离线读取 `plugin-directory-cache-v2.json` 供安装与 `plugin list --available --json` 使用；在 `validateOfficialNameSource` 中保留 `anthropic-plugin-directory` 名称仅限 `pluginDirectory` 来源使用（#1674）。
 
 #### 修复
 
@@ -44,7 +59,7 @@
 ### 测试覆盖
 
 - 更新 `src/utils/plugins/commandSource.test.ts` 与 `src/services/plugins/pluginCliCommands.json.test.ts`：覆盖 `unreviewedCommandSourceMessage`、`changedCommandSourceMessage`、预确认提示顺序、`install --json` 已安装版本字段，以及 `uninstall`/`enable`/`disable`/`disable --all --json` 全量成功与失败结构化字段（#1691、#1694）。
-- 新增 `src/utils/plugins/pluginDirectory.test.ts` 并更新 `marketplaceManager.passwordedGit.test.ts`、`plugins.marketplaceRef.test.ts`、`plugins.list.test.ts`、`plugins.issues.e2e.test.ts`、`pluginOperations.dependencies.test.ts`：验证内置 `anthropic-plugin-directory` 开关与四种展示状态、离线 v2 缓存加载、策略屏蔽与依赖失败码对齐（#1674、#1694）。
+- 更新 `src/services/plugins/pluginOperations.dependencies.test.ts`：覆盖依赖缺失（`dependency_missing`）、依赖冲突（`required_by_dependents`、`disableFirst`）结构化字段对齐（#1694）。
 
 ## 2026-12-05 - marketplace 声明保护、密码 SSH/scp 来源过滤、@ref 显示与 command 来源记录和链接约束
 
