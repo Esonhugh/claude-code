@@ -74,6 +74,7 @@ import {
   PLUGIN_ID_PART,
 } from './installFromSource.js'
 import { removeAllPluginsForMarketplace } from './installedPluginsManager.js'
+import { getMarketplaceDeclarationRefusal } from './managedPlugins.js'
 import { getPluginIdsForDataCleanup } from './pluginFolderCollision.js'
 import {
   areSourcesEqual,
@@ -224,7 +225,78 @@ export function getDeclaredMarketplaces(): Record<string, DeclaredMarketplace> {
   return {
     ...implicit,
     ...(checkHasTrustDialogAccepted() ? getAddDirExtraMarketplaces() : {}),
-    ...(getTrustedExtraKnownMarketplaces() ?? {}),
+    ...getTrustedExtraKnownMarketplacesRaw(),
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * Build a lodash `mergeWith` replacement patch that recursively sets keys
+ * present in `existing` but absent in `next` to `undefined` (which
+ * `updateSettingsForSource` deletes on disk), while replacing arrays wholesale.
+ */
+function buildReplacementPatch(
+  existing: unknown,
+  next: Record<string, unknown>,
+): Record<string, unknown> {
+  const existingObj = isPlainRecord(existing) ? existing : undefined
+  const patch: Record<string, unknown> = {}
+
+  if (existingObj) {
+    for (const key of Object.keys(existingObj)) {
+      if (!Object.hasOwn(next, key)) {
+        patch[key] = undefined
+      }
+    }
+  }
+
+  for (const [key, nextValue] of Object.entries(next)) {
+    const existingValue =
+      existingObj && Object.hasOwn(existingObj, key)
+        ? existingObj[key]
+        : undefined
+    if (isPlainRecord(existingValue) && isPlainRecord(nextValue)) {
+      patch[key] = buildReplacementPatch(existingValue, nextValue)
+    } else {
+      patch[key] = nextValue
+    }
+  }
+
+  return patch
+}
+
+function sameMarketplaceSourceTarget(
+  a: MarketplaceSource,
+  b: MarketplaceSource,
+): boolean {
+  if (a.source !== b.source) {
+    return false
+  }
+  switch (a.source) {
+    case 'github':
+      return b.source === 'github' && a.repo === b.repo
+    case 'git':
+      return b.source === 'git' && a.url === b.url
+    case 'url':
+      return b.source === 'url' && a.url === b.url
+    case 'directory':
+      return b.source === 'directory' && a.path === b.path
+    case 'file':
+      return b.source === 'file' && a.path === b.path
+    case 'npm':
+      return b.source === 'npm' && a.package === b.package
+    case 'hostPattern':
+      return b.source === 'hostPattern' && a.hostPattern === b.hostPattern
+    case 'pathPattern':
+      return b.source === 'pathPattern' && a.pathPattern === b.pathPattern
+    case 'settings':
+      return b.source === 'settings' && a.name === b.name
+    case 'skills-dir':
+    case 'pluginDirectory':
+      return true
   }
 }
 
@@ -232,24 +304,72 @@ export function getDeclaredMarketplaces(): Record<string, DeclaredMarketplace> {
  * extraKnownMarketplaces that may get a marketplace registered or loaded. -p
  * and SDK sessions never show the trust dialog: until the folder is trusted,
  * its own settings (and --add-dir ones) declare nothing (official 2.1.329).
+ *
+ * Merges active scopes in precedence order without deep-merging incompatible
+ * `source` variants/targets:
+ * - `policySettings` always replaces `source` whole-object so managed policy
+ *   never inherits stale lower-scope fields (`path`, `headers`, `ref`, etc.).
+ * - Non-policy scopes merge `source` fields only when both scopes target the
+ *   exact same resource (preserving e.g. user-pinned `ref` on the same repo);
+ *   switching variants or targets replaces `source` whole-object.
  */
-export function getTrustedExtraKnownMarketplaces(): SettingsJson['extraKnownMarketplaces'] {
-  if (checkHasTrustDialogAccepted()) {
-    return getInitialSettings().extraKnownMarketplaces
+function getTrustedExtraKnownMarketplacesRaw(): NonNullable<
+  SettingsJson['extraKnownMarketplaces']
+> {
+  const trusted = checkHasTrustDialogAccepted()
+  const merged: NonNullable<SettingsJson['extraKnownMarketplaces']> = {}
+
+  for (const settingSource of SETTING_SOURCES) {
+    if (!isSettingSourceEnabled(settingSource)) {
+      continue
+    }
+    if (!trusted && !isSettingSourceWorkspaceTrusted(settingSource)) {
+      continue
+    }
+    const entries = getSettingsForSource(settingSource)?.extraKnownMarketplaces
+    if (!entries) {
+      continue
+    }
+
+    for (const [name, entry] of Object.entries(entries)) {
+      if (!entry?.source) {
+        continue
+      }
+      const existing = Object.hasOwn(merged, name) ? merged[name] : undefined
+      if (!existing) {
+        merged[name] = {
+          ...entry,
+          source: structuredClone(entry.source),
+        }
+        continue
+      }
+
+      const nextSource =
+        settingSource !== 'policySettings' &&
+        sameMarketplaceSourceTarget(existing.source, entry.source)
+          ? (mergeWith(
+              structuredClone(existing.source),
+              structuredClone(entry.source),
+              settingsMergeCustomizer,
+            ) as MarketplaceSource)
+          : structuredClone(entry.source)
+
+      const mergedEntry = { ...existing }
+      for (const [key, value] of Object.entries(entry)) {
+        if (value !== undefined) {
+          ;(mergedEntry as Record<string, unknown>)[key] = value
+        }
+      }
+      mergedEntry.source = nextSource
+      merged[name] = mergedEntry
+    }
   }
-  // Merged like settings are, so an entry keeps fields a later source omits.
-  return SETTING_SOURCES.filter(
-    source =>
-      isSettingSourceEnabled(source) && isSettingSourceWorkspaceTrusted(source),
-  ).reduce<NonNullable<SettingsJson['extraKnownMarketplaces']>>(
-    (merged, source) =>
-      mergeWith(
-        merged,
-        getSettingsForSource(source)?.extraKnownMarketplaces,
-        settingsMergeCustomizer,
-      ),
-    {},
-  )
+
+  return merged
+}
+
+export function getTrustedExtraKnownMarketplaces(): SettingsJson['extraKnownMarketplaces'] {
+  return getTrustedExtraKnownMarketplacesRaw()
 }
 
 /**
@@ -268,8 +388,8 @@ export function getMarketplaceDeclaringSource(
   > = ['localSettings', 'projectSettings', 'userSettings']
 
   for (const source of editableSources) {
-    const settings = getSettingsForSource(source)
-    if (settings?.extraKnownMarketplaces?.[name]) {
+    const extra = getSettingsForSource(source)?.extraKnownMarketplaces
+    if (extra && Object.hasOwn(extra, name) && extra[name]) {
       return source
     }
   }
@@ -292,10 +412,28 @@ export function saveMarketplaceToSettings(
     | 'projectSettings'
     | 'localSettings' = 'userSettings',
 ): void {
-  const existing = getSettingsForSource(settingSource) ?? {}
-  const current = { ...existing.extraKnownMarketplaces }
-  current[name] = entry
-  updateSettingsForSource(settingSource, { extraKnownMarketplaces: current })
+  updateSettingsForSource(settingSource, base => {
+    const existingSource =
+      base.extraKnownMarketplaces &&
+      Object.hasOwn(base.extraKnownMarketplaces, name)
+        ? base.extraKnownMarketplaces[name]?.source
+        : undefined
+    // Recursively mark keys removed from the previous source (including nested
+    // plain objects like url.headers and settings.owner) as undefined so
+    // updateSettingsForSource's mergeWith deletes them on disk.
+    const nextSourcePatch = buildReplacementPatch(
+      existingSource,
+      entry.source as Record<string, unknown>,
+    ) as MarketplaceSource
+    return {
+      extraKnownMarketplaces: {
+        [name]: {
+          ...entry,
+          source: nextSourcePatch,
+        },
+      },
+    }
+  })
 }
 
 /**
@@ -509,7 +647,7 @@ export const updateKnownMarketplacesConfig = sequential(
 /** Stamp lastUpdated on an entry that still exists, without recreating it. */
 async function touchKnownMarketplace(name: string): Promise<void> {
   await updateKnownMarketplacesConfig(latest => {
-    const entry = latest[name]
+    const entry = Object.hasOwn(latest, name) ? latest[name] : undefined
     if (!entry) return false
     latest[name] = { ...entry, lastUpdated: new Date().toISOString() }
   })
@@ -591,7 +729,8 @@ export async function registerSeedMarketplaces(): Promise<boolean> {
   await updateKnownMarketplacesConfig(primary => {
     for (const [name, desired] of seedEntries) {
       // Skip if primary already matches — idempotent no-op, no write.
-      if (isEqual(primary[name], desired)) continue
+      const existing = Object.hasOwn(primary, name) ? primary[name] : undefined
+      if (isEqual(existing, desired)) continue
 
       // Seed wins — admin-managed. Overwrite any existing primary entry.
       primary[name] = desired
@@ -1494,6 +1633,7 @@ async function loadAndCacheMarketplace(
   let temporaryCachePath: string
   let marketplacePath: string
   let cleanupNeeded = false
+  let nameChecked = false
 
   // Generate a temp name for the cache path
   const tempName = getCachePathForSource(source)
@@ -1519,11 +1659,18 @@ async function loadAndCacheMarketplace(
         // This avoids waiting for timeout on SSH when it's not configured
         const sshUrl = `git@github.com:${source.repo}.git`
         const httpsUrl = `https://github.com/${source.repo}.git`
-        temporaryCachePath = join(cacheDir, tempName)
+        const githubDirName = checkName
+          ? `temp_git_${Date.now()}_${Math.random().toString(36).slice(2, 8).padEnd(1, '0')}`
+          : tempName
+        temporaryCachePath = join(cacheDir, githubDirName)
         // The fetch path can already hold this marketplace's live clone (repo
         // "owner/name" for a marketplace named "owner-name"); a failed fetch
-        // must not delete it.
-        cleanupNeeded = !(await pathExists(temporaryCachePath))
+        // must not delete it. When checkName is provided, clone into a unique
+        // temp dir so an existing live cache is never mutated before checkName
+        // succeeds.
+        cleanupNeeded = checkName
+          ? true
+          : !(await pathExists(temporaryCachePath))
 
         let lastError: Error | null = null
 
@@ -1722,6 +1869,10 @@ async function loadAndCacheMarketplace(
           'marketplace.json',
         )
         cleanupNeeded = false
+        if (checkName) {
+          await checkName(source.name)
+          nameChecked = true
+        }
         await fs.mkdir(dirname(marketplacePath))
         // No `satisfies PluginMarketplace` here: source.plugins is the narrow
         // SettingsMarketplacePlugin type (no strict/.default(), no manifest
@@ -1763,7 +1914,9 @@ async function loadAndCacheMarketplace(
       )
     }
 
-    await checkName?.(marketplace.name)
+    if (!nameChecked) {
+      await checkName?.(marketplace.name)
+    }
 
     // Now rename the cache path to use the marketplace's actual name
     const finalCachePath = join(cacheDir, marketplace.name)
@@ -1858,6 +2011,32 @@ export type AddMarketplaceOptions = {
   refuseInvalidName?: boolean
 }
 
+function assertAllowedByMarketplaceDeclaration(
+  name: string,
+  resolvedSource: MarketplaceSource,
+): void {
+  const policyMarketplaces =
+    getSettingsForSource('policySettings')?.extraKnownMarketplaces
+  const userMarketplaces =
+    getSettingsForSource('userSettings')?.extraKnownMarketplaces
+  const declaredSource =
+    (policyMarketplaces && Object.hasOwn(policyMarketplaces, name)
+      ? policyMarketplaces[name]?.source
+      : undefined) ??
+    (userMarketplaces && Object.hasOwn(userMarketplaces, name)
+      ? userMarketplaces[name]?.source
+      : undefined)
+  const refusal = getMarketplaceDeclarationRefusal(
+    resolvedSource,
+    declaredSource,
+  )
+  if (refusal) {
+    throw new Error(
+      `Cannot add marketplace "${name}": ${refusal.reason}; add it from the source that entry lists, or change the entry.`,
+    )
+  }
+}
+
 /**
  * Add a marketplace source to the known marketplaces
  *
@@ -1926,6 +2105,7 @@ export async function addMarketplaceSource(
   // Source-idempotency: if this exact source already exists, skip clone
   const existingName = await findKnownMarketplaceBySource(resolvedSource)
   if (existingName) {
+    assertAllowedByMarketplaceDeclaration(existingName, resolvedSource)
     logForDebugging(
       `Source already materialized as '${existingName}', skipping clone`,
     )
@@ -1940,8 +2120,10 @@ export async function addMarketplaceSource(
       if (options.refuseInvalidName && !PLUGIN_ID_PART.test(name)) {
         throw new Error(invalidMarketplaceNameMessage(name))
       }
+      assertAllowedByMarketplaceDeclaration(name, resolvedSource)
       if (options.refuseNameCollision) {
-        const existing = (await loadKnownMarketplacesConfig())[name]
+        const known = await loadKnownMarketplacesConfig()
+        const existing = Object.hasOwn(known, name) ? known[name] : undefined
         if (existing) {
           throw new Error(
             marketplaceNameCollisionMessage(
@@ -1967,7 +2149,9 @@ export async function addMarketplaceSource(
   // Seed-managed entries are admin-controlled and cannot be overwritten.
   // Re-read config after clone (may take a while; another process may have written).
   const config = await loadKnownMarketplacesConfig()
-  const oldEntry = config[marketplace.name]
+  const oldEntry = Object.hasOwn(config, marketplace.name)
+    ? config[marketplace.name]
+    : undefined
   if (oldEntry) {
     const seedDir = seedDirFor(oldEntry.installLocation)
     if (seedDir) {
@@ -2053,15 +2237,15 @@ export async function removeMarketplaceSource(
   name: string,
 ): Promise<{ removedPluginIds: string[] }> {
   const config = await loadKnownMarketplacesConfig()
+  const entry = Object.hasOwn(config, name) ? config[name] : undefined
 
-  if (!config[name]) {
+  if (!entry) {
     throw new Error(`Marketplace '${name}' not found`)
   }
 
   // Seed-registered marketplaces are admin-baked into the container — removing
   // them is a category error. They'd resurrect on next startup anyway. Guide
   // the user to the right action instead.
-  const entry = config[name]
   const seedDir = seedDirFor(entry.installLocation)
   if (seedDir) {
     throw new Error(
@@ -2103,7 +2287,11 @@ export async function removeMarketplaceSource(
     } = {}
 
     // Remove from extraKnownMarketplaces if present
-    if (settings.extraKnownMarketplaces?.[name]) {
+    if (
+      settings.extraKnownMarketplaces &&
+      Object.hasOwn(settings.extraKnownMarketplaces, name) &&
+      settings.extraKnownMarketplaces[name]
+    ) {
       const updatedMarketplaces: Partial<
         SettingsJson['extraKnownMarketplaces']
       > = { ...settings.extraKnownMarketplaces }
@@ -2213,7 +2401,10 @@ export async function getMarketplaceCacheOnly(
   try {
     const content = await fs.readFile(configFile, { encoding: 'utf-8' })
     const config = jsonParse(content) as KnownMarketplacesConfig
-    const entry = config[name]
+    const entry =
+      config && typeof config === 'object' && Object.hasOwn(config, name)
+        ? config[name]
+        : undefined
 
     if (!entry) {
       return null
@@ -2248,7 +2439,7 @@ export async function getMarketplaceCacheOnly(
 export const getMarketplace = memoize(
   async (name: string): Promise<PluginMarketplace> => {
     const config = await loadKnownMarketplacesConfig()
-    const entry = config[name]
+    const entry = Object.hasOwn(config, name) ? config[name] : undefined
 
     if (!entry) {
       throw new Error(
@@ -2326,7 +2517,12 @@ export async function getPluginByIdCacheOnly(pluginId: string): Promise<{
   try {
     const content = await fs.readFile(configFile, { encoding: 'utf-8' })
     const config = jsonParse(content) as KnownMarketplacesConfig
-    const marketplaceConfig = config[marketplaceName]
+    const marketplaceConfig =
+      config &&
+      typeof config === 'object' &&
+      Object.hasOwn(config, marketplaceName)
+        ? config[marketplaceName]
+        : undefined
 
     if (!marketplaceConfig) {
       return null
@@ -2379,7 +2575,9 @@ export async function getPluginById(pluginId: string): Promise<{
 
   try {
     const config = await loadKnownMarketplacesConfig()
-    const marketplaceConfig = config[marketplaceName]
+    const marketplaceConfig = Object.hasOwn(config, marketplaceName)
+      ? config[marketplaceName]
+      : undefined
     if (!marketplaceConfig) {
       return null
     }
@@ -2479,7 +2677,9 @@ export async function refreshAllMarketplaces(): Promise<string[]> {
 
   await updateKnownMarketplacesConfig(latest => {
     for (const [name, update] of refreshed) {
-      if (latest[name]) latest[name] = { ...latest[name], ...update }
+      if (Object.hasOwn(latest, name) && latest[name]) {
+        latest[name] = { ...latest[name], ...update }
+      }
     }
   })
   return failed
@@ -2526,7 +2726,7 @@ export async function refreshMarketplace(
   options?: { disableCredentialHelper?: boolean },
 ): Promise<void> {
   const config = await loadKnownMarketplacesConfig()
-  const entry = config[name]
+  const entry = Object.hasOwn(config, name) ? config[name] : undefined
 
   if (!entry) {
     throw new Error(
@@ -2763,7 +2963,7 @@ export async function setMarketplaceAutoUpdate(
   autoUpdate: boolean,
 ): Promise<void> {
   const config = await loadKnownMarketplacesConfig()
-  const entry = config[name]
+  const entry = Object.hasOwn(config, name) ? config[name] : undefined
 
   if (!entry) {
     throw new Error(
@@ -2789,7 +2989,7 @@ export async function setMarketplaceAutoUpdate(
   }
 
   await updateKnownMarketplacesConfig(latest => {
-    const current = latest[name]
+    const current = Object.hasOwn(latest, name) ? latest[name] : undefined
     if (!current) return false
     latest[name] = { ...current, autoUpdate }
   })
@@ -2798,8 +2998,12 @@ export async function setMarketplaceAutoUpdate(
   // source that declared it to avoid creating duplicates at wrong scope
   const declaringSource = getMarketplaceDeclaringSource(name)
   if (declaringSource) {
+    const declaringExtra =
+      getSettingsForSource(declaringSource)?.extraKnownMarketplaces
     const declared =
-      getSettingsForSource(declaringSource)?.extraKnownMarketplaces?.[name]
+      declaringExtra && Object.hasOwn(declaringExtra, name)
+        ? declaringExtra[name]
+        : undefined
     if (declared) {
       saveMarketplaceToSettings(
         name,
