@@ -62,15 +62,6 @@ import {
 } from '../../utils/plugins/archiveInstall.js'
 import { waitForRemoteManagedSettingsToLoad } from '../remoteManagedSettings/index.js'
 import { deletePluginDataDir } from '../../utils/plugins/pluginDirectories.js'
-import {
-  ANTHROPIC_PLUGIN_DIRECTORY_NAME,
-  isPluginDirectoryAllowedByPolicy,
-  isPluginDirectoryEnabled,
-  pluginDirectoryBlockedLookupMessage,
-  pluginDirectoryOffLookupMessage,
-  pluginDirectoryUnavailableLookupMessage,
-  readCachedPluginDirectoryCatalog,
-} from '../../utils/plugins/pluginDirectory.js'
 import { getPluginIdsForDataCleanup } from '../../utils/plugins/pluginFolderCollision.js'
 import {
   parsePluginIdentifier,
@@ -540,23 +531,7 @@ async function findMarketplacePlugin(plugin: string): Promise<
   let foundMarketplace: string | undefined
   let marketplaceInstallLocation: string | undefined
 
-  if (marketplaceName === ANTHROPIC_PLUGIN_DIRECTORY_NAME) {
-    if (!isPluginDirectoryAllowedByPolicy()) {
-      throw new Error(pluginDirectoryBlockedLookupMessage(pluginName))
-    }
-    if (!(await isPluginDirectoryEnabled())) {
-      throw new Error(pluginDirectoryOffLookupMessage(pluginName))
-    }
-    const directoryCatalog = await readCachedPluginDirectoryCatalog()
-    if (!directoryCatalog) {
-      throw new Error(pluginDirectoryUnavailableLookupMessage(pluginName))
-    }
-    const pluginEntry = directoryCatalog.plugins.find(p => p.name === pluginName)
-    if (pluginEntry) {
-      foundPlugin = pluginEntry
-      foundMarketplace = ANTHROPIC_PLUGIN_DIRECTORY_NAME
-    }
-  } else if (marketplaceName) {
+  if (marketplaceName) {
     // As official 2.1.329 G_n/z_n: a full id reads the registry first, so a corrupted one fails the install.
     await loadKnownMarketplacesConfig()
     const pluginInfo = await getPluginById(plugin)
@@ -580,18 +555,6 @@ async function findMarketplacePlugin(plugin: string): Promise<
       } catch (error) {
         logError(toError(error))
         continue
-      }
-    }
-    if (
-      !foundPlugin &&
-      isPluginDirectoryAllowedByPolicy() &&
-      (await isPluginDirectoryEnabled())
-    ) {
-      const directoryCatalog = await readCachedPluginDirectoryCatalog()
-      const pluginEntry = directoryCatalog?.plugins.find(p => p.name === pluginName)
-      if (pluginEntry) {
-        foundPlugin = pluginEntry
-        foundMarketplace = ANTHROPIC_PLUGIN_DIRECTORY_NAME
       }
     }
   }

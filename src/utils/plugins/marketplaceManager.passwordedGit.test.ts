@@ -214,10 +214,7 @@ if (!process.env[CHILD_ENV]) {
   const expectedListing = (rows: Array<[name: string, sourceLine: string]>) =>
     [
       'Configured marketplaces:\n',
-      ...[
-        ['anthropic-plugin-directory', 'Built in (Anthropic Directory)'] as const,
-        ...rows,
-      ].flatMap(([name, sourceLine]) => [
+      ...rows.flatMap(([name, sourceLine]) => [
         `  ${figures.pointer} ${name}`,
         `    Source: ${sourceLine}`,
         '',
@@ -678,7 +675,7 @@ if (!process.env[CHILD_ENV]) {
     expect(textRes).toEqual({
       code: 0,
       err: '',
-      out: expectedListing([]),
+      out: 'No marketplaces configured\n',
     })
 
     const jsonRes = await runCli(() => marketplaceListHandler({ json: true }))
