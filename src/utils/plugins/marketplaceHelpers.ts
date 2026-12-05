@@ -6,6 +6,7 @@ import { plural } from '../stringUtils.js'
 import { checkGitAvailable } from './gitAvailability.js'
 import { getMarketplace } from './marketplaceManager.js'
 import type { KnownMarketplace, MarketplaceSource } from './schemas.js'
+import { formatSourceUrlForDisplay } from './sourceUrlRedaction.js'
 
 /**
  * Format plugin failure details for user display
@@ -40,9 +41,9 @@ export function getMarketplaceSourceDisplay(source: MarketplaceSource): string {
     case 'github':
       return source.repo
     case 'url':
-      return source.url
+      return formatSourceUrlForDisplay(source.url)
     case 'git':
-      return source.url
+      return formatSourceUrlForDisplay(source.url)
     case 'directory':
       return source.path
     case 'file':
@@ -512,9 +513,9 @@ export function formatSourceForDisplay(source: MarketplaceSource): string {
     case 'github':
       return `github:${source.repo}${source.ref ? `@${source.ref}` : ''}`
     case 'url':
-      return source.url
+      return formatSourceUrlForDisplay(source.url)
     case 'git':
-      return `git:${source.url}${source.ref ? `@${source.ref}` : ''}`
+      return `git:${formatSourceUrlForDisplay(source.url)}${source.ref ? `@${source.ref}` : ''}`
     case 'npm':
       return `npm:${source.package}`
     case 'file':

@@ -110,6 +110,7 @@ import {
   loadAllPluginsCacheOnly,
 } from '../../utils/plugins/pluginLoader.js'
 import type { PluginSource } from '../../utils/plugins/schemas.js'
+import { formatSourceUrlForDisplay } from '../../utils/plugins/sourceUrlRedaction.js'
 import {
   resolveForeignModStateDeclarations,
   type ValidationResult,
@@ -1373,10 +1374,10 @@ export async function marketplaceListHandler(options: {
           console.log(`    Source: GitHub (${src.repo})`)
         } else if (src.source === 'git') {
           // biome-ignore lint/suspicious/noConsole:: intentional console output
-          console.log(`    Source: Git (${src.url})`)
+          console.log(`    Source: Git (${formatSourceUrlForDisplay(src.url)})`)
         } else if (src.source === 'url') {
           // biome-ignore lint/suspicious/noConsole:: intentional console output
-          console.log(`    Source: URL (${src.url})`)
+          console.log(`    Source: URL (${formatSourceUrlForDisplay(src.url)})`)
         } else if (src.source === 'directory') {
           // biome-ignore lint/suspicious/noConsole:: intentional console output
           console.log(`    Source: Folder (${src.path})`)
