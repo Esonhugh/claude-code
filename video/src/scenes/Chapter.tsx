@@ -5,7 +5,18 @@ import { clamp, theme } from "../theme";
 
 export type Focus = { x: number; y: number; w: number; h: number };
 export type ImageShot = { kind: "image"; file: string; after?: string; width: number; height: number; focus: Focus; label: string; badge: string };
-export type SimShot = { kind: "sim"; steps: SimStep[]; footer: { text: string; color: TuiColor }; labelAt: number; label: string; badge: string; frames?: number };
+export type SimShot = {
+  kind: "sim";
+  steps: SimStep[];
+  footer: { text: string; color: TuiColor };
+  labelAt: number;
+  label: string;
+  badge: string;
+  frames?: number;
+  title?: string;
+  fontSize?: number;
+  inputPreview?: { at: number; text: string };
+};
 export type ChapterShot = ImageShot | SimShot;
 export type ChapterProps = { index: number; question: string; answer: string; shots: ChapterShot[] };
 
@@ -195,13 +206,13 @@ export const Caption: React.FC<{ label: string; badge: string; at: number }> = (
   );
 };
 
-const Sim: React.FC<SimShot> = ({ steps, footer, labelAt, label, badge, frames }) => {
+const Sim: React.FC<SimShot> = ({ steps, footer, labelAt, label, badge, frames, title, fontSize, inputPreview }) => {
   const frame = useCurrentFrame();
   const dur = frames ?? SIM_FRAMES;
   return (
     <AbsoluteFill style={{ fontFamily: theme.sans, color: theme.text, top: -64, scale: interpolate(frame, [0, dur], [1, 1.04], clamp) }}>
       <Sfx name="whoosh" volume={0.5} />
-      <TerminalSim steps={steps} footer={footer} durationInFrames={dur} />
+      <TerminalSim steps={steps} footer={footer} durationInFrames={dur} title={title} fontSize={fontSize} inputPreview={inputPreview} />
       <AbsoluteFill style={{ top: 64 }}>
         <Caption label={label} badge={badge} at={labelAt} />
       </AbsoluteFill>
