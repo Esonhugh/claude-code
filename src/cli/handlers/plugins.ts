@@ -1381,10 +1381,10 @@ export async function marketplaceListHandler(options: {
         const src = marketplace.source
         if (src.source === 'github') {
           // biome-ignore lint/suspicious/noConsole:: intentional console output
-          console.log(`    Source: GitHub (${src.repo})`)
+          console.log(`    Source: GitHub (${src.repo}${src.ref ? `@${src.ref}` : ''})`)
         } else if (src.source === 'git') {
           // biome-ignore lint/suspicious/noConsole:: intentional console output
-          console.log(`    Source: Git (${formatSourceUrlForDisplay(src.url)})`)
+          console.log(`    Source: Git (${formatSourceUrlForDisplay(src.url)}${src.ref ? `@${src.ref}` : ''})`)
         } else if (src.source === 'url') {
           // biome-ignore lint/suspicious/noConsole:: intentional console output
           console.log(`    Source: URL (${formatSourceUrlForDisplay(src.url)})`)
