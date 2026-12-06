@@ -42,7 +42,7 @@ const EcosystemShowcase: React.FC = () => {
             <span style={{ fontFamily: theme.sans, fontSize: 32, fontWeight: 900, color: theme.cyan }}>VS Code 官方插件接管</span>
             <span style={{ fontFamily: theme.mono, fontSize: 19, color: theme.muted }}>claudeProcessWrapper</span>
           </div>
-          <div style={{ marginTop: 10, fontSize: 25, color: theme.text }}>在官方 VS Code 面板直接跑 ChatGPT 与网关</div>
+          <div style={{ marginTop: 10, fontSize: 25, color: theme.text }}>在官方 VS Code 面板直接跑 ChatGPT、Gemini 与网关</div>
           <div style={{ marginTop: 18, padding: "14px 18px", borderRadius: 12, backgroundColor: "rgba(12,11,10,0.85)", fontFamily: theme.mono, fontSize: 20 }}>
             <div style={{ color: theme.cyan }}>claudeProcessWrapper → ./built-claude</div>
             <div style={{ marginTop: 6, color: theme.green }}>/status · /usage · /memory 对话框全亮</div>
@@ -113,8 +113,8 @@ const EcosystemShowcase: React.FC = () => {
           </div>
           <div style={{ marginTop: 10, fontSize: 25, color: theme.text }}>自定义产品名、ASCII 吉祥物、脚本状态栏与 Mod</div>
           <div style={{ marginTop: 18, padding: "14px 18px", borderRadius: 12, backgroundColor: "rgba(12,11,10,0.85)", fontFamily: theme.mono, fontSize: 20 }}>
-            <div style={{ color: theme.accent2 }}>uiName + ~/.claude/clawd.txt + WASM Mods</div>
-            <div style={{ marginTop: 6, color: theme.green }}>✓ Esonhugh-Marketplace 开箱即用</div>
+            <div style={{ color: theme.accent2 }}>Mods 2.1.329 (94 APIs) + claude plugin eval</div>
+            <div style={{ marginTop: 6, color: theme.green }}>✓ 纯净内置 Esonhugh-Marketplace + 品牌定制</div>
           </div>
         </Interactive.Div>
       </div>

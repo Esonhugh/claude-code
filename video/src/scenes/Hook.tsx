@@ -3,7 +3,7 @@ import { Sfx } from "../Sfx";
 import { clamp, theme } from "../theme";
 
 const pains = [
-  "官方锁死 Claude，连不上 ChatGPT 与网关？",
+  "锁死 Claude，用不了 ChatGPT 与 Gemini？",
   "只有黑框命令行，没有网页看板与桌面端？",
   "后台暗藏问卷遥测，换了网关还在连官方？",
 ];

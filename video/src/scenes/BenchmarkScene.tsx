@@ -145,8 +145,8 @@ export const BenchmarkScene: React.FC = () => (
         width={960}
         height={499}
         focus={{ x: 10, y: 368, w: 660, h: 62 }}
-        label="网关 /v1/models 自动列进 /model，免手填"
-        badge="Model-Discovery"
+        label="网关模型自动发现 + /model 按 / 实时搜索过滤"
+        badge="TUI · Web · Desktop #1716"
       />
     </Series.Sequence>
     <Series.Sequence name="Cache Benchmark Bars" durationInFrames={120}>

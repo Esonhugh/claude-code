@@ -9,7 +9,7 @@ const items = [
   { name: "自主 /goal", desc: "设定完成判据，未达标自动续跑直到测试全绿", shot: "goal-achieved.png" },
   { name: "Direct Connect", desc: "claude server + cc:// 远端执行、本机审批", shot: "direct-connect-done.png" },
   { name: "SSH 零凭据落盘", desc: "claude ssh 远端干活，API Key 永不离开本机", shot: "ssh-remote-run.png" },
-  { name: "跨网关 /advisor", desc: "快模型干活请教强模型把关，OpenAI 与自建网关通吃", shot: "openai-provider-model.png" },
+  { name: "跨网关 /advisor", desc: "快模型干活请教强模型把关，OpenAI、Gemini 与网关通吃", shot: "openai-provider-model.png" },
   { name: "可读 TS/TSX 源码", desc: "完整恢复源码树 + 二次开发文档，自由构建魔改", shot: "branding-custom.png" },
 ];
 

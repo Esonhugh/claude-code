@@ -8,7 +8,7 @@ export const OUTRO_FRAMES = 180;
 const lines = [
   { prompt: true, text: "bun add --global @esonhugh/claude-code" },
   { prompt: true, text: "claude web   # 终端 · 网页 · 零端口桌面三栖启动" },
-  { prompt: false, text: "EsonClaw 2.1.299-dev · OpenAI + Gateway + 0 Telemetry" },
+  { prompt: false, text: "2.1.299-dev · Claude + OpenAI + Gemini + 0 Telemetry" },
 ];
 
 export const Outro: React.FC = () => {

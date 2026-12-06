@@ -13,8 +13,27 @@ import { Outro, OUTRO_FRAMES } from "./scenes/Outro";
 
 export const openaiChapter: Omit<ChapterProps, "index"> = {
   question: "官方锁死自家模型？",
-  answer: "ChatGPT 账号直连，补丁、应用与红蓝队全通。",
+  answer: "ChatGPT、Gemini 与网关直连，原生能力全通。",
   shots: [
+    {
+      kind: "sim",
+      frames: 90,
+      fontSize: 27,
+      title: "CLAUDE_CODE_USE_GEMINI=1 claude — ~/work",
+      footer: { text: "原生 v1beta SSE · x-goog-api-key 请求头认证 · CLI / Web / Desktop 与自建代理全通", color: "suggestion" },
+      steps: [
+        { at: 3, type: "line", text: "Configure Gemini API · GEMINI_API_KEY: **************** (~/.gemini/auth.json)", color: "suggestion" },
+        { at: 12, type: "result", text: "Base URL: https://generativelanguage.googleapis.com · GET /models 自动发现", color: "success" },
+        { at: 24, type: "prompt", text: "查 Gemini 结构化输出规范并校验 Schema 清洗逻辑" },
+        { at: 36, type: "spinner", verb: "Grounding", until: 46 },
+        { at: 46, type: "tool", name: "WebSearch", args: "\"Gemini responseSchema\" · googleSearch + urlContext", color: "suggestion" },
+        { at: 58, type: "result", text: "gemini-4-carbon (1M) · thoughtSignature 跨轮保留 · 95% 隐式缓存折扣", color: "success", highlight: true },
+      ],
+      inputPreview: { at: 58, text: "/status  →  API provider: Google Gemini" },
+      labelAt: 44,
+      label: "Gemini API Key 直连 + 原生搜索与 95% 缓存",
+      badge: "新增 Gemini 模式",
+    },
     {
       kind: "sim",
       frames: 90,
@@ -153,7 +172,7 @@ export const ReleaseVideo: React.FC = () => (
       <Series.Sequence name="Chapter 1 Web & Desktop" durationInFrames={DESKTOP_FRAMES}>
         <DesktopScene />
       </Series.Sequence>
-      <Series.Sequence name="Chapter 2 OpenAI & Codex" durationInFrames={CHAPTER_2_FRAMES}>
+      <Series.Sequence name="Chapter 2 Multi-Model Providers" durationInFrames={CHAPTER_2_FRAMES}>
         <Chapter index={2} {...openaiChapter} />
       </Series.Sequence>
       <Series.Sequence name="Chapter 3 Memory & Compaction" durationInFrames={CHAPTER_3_FRAMES}>

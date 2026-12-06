@@ -4,7 +4,7 @@ import { Clawd } from "./Clawd";
 import { theme } from "./theme";
 
 const tags = [
-  "ChatGPT / Codex 直连",
+  "ChatGPT + Gemini API 直连",
   "Web 配装 + 零端口桌面端",
   "SQLite FTS5 + 30 天回收站",
   "多轮实测省 63% Token",
