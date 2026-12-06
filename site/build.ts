@@ -44,9 +44,9 @@ ${bootLang}
 </head>
 <body>
 <div class="banner"><div class="wrap">
-  <span class="en">v2.1.297 is out on npm. New on dev: the Tmux tool, context-window tiers, a built-in agent benchmark.</span>
-  <span class="hant">v2.1.297 已發佈到 npm。dev 上新增：Tmux 工具、上下文窗口檔位、內建 agent 基準測試。</span>
-  <span class="hans">v2.1.297 已发布到 npm。dev 上新增：Tmux 工具、上下文窗口档位、内置 agent 基准测试。</span>
+  <span class="en">v2.1.298 is out on npm. New on dev: Mods 2.1.329 contract, claude web session profiles &amp; Electron desktop app, plugin eval &amp; --json CLI, Recall/Remember memory, /fork.</span>
+  <span class="hant">v2.1.298 已發佈到 npm。dev 上新增：Mods 2.1.329 契約、claude web 會話配置方案與 Electron 桌面應用、plugin eval 與 --json CLI、Recall/Remember 記憶、/fork。</span>
+  <span class="hans">v2.1.298 已发布到 npm。dev 上新增：Mods 2.1.329 契约、claude web 会话配置方案与 Electron 桌面应用、plugin eval 与 --json CLI、Recall/Remember 记忆、/fork。</span>
   <a href="${BLOB}/CHANGELOG.md">CHANGELOG</a>
 </div></div>
 <header class="top"><div class="wrap">
