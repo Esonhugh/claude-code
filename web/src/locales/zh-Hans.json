@@ -27,6 +27,8 @@
   "permissionMode": "权限模式",
   "model": "模型",
   "moreModels": "更多模型（{n}）",
+  "searchModels": "搜索模型",
+  "noModelsMatch": "没有匹配「{q}」的模型",
   "reply": "回复",
   "removeQuote": "移除引用",
   "copy": "复制",

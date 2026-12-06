@@ -97,6 +97,27 @@ export function shownModels(models: ModelOption[], current: string | undefined, 
   return models.filter((m, i) => i < 4 || m.value === current)
 }
 
+/**
+ * Multi-token case-insensitive model filter matching display name, model ID, resolved ID,
+ * and description. Empty/whitespace queries return the original list unchanged.
+ */
+export function filterWebModels(models: ModelOption[], query: string): ModelOption[] {
+  const trimmed = query.trim().toLowerCase()
+  if (!trimmed) return models
+  const tokens = trimmed.split(/\s+/).filter(Boolean)
+  return models.filter(m => {
+    const haystack = [
+      m.displayName,
+      m.value === 'default' ? '' : m.value,
+      m.resolvedModel ?? '',
+      m.description ?? '',
+    ]
+      .join(' ')
+      .toLowerCase()
+    return tokens.every(token => haystack.includes(token))
+  })
+}
+
 export function ModelMenu({
   t,
   model,
@@ -135,27 +156,53 @@ export function ModelMenu({
       : null
   const levels = effortChoices(model, models, effort)
   const [expanded, setExpanded] = useState(false)
-  const shown = shownModels(models, current?.value, expanded)
+  const [query, setQuery] = useState('')
+  const trimmedQuery = query.trim()
+  const shown = trimmedQuery
+    ? filterWebModels(models, trimmedQuery)
+    : shownModels(models, current?.value, expanded)
   return (
     <>
       <div className="mh">{heading ?? t('modelGroup')}</div>
-      {shown.map(m => (
-        <button
-          type="button"
-          role="menuitemradio"
-          key={m.value}
-          disabled={locked}
-          aria-checked={current?.value === m.value}
-          onClick={() => {
-            onModel(m.value)
-            close()
+      {!locked && models.length > 0 && (
+        <input
+          className="mm-search"
+          placeholder={t('searchModels')}
+          aria-label={t('searchModels')}
+          autoComplete="off"
+          autoFocus
+          value={query}
+          onChange={e => setQuery(e.target.value)}
+          onKeyDown={e => {
+            if (e.key === 'Enter' && trimmedQuery && shown.length > 0) {
+              e.preventDefault()
+              onModel(shown[0]!.value)
+              close()
+            }
           }}
-        >
-          {modelName(m.value, models) ?? m.displayName}
-          {modelHint(m) && <small title={modelHint(m)}>{modelHint(m)}</small>}
-        </button>
-      ))}
-      {shown.length < models.length && (
+        />
+      )}
+      {shown.length === 0 && trimmedQuery ? (
+        <div className="mm-empty">{t('noModelsMatch', { q: trimmedQuery })}</div>
+      ) : (
+        shown.map(m => (
+          <button
+            type="button"
+            role="menuitemradio"
+            key={m.value}
+            disabled={locked}
+            aria-checked={current?.value === m.value}
+            onClick={() => {
+              onModel(m.value)
+              close()
+            }}
+          >
+            {modelName(m.value, models) ?? m.displayName}
+            {modelHint(m) && <small title={modelHint(m)}>{modelHint(m)}</small>}
+          </button>
+        ))
+      )}
+      {!trimmedQuery && shown.length < models.length && (
         <button type="button" className="mm-more" aria-expanded={false} onClick={() => setExpanded(true)}>
           {t('moreModels', { n: String(models.length - shown.length) })} <span aria-hidden="true">›</span>
         </button>

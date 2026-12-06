@@ -27,6 +27,8 @@
   "permissionMode": "Permission mode",
   "model": "Model",
   "moreModels": "More models ({n})",
+  "searchModels": "Search models",
+  "noModelsMatch": "No models match \"{q}\"",
   "reply": "Reply",
   "removeQuote": "Remove quote",
   "copy": "Copy",

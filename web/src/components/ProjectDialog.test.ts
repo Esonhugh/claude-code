@@ -24,4 +24,14 @@ describe('taskDefaultMenu', () => {
     expect(taskDefaultMenu(claude, 'opus', null, undefined, false).efforts).toEqual([null, 'low', 'medium', 'high', 'xhigh', 'max'])
     expect(taskDefaultMenu(claude, null, null, undefined, false).efforts).toEqual([null, 'low', 'medium', 'high'])
   })
+
+  it('filters across all worker model choices including ones normally behind More models', () => {
+    const filtered = taskDefaultMenu(models, null, null, 'daybreak-blue', false, 'luna')
+    expect(filtered.shown.map(c => c.value)).toEqual(['gpt-6-luna'])
+    expect(filtered.hidden).toBe(0)
+
+    const empty = taskDefaultMenu(models, null, null, 'daybreak-blue', false, 'nonexistent')
+    expect(empty.shown).toEqual([])
+    expect(empty.hidden).toBe(0)
+  })
 })
