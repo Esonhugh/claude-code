@@ -238,6 +238,7 @@ const PROVIDER_NAMES: Record<string, string> = {
   bedrock: 'Amazon Bedrock',
   vertex: 'Google Vertex AI',
   foundry: 'Microsoft Foundry',
+  openai: 'OpenAI',
   gemini: 'Google Gemini',
 }
 
