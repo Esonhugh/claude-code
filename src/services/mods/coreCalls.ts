@@ -1,6 +1,8 @@
-// Public methods from assets/mods-2.1.303.d.ts.txt CoreEngineInterface.
+// Public methods from assets/mods-2.1.329.d.ts.txt CoreEngineInterface.
 // coreCallContract.test.ts checks every member against that same declaration.
 export const OFFICIAL_CORE_CALLS = [
+  "agent.call",
+  "agent.limits",
   "agent.list",
   "agent.register",
   "agent.spawn",
@@ -29,11 +31,13 @@ export const OFFICIAL_CORE_CALLS = [
   "model.classify",
   "model.complete",
   "model.fork",
+  "process.hookEnv",
   "process.run",
   "process.spawn",
   "prompt.compose",
   "prompt.fill",
   "prompt.media",
+  "prompt.paint",
   "prompt.read",
   "prompt.submit",
   "prompt.suggest",
@@ -43,6 +47,8 @@ export const OFFICIAL_CORE_CALLS = [
   "session.cwd",
   "session.id",
   "session.identity",
+  "session.info",
+  "session.machine",
   "session.messages",
   "session.model",
   "session.repo",
@@ -62,6 +68,8 @@ export const OFFICIAL_CORE_CALLS = [
   "store.set",
   "telemetry.log",
   "telemetry.mark",
+  "theme.clear",
+  "theme.set",
   "tool.call",
   "tool.check",
   "tool.list",
@@ -69,6 +77,7 @@ export const OFFICIAL_CORE_CALLS = [
   "turn.abort",
   "ui.ask",
   "ui.blit",
+  "ui.cancelNotify",
   "ui.close",
   "ui.copy",
   "ui.focus",
@@ -78,12 +87,14 @@ export const OFFICIAL_CORE_CALLS = [
   "ui.notify",
   "ui.open",
   "ui.panes",
+  "ui.place",
   "ui.resolve",
   "ui.scroll",
   "ui.selection",
   "ui.status",
   "ui.toast",
   "ui.view",
+  "wasm.compile",
 ] as const
 
 export const officialCoreCalls: ReadonlySet<string> = new Set(OFFICIAL_CORE_CALLS)

@@ -38,16 +38,16 @@ test('generated author invalidate returns void and cannot be consumed as a Promi
   `)).toEqual([])
 })
 
-test('generated InvalidatableEventName preserves the official seven-event boundary', () => {
+test('generated InvalidatableEventName preserves the official eight-event boundary', () => {
   expect(diagnostics(`import type {EngineInterface,InvalidatableEventName} from 'claude-code';
     declare const $:EngineInterface;
     type Equal<A,B>=(<T>()=>T extends A?1:2) extends (<T>()=>T extends B?1:2)?true:false;
     type Assert<T extends true>=T;
-    type Names=Assert<Equal<InvalidatableEventName,'ui.render'|'prompt.section'|'prompt.context'|'prompt.attachment'|'tool.describe'|'command.describe'|'config.describe'>>;
+    type Names=Assert<Equal<InvalidatableEventName,'ui.render'|'prompt.section'|'prompt.context'|'prompt.attachment'|'tool.describe'|'tool.list'|'command.describe'|'config.describe'>>;
     declare const selected:InvalidatableEventName;
     $.ui.invalidate(selected);
     $.ui.invalidate('ui.render'); $.ui.invalidate('prompt.section'); $.ui.invalidate('prompt.context');
-    $.ui.invalidate('prompt.attachment'); $.ui.invalidate('tool.describe'); $.ui.invalidate('command.describe'); $.ui.invalidate('config.describe');
+    $.ui.invalidate('prompt.attachment'); $.ui.invalidate('tool.describe'); $.ui.invalidate('tool.list'); $.ui.invalidate('command.describe'); $.ui.invalidate('config.describe');
     // @ts-expect-error UI effects are not invalidatable render/catalog events.
     $.ui.invalidate('ui.open');
     // @ts-expect-error Arbitrary strings do not acquire invalidation admission.

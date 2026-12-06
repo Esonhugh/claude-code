@@ -1580,16 +1580,41 @@ describe('fs', () => {
     })
     expect(await host.fs.read('binary')).toBe(bytes.toString('utf8'))
     expect(await host.fs.read('binary', { as: 'text' })).toBe(bytes.toString('utf8'))
+    expect(await host.fs.read('binary', {})).toBe(bytes.toString('utf8'))
+    expect(await host.fs.read('binary', { as: undefined })).toBe(bytes.toString('utf8'))
     await writeFile(join(cwd, 'empty'), '')
     expect(await host.fs.read('empty', { as: 'bytes' })).toEqual({ base64: '' })
     expect(await host.fs.read('empty', { as: 'text' })).toBe('')
   })
 
+  test('supports byte offset and length ranges for text and bytes reads', async () => {
+    const text = 'hello 😀 world'
+    await writeFile(join(cwd, 'range.txt'), text)
+    expect(await host.fs.read('range.txt', { offset: 0, length: 5 })).toBe('hello')
+    expect(await host.fs.read('range.txt', { offset: 6, length: 4, as: 'bytes' })).toEqual({
+      base64: Buffer.from('😀', 'utf8').toString('base64'),
+    })
+    // Cutting a multi-byte UTF-8 character emits U+FFFD at the boundary.
+    expect(await host.fs.read('range.txt', { offset: 6, length: 2 })).toBe('\uFFFD')
+    // Past EOF returns empty string or empty base64; length 0 returns empty without reading.
+    expect(await host.fs.read('range.txt', { offset: 999 })).toBe('')
+    expect(await host.fs.read('range.txt', { offset: 999, as: 'bytes' })).toEqual({ base64: '' })
+    expect(await host.fs.read('range.txt', { length: 0 })).toBe('')
+    await expect(host.fs.read('missing.txt', { length: 0 })).rejects.toMatchObject({ code: 'ENOENT' })
+    // A bounded slice succeeds even on files larger than 4 MiB.
+    const big = Buffer.alloc(4 * 1024 * 1024 + 64, 0x61)
+    big.write('TAIL', 4 * 1024 * 1024)
+    await writeFile(join(cwd, 'big.bin'), big)
+    await expect(host.fs.read('big.bin')).rejects.toThrow(RangeError)
+    expect(await host.fs.read('big.bin', { offset: 4 * 1024 * 1024, length: 4 })).toBe('TAIL')
+  })
+
   test('rejects invalid read options at the host boundary', async () => {
     await writeFile(join(cwd, 'file'), 'text')
-    for (const options of [null, [], 'bytes', 1, {}, { as: undefined }, { as: null }, { as: 'binary' }, { as: true }]) {
+    for (const options of [null, [], 'bytes', 1, { as: null }, { as: 'binary' }, { as: true }, { offset: -1 }, { offset: 1.5 }, { offset: '0' }, { length: -1 }, { length: 1.5 }, { length: '1' }]) {
       await expect(host.fs.read('file', options as never)).rejects.toThrow(TypeError)
     }
+    await expect(host.fs.read('file', { length: 4 * 1024 * 1024 + 1 })).rejects.toThrow(RangeError)
   })
 
   test.skipIf(process.platform === 'win32')('reads an unwritten FIFO without waiting for a writer', async () => {

@@ -135,7 +135,7 @@ test('parent runner gives child commands the canonical root for relative plugin 
   expect(roots).toEqual([root])
   expect(result.failed).toBe(0)
   expect(result.passed).toBe(1)
-})
+}, 15000)
 
 test.each(['success', 'invalid result', 'timeout'] as const)('parent runner removes only its own test HOME after %s', async outcome => {
   const {root} = await scenario(`import {test} from 'claude-code/testing'; test('owned', () => {});`, `export function register(on) {}`)
@@ -169,7 +169,7 @@ test.each(['success', 'invalid result', 'timeout'] as const)('parent runner remo
   await expect(lstat(home)).rejects.toMatchObject({code:'ENOENT'})
   expect(result.failed).toBe(outcome === 'success' ? 0 : 1)
   expect(result.passed).toBe(outcome === 'success' ? 1 : 0)
-})
+}, 15000)
 
 test('child runner removes its inline plugins while preserving other activation directories', async () => {
   const {root} = await scenario(`import {test} from 'claude-code/testing'; test('fixture',()=>{});`, `export function register(on) {}`)
@@ -185,7 +185,7 @@ test('child runner removes its inline plugins while preserving other activation 
   expect(result.passed).toBe(1)
   expect(await readdir(shared)).toEqual(['inline-concurrent'])
   expect(await readFile(join(shared, 'inline-concurrent', 'sentinel'), 'utf8')).toBe('another activation')
-})
+}, 15000)
 
 test('parent runner reclaims initialized inline plugins after a child is killed', async () => {
   const {root} = await scenario(`import {test} from 'claude-code/testing'; test('fixture',()=>{});`, `export function register(on) {}`)

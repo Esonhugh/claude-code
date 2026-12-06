@@ -128,10 +128,12 @@ export function createModTheme<Owner>() {
   }
 }
 
-/** Until full shader/vector validation is available, backdrop nodes may only paint passive primitives. */
+/** Backdrop nodes may only paint passive primitives (Box, Text, Svg, engine). */
 export function validateBackdropTree(value: unknown): void {
   if (typeof value === 'string') return
-  if (!record(value) || !['Box','Text','engine'].includes(String(value.type)) || value.press !== undefined || value.hover !== undefined)
-    throw new TypeError('Backdrop supports passive Box and Text in this build')
+  if (!record(value) || !['Box','Text','Svg','engine'].includes(String(value.type)) || value.press !== undefined || value.hover !== undefined)
+    throw new TypeError('Backdrop supports passive Box, Text and Svg in this build')
+  if (value.type === 'Svg' && record(value.props) && value.props.isInteractive === true)
+    throw new TypeError('Backdrop Svg must be passive (isInteractive is not allowed)')
   if (Array.isArray(value.children)) for (const child of value.children) validateBackdropTree(child)
 }

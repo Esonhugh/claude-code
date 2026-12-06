@@ -119,3 +119,67 @@ test('a session theme stands without a surface, can be replaced and is cleared o
   await runtime.reconcile([])
   expect(runtime.theme.props('theme')).toEqual({})
 })
+
+test('implicit Theme ui_render attaches once with Theme drawing capability without overriding explicit draws', async () => {
+  const path = join(root, 'register.mjs')
+  await writeFile(path, `export function register(on){
+    on('tool.call', async ($, e) => ({ result: await $.theme.set(e.input) }));
+    on('ui.render', { component: 'Backdrop' }, ($, e) => $.ui.resolve(e).Box({ children: [] }));
+  }`)
+  await runtime.reconcile([{ name: 'look', storageId: 'look@fixture', pluginRoot: root, entrypoints: [path] }])
+  const call = (input: unknown) => runtime.dispatch('tool.call', { tool: 'set', input }, async () => ({ result: 'missed' }))
+  const renderer = createModRemoteRenderer(runtime)
+  try {
+    expect(await call({ backdrop: { scene: 'pond' } })).toMatchObject({ result: { isDrawn: false, requestId: 'backdrop' } })
+    let attaches = 0
+    const origAttach = runtime.remoteClients.attach
+    runtime.remoteClients.attach = (input, signal) => { attaches++; return origAttach(input, signal) }
+    await renderer.render({ subtype: 'ui_render', component: 'Theme', client_id: 'implicit-phone', instance_id: 'backdrop', surface: 'mobile', props: {} })
+    expect(attaches).toBe(1)
+    expect(runtime.theme.drawingSurfaces()).toEqual(['mobile'])
+    expect(await call({ backdrop: { scene: 'pond' } })).toEqual({ result: { isDrawn: true, requestId: 'backdrop' } })
+    runtime.remoteClients.attach({ clientId: 'implicit-phone', surface: 'mobile', draws: [] })
+    await renderer.render({ subtype: 'ui_render', component: 'Theme', client_id: 'implicit-phone', instance_id: 'theme', surface: 'mobile', props: {} })
+    expect(runtime.theme.drawingSurfaces()).toEqual([])
+    expect(await call({ overrideColorScheme: 'dark' })).toMatchObject({ result: { isDrawn: false, requestId: 'theme' } })
+  } finally { await renderer.dispose() }
+})
+
+test('Backdrop accepts passive Svg and rejects interactive or active Svg and interactive primitives', async () => {
+  const path = join(root, 'register.mjs')
+  await writeFile(path, `let mode='passive'; export function register(on){
+    on('tool.call', async ($, e) => {
+      if (e.tool === 'set') return { result: await $.theme.set({ backdrop: { scene: 'svg-scene' } }) };
+      mode = e.mode; $.ui.invalidate('ui.render'); return { result: mode };
+    });
+    on('ui.render', { component: 'Backdrop' }, ($, e) => {
+      const { Box, Svg, Button } = $.ui.resolve(e);
+      if (mode === 'passive') return Box({ children: [Svg({ source: '<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>', alt: 'bg', width: 100, height: 50 })] });
+      if (mode === 'interactive') return Svg({ source: '<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>', alt: 'bg', isInteractive: true });
+      if (mode === 'script') return Svg({ source: '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', alt: 'bad' });
+      return Button({ key: 'btn', label: 'No', onPress: () => {} });
+    });
+  }`)
+  const diagnostics: unknown[] = []
+  await runtime.dispose()
+  runtime = createModsRuntime({ onDiagnostic: event => diagnostics.push(event) })
+  await runtime.bind({ cwd: root, sessionId: 'test-backdrop-svg', isInteractive: false, surface: null })
+  await runtime.reconcile([{ name: 'svg-look', storageId: 'svg-look@fixture', pluginRoot: root, entrypoints: [path] }])
+  await runtime.dispatch('tool.call', { tool: 'set' }, async () => ({ result: 'missed' }))
+  const renderer = createModRemoteRenderer(runtime)
+  try {
+    const ok = await renderer.render({ subtype: 'ui_render', component: 'Theme', client_id: 'web', instance_id: 'backdrop', surface: 'desktop', props: {} })
+    expect(ok.hooked).toBe(true)
+    expect(ok.tree).toMatchObject({ type: 'Box', children: [{ type: 'Svg', props: { alt: 'bg', width: 100, height: 50 } }] })
+    expect(diagnostics).toEqual([])
+    for (const bad of ['interactive', 'script', 'button']) {
+      diagnostics.length = 0
+      await runtime.dispatch('tool.call', { tool: 'mode', mode: bad }, async () => ({ result: 'missed' }))
+      await runtime.settle()
+      const fallback = await renderer.render({ subtype: 'ui_render', component: 'Theme', client_id: 'web', instance_id: 'backdrop', surface: 'desktop', props: {} })
+      expect(fallback.tree).toMatchObject({ type: 'engine' })
+      expect(diagnostics.length).toBeGreaterThan(0)
+    }
+  } finally { await renderer.dispose() }
+})
+
