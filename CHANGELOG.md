@@ -12,6 +12,22 @@
 - `## 2.1.88 base` 是唯一基线条目，固定放在文件末尾，不作为 release note。
 - `bun run check:changelog` 是格式规范的可执行门禁；发布时还会校验 tag 版本与最新发布条目一致。
 
+## 2026-12-06 - 修复 Google Gemini provider 交互命令、登出隔离、队友透传与 SSH 隧道对齐问题（#1712）
+
+### 变更内容
+
+#### 修复
+
+- 修复 Gemini 模式下 `/login` 与 `/logout` 命令被 `isUsing3PServices()` 隐藏的问题（`src/commands.ts`），并在 `clearCommandMemoizationCaches()` 中同步清理 `COMMANDS` / `builtInCommandNames` 缓存，使提供商环境变量切换后内置命令列表即时生效（#1712）。
+- 修复 `/logout` 与 `claude auth logout` 在 Gemini/OpenAI 模式下误清空 Anthropic 凭据且未删除 `~/.gemini/auth.json` 或 `~/.codex/auth.json` 的问题（`src/commands/logout/logout.tsx`、`src/cli/handlers/auth.ts`）：按当前 provider 定向移除对应认证文件、清理 Gemini/OpenAI 认证缓存并输出对应账号提示（#1712）。
+- 修复 Agent Teams tmux 队友未继承 Gemini 配置的问题：在 `src/utils/swarm/spawnUtils.ts` 的 `TEAMMATE_ENV_VARS` 中补充透传 `CLAUDE_CODE_USE_GEMINI` 与 `GEMINI_BASE_URL`（不通过 shell 命令透传 `GEMINI_API_KEY`）（#1712）。
+- 修复 Gemini 模式下启动欢迎横幅（`src/utils/logoV2Utils.ts`）错误展示缓存的 Claude 订阅名称的问题，改为显示 `Google Gemini`（#1712）。
+- 补齐 SSH 远端/本地隧道与测试隔离的 Gemini 环境变量清理：在 `src/utils/managedEnv.ts` 的 `withoutSSHTunnelVars` 中过滤 `GEMINI_API_KEY` 与 `GEMINI_BASE_URL`，在 `src/ssh/createSSHSession.ts` 中显式 `-u GEMINI_API_KEY` / `-u GEMINI_BASE_URL` 并设置 `CLAUDE_CODE_USE_GEMINI=0`，并在 `src/services/mods/fixtures/firstPartyModel.ts` 中清理并恢复 `CLAUDE_CODE_USE_GEMINI`（#1712）。
+
+### 测试覆盖
+
+- 新增 `src/utils/geminiProviderParity.test.ts` 并扩展 `src/utils/managedEnv.test.ts` 与 `src/ssh/createSSHSession.test.ts`，覆盖 Gemini 模式下 `/login` / `/logout` 注册、Gemini/OpenAI 定向登出与凭据隔离、tmux 队友环境变量透传、欢迎横幅 `Google Gemini` 展示、`withFirstPartyModel` 清理恢复，以及 SSH 隧道与托管路由环境变量隔离（#1712）。
+
 ## 2026-12-06 - Web 与桌面应用支持 Google Gemini Mode（API key 模式）
 
 ### 变更内容

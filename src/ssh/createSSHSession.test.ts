@@ -173,6 +173,9 @@ describe('remote launch command', () => {
     )
     assert.equal(command.includes('OPENAI_API_KEY='), false)
     assert.equal(command.includes('OPENAI_AUTH_TOKEN='), false)
+    assert.match(command, /-u GEMINI_API_KEY/)
+    assert.match(command, /-u GEMINI_BASE_URL/)
+    assert.match(command, /CLAUDE_CODE_USE_GEMINI\\=0/)
   })
 
   it('keeps the managed remote child available for explicit mode changes', () => {
@@ -419,12 +422,16 @@ describe('local SSH session', () => {
     const previousApiKey = process.env.OPENAI_API_KEY
     const previousAuthToken = process.env.OPENAI_AUTH_TOKEN
     const previousBaseURL = process.env.OPENAI_BASE_URL
+    const previousGeminiApiKey = process.env.GEMINI_API_KEY
+    const previousGeminiBaseURL = process.env.GEMINI_BASE_URL
     const previousCustomHeaders = process.env.ANTHROPIC_CUSTOM_HEADERS
     const previousClientKeyPassphrase =
       process.env.CLAUDE_CODE_CLIENT_KEY_PASSPHRASE
     process.env.OPENAI_API_KEY = 'local-api-key'
     process.env.OPENAI_AUTH_TOKEN = 'local-auth-token'
     process.env.OPENAI_BASE_URL = 'https://gateway.example.test'
+    process.env.GEMINI_API_KEY = 'local-gemini-key'
+    process.env.GEMINI_BASE_URL = 'https://gemini-gateway.example.test'
     process.env.ANTHROPIC_CUSTOM_HEADERS = 'x-local: secret'
     process.env.CLAUDE_CODE_CLIENT_KEY_PASSPHRASE = 'local-passphrase'
 
@@ -448,6 +455,7 @@ describe('local SSH session', () => {
       )
 
       assert.equal(spawnEnv?.CLAUDE_CODE_USE_OPENAI, '1')
+      assert.equal(spawnEnv?.CLAUDE_CODE_USE_GEMINI, '0')
       assert.equal(
         spawnEnv?.CLAUDE_CODE_OPENAI_UNIX_SOCKET,
         '/tmp/openai.sock',
@@ -459,6 +467,8 @@ describe('local SSH session', () => {
       assert.equal(spawnEnv?.OPENAI_API_KEY, undefined)
       assert.equal(spawnEnv?.OPENAI_AUTH_TOKEN, undefined)
       assert.equal(spawnEnv?.OPENAI_BASE_URL, undefined)
+      assert.equal(spawnEnv?.GEMINI_API_KEY, undefined)
+      assert.equal(spawnEnv?.GEMINI_BASE_URL, undefined)
       assert.equal(spawnEnv?.ANTHROPIC_CUSTOM_HEADERS, undefined)
       assert.equal(spawnEnv?.CLAUDE_CODE_CLIENT_KEY_PASSPHRASE, undefined)
     } finally {
@@ -468,6 +478,10 @@ describe('local SSH session', () => {
       else process.env.OPENAI_AUTH_TOKEN = previousAuthToken
       if (previousBaseURL === undefined) delete process.env.OPENAI_BASE_URL
       else process.env.OPENAI_BASE_URL = previousBaseURL
+      if (previousGeminiApiKey === undefined) delete process.env.GEMINI_API_KEY
+      else process.env.GEMINI_API_KEY = previousGeminiApiKey
+      if (previousGeminiBaseURL === undefined) delete process.env.GEMINI_BASE_URL
+      else process.env.GEMINI_BASE_URL = previousGeminiBaseURL
       if (previousCustomHeaders === undefined) {
         delete process.env.ANTHROPIC_CUSTOM_HEADERS
       } else {
