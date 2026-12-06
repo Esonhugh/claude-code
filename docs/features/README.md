@@ -50,7 +50,7 @@
 | Agent 与编排 | [Agent 与后台任务](agents.md) | Claude 把一部分工作交给「子代理」在后台做，你继续聊；可以查看、停止、续跑，也可以自己定义专用子代理 |
 |  | [Agent Teams](agent-teams.md) | 让 Claude 组一个小团队：一个负责人带几个队友并行干活，互相发消息、共享任务清单 |
 |  | [Dynamic Workflow](workflows.md) | 让 Claude 写一段编排脚本，一次调度多个子 Agent 分阶段、并行地干活；`/workflows` 看进度、保存成可复用的流程 |
-|  | [背景会话、daemon 与 agents 视图](background-sessions.md) | 把任务交给后台跑、终端立刻空出来；`claude agents` 一屏看谁在等你、谁在干活、谁做完了 |
+|  | [背景会话、daemon 与 agents 视图](background-sessions.md) | 把任务交给后台跑、终端立刻空出来；`/fork` 复制当前对话到后台并行探索，`claude agents` 一屏看谁在等你、谁在干活、谁做完了 |
 |  | [独立会话通信](peer-messaging.md) | 同一台机器上开着的几个 Claude 会话可以互相发现、互发消息：一个写代码，一个做 review，完成了喊一声 |
 | 权限与安全 | [权限规则、权限模式与 Safe mode](permissions.md) | Claude 什么时候要先问你：用规则提前放行或禁止，用模式整体调松或调紧；受保护路径在任何模式下都会问 |
 |  | [自动模式（Auto mode）](auto-mode.md) | 不用一条条点确认：由分类器判断每个操作是否安全，安全的直接做，危险的拦下；可以用一句话加自己的规则 |
@@ -61,7 +61,7 @@
 |  | [Code Mode（实验性）](code-mode.md) | 设 `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1` 后，Claude 写一段 JavaScript 一次调用多个工具；每次调用照常走权限确认和 hook；以 auto / bypass 启动时脚本在后台跑 |
 |  | [定时任务：Cron、/loop 与 ScheduleWakeup](scheduled-tasks.md) | 让 Claude 按时间自动做事：「每 5 分钟看一下构建」「工作日早上 9 点汇总 PR」；`/loop` 一句话设定 |
 |  | [终端程序状态（OSC 7501）](terminal-status.md) | 支持的终端能在标签页上显示 Claude 正在忙、在等你批准、还是已经做完，不用切回来看 |
-| 上下文与记忆 | [记忆：auto memory 与 SQLite FTS5 检索](memory.md) | Claude 把跨会话有用的事（项目约定、你的偏好）记到文件里，下次自动带上；可改成 SQLite 全文检索，按需查找 |
+| 上下文与记忆 | [记忆：auto memory 与 SQLite FTS5 检索](memory.md) | Claude 把跨会话有用的事（项目约定、你的偏好）记到文件里，下次自动带上；可切换 SQLite 全文检索，提供 `Recall` / `Remember` 工具与 30 天可恢复回收站 |
 |  | [自动压缩窗口](compaction.md) | 对话太长时把早期内容压成摘要；`/autocompact` 决定多长时压缩（按模型分别保存），`/compact` 手动压缩；可换成只保留最近用户消息原文的 Codex 式压缩（`compact.mode: "codex"`），或用 `compact.keepRecentRatio` 让自动压缩原样多保留最近几轮 |
 |  | [Prompt context 与 Tool search](prompt-context.md) | 让每次请求更省 token：提示词分层利于缓存，MCP 工具用到时才加载，大量同类工具只发一行汇总 |
 |  | [缓存命中与用户体验基准](cache-benchmark.md) | 本 fork 与官方 Claude Code、Codex、opencode、pi、oh-my-pi 跑同一批真实任务：缓存命中率、token、API 等价花费、启动速度与稳定性（附图表） |
@@ -78,14 +78,14 @@
 |  | [Claude Web 会话配置](web-session-config.md) | 每个 `claude web` 会话单独选插件（含 Mod）、MCP 服务器、channel 和是否运行 hooks，不改全局设置；常用组合存成配置方案，起始页新建会话时选用，项目协调者也可指定；Channels 弹窗显示哪个会话在接收消息 |
 |  | [桌面应用（Electron，实验性）](desktop-app.md) | 把 claude web 装成 Windows、macOS、Linux 桌面应用：自带 `claude` binary，经 `claude web --stdio` 管道通信，不占本机端口；窗口原生外观跟随网页的浅深色设置；安装包需从源码构建，未签名 |
 |  | [调试日志](debugging.md) | 遇到问题时打开详细日志，看清楚 Claude Code 在后台做了什么、请求发到了哪 |
-|  | [遥测与反馈](telemetry.md) | 默认不向 Anthropic 发送使用数据，`/feedback` 和问卷已删除；需要时一个环境变量打开遥测 |
+|  | [遥测与反馈](telemetry.md) | 默认不向 Anthropic 发送使用数据，`/feedback` 和问卷已删除，`claude reset-identity` 可更换 device id；需要时一个环境变量打开遥测 |
 | 远程执行 | [Direct Connect](direct-connect.md) | 在一台机器上 `claude server`，在另一处用 `claude cc://...` 连过去：工具在 server 上执行，界面和权限确认在你这边 |
 |  | [SSH Remote](ssh-remote.md) | `claude ssh 主机` 让 Claude 在远程 Linux 机器上读写文件、跑命令，界面和权限确认留在本机；API 凭据不离开本机 |
-| 插件与扩展 | [插件与 Marketplace](plugins-marketplace.md) | 从插件市场一键安装命令、skill、agent、hook 和 MCP；团队可以自建 marketplace，装完 `/reload-plugins` 立即生效 |
+| 插件与扩展 | [插件与 Marketplace](plugins-marketplace.md) | 从插件市场一键安装命令、skill、agent、hook 和 MCP，装完 `/reload-plugins` 立即生效；支持 `claude plugin eval` 评测、`--json` / `--accept-command`、`skills-dir` / `archive` / `command` 来源、`cc-plugin-*` 内置插件与 `.in_use` 缓存保护 |
 |  | [MCP 配置与认证](mcp.md) | 接入外部工具服务器（数据库、浏览器、内部 API 等）；配置错一条只跳过那一条，`/mcp` 查看状态、重连、登录；`claude web` 能显示 MCP Apps 界面 |
 |  | [Skills](skills.md) | 把一套做事步骤写进 SKILL.md，用 `/名字` 调用，或让 Claude 在合适时自动使用；`/skill-doctor` 找出从没用过却占提示的 skill |
 |  | [Channels](channels.md) | 让 Telegram、Discord 或你自己写的 MCP server 把消息推进正在运行的会话，还能在手机上远程批准工具调用 |
-|  | [Mods / Function Hooks](mods.md) | 用一个 JS/TS 文件改造 Claude 本身：加命令、拦截或改写工具调用、在界面上加状态条和侧边面板（作者声明基线官方 2.1.303，运行时部分跟进 2.1.329） |
+|  | [Mods / Function Hooks](mods.md) | 用一个 JS/TS 文件改造 Claude 本身：加命令、拦截或改写工具调用、编译沙箱 Wasm、在界面上加状态条、侧边面板与被动 Backdrop SVG（作者声明与运行时核心契约均已对齐官方 2.1.329） |
 |  | [Mods 远程客户端（stream-json）](mods-sdk-client.md) | 给桌面 / IDE 等外部界面用的协议：通过 stream-json 让 Mod 把界面画到你自己的前端上，并把点击、输入传回来 |
 |  | [Agent SDK 与 stream-json 控制协议](agent-sdk.md) | 在自己的程序里调用 Claude：官方 Agent SDK（TS / Python）可以直接驱动本 fork 的 CLI，用 `env` / `settings` / `plugins` 打开 fork 功能（附示例）；补齐了 SDK 0.3 会用到的控制请求 |
 |  | [VS Code 插件](vscode-extension.md) | 让官方 VS Code 插件改用本 fork 运行：面板里的 `/status`、`/usage`、`/memory` 等对话框都能正常打开 |
@@ -141,7 +141,7 @@ An [interactive scatter plot](https://claude.ai/artifact/5c7HFWBN11ZAVcFHConfbm)
 | Agents and orchestration | [Agents and background tasks](agents.md) | Claude hands part of the work to subagents in the background while you keep talking; inspect, stop or resume them, or define your own |
 |  | [Agent Teams](agent-teams.md) | Claude forms a small team: a lead with several teammates working in parallel, messaging each other and sharing a task list |
 |  | [Dynamic Workflow](workflows.md) | Claude writes an orchestration script that dispatches many sub-agents in phases and in parallel; `/workflows` shows progress, and good runs can be saved for reuse |
-|  | [Background sessions, the daemon and the agents view](background-sessions.md) | Hand a task to the background and get your terminal back at once; `claude agents` shows who is waiting for you, who is working and who is done |
+|  | [Background sessions, the daemon and the agents view](background-sessions.md) | Hand a task to the background and get your terminal back at once; `/fork` clones the current conversation to a background session, and `claude agents` shows who is waiting, working and done |
 |  | [Peer messaging](peer-messaging.md) | Claude sessions open on the same machine can find and message each other: one writes code, one reviews, and they call out when done |
 | Permissions and security | [Permission rules, modes and Safe mode](permissions.md) | When Claude asks you first: rules allow or deny ahead of time, modes loosen or tighten everything; protected paths ask in every mode |
 |  | [Auto mode](auto-mode.md) | No more clicking to confirm each step: a classifier judges each action, runs the safe ones and blocks the risky ones; add your own rules in one sentence |
@@ -152,7 +152,7 @@ An [interactive scatter plot](https://claude.ai/artifact/5c7HFWBN11ZAVcFHConfbm)
 |  | [Code Mode (experimental)](code-mode.md) | With `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`, Claude writes one JavaScript script that calls several tools at once; every call still goes through permission prompts and hooks; started in auto / bypass, scripts run in the background |
 |  | [Scheduled tasks: Cron, /loop and ScheduleWakeup](scheduled-tasks.md) | Claude does things on a schedule: "check the build every 5 minutes", "summarise PRs at 9 a.m. on weekdays"; `/loop` sets it up in one sentence |
 |  | [Terminal program status (OSC 7501)](terminal-status.md) | Terminals that support it show on the tab whether Claude is busy, waiting for approval or done, without switching back to look |
-| Context and memory | [Memory: auto memory and SQLite FTS5 search](memory.md) | Claude writes down what is useful across sessions (project conventions, your preferences) and brings it next time; can switch to SQLite full-text search on demand |
+| Context and memory | [Memory: auto memory and SQLite FTS5 search](memory.md) | Claude writes down what is useful across sessions (project conventions, your preferences) and brings it next time; SQLite full-text search adds `Recall` / `Remember` tools and a 30-day trash |
 |  | [Auto-compact window](compaction.md) | Summarises early content when a conversation gets too long; `/autocompact` sets when (saved per model), `/compact` compacts by hand; Codex-style compaction keeps only your recent messages verbatim (`compact.mode: "codex"`), or `compact.keepRecentRatio` keeps more recent rounds verbatim in auto-compact |
 |  | [Prompt context and Tool search](prompt-context.md) | Fewer tokens per request: a layered prompt that caches well, MCP tools loaded only when used, one summary line for large tool families |
 |  | [Cache hit and user experience benchmark](cache-benchmark.md) | This fork against the official Claude Code, Codex, opencode, pi and oh-my-pi on the same real tasks: cache hit rate, tokens, API-equivalent cost, startup speed and stability (with charts) |
@@ -169,14 +169,14 @@ An [interactive scatter plot](https://claude.ai/artifact/5c7HFWBN11ZAVcFHConfbm)
 |  | [Claude Web session config](web-session-config.md) | Each `claude web` session picks its own plugins (mods included), MCP servers, channels and whether hooks run, without changing global settings; save combinations as profiles, pick one on the start page or for a project coordinator; the Channels dialog shows which session receives |
 |  | [Desktop app (Electron, experimental)](desktop-app.md) | claude web as a Windows, macOS and Linux desktop app: it ships its own `claude` binary and talks to it over `claude web --stdio`, so no port is opened; the window's native appearance follows the page's light / dark setting; installers are built from source and unsigned |
 |  | [Debug logs](debugging.md) | Turn on detailed logs when something is wrong to see what Claude Code did behind the scenes and where requests went |
-|  | [Telemetry and feedback](telemetry.md) | No usage data goes to Anthropic by default, and `/feedback` and the surveys are removed; one environment variable turns telemetry on when needed |
+|  | [Telemetry and feedback](telemetry.md) | No usage data goes to Anthropic by default, `/feedback` and surveys are removed, and `claude reset-identity` rotates your device ID; one environment variable turns telemetry on when needed |
 | Remote execution | [Direct Connect](direct-connect.md) | Run `claude server` on one machine and `claude cc://...` from another: tools run on the server, the UI and permission prompts stay with you |
 |  | [SSH Remote](ssh-remote.md) | `claude ssh host` lets Claude read and write files and run commands on a remote Linux machine while the UI and permission prompts stay local; API credentials never leave your machine |
-| Plugins and extensions | [Plugins and marketplaces](plugins-marketplace.md) | Install commands, skills, agents, hooks and MCP servers from a marketplace in one step; teams can host their own marketplace; `/reload-plugins` applies them at once |
+| Plugins and extensions | [Plugins and marketplaces](plugins-marketplace.md) | Install commands, skills, agents, hooks and MCP servers from a marketplace with `/reload-plugins`; supports `claude plugin eval`, `--json` / `--accept-command`, `skills-dir` / `archive` / `command` sources, `cc-plugin-*` built-ins and `.in_use` cache protection |
 |  | [MCP configuration and auth](mcp.md) | Connect external tool servers (databases, browsers, internal APIs and more); one bad entry only skips that entry; `/mcp` shows status, reconnects and signs in; `claude web` shows MCP Apps UIs |
 |  | [Skills](skills.md) | Write a procedure into SKILL.md and call it with `/name`, or let Claude use it when it fits; `/skill-doctor` finds skills that take prompt space but are never used |
 |  | [Channels](channels.md) | Telegram, Discord or your own MCP server push messages into a running session, and you can approve tool calls remotely from your phone |
-|  | [Mods / Function Hooks](mods.md) | Reshape Claude itself with one JS/TS file: add commands, intercept or rewrite tool calls, add status bands and side panels to the UI (author declarations follow official 2.1.303; the runtime partly follows 2.1.329) |
+|  | [Mods / Function Hooks](mods.md) | Reshape Claude itself with one JS/TS file: add commands, intercept or rewrite tool calls, compile sandboxed Wasm, and draw status bands, side panels and passive Backdrop SVGs (both author declarations and core runtime match official 2.1.329) |
 |  | [Mods remote client (stream-json)](mods-sdk-client.md) | A protocol for desktop, IDE and other outside front ends: over stream-json, Mods draw their UI in your own front end and get clicks and input back |
 |  | [Agent SDK and the stream-json control protocol](agent-sdk.md) | Call Claude from your own program: the official Agent SDK (TS / Python) can drive this fork's CLI directly, with `env` / `settings` / `plugins` turning on fork features (with examples); adds the control requests SDK 0.3 uses |
 |  | [VS Code extension](vscode-extension.md) | Run the official VS Code extension on this fork: `/status`, `/usage`, `/memory` and other dialogs in its panel open normally |
@@ -233,7 +233,7 @@ An [interactive scatter plot](https://claude.ai/artifact/5c7HFWBN11ZAVcFHConfbm)
 | Agent 與編排 | [Agent 與後台任務](agents.md) | Claude 把一部分工作交給「子代理」在後台做，你繼續聊；可以檢視、停止、續跑，也可以自己定義專用子代理 |
 |  | [Agent Teams](agent-teams.md) | 讓 Claude 組一個小團隊：一個負責人帶幾個隊友並行幹活，互相發訊息、共享任務清單 |
 |  | [Dynamic Workflow](workflows.md) | 讓 Claude 寫一段編排腳本，一次排程多個子 Agent 分階段、並行地幹活；`/workflows` 看進度、儲存成可複用的流程 |
-|  | [背景會話、daemon 與 agents 檢視](background-sessions.md) | 把任務交給後台跑、終端立刻空出來；`claude agents` 一屏看誰在等你、誰在幹活、誰做完了 |
+|  | [背景會話、daemon 與 agents 檢視](background-sessions.md) | 把任務交給後台跑、終端立刻空出來；`/fork` 複製目前對話到後台並行探索，`claude agents` 一屏看誰在等你、誰在幹活、誰做完了 |
 |  | [獨立會話通訊](peer-messaging.md) | 同一台機器上開著的幾個 Claude 會話可以互相發現、互發訊息：一個寫程式碼，一個做 review，完成了喊一聲 |
 | 權限與安全 | [權限規則、權限模式與 Safe mode](permissions.md) | Claude 什麼時候要先問你：用規則提前放行或禁止，用模式整體調松或調緊；受保護路徑在任何模式下都會問 |
 |  | [自動模式（Auto mode）](auto-mode.md) | 不用一條條點確認：由分類器判斷每個操作是否安全，安全的直接做，危險的攔下；可以用一句話加自己的規則 |
@@ -244,7 +244,7 @@ An [interactive scatter plot](https://claude.ai/artifact/5c7HFWBN11ZAVcFHConfbm)
 |  | [Code Mode（實驗性）](code-mode.md) | 設 `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1` 後，Claude 寫一段 JavaScript 一次呼叫多個工具；每次呼叫照常走權限確認和 hook；以 auto / bypass 啟動時腳本在後台跑 |
 |  | [定時任務：Cron、/loop 與 ScheduleWakeup](scheduled-tasks.md) | 讓 Claude 按時間自動做事：「每 5 分鐘看一下構建」「工作日早上 9 點彙總 PR」；`/loop` 一句話設定 |
 |  | [終端程式狀態（OSC 7501）](terminal-status.md) | 支援的終端能在標籤頁上顯示 Claude 正在忙、在等你批准、還是已經做完，不用切回來看 |
-| 上下文與記憶 | [記憶：auto memory 與 SQLite FTS5 檢索](memory.md) | Claude 把跨會話有用的事（專案約定、你的偏好）記到檔案裡，下次自動帶上；可改成 SQLite 全文檢索，按需查詢 |
+| 上下文與記憶 | [記憶：auto memory 與 SQLite FTS5 檢索](memory.md) | Claude 把跨會話有用的事（專案約定、你的偏好）記到檔案裡，下次自動帶上；可切換 SQLite 全文檢索，提供 `Recall` / `Remember` 工具與 30 天可恢復回收站 |
 |  | [自動壓縮視窗](compaction.md) | 對話太長時把早期內容壓成摘要；`/autocompact` 決定多長時壓縮（按模型分別儲存），`/compact` 手動壓縮；可換成只保留最近使用者訊息原文的 Codex 式壓縮（`compact.mode: "codex"`），或用 `compact.keepRecentRatio` 讓自動壓縮原樣多保留最近幾輪 |
 |  | [Prompt context 與 Tool search](prompt-context.md) | 讓每次請求更省 token：提示詞分層利於快取，MCP 工具用到時才載入，大量同類工具只發一行彙總 |
 |  | [快取命中與使用者體驗基準](cache-benchmark.md) | 本 fork 與官方 Claude Code、Codex、opencode、pi、oh-my-pi 跑同一批真實任務：快取命中率、token、API 等價花費、啟動速度與穩定性（附圖表） |
@@ -261,14 +261,14 @@ An [interactive scatter plot](https://claude.ai/artifact/5c7HFWBN11ZAVcFHConfbm)
 |  | [Claude Web 會話配置](web-session-config.md) | 每個 `claude web` 會話單獨選外掛（含 Mod）、MCP 伺服器、channel 和是否執行 hooks，不改全域設定；常用組合存成配置方案，起始頁新建會話時選用，專案協調者也可指定；Channels 彈窗顯示哪個會話在接收訊息 |
 |  | [桌面應用（Electron，實驗性）](desktop-app.md) | 把 claude web 裝成 Windows、macOS、Linux 桌面應用：自帶 `claude` binary，經 `claude web --stdio` 管道通訊，不佔本機埠；視窗原生外觀跟隨網頁的淺深色設定；安裝包需從原始碼建置，未簽名 |
 |  | [除錯日誌](debugging.md) | 遇到問題時開啟詳細日誌，看清楚 Claude Code 在後台做了什麼、請求發到了哪 |
-|  | [遙測與反饋](telemetry.md) | 預設不向 Anthropic 傳送使用資料，`/feedback` 和問卷已刪除；需要時一個環境變數開啟遙測 |
+|  | [遙測與反饋](telemetry.md) | 預設不向 Anthropic 傳送使用資料，`/feedback` 和問卷已刪除，`claude reset-identity` 可更換 device id；需要時一個環境變數開啟遙測 |
 | 遠端執行 | [Direct Connect](direct-connect.md) | 在一台機器上 `claude server`，在另一處用 `claude cc://...` 連過去：工具在 server 上執行，介面和權限確認在你這邊 |
 |  | [SSH Remote](ssh-remote.md) | `claude ssh 主机` 讓 Claude 在遠端 Linux 機器上讀寫檔案、跑命令，介面和權限確認留在本機；API 憑據不離開本機 |
-| 插件與擴充 | [插件與 Marketplace](plugins-marketplace.md) | 從插件市場一鍵安裝命令、skill、agent、hook 和 MCP；團隊可以自建 marketplace，裝完 `/reload-plugins` 立即生效 |
+| 插件與擴充 | [插件與 Marketplace](plugins-marketplace.md) | 從插件市場一鍵安裝命令、skill、agent、hook 和 MCP，裝完 `/reload-plugins` 立即生效；支援 `claude plugin eval` 評測、`--json` / `--accept-command`、`skills-dir` / `archive` / `command` 來源、`cc-plugin-*` 內建插件與 `.in_use` 快取保護 |
 |  | [MCP 配置與認證](mcp.md) | 接入外部工具伺服器（資料庫、瀏覽器、內部 API 等）；配置錯一條只跳過那一條，`/mcp` 檢視狀態、重連、登入；`claude web` 能顯示 MCP Apps 介面 |
 |  | [Skills](skills.md) | 把一套做事步驟寫進 SKILL.md，用 `/名字` 呼叫，或讓 Claude 在合適時自動使用；`/skill-doctor` 找出從沒用過卻佔提示的 skill |
 |  | [Channels](channels.md) | 讓 Telegram、Discord 或你自己寫的 MCP server 把訊息推進正在執行的會話，還能在手機上遠端批准工具呼叫 |
-|  | [Mods / Function Hooks](mods.md) | 用一個 JS/TS 檔案改造 Claude 本身：加命令、攔截或改寫工具呼叫、在介面上加狀態條和側邊面板（作者宣告基線官方 2.1.303，執行期部分跟進 2.1.329） |
+|  | [Mods / Function Hooks](mods.md) | 用一個 JS/TS 檔案改造 Claude 本身：加命令、攔截或改寫工具呼叫、編譯沙箱 Wasm、在介面上加狀態條、側邊面板與被動 Backdrop SVG（作者宣告與執行期核心契約均已對齊官方 2.1.329） |
 |  | [Mods 遠端客戶端（stream-json）](mods-sdk-client.md) | 給桌面 / IDE 等外部介面用的協議：通過 stream-json 讓 Mod 把介面畫到你自己的前端上，並把點選、輸入傳回來 |
 |  | [Agent SDK 與 stream-json 控制協議](agent-sdk.md) | 在自己的程式裡呼叫 Claude：官方 Agent SDK（TS / Python）可以直接驅動本 fork 的 CLI，用 `env` / `settings` / `plugins` 開啟 fork 功能（附示例）；補齊了 SDK 0.3 會用到的控制請求 |
 |  | [VS Code 插件](vscode-extension.md) | 讓官方 VS Code 插件改用本 fork 執行：面板裡的 `/status`、`/usage`、`/memory` 等對話方塊都能正常開啟 |

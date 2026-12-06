@@ -84,15 +84,18 @@
   <h2 class="en">What the fork adds</h2>
   <h2 class="hant">這個分支多了什麼</h2><h2 class="hans">这个分支多了什么</h2>
   <ul class="feat">
-    <li><b>claude web</b><span class="en">Claude Code in your browser: rendered math, Mermaid and diffs, PDF and Office previews, comments on files, interject or stop mid-turn.</span><span class="hant">在瀏覽器裡用 Claude Code：公式、Mermaid、diff 直接渲染，預覽 PDF 與 Office，在檔案上留言，回合中途插話或立刻停止。</span><span class="hans">在浏览器里用 Claude Code：公式、Mermaid、diff 直接渲染，预览 PDF 与 Office，在文件上留言，回合中途插话或立刻停止。</span></li>
+    <li><b>claude web</b><span class="en">Claude Code in your browser: rendered math, Mermaid and diffs, PDF/Office previews, file comments, per-session plugins/MCP/channels profiles, interject or stop mid-turn.</span><span class="hant">在瀏覽器裡用 Claude Code：公式、Mermaid、diff 直接渲染，預覽 PDF 與 Office，在檔案上留言，按會話配置外掛/MCP/頻道方案，回合中途插話或立刻停止。</span><span class="hans">在浏览器里用 Claude Code：公式、Mermaid、diff 直接渲染，预览 PDF 与 Office，在文件上留言，按会话配置插件/MCP/频道方案，回合中途插话或立刻停止。</span></li>
+    <li><b>Desktop app</b><span class="en">Experimental Electron app shipping its own <code>claude</code> binary over <code>claude web --stdio</code> with no open port and native light/dark theme.</span><span class="hant">實驗性 Electron 桌面應用，自帶 <code>claude</code> 二進位檔經 <code>claude web --stdio</code> 通訊，不佔本機埠，支援原生淺深色。</span><span class="hans">实验性 Electron 桌面应用，自带 <code>claude</code> 二进制文件经 <code>claude web --stdio</code> 通信，不占本机端口，支持原生浅深色。</span></li>
     <li><b>Projects</b><span class="en">A coordinator splits work into tasks and runs several workers in parallel; you approve, message or review each one.</span><span class="hant">協調者把工作拆成任務，交給多個 worker 並行；每個任務都能批准、發訊息、審閱。</span><span class="hans">协调者把工作拆成任务，交给多个 worker 并行；每个任务都能批准、发消息、审阅。</span></li>
-    <li><b>Mods</b><span class="en">One JS/TS file adds commands, rewrites tool calls, and draws bands and side panels in the terminal and the web UI.</span><span class="hant">一個 JS/TS 檔就能加命令、改寫工具呼叫，在終端與網頁介面畫狀態條和側邊面板。</span><span class="hans">一个 JS/TS 文件就能加命令、改写工具调用，在终端与网页界面画状态条和侧边面板。</span></li>
+    <li><b>Mods (2.1.329)</b><span class="en">One JS/TS file adds commands, rewrites tool calls, runs sandboxed Wasm and draws bands, side panels and passive Backdrop SVGs in terminal and web UI.</span><span class="hant">一個 JS/TS 檔就能加命令、改寫工具呼叫、執行沙箱 Wasm，在終端與網頁介面畫狀態條、側邊面板與被動 Backdrop SVG。</span><span class="hans">一个 JS/TS 文件就能加命令、改写工具调用、运行沙箱 Wasm，在终端与网页界面画状态条、侧边面板与被动 Backdrop SVG。</span></li>
+    <li><b>Plugin eval &amp; CLI</b><span class="en"><code>claude plugin eval</code> with rule/LLM graders and MCP mocks, plus <code>--json</code> / <code>--accept-command</code>, archive/command sources and <code>skills-dir</code> plugins.</span><span class="hant"><code>claude plugin eval</code> 支援規則/LLM 評分與 MCP mock，另補齊 <code>--json</code> / <code>--accept-command</code>、archive/command 來源與 <code>skills-dir</code> 插件。</span><span class="hans"><code>claude plugin eval</code> 支持规则/LLM 评分与 MCP mock，另补齐 <code>--json</code> / <code>--accept-command</code>、archive/command 来源与 <code>skills-dir</code> 插件。</span></li>
     <li><b>Agent Teams</b><span class="en">A lead and teammates that stay online, message each other with SendMessage and share one task list.</span><span class="hant">負責人帶隊友，每位隊友都是常駐的完整會話，用 SendMessage 互傳訊息、共用任務清單。</span><span class="hans">负责人带队友，每位队友都是常驻的完整会话，用 SendMessage 互传消息、共用任务清单。</span></li>
-    <li><b>Dynamic Workflow</b><span class="en">Claude writes an orchestration script that runs sub-agents in phases and in parallel; watch it in /workflows.</span><span class="hant">讓 Claude 寫編排腳本，分階段並行調度子 agent，用 /workflows 看進度。</span><span class="hans">让 Claude 写编排脚本，分阶段并行调度子 agent，用 /workflows 看进度。</span></li>
+    <li><b>Dynamic Workflow</b><span class="en">Claude writes an orchestration script that runs sub-agents in phases and in parallel; watch, pause or resume in /workflows.</span><span class="hant">讓 Claude 寫編排腳本，分階段並行調度子 agent，在 /workflows 看進度、暫停或恢復。</span><span class="hans">让 Claude 写编排脚本，分阶段并行调度子 agent，在 /workflows 看进度、暂停或恢复。</span></li>
+    <li><b>Background &amp; /fork</b><span class="en"><code>/background</code> hands off a session, <code>/fork</code> clones the current conversation to run in the background, and <code>claude agents</code> tracks every run.</span><span class="hant"><code>/background</code> 移交後台，<code>/fork</code> 複製目前對話到後台並行探索，<code>claude agents</code> 一屏看全部狀態。</span><span class="hans"><code>/background</code> 移交后台，<code>/fork</code> 复制当前对话到后台并行探索，<code>claude agents</code> 一屏看全部状态。</span></li>
     <li><b>Tmux tool</b><span class="en">A persistent interactive terminal for REPLs, TUIs and Ctrl+C, isolated from your own tmux server.</span><span class="hant">可持續互動的終端：開 REPL、操作 TUI、按 Ctrl+C，與你自己的 tmux 隔離。</span><span class="hans">可持续交互的终端：开 REPL、操作 TUI、按 Ctrl+C，与你自己的 tmux 隔离。</span></li>
     <li><b>/goal</b><span class="en">Give a finish condition such as "all tests pass"; Claude checks it each turn and keeps going until it holds.</span><span class="hant">給一個完成條件，例如「所有測試通過」，每輪結束自動檢查，沒達成就繼續。</span><span class="hans">给一个完成条件，例如「所有测试通过」，每轮结束自动检查，没达成就继续。</span></li>
-    <li><b>Context tiers</b><span class="en"><code>/context-window</code> picks 128k to 1M per model; memory can switch to SQLite FTS5 lookup.</span><span class="hant"><code>/context-window</code> 按模型選 128k 到 1M；記憶可改用 SQLite FTS5 全文檢索。</span><span class="hans"><code>/context-window</code> 按模型选 128k 到 1M；记忆可改用 SQLite FTS5 全文检索。</span></li>
-    <li><b>Private by default</b><span class="en">No telemetry to Anthropic unless you turn it on; project settings cannot turn it on for you.</span><span class="hant">預設不向 Anthropic 傳送遙測；專案設定也無法替你打開。</span><span class="hans">默认不向 Anthropic 发送遥测；项目设置也无法替你打开。</span></li>
+    <li><b>Context &amp; Recall</b><span class="en"><code>/context-window</code> picks 128k to 1M per model; SQLite FTS5 memory adds <code>Recall</code> / <code>Remember</code> with a 30-day trash.</span><span class="hant"><code>/context-window</code> 按模型選 128k 到 1M；SQLite FTS5 記憶提供 <code>Recall</code> / <code>Remember</code> 與 30 天回收站。</span><span class="hans"><code>/context-window</code> 按模型选 128k 到 1M；SQLite FTS5 记忆提供 <code>Recall</code> / <code>Remember</code> 与 30 天回收站。</span></li>
+    <li><b>Private by default</b><span class="en">No telemetry or first-party phone-home by default, surveys removed, and <code>claude reset-identity</code> rotates your device ID.</span><span class="hant">預設不向 Anthropic 傳送遙測與第一方上報，移除問卷，<code>claude reset-identity</code> 可更換 device ID。</span><span class="hans">默认不向 Anthropic 发送遥测与第一方上报，移除问卷，<code>claude reset-identity</code> 可更换 device ID。</span></li>
   </ul>
   <a class="btn" href="docs/"><span class="en">All {{featureCount}} feature docs</span><span class="hant">全部 {{featureCount}} 份功能文件</span><span class="hans">全部 {{featureCount}} 份功能文档</span></a>
 </div></section>
@@ -102,7 +105,7 @@
   <h2 class="en">A browser UI that stays on your machine</h2>
   <h2 class="hant">瀏覽器介面，資料留在本機</h2><h2 class="hans">浏览器界面，数据留在本机</h2>
   <p class="en">The web UI talks to your local <code>claude</code>. It listens on localhost only; the one-time token in the URL becomes a cookie and leaves the address bar. LAN access needs an explicit <code>--dangerously-allow-local-network</code>.</p>
-  <p class="hant">網頁介面連的是你本機的 <code>claude</code>，只監聽 localhost；網址裡的一次性 token 換成 cookie 後就從網址列移除。要讓區網存取必須明確加上 <code>--dangerously-allow-local-network</code>。</p><p class="hans">网页界面连的是你本机的 <code>claude</code>，只监听 localhost；网址里的一次性 token 换成 cookie 后就从网址列移除。要让区网访问必须明确加上 <code>--dangerously-allow-local-network</code>。</p>
+  <p class="hant">網頁介面連的是你本機的 <code>claude</code>，只監聽 localhost；網址裡的一次性 token 換成 cookie 後就從網址列移除。要讓區網存取必須明確加上 <code>--dangerously-allow-local-network</code>。</p><p class="hans">网页界面连的是你本机的 <code>claude</code>，只监听 localhost；网址里的一次性 token 换成 cookie 后就从网址列移除。要让局域网访问必须明确加上 <code>--dangerously-allow-local-network</code>。</p>
   <div class="code"><span class="k">$</span> claude web                 <span class="k"># local only, opens the browser</span>
 <span class="k">$</span> claude web --no-open       <span class="k"># over SSH: print the URL only</span></div>
   <div class="demo" data-demo="web"></div>
@@ -116,8 +119,8 @@
   <p class="prompt">$ <b>claude</b> --plugin-dir ./hello-mod</p>
   <h2 class="en">Change the harness, not your habits</h2>
   <h2 class="hant">改造工具本身，不必改習慣</h2><h2 class="hans">改造工具本身，不必改习惯</h2>
-  <p class="en">A Mod is a plugin with a hooks module. It can register slash commands, intercept tool calls, and render UI that shows in both the terminal and <code>claude web</code>. The repo ships examples: Token Weather draws a context-usage band; Blast Radius shows what a risky command would touch before it runs.</p>
-  <p class="hant">Mod 就是帶 hooks 模組的插件：註冊斜線指令、攔截工具呼叫、畫出同時出現在終端與 <code>claude web</code> 的介面。repo 內附範例：Token Weather 在輸入框上方畫上下文用量條，Blast Radius 在危險指令執行前列出它會影響什麼。</p><p class="hans">Mod 就是带 hooks 模块的插件：注册斜杠命令、拦截工具调用、画出同时出现在终端与 <code>claude web</code> 的界面。repo 内附范例：Token Weather 在输入框上方画上下文用量条，Blast Radius 在危险指令运行前列出它会影响什么。</p>
+  <p class="en">A Mod is a plugin with a hooks module following the official 2.1.329 author contract. It can register slash commands, intercept tool calls, compile sandboxed Wasm and render UI in both the terminal and <code>claude web</code>. The repo ships examples: Token Weather draws a context-usage band; Blast Radius shows what a risky command would touch before it runs.</p>
+  <p class="hant">Mod 就是遵循官方 2.1.329 作者契約、帶 hooks 模組的插件：註冊斜線指令、攔截工具呼叫、編譯沙箱 Wasm，並畫出同時出現在終端與 <code>claude web</code> 的介面。repo 內附範例：Token Weather 在輸入框上方畫上下文用量條，Blast Radius 在危險指令執行前列出它會影響什麼。</p><p class="hans">Mod 就是遵循官方 2.1.329 作者契约、带 hooks 模块的插件：注册斜杠命令、拦截工具调用、编译沙箱 Wasm，并画出同时出现在终端与 <code>claude web</code> 的界面。repo 内附范例：Token Weather 在输入框上方画上下文用量条，Blast Radius 在危险指令运行前列出它会影响什么。</p>
   <div class="code">hello-mod/
 ├── .claude-plugin/plugin.json
 └── hooks/
@@ -125,7 +128,8 @@
     └── register.ts       <span class="k">registers /hello and a tool interceptor</span>
 
 <span class="k">$</span> claude plugin validate ./hello-mod   <span class="k"># static scan, runs no code</span>
-<span class="k">$</span> claude plugin test ./hello-mod</div>
+<span class="k">$</span> claude plugin test ./hello-mod
+<span class="k">$</span> claude plugin eval ./hello-mod       <span class="k"># rule/LLM graders &amp; MCP mocks</span></div>
 </div></section>
 
 <section id="benchmark"><div class="wrap">
