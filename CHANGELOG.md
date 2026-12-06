@@ -32,6 +32,29 @@
 
 - 新增 `src/services/api/gemini-compat.test.ts`、`src/services/gemini-auth/storage.test.ts`、`src/utils/model/geminiModelOptions.test.ts` 并扩展 `src/utils/status.apiProvider.test.ts`，覆盖 URL 归一化、Schema 清洗、消息与工具转换、`thoughtSignature` 往返与清理、`thinkingConfig`（含 Pro 最低档位约束）、Structured Outputs、URL Context 元数据解析、Auto Mode 门禁、缓存用量与可选显式缓存、SSE 流与错误重试、凭据优先级与 `0600` 权限、模型发现、上下文窗口、价格计算与 `/status` 输出（#1712）。
 
+## 2026-12-05 - Mods 公开契约升级与运行时暗病修复（#1408）
+
+### 变更内容
+
+#### 变更
+
+- 将 Mods 作者声明生成器 `src/services/mods/declarations.ts` 切换至官方 2.1.329 声明基线（`assets/mods-2.1.329.d.ts.txt`，686 主模块导出、53 testing 导出、78 `claude-code/shader` 类型导出），并同步 `src/services/mods/coreCalls.ts` 中的 `OFFICIAL_CORE_CALLS` 至全量 94 个公开方法（#1408）。
+- 补齐 4 处 2.1.329 公开契约对应的本地运行时能力：`$.fs.read` 支持省略 `as`（默认 `'text'`）及 `offset`/`length` 字节切片；`AbovePrompt` 传入 `props.isCollapsed`；`$.ui.invalidate('tool.list')` 支持清空实时快照的 `tool.offer` 缓存；`$.ui.copy` 在远端客户端未应答时返回 `{ isCopied: false, reason: 'unanswered' }`（#1408）。
+- `Backdrop` 渲染校验（`src/services/mods/theme.ts` `validateBackdropTree`）放行被动 `Svg` 节点，继续拒绝 `isInteractive: true` 及脚本等主动内容，并在 `runtime.ts` `validateResult` 中同步校验 `Backdrop`（#1408）。
+
+#### 修复
+
+- 修复 `AbortSignal.timeout()` 在 Mod Worker 中直接创建未托管宿主机 `setTimeout` 的泄漏问题：纳入环境生命周期管理并在插件卸载/销毁时取消（#1408）。
+- 修复未显式 `ui_attach` 直接发起 `ui_render(component: 'Theme')` 时漏带 `draws: ['Theme']` 且重复调用 `attach` 的问题，同时保留已连接客户端显式设置的 `draws: []`，并修正 `Theme`/`Backdrop` 失效通知在远端绘制缓存中的键名归一化（#1408）。
+- 修复 `workerDied()` 崩溃恢复时漏调 `clients.invalidatePlugin`、漏清理 `clientOwners` 以及在 0 个插件存活时残留 `drawings` 不触发重绘的问题（#1408）。
+- 修复 `observeSpawn()` 在子任务未成功注册进 `services.tasks()` 时即使原插件已卸载仍空转轮询 10 分钟占满并发槽的问题（#1408）。
+- 修复 `ui_render` 异步渲染期间遇到 `ui_detach` 时静默吞掉响应导致调用方挂死的问题，改为返回 `ui_render: client detached` 错误回执（#1408）。
+- 为 `src/services/mods/testing/runner.integration.test.ts` 中拉起真实子进程的 3 组集成测试补齐 15000ms 用例超时，避免本地裸跑 `bun test` 误报超时（#1408）。
+
+### 测试覆盖
+
+- 更新并新增 2.1.329 声明/契约、字节切片 `fs.read`、`AbovePrompt` `isCollapsed`、`ui.invalidate('tool.list')`、`ui.copy` `unanswered`、`Backdrop` 被动 `Svg` 与 5+1 项运行时/测试暗病回归测试，全量通过 `bun run check:changed`（`eslint`、`tsc --noEmit` 与相关单测）（#1408）。
+
 ## 2026-12-05 - 移除内置 anthropic-plugin-directory 并记录本 fork 有意差异（#1674）
 
 ### 变更内容

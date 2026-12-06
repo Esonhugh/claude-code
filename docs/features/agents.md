@@ -210,7 +210,7 @@ Review $ARGUMENTS and report concrete findings.
 - Mods 脚本：`$.agent.spawn()` 在全局额度不足时返回 `{ deny }`；`$.agent.list()` 显示 `running` / `waiting` / `idle`；`$.tool.call({tool: 'SendMessage', …})` 走同一续跑路径。
 - 相关测试：`src/tools/AgentTool/` 下的 `backgroundRouting`、`forkMode`、`backgroundOwner`、`AgentTool.receipt292` 测试，`src/utils/forkedSkill.test.ts`，`/tasks` 的 `src/components/tasks/BackgroundTasksDialog.rows.test.tsx`，用户恢复已停止子代理的 `src/tools/SendMessageTool/SendMessageTool.cancel.test.ts`，以及面板的 `src/components/CoordinatorAgentStatus*.test.ts*`。
 - 专项验收记录：[并发](../research/mods-agent-concurrency-20261007.md)、[fork 技能名额](../research/mods-fork-capacity-20261007.md)、[插件 fork](../research/mods-plugin-fork-20261007.md)、[父子任务](../research/mods-background-owner-20261007.md)、[fork 技能后台](../research/mods-fork-background-20261007.md)、[默认后台](../research/mods-agent-background-default-20261007.md)、[fork 模式](../research/mods-fork-mode-20261007.md)、[/subtask](../research/mods-subtask-20261007.md)、[同步续跑](../research/mods-inline-resume-20261007.md)、[用户停止](../research/mods-user-cancellation-20261007.md)、[SendMessage 绑定](../research/mods-sendmessage-pin-20261007.md)。
-- 尚未实现：内置 `/fork`（复制整个后台会话）和 fork 指令折叠 UI。
+- `/fork`（复制当前对话到后台会话）已实现，见 [背景会话、daemon 与 agents 视图](background-sessions.md#复制一份到后台自己留下fork)；尚未实现：fork 指令折叠 UI。
 
 ## 说明
 

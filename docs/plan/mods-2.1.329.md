@@ -32,6 +32,6 @@
 - 本地只追踪 `const` 绑定，未赋值的 `let`/`var` 字符串不会像官方那样在扫描时拒绝；运行时宿主仍会按写法规则拒绝。
 - 未实现 hosted 模式下文件改动后拒绝调用（官方声明本地模式改为重载）。
 
-### `Shader`：未实现
+### `Shader` 与 `Backdrop`：被动 `Svg` 已支持，GPU Shader 划为非目标
 
-官方由单独打包的编译器读取 `claude-code/shader` 文件。扫描时给出 `namesShader`/`shaders`，`claude plugin validate` 报告开销，desktop 在 GPU 上播放。不播放 shader 的应用只显示其 `Svg` 子节点。本地缺少整条链路：Backdrop 现只接受被动 Box/Text（`theme.ts` `validateBackdropTree`），也就没有 `Svg` 回退，更没有编译器和 GPU 播放器。只做其中一段不能独立使用，所以留待第 4 步渲染工作：先让 Backdrop 支持 Svg，再接受 `Shader` 并回退到 Svg，最后实现编译器。
+官方由单独打包的编译器读取 `claude-code/shader` 文件，扫描时给出 `namesShader`/`shaders`，`claude plugin validate` 报告开销，desktop 在 GPU 上播放；不播放 shader 的应用只显示其 `Svg` 子节点。本 fork 当前已将作者声明切换为 `2.1.329`（含 `claude-code/shader` 类型声明）、补齐 `fs.read` 字节切片与可选 `as`、`AbovePrompt` `isCollapsed`、`ui.invalidate('tool.list')`、`ui.copy` `'unanswered'`，并已在 `theme.ts` `validateBackdropTree` 放行被动 `Svg`（同时继续拒绝 `isInteractive: true` 及脚本等主动内容）。Desktop GPU Shader 编译器与播放器、`isHosted: true` 云端 `.wasm` 文件变动拒绝、`.ts` 子进程 `TS7006` 类型检查及 1P `auto` 模式 `SubagentHandback` 服务端校验按 `docs/design/official-divergences.md` 归入非目标 / 1P 专有边界，不在本 fork 实现。

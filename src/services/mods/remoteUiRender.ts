@@ -137,14 +137,13 @@ export function createModRemoteRenderer(
   const siteVersion = (component: string, id: string) =>
     `${runtime.renderHooks.getSnapshot()}/${versions.get(`desktop\0${component}\0${id}`) ?? 0}`
   const invalidate = (instance: SDKUIInvalidateInstance) => {
-    const key = `${instance.surface}\0${instance.component}\0${instance.instance_id}`
+    const component = instance.component === 'Theme' ? 'Backdrop' : instance.component
+    const key = `${instance.surface}\0${component}\0${instance.instance_id}`
     const next = (versions.get(key) ?? 0) + 1
     versions.delete(key)
     versions.set(key, next)
     if (versions.size > 4096) versions.delete(versions.keys().next().value!)
-    const entry = sites.get(
-      `${instance.surface}\0${instance.component}\0${instance.instance_id}`,
-    )
+    const entry = sites.get(key)
     if (entry) entry.stale = true
     options.invalidate?.([instance])
   }
@@ -185,9 +184,24 @@ export function createModRemoteRenderer(
     ): Promise<SDKControlUIRenderResponse> {
       if (disposed) throw new Error('Remote UI renderer is disposed')
       const input = normalizeModRemoteRender(request)
+      const clientId = request.client_id ?? `${request.surface}:default`
+      const attachClient = (theme: boolean) => {
+        runtime.remoteClients.attach({
+          surface: request.surface,
+          clientId,
+          ...(request.viewport === undefined
+            ? {}
+            : { viewport: request.viewport }),
+          ...(theme && !runtime.remoteClients.has(clientId)
+            ? { draws: ['Theme'] }
+            : {}),
+        })
+      }
+      let attached = false
       if (request.component === 'Theme') {
         if (request.surface === 'vscode') throw new TypeError('Theme needs a desktop or mobile surface')
-        runtime.remoteClients.attach({surface:request.surface,clientId:request.client_id ?? `${request.surface}:default`})
+        attachClient(true)
+        attached = true
         input.props = runtime.theme.props(request.instance_id,request.surface)
         if (request.instance_id !== 'backdrop' || !input.props.scene) {
           const key = `${input.surface}\0${input.component}\0${input.requestId}`
@@ -209,13 +223,7 @@ export function createModRemoteRenderer(
               siteVersion(input.component, input.requestId),
             )
           : undefined
-      runtime.remoteClients.attach({
-        surface: request.surface,
-        clientId: request.client_id ?? `${request.surface}:default`,
-        ...(request.viewport === undefined
-          ? {}
-          : { viewport: request.viewport }),
-      })
+      if (!attached) attachClient(false)
       runtime.remoteScroll.observe(request)
       runtime.remoteFocus.observeRequest(request)
       const key = `${input.surface}\0${input.component}\0${input.requestId}`

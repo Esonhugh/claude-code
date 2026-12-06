@@ -262,6 +262,7 @@ export function createModRemoteUIControl(options: {
                   )
                 )
                   success({ ...result })
+                else failure('ui_render: client detached')
               }, failure)
           } else if (
             request.subtype === 'ui_press' ||

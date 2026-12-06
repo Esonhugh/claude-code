@@ -318,8 +318,8 @@ const coreClock = Object.freeze({
 const hostIdentity = () => { throw new Error('Host calls must use the environment bridge') }
 /** Finished subagents whose tools `$.agent.call` can still reach. */
 const MAX_RESTING_AGENT_TOOL_HOSTS = 100
-const invalidatableEvents = ['ui.render', 'prompt.section', 'prompt.context', 'prompt.attachment', 'tool.describe', 'command.describe', 'config.describe']
-const invalidationError = 'ui.invalidate takes "ui.render", "prompt.section", "prompt.context", "prompt.attachment", "tool.describe", "command.describe" or "config.describe"'
+const invalidatableEvents = ['ui.render', 'prompt.section', 'prompt.context', 'prompt.attachment', 'tool.describe', 'tool.list', 'command.describe', 'config.describe']
+const invalidationError = 'ui.invalidate takes "ui.render", "prompt.section", "prompt.context", "prompt.attachment", "tool.describe", "tool.list", "command.describe" or "config.describe"'
 const coreHost: Nouns = {
   telemetry: { log: hostIdentity, mark: hostIdentity },
   plugin: { name: hostIdentity, root: hostIdentity },
@@ -369,7 +369,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
       (noun === 'clock' || Object.hasOwn(coreHost[noun!] ?? {}, method!))
   }
   const runningSpawns = new Map<string, number>()
-  async function observeSpawn(agentId: string, plugin: string) {
+  async function observeSpawn(agentId: string, plugin: string, owner?: Activation) {
     const started = Date.now()
     let taskId: string | undefined
     for (;;) {
@@ -381,8 +381,13 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
           logForDebugging(`[ModsAgent] spawn settled plugin=${plugin} agentId=${agentId} taskId=${taskId} status=${task.status}`)
           return
         }
-      } else if (taskId !== undefined || Date.now() - started >= 10 * 60 * 1000) {
-        logForDebugging(`[ModsAgent] spawn observer ended plugin=${plugin} agentId=${agentId} taskId=${taskId ?? 'missing'} reason=${taskId === undefined ? 'registration-timeout' : 'evicted'}`)
+      } else if (
+        taskId !== undefined ||
+        (owner !== undefined && owner.state === 'disposed') ||
+        Date.now() - started >= 30_000
+      ) {
+        const reason = taskId !== undefined ? 'evicted' : owner?.state === 'disposed' ? 'owner-disposed' : 'registration-timeout'
+        logForDebugging(`[ModsAgent] spawn observer ended plugin=${plugin} agentId=${agentId} taskId=${taskId ?? 'missing'} reason=${reason}`)
         return
       }
       // A launched child outlives its caller; only task settlement frees its slot.
@@ -392,7 +397,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
   const hostHooks = new Set<ModDispatchHook>()
   let active: Activation[] = []
   let nouns: Nouns = {}
-  let toolOffers = new WeakMap<Tool, Map<string | undefined, Promise<boolean>>>()
+  let toolOfferCache = { value: new WeakMap<Tool, Map<string | undefined, Promise<boolean>>>() }
   let descriptionCache = { value: new WeakMap<Tool, Map<string, Promise<ModToolDescription>>>() }
   let sectionCache = new Map<string, ModPromptSection>()
   let attachmentCache = new Map<string, ModPromptSection>()
@@ -1215,9 +1220,16 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
       case 'fs.read': case 'fs.stat': {
         const options = args[1] === undefined ? {} : args[1]
         if (!options || typeof options !== 'object' || Array.isArray(options)) throw new TypeError(`${op} options must be an object`)
-        return checkFsPath(op, op === 'fs.read'
-          ? { path: args[0], as: (options as ModInput).as === undefined ? 'text' : (options as ModInput).as }
-          : { path: args[0], resolve: (options as ModInput).resolve === undefined ? false : (options as ModInput).resolve }, plugin)
+        if (op === 'fs.read') {
+          const { as, offset, length } = options as ModInput
+          return checkFsPath(op, {
+            path: args[0],
+            as: as === undefined ? 'text' : as,
+            ...(offset === undefined ? {} : { offset }),
+            ...(length === undefined ? {} : { length }),
+          }, plugin)
+        }
+        return checkFsPath(op, { path: args[0], resolve: (options as ModInput).resolve === undefined ? false : (options as ModInput).resolve }, plugin)
       }
       case 'fs.exists': return checkFsPath(op, { path: args[0] }, plugin)
       case 'fs.list': return checkFsPath(op, { path: args[0] ?? '.' }, plugin)
@@ -1423,7 +1435,11 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
         const combined = createCombinedAbortSignal(signal, {signalB:owner.controller.signal})
         try {
           switch (op) {
-            case 'fs.read': return await fs.read(input.path as string, { as: input.as as 'text' | 'bytes' }, combined.signal)
+            case 'fs.read': return await fs.read(input.path as string, {
+              ...(input.as === undefined ? {} : { as: input.as as 'text' | 'bytes' }),
+              ...(input.offset === undefined ? {} : { offset: input.offset as number }),
+              ...(input.length === undefined ? {} : { length: input.length as number }),
+            }, combined.signal)
             case 'fs.ancestors': return await fs.ancestors(input as Parameters<typeof fs.ancestors>[0], combined.signal)
             case 'fs.list': return await fs.list(input.path as string, combined.signal)
             case 'fs.stat': return await fs.stat(input.path as string, { resolve: input.resolve as boolean }, combined.signal)
@@ -1556,6 +1572,10 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
         }
         if (input.event === 'tool.describe') {
           descriptionCache.value = new WeakMap()
+          return undefined
+        }
+        if (input.event === 'tool.list') {
+          toolOfferCache.value = new WeakMap()
           return undefined
         }
         if (input.event === 'prompt.section') {
@@ -2283,7 +2303,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
               return await withReference(owner, () => spawn(input as ModInput, callSnapshot, combined.signal, plugin, agentId => {
                 if (leftRunning) return
                 leftRunning = true
-                void observeSpawn(agentId, plugin).then(release, error => {
+                void observeSpawn(agentId, plugin, owner).then(release, error => {
                   logForDebugging(`[ModsAgent] spawn observer failed plugin=${plugin} agentId=${agentId}: ${String(error)}`)
                   release()
                 })
@@ -3098,6 +3118,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
     }
     if (event === 'ui.render') {
       validateModRenderTree(result, input?.surface as ModRenderSurface | undefined)
+      if (input?.component === 'Backdrop') validateBackdropTree(result)
       return
     }
     if (event === 'ui.resolve') {
@@ -3737,7 +3758,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
       for (const owner of active) owner.engineScope = { snapshot: active, table: built.table }
       const commandsChanged = nouns !== built.table
       if (nouns !== built.table) {
-        toolOffers = new WeakMap()
+        toolOfferCache = { value: new WeakMap() }
         descriptionCache = { value: new WeakMap() }
         sectionCache = new Map()
         attachmentCache = new Map()
@@ -4057,6 +4078,10 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
     for (const [noun, owners] of lastInterface.withheld) crashedWithholders.set(noun, new Set(owners))
     for (const owner of activations) {
       owner.state = 'disposed'
+      clients.invalidatePlugin?.(owner.declaration.name)
+      for (const [id, entry] of clientOwners) {
+        if (entry.participant === owner) clientOwners.delete(id)
+      }
       void releaseUi(owner).catch(error => diagnostic(owner.declaration.name, 'ui.close', error))
       commands.release(owner)
       tools.release(owner)
@@ -4095,6 +4120,10 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
           catch (error) { if (stopped || !recoveryRequested) throw error }
           if (!recoveryRequested || stopped) break
         }
+        const staleDrawings = [...drawings.values()].some(lease =>
+          lease.snapshot.length !== active.length ||
+          lease.snapshot.some((owner, index) => owner !== active[index]))
+        if (staleDrawings && !stopped) await ui.render(services.uiPresentation?.())
       } finally { recovering = false; currentRecovery = undefined }
     })
     workerRecoveries.set(error, currentRecovery)
@@ -4121,6 +4150,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
       const owner = tools.ownerOf(tool) as Activation
       return [tool, { plugin: owner.declaration.name, tier: owner.declaration.tier }] as const
     }))
+    const offers = toolOfferCache
     const descriptions = descriptionCache
     const sections = sectionCache
     const attachments = attachmentCache
@@ -4132,7 +4162,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
       toolNotices,
       toolOrigin: tool => toolOrigins.get(tool),
       agentReportWarnings,
-      toolOffers,
+      get toolOffers() { return offers.value },
       get toolDescriptions() { return descriptions.value },
       get promptSections() { return sections },
       get promptAttachments() { return attachments },
@@ -4543,7 +4573,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
           for (const owner of active)
             services.prompt?.()?.clearSuggestion?.(owner.suggestionOwner)
         }
-        toolOffers = new WeakMap()
+        toolOfferCache = { value: new WeakMap() }
         await measurements.reset()
         ending = undefined
         commands.invalidateDescriptions()

@@ -75,6 +75,7 @@
 - `CLAUDE-workflow.md` 保留给 deep research / workflows 官方兼容性工作使用。
 - InteractiveTerminal 独立功能开发不要套用 `CLAUDE-workflow.md` 中的官方 UI parity 要求。
 - 涉及官方 Claude CLI 行为、workflow parity、deep research parity、任务列表行为或 tmux 交互一致性验证时，应按对应兼容性流程处理。
+- 涉及官方 Claude CLI parity 扫描、功能移植或审查 parity PR 时，必须先核对 `docs/design/official-divergences.md` 中的明确红线、强产品偏好与有意实现差异；未经用户明确要求，不得将已标注的有意差异改回官方行为。
 
 ## Git Workflow
 
