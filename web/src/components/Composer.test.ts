@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import { translate } from '../i18n'
-import { contextWindowChoices, decoratedRuns, effortChoices, formatWindow, matchApps, matchTargets, modelButtonLabel, pinText, shownModels } from './Composer'
+import { contextWindowChoices, decoratedRuns, effortChoices, filterWebModels, formatWindow, matchApps, matchTargets, modelButtonLabel, pinText, shownModels } from './Composer'
 import { nextMode, offeredModes, type T } from './ui'
 
 const t: T = (key, vars) => translate('en', key, vars)
@@ -67,6 +67,24 @@ describe('shownModels', () => {
     expect(shownModels(models, 'kimi', false).map(m => m.value)).toEqual(['default', 'opus', 'fable', 'sonnet', 'kimi'])
     expect(shownModels(models, 'opus', true)).toHaveLength(7)
     expect(shownModels(models.slice(0, 5), undefined, false)).toHaveLength(5)
+  })
+})
+
+describe('filterWebModels', () => {
+  const models = [
+    { value: 'default', displayName: 'Default', resolvedModel: 'claude-opus-5-5', description: 'Most capable' },
+    { value: 'gemini-3.8-flash', displayName: 'Gemini 3.8 Flash', description: 'High-speed agentic workhorse' },
+    { value: 'gemini-2.5-pro', displayName: 'Gemini 2.5 Pro', description: 'Stable thinking model' },
+    { value: 'sonnet', displayName: 'Sonnet 5.5', resolvedModel: 'claude-sonnet-5-5', description: 'Everyday coding' },
+  ]
+  it('matches case-insensitively across displayName, value, resolvedModel, and description with multi-token queries', () => {
+    expect(filterWebModels(models, '')).toBe(models)
+    expect(filterWebModels(models, '   ')).toBe(models)
+    expect(filterWebModels(models, 'gemini flash').map(m => m.value)).toEqual(['gemini-3.8-flash'])
+    expect(filterWebModels(models, 'claude-sonnet').map(m => m.value)).toEqual(['sonnet'])
+    expect(filterWebModels(models, 'workhorse').map(m => m.value)).toEqual(['gemini-3.8-flash'])
+    expect(filterWebModels(models, 'opus-5-5').map(m => m.value)).toEqual(['default'])
+    expect(filterWebModels(models, 'no-such-model')).toEqual([])
   })
 })
 
