@@ -1,7 +1,7 @@
 # Unofficial Claude Code
 
 
-https://github.com/user-attachments/assets/064b525d-945d-462b-a7c3-a2ea4fdf5288
+https://github.com/user-attachments/assets/40b73be2-3828-4f96-a7bf-918c85d29ab5
 
 
 基于 Claude Code 分发产物恢复的非官方 TypeScript/TSX 源码工作区，并持续维护本地 CLI、Agent、Workflow、OpenAI/Codex 兼容和调试能力。
