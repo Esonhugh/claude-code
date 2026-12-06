@@ -2,7 +2,9 @@
 
 import {
   clearAuthRelatedCaches,
+  getLogoutProviderLabel,
   performLogout,
+  performProviderLogout,
 } from '../../commands/logout/logout.js'
 import {
   type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
@@ -357,12 +359,14 @@ export async function authStatus(opts: {
 }
 
 export async function authLogout(): Promise<void> {
+  let provider
   try {
-    await performLogout({ clearOnboarding: false })
+    provider = await performProviderLogout({ clearOnboarding: false })
   } catch {
     process.stderr.write('Failed to log out.\n')
     process.exit(1)
   }
-  process.stdout.write('Successfully logged out from your Anthropic account.\n')
+  const label = getLogoutProviderLabel(provider)
+  process.stdout.write(`Successfully logged out from your ${label} account.\n`)
   process.exit(0)
 }

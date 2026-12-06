@@ -28,8 +28,11 @@ const keys = [
   'CLAUDE_CODE_SSH_REMOTE',
   'CLAUDE_CODE_SSH_REMOTE_TOKEN',
   'CLAUDE_CODE_USE_OPENAI',
+  'CLAUDE_CODE_USE_GEMINI',
   'OPENAI_API_KEY',
   'OPENAI_BASE_URL',
+  'GEMINI_API_KEY',
+  'GEMINI_BASE_URL',
   'SSH_TEST_PASSTHROUGH',
   'CLAUDE_CONFIG_DIR',
   'CLAUDE_CODE_TMPDIR',
@@ -181,6 +184,8 @@ test('SSH tunnel routing is not overridden by settings env', () => {
       CLAUDE_CODE_OPENAI_UNIX_SOCKET: '/tmp/settings-openai.sock',
       OPENAI_API_KEY: 'settings-openai-key',
       OPENAI_BASE_URL: 'https://openai.example',
+      GEMINI_API_KEY: 'settings-gemini-key',
+      GEMINI_BASE_URL: 'https://gemini.example',
       SSH_TEST_PASSTHROUGH: 'kept',
     },
   })
@@ -196,6 +201,8 @@ test('SSH tunnel routing is not overridden by settings env', () => {
   assert.equal(process.env.CLAUDE_CODE_OPENAI_UNIX_SOCKET, undefined)
   assert.equal(process.env.OPENAI_API_KEY, undefined)
   assert.equal(process.env.OPENAI_BASE_URL, undefined)
+  assert.equal(process.env.GEMINI_API_KEY, undefined)
+  assert.equal(process.env.GEMINI_BASE_URL, undefined)
   assert.equal(process.env.SSH_TEST_PASSTHROUGH, 'kept')
 })
 
@@ -212,7 +219,10 @@ test('host-managed provider routing is not overridden by settings env', () => {
       CLAUDE_CODE_SSH_REMOTE: '0',
       CLAUDE_CODE_SSH_REMOTE_TOKEN: 'settings-token',
       CLAUDE_CODE_USE_OPENAI: '0',
+      CLAUDE_CODE_USE_GEMINI: '1',
       OPENAI_API_KEY: 'settings-openai-key',
+      GEMINI_API_KEY: 'settings-gemini-key',
+      GEMINI_BASE_URL: 'https://gemini.example',
       SSH_TEST_PASSTHROUGH: 'kept',
     },
   })
@@ -225,10 +235,13 @@ test('host-managed provider routing is not overridden by settings env', () => {
   assert.equal(process.env.CLAUDE_CODE_SSH_REMOTE, '1')
   assert.equal(process.env.CLAUDE_CODE_SSH_REMOTE_TOKEN, 'host-token')
   assert.equal(process.env.CLAUDE_CODE_USE_OPENAI, undefined)
+  assert.equal(process.env.CLAUDE_CODE_USE_GEMINI, undefined)
   assert.equal(process.env.ANTHROPIC_API_KEY, undefined)
   assert.equal(process.env.ANTHROPIC_BASE_URL, undefined)
   assert.equal(process.env.ANTHROPIC_DEFAULT_SONNET_MODEL, undefined)
   assert.equal(process.env.OPENAI_API_KEY, undefined)
+  assert.equal(process.env.GEMINI_API_KEY, undefined)
+  assert.equal(process.env.GEMINI_BASE_URL, undefined)
   assert.equal(process.env.SSH_TEST_PASSTHROUGH, 'kept')
 })
 

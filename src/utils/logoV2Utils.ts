@@ -259,7 +259,8 @@ export function getLogoDisplayData(): {
   const cwd = serverUrl
     ? `${displayPath} in ${serverUrl.replace(/^https?:\/\//, '')}`
     : displayPath
-  const isOpenAIProvider = getAPIProvider() === 'openai'
+  const apiProvider = getAPIProvider()
+  const isOpenAIProvider = apiProvider === 'openai'
   const openAIAuth = isOpenAIProvider ? getOpenAIAuthInfo() : null
   const authoritativePlanName = isOpenAIProvider
     ? formatOpenAIPlanName(getAuthoritativeChatGPTPlanType())
@@ -270,9 +271,11 @@ export function getLogoDisplayData(): {
       : openAIAuth.isChatGPT && openAIAuth.planDisplayName
         ? `ChatGPT ${openAIAuth.planDisplayName}`
         : 'API Usage Billing'
-    : isClaudeAISubscriber()
-      ? getSubscriptionName()
-      : 'API Usage Billing'
+    : apiProvider === 'gemini'
+      ? 'Google Gemini'
+      : isClaudeAISubscriber()
+        ? getSubscriptionName()
+        : 'API Usage Billing'
   const agentName = getInitialSettings().agent
 
   return {

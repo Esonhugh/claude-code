@@ -385,7 +385,9 @@ const COMMANDS = memoize((): Command[] => [
   exportCommand,
   sandboxToggle,
   yolo,
-  ...(!isUsing3PServices() || isEnvTruthy(process.env.CLAUDE_CODE_USE_OPENAI)
+  ...(!isUsing3PServices() ||
+  isEnvTruthy(process.env.CLAUDE_CODE_USE_OPENAI) ||
+  isEnvTruthy(process.env.CLAUDE_CODE_USE_GEMINI)
     ? [logout, login()]
     : []),
   passes,
@@ -582,6 +584,8 @@ export async function getCommands(cwd: string): Promise<Command[]> {
  * Use this when dynamic skills are added to invalidate cached command lists.
  */
 export function clearCommandMemoizationCaches(): void {
+  COMMANDS.cache?.clear?.()
+  builtInCommandNames.cache?.clear?.()
   loadAllCommands.cache?.clear?.()
   getSkillToolCommands.cache?.clear?.()
   getSlashCommandToolSkills.cache?.clear?.()

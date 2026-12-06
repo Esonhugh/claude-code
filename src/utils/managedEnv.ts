@@ -46,6 +46,8 @@ function withoutSSHTunnelVars(
     OPENAI_BASE_URL: _8,
     OPENAI_API_KEY: _9,
     OPENAI_AUTH_TOKEN: _10,
+    GEMINI_BASE_URL: _11,
+    GEMINI_API_KEY: _12,
     ...rest
   } = env
   return rest
