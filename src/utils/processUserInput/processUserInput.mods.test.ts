@@ -83,7 +83,7 @@ function fixture(
   const diagnostics: string[] = []
   const events: Record<string, unknown>[] = []
   const classicInputs: string[] = []
-  const calls = { captures: 0, releases: 0, slash: 0, bash: 0 }
+  const calls = { captures: 0, releases: 0, slash: 0, bash: 0, personInputs: 0 }
   const classicResults: Record<string, any>[] = []
   const attachmentMessages: Record<string, any>[] = []
   const classicHook: { run?: () => void | Promise<void> } = {}
@@ -204,6 +204,9 @@ function fixture(
     }),
     options: { commands: [] },
     mods: {
+      notePersonInput: () => {
+        calls.personInputs++
+      },
       capture: () => {
         calls.captures++
         return {
@@ -325,7 +328,7 @@ describe('processUserInput Diff Ask admission', () => {
       return next({ ...event, text: 'accepted' })
     }])
     const ask = armAsk(f.context)
-    f.classicResults.push({ blockingError: 'denied' })
+    f.classicResults.push({ blockingError: { blockingError: 'denied', command: 'hook' } })
     const result = await f.run({ onPromptAdmission: (settled: any) => admissions.push(settled) })
     expect(result.shouldQuery).toBe(true)
     expect(admissions.map(settled => settled.shouldQuery)).toEqual([false, true])
@@ -472,7 +475,7 @@ describe('processUserInput Diff Ask admission', () => {
       const ask = armAsk(f.context)
       const admissions: any[] = []
       if (failure === 'throw') f.classicHook.run = () => { throw new Error('classic failure') }
-      else f.classicResults.push(failure === 'block' ? { blockingError: 'denied' } : { preventContinuation: true })
+      else f.classicResults.push(failure === 'block' ? { blockingError: { blockingError: 'denied', command: 'hook' } } : { preventContinuation: true })
       const pending = f.run({ onPromptAdmission: (settled: any) => admissions.push(settled) })
       if (failure === 'throw') {
         await expect(pending).rejects.toThrow('classic failure')
@@ -665,6 +668,14 @@ describe('processUserInput prompt.submit', () => {
     expect(result.admission).toEqual({ text: 'original|remaining', origin })
     expect(f.events).toEqual([{ text: 'original', origin, wait: false }])
     expect(f.diagnostics).toEqual([])
+  })
+
+  test('input from the person, and only from the person, ends the refusal after a Stop', async () => {
+    const f = fixture()
+    for (const kind of ['composer', 'sdk', 'bridge', 'plugin', 'peer', 'task-notification', 'unclassified'])
+      await f.run({ promptSubmitMetadata: { origin: kind === 'plugin' ? { kind, name: 'p', asUser: true } : { kind }, wait: false } })
+    await f.run()
+    expect(f.calls.personInputs).toBe(3)
   })
 
   test('a drop without next does not submit or run classic hooks', async () => {
@@ -869,7 +880,7 @@ describe('processUserInput prompt.submit', () => {
       ])
       f.classicResults.push(
         kind === 'block'
-          ? { blockingError: 'denied' }
+          ? { blockingError: { blockingError: 'denied', command: 'hook' } }
           : { preventContinuation: true, stopReason: 'stop' },
       )
       const result = await f.run()
@@ -890,7 +901,7 @@ describe('processUserInput prompt.submit', () => {
       const f = fixture([async (event, next) => next(event)])
       f.classicResults.push(
         kind === 'block'
-          ? { blockingError: 'denied' }
+          ? { blockingError: { blockingError: 'denied', command: 'hook' } }
           : { preventContinuation: true, stopReason: 'stop' },
       )
       const result = await f.run()
@@ -1370,7 +1381,7 @@ describe('processUserInput prompt.submit', () => {
       expect(receipt.drop).toContain(kind === 'block' ? 'Blocked by classic hook' : 'Operation stopped')
       return { text: 'synthetic success' }
     }])
-    f.classicResults.push(kind === 'block' ? { blockingError: 'denied' } : { preventContinuation: true })
+    f.classicResults.push(kind === 'block' ? { blockingError: { blockingError: 'denied', command: 'hook' } } : { preventContinuation: true })
     const result = await f.run({ onPromptAdmission: (settled: any) => admissions.push(settled) })
     expect(admissions).toHaveLength(1)
     expect(admissions[0].shouldQuery).toBe(false)
@@ -1405,7 +1416,7 @@ describe('UserPromptSubmit runs before a skill or custom command expands (offici
 
   test.each(['block', 'stop'] as const)('a %s hook stops the command before it expands', async kind => {
     const f = fixture([], true, promptCommand)
-    f.classicResults.push(kind === 'block' ? { blockingError: 'denied' } : { preventContinuation: true })
+    f.classicResults.push(kind === 'block' ? { blockingError: { blockingError: 'denied', command: 'hook' } } : { preventContinuation: true })
     const result = await f.run({ input: '/skill run' })
     expect(f.calls.slash).toBe(0)
     expect(f.classicInputs).toEqual(['/skill run'])
@@ -1423,9 +1434,31 @@ describe('UserPromptSubmit runs before a skill or custom command expands (offici
     expect(additionalContexts(result)).toEqual(['screened'])
   })
 
+  test('prompt.submit sees the typed command, applies its context ahead of the expansion and keeps the text (2.1.329)', async () => {
+    const f = fixture([async (event, next) => next({ ...event, text: '/skill rewritten', context: ['mod context'] })], true, promptCommand)
+    const origin = { kind: 'plugin', name: 'g9' }
+    const result = await f.run({ input: '/skill run', promptSubmitMetadata: { origin, wait: false } })
+    expect(f.events).toEqual([{ text: '/skill run', origin, wait: false }])
+    expect(f.calls.slash).toBe(1)
+    expect(f.classicInputs).toEqual(['/skill run'])
+    expect(result.shouldQuery).toBe(true)
+    expect(userTexts(result)).toEqual(['/skill run'])
+    expect(result.messages[0].attachment.content).toEqual(['mod context'])
+  })
+
+  test('a prompt.submit drop stops the command before it expands', async () => {
+    const f = fixture([async () => ({ drop: 'not now' })], true, promptCommand)
+    const result = await f.run({ input: '/skill run' })
+    expect(f.calls.slash).toBe(0)
+    expect(f.classicInputs).toEqual([])
+    expect(result.shouldQuery).toBe(false)
+    expect(result.admission).toEqual({ drop: 'not now' })
+    expect(result.messages).toEqual([{ type: 'system', content: 'not now', level: 'warning' }])
+  })
+
   test('non-prompt commands keep running hooks after the command', async () => {
     const f = fixture([], true, { findCommand: () => ({ type: 'local', name: 'status' }) })
-    f.classicResults.push({ blockingError: 'denied' })
+    f.classicResults.push({ blockingError: { blockingError: 'denied', command: 'hook' } })
     await f.run({ input: '/status' })
     expect(f.calls.slash).toBe(1)
     expect(f.classicInputs).toEqual(['/status'])

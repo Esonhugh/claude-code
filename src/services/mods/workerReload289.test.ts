@@ -100,7 +100,7 @@ test.each(['throw','shape'])('unchanged %s engine.create failures skip real gues
     await host.value.reconcile([monitor,bad]);expect(await count(host)).toBe(1)
     await host.value.reconcile([monitor,bad]);await host.value.reconcile([monitor,bad])
     expect(await count(host)).toBe(1)
-    expect(host.events.filter(event=>event.stage==='engine.create'&&event.plugin==='failed')).toHaveLength(1)
+    expect(host.events.filter(event=>event.stage==='load'&&event.message.startsWith('hooks module did not load: engine.create failed (')&&event.plugin==='failed')).toHaveLength(1)
   }finally{await host.close()}
 })
 
@@ -201,8 +201,8 @@ test('a real register failure remains in knownArgs and retries after an unknown 
     expect(host.events.filter(event=>event.plugin==='load-failure')).toHaveLength(1)
     await crash(host)
     expect(host.events.filter(event=>event.plugin==='load-failure')).toEqual([
-      {plugin:'load-failure',stage:'load',message:'registration failed'},
-      {plugin:'load-failure',stage:'load',message:'registration failed'},
+      {plugin:'load-failure',stage:'load',message:'registration failed',storageId:'load-failure@inline'},
+      {plugin:'load-failure',stage:'load',message:'registration failed',storageId:'load-failure@inline'},
     ])
   }finally{await host.close()}
 })
@@ -230,7 +230,9 @@ test('a successful real build clears the old failure gate before the original fa
     await writeFile(bad.entrypoints[0]!,`export function register(on){on('engine.create',async($,e,next)=>{const built=await next(e);await built.clock.now();return built})}`)
     await host.value.reconcile([monitor,bad]);expect(await count(host)).toBe(2)
     await writeFile(bad.entrypoints[0]!,failingSource())
-    await host.value.reconcile([monitor,bad]);expect(await count(host)).toBe(3)
-    expect(host.events.filter(event=>event.plugin==='failed'&&event.stage==='engine.create')).toHaveLength(2)
+    // The loaded `failed` hooks engine.create, so this reload loads monitor again too (official 2.1.329
+    // session.start); its fresh count sees the one clock.now of the failing fold.
+    await host.value.reconcile([monitor,bad]);expect(await count(host)).toBe(1)
+    expect(host.events.filter(event=>event.plugin==='failed'&&event.stage==='load'&&event.message.startsWith('hooks module did not load: engine.create failed ('))).toHaveLength(2)
   }finally{await host.close()}
 })

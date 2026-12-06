@@ -84,7 +84,8 @@ import { TaskUpdateTool } from './tools/TaskUpdateTool/TaskUpdateTool.js'
 import { TaskListTool } from './tools/TaskListTool/TaskListTool.js'
 import { GoalTool } from './tools/GoalTool/GoalTool.js'
 import { ReportFindingsTool } from './tools/ReportFindingsTool/ReportFindingsTool.js'
-import { SearchMemoryTool } from './tools/SearchMemoryTool/SearchMemoryTool.js'
+import { RecallTool } from './tools/RecallTool/RecallTool.js'
+import { RememberTool } from './tools/RememberTool/RememberTool.js'
 import uniqBy from 'lodash-es/uniqBy.js'
 import { isToolSearchEnabledOptimistic } from './utils/toolSearch.js'
 import { isTaskToolsEnabled } from './utils/tasks.js'
@@ -251,7 +252,8 @@ export function getAllBaseTools(
     TodoWriteTool,
     WebSearchTool,
     GoalTool,
-    SearchMemoryTool,
+    RecallTool,
+    RememberTool,
     TaskStopTool,
     AskUserQuestionTool,
     SkillTool,

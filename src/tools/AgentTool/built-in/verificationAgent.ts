@@ -4,6 +4,7 @@ import { FILE_EDIT_TOOL_NAME } from 'src/tools/FileEditTool/constants.js'
 import { APPLY_PATCH_TOOL_NAME } from 'src/tools/ApplyPatchTool/prompt.js'
 import { FILE_WRITE_TOOL_NAME } from 'src/tools/FileWriteTool/prompt.js'
 import { NOTEBOOK_EDIT_TOOL_NAME } from 'src/tools/NotebookEditTool/constants.js'
+import { REMEMBER_TOOL_NAME } from 'src/tools/RememberTool/constants.js'
 import { WEB_FETCH_TOOL_NAME } from 'src/tools/WebFetchTool/prompt.js'
 import { AGENT_TOOL_NAME } from '../constants.js'
 import type { BuiltInAgentDefinition } from '../loadAgentsDir.js'
@@ -144,6 +145,7 @@ export const VERIFICATION_AGENT: BuiltInAgentDefinition = {
     FILE_WRITE_TOOL_NAME,
     APPLY_PATCH_TOOL_NAME,
     NOTEBOOK_EDIT_TOOL_NAME,
+    REMEMBER_TOOL_NAME,
   ],
   source: 'built-in',
   baseDir: 'built-in',

@@ -84,9 +84,24 @@ for (const entry of ['plan', 'script'] as const) {
       const notifications = dequeueAllMatching(command => command.mode === 'task-notification')
       const sdk = drainSdkEvents().filter(event => event.subtype === 'task_notification')
       if (status === 'paused') {
-        expect(notifications).toEqual([])
+        // Like official 2.1.332, the pause leaves one passive notice for the next prompt; the run isn't over.
+        expect(notifications).toHaveLength(1)
+        expect(notifications[0]).toMatchObject({ priority: 'next', passive: true })
+        const text = String(notifications[0]!.value)
+        expect(text).toContain(`<task-id>${finished.id}</task-id>`)
+        expect(text).toContain('<summary>Task "Description &lt;safe&gt;" was paused by the user</summary>')
+        expect(text).not.toContain('<status>')
         expect(sdk).toEqual([])
         expect(finished.notified).toBe(false)
+        return
+      }
+      if (status === 'killed') {
+        // Like official 2.1.329, the user's stop leaves a passive notice for the next prompt, not the run's own.
+        expect(notifications).toHaveLength(1)
+        expect(notifications[0]).toMatchObject({ priority: 'next', passive: true })
+        expect(String(notifications[0]!.value)).toContain('<summary>Task "Description &lt;safe&gt;" was stopped by the user.')
+        expect(sdk).toHaveLength(1)
+        expect(sdk[0]).toMatchObject({ task_id: finished.id, tool_use_id: 'toolu_terminal', status: 'stopped', output_file: finished.outputFile })
         return
       }
       expect(notifications).toHaveLength(1)
@@ -98,9 +113,16 @@ for (const entry of ['plan', 'script'] as const) {
       expect(text).toContain('<subagent_tokens>110</subagent_tokens><tool_uses>1</tool_uses>')
       expect(text).toMatch(/<duration_ms>\d+<\/duration_ms>/)
       expect(finished.notified).toBe(true)
-      // print.ts turns the <status>-bearing XML into the SDK task_notification;
-      // a direct emit on the same path would close the task twice.
-      expect(notifications.length + sdk.length).toBe(1)
+      // SDK hosts get the end at once; print.ts does not send it again from the XML.
+      expect(notifications[0]!.sdkTaskNotificationSent).toBe(true)
+      expect(sdk).toHaveLength(1)
+      expect(sdk[0]).toMatchObject({
+        task_id: finished.id,
+        tool_use_id: 'toolu_terminal',
+        status,
+        output_file: finished.outputFile,
+        usage: { total_tokens: 110, tool_uses: 1 },
+      })
       if (status === 'completed') expect(text).toContain('result &lt;ok&gt;')
       if (status === 'failed') expect(text).toContain('terminal &lt;failure&gt;')
       expect(await readFile(finished.outputFile, 'utf8')).not.toBe('')

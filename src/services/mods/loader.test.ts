@@ -65,6 +65,13 @@ test('admits state helpers inside a helper that receives the engine (#845)', asy
   expect(declaration.state?.writes).toEqual([{ plugin: 'example', key: 'n' }])
 })
 
+// Wording of official 2.1.329.
+test('a module that does not parse is named with where parsing stopped', async () => {
+  const input = await plugin({ 'main.ts': 'export const register = on => { on("tool.call", \n' })
+  await expect(loadModDeclaration(input)).rejects.toThrow(
+    `${join(input.pluginRoot, 'main.ts')} does not parse: Unexpected end of file (line 1, column 49)`)
+})
+
 test('still rejects a state helper given a non-engine value (#845)', async () => {
   const input = await plugin({
     'main.ts': `import { atom, read } from 'claude-code'
@@ -189,6 +196,23 @@ test.each([
   await expect(loadModDeclaration(input)).rejects.toThrow(/generator/)
 })
 
+test.each([
+  [`on('turn.step', async ($, e, next) => next(e))`, 'the hook on "turn.step" is not an async generator: turn.step streams, so it takes async function* ($, e, next) { ... }, which yields the chunks and returns the result'],
+  [`on('session.start', async function* ($, e, next) { return next(e) })`, 'the hook on "session.start" is an async generator: only a streaming event named as itself (turn.step, process.spawn) takes one; this pattern takes ($, e, next) => result'],
+  [`on('tool.call', ($, e, next) => next(e)).catch(async function* ($, e, next) { return next(e) })`, 'the .catch handler on "tool.call" is an async generator: only a streaming event named as itself (turn.step, process.spawn) takes one; this pattern takes ($, e, next) => result'],
+])('words a hook of the wrong generator form like 2.1.329: %s', async (source, message) => {
+  const input = await plugin({'main.ts': `export function register(on) { ${source}; }`})
+  await expect(loadModDeclaration(input)).rejects.toThrow(message)
+})
+
+test.each([
+  `export function* register(on) { on('session.start', async ($, e, next) => next(e)) }`,
+  `export function register(on) { on('session.start', function* ($, e, next) { return next(e) }) }`,
+])('admits a plain generator register or non-streaming hook like 2.1.329: %s', async source => {
+  const input = await plugin({'main.ts': source})
+  await expect(loadModDeclaration(input)).resolves.toBeDefined()
+})
+
 test('records literal environment reads and writes across entrypoints and imported helpers', async () => {
   const input = await plugin({
     'main.ts': `import { read } from './read'; export function register(on) {
@@ -238,7 +262,7 @@ test.each([
   const input = await plugin({
     'main.ts': `export function register(on) { on('tool.call', async ($, e) => ({result:await ${expression}})); }`,
   })
-  await expect(loadModDeclaration(input)).rejects.toThrow(/state access requires.*plugin.*key/i)
+  await expect(loadModDeclaration(input)).rejects.toThrow(/takes a reference whose plugin and key are string literals/)
 })
 
 test.each([
@@ -251,7 +275,7 @@ test.each([
   const input = await plugin({
     'main.ts': `export function register(on) { on('tool.call', async ($, e) => ({result:await ${expression}})); }`,
   })
-  await expect(loadModDeclaration(input)).rejects.toThrow(/environment.*literal|environment.*name/)
+  await expect(loadModDeclaration(input)).rejects.toThrow(/takes a literal name as its first argument|environment name must be/)
 })
 
 test('refuses dynamic environment names in imported helpers', async () => {
@@ -259,7 +283,7 @@ test('refuses dynamic environment names in imported helpers', async () => {
     'main.ts': `import { read } from './read'; export function register(on) { on('tool.call', ($, e) => read($, e.name)); }`,
     'read.ts': `export function read($, name) { return $.env.get(name); }`,
   })
-  await expect(loadModDeclaration(input)).rejects.toThrow(/environment.*literal/)
+  await expect(loadModDeclaration(input)).rejects.toThrow(/\$\.env\.get takes a literal name as its first argument.*\(got the variable name\)/)
 })
 
 test('rejects top-level await in imported files, including files also used as entrypoints', async () => {
@@ -271,7 +295,7 @@ test('rejects top-level await in imported files, including files also used as en
   await expect(loadModDeclaration({ ...input, entrypoints: [...input.entrypoints, join(input.pluginRoot, 'helper.ts')] })).rejects.toThrow('top-level await')
 })
 
-test('admits official active prompt capabilities while rejecting unknown ones', async () => {
+test('admits official active prompt capabilities and, like official, unknown ones', async () => {
   const result = await loadModDeclaration(await plugin({'main.ts': `export function register(on) {
     on('prompt.fill', ($, e, next) => next(e));
     on('prompt.suggest', ($, e, next) => next(e));
@@ -284,9 +308,9 @@ test('admits official active prompt capabilities while rejecting unknown ones', 
   }`}))
   expect(result.events).toEqual(['prompt.fill', 'prompt.suggest', 'tool.call'])
   expect(result.calls).toEqual(['prompt.fill', 'prompt.read', 'prompt.submit', 'prompt.suggest'])
-  await expect(loadModDeclaration(await plugin({'main.ts': `export function register(on) {
+  expect((await loadModDeclaration(await plugin({'main.ts': `export function register(on) {
     on('tool.call', async $ => ({result:await $.prompt.unknown({text:'x'})}));
-  }` }))).rejects.toThrow('unsupported core capability prompt.unknown')
+  }` }))).calls).toEqual(['prompt.unknown'])
 })
 
 test('admits active agent.spawn calls and records the capability', async () => {
@@ -296,10 +320,10 @@ test('admits active agent.spawn calls and records the capability', async () => {
   expect(result.calls).toEqual(['agent.spawn'])
 })
 
-test('rejects session.receive as an active plugin call', async () => {
-  await expect(loadModDeclaration(await plugin({'main.ts': `export function register(on) {
+test('scans session.receive as a call like official; the table has no such method to run', async () => {
+  expect((await loadModDeclaration(await plugin({'main.ts': `export function register(on) {
     on('tool.call', async $ => ({result:await $.session.receive({origin:{kind:'peer'},text:'x'})}));
-  }` }))).rejects.toThrow('unsupported core capability session.receive')
+  }` }))).calls).toEqual(['session.receive'])
 })
 
 test('admits positional MCP calls and records the capability', async () => {
@@ -319,14 +343,31 @@ test('admits hooks that observe and rewrite positional MCP calls', async () => {
   expect(result.events).toEqual(['mcp.call'])
 })
 
-test('tracks local helper arguments and const capability aliases by lexical binding', async () => {
+// Official 2.1.329 refuses each of these at load with this text (measured on its binary).
+test.each([
+  ['assigned', `let first; on('session.start', ($, e, next) => { first = $; return next(e) })`],
+  ['bound to a name', `on('session.start', ($, e, next) => { const { clock } = $; return next(e) })`],
+  ['bound to a name', `on('session.start', async ($, e, next) => { const a = await $; return next(e) })`],
+  ['passed as an argument', `on('tool.call', ($) => Object.isFrozen($))`],
+  ['passed as an argument', `const o = { f() {} }; on('tool.call', ($) => o.f($))`],
+  ['used in a BinaryExpression', `let first; on('tool.call', ($) => first === $)`],
+  ['returned', `function back(api) { return api }; on('tool.call', ($) => { back($) })`],
+  ['spread', `on('tool.call', ($) => ({ ...$ }))`],
+  ['put in an object', `on('tool.call', ($) => { const o = { $ } })`],
+  ['called', `on('tool.call', ($) => $())`],
+])('refuses a module where $ itself is %s, with the official text', async (how, body) => {
+  const input = await plugin({ 'main.ts': `export function register(on) { ${body} }` })
+  await expect(loadModDeclaration(input)).rejects.toThrow(new RegExp(`^example: .*main\\.ts, compiled line \\d+ \`[^\`]*\`: \\$ itself is ${how} \\(bound, passed, spread, returned or read\\); \\$ is always spelled \\$\\.noun\\.event\\(\\.\\.\\.\\) at the call site, on is always on\\("<event>", hook\\), and next\\.to always next\\.to\\(e, "<tier>"\\)$`))
+})
+
+// Official 2.1.329 reads next.to tiers only on the hook's own next; a helper's next.to is left to the host.
+test('tracks local helper arguments by lexical binding, without tiers from a helper', async () => {
   const input = await plugin({
     'main.ts': `function read(api, input, proceed) {
-      const host = api;
       const resume = proceed;
-      host.env.get('LOCAL_READ');
-      host.env.set('LOCAL_WRITE', 'value');
-      host.fs.ancestors({path:'.'});
+      api.env.get('LOCAL_READ');
+      api.env.set('LOCAL_WRITE', 'value');
+      api.fs.ancestors({path:'.'});
       return resume.to(input, 'append');
     }
     export function register(on) {
@@ -340,10 +381,10 @@ test('tracks local helper arguments and const capability aliases by lexical bind
   expect(result.events).toEqual(['session.end'])
   expect(result.calls).toEqual(['env.get', 'env.set', 'fs.ancestors'])
   expect(result.env).toEqual({ reads: ['LOCAL_READ'], writes: ['LOCAL_WRITE'] })
-  expect(result.nextTiers).toEqual(['append'])
+  expect(result.nextTiers).toEqual([])
 })
 
-test('scans module-local stable engine capture and frozen identity observation', async () => {
+test('refuses a module-local capture of $ and its identity observation', async () => {
   const input = await plugin({ 'main.ts': `let first, captured;
     export function register(on) {
       on('session.start', ($, e, next) => {
@@ -353,28 +394,21 @@ test('scans module-local stable engine capture and frozen identity observation',
         same:first === $, frozen:Object.isFrozen($), value:await captured(),
       }}));
     }` })
-  const result = await loadModDeclaration(input)
-  expect(result.events).toEqual(['session.start', 'tool.call'])
-  expect(result.calls).toEqual(['source.read'])
-  expect(result.env).toBeUndefined()
-  expect(result.nextTiers).toEqual([])
+  await expect(loadModDeclaration(input)).rejects.toThrow('$ itself is assigned')
 })
 
-test('tracks local let initializers and homogeneous reassignment before reading captures', async () => {
+test('refuses let initializers and reassignment of $ itself', async () => {
   const input = await plugin({ 'main.ts': `let first;
     export function register(on) {
       on('tool.call', ($, e, next) => {
         first.env.get('CAPTURE_READ');
         let local = $; local = first; local.env.set('CAPTURE_WRITE', 'value');
-        let resume = next; resume = next; return resume.to(e, 'append');
+        return next(e);
       });
       on('session.start', ($) => { first = $; first = $; });
       on('session.end', ($) => first !== $);
     }` })
-  const result = await loadModDeclaration(input)
-  expect(result.calls).toEqual(['env.get', 'env.set'])
-  expect(result.env).toEqual({ reads: ['CAPTURE_READ'], writes: ['CAPTURE_WRITE'] })
-  expect(result.nextTiers).toEqual(['append'])
+  await expect(loadModDeclaration(input)).rejects.toThrow('$ itself is bound to a name')
 })
 
 test.each([
@@ -404,7 +438,7 @@ test.each([
       on('tool.call', ($, e, next) => { ${body} });
       on('session.start', ($) => { first = $; });
     }` })
-  await expect(loadModDeclaration(input)).rejects.toThrow(/unsupported|literal|escape|assignment/)
+  await expect(loadModDeclaration(input)).rejects.toThrow(/unsupported|literal|escape|assignment|itself|used as a value|assigned to another name/)
 })
 
 test.each([
@@ -457,15 +491,13 @@ test('specializes a captured helper used before its assignment', async () => {
   const result = await loadModDeclaration(input)
   expect(result.calls).toEqual(['env.get'])
   expect(result.env).toEqual({ reads: ['CAPTURED_HELPER'], writes: [] })
-  expect(result.nextTiers).toEqual(['core'])
+  expect(result.nextTiers).toEqual([])
 })
 
 test.each([
   `return api.env.get(input.name)`,
-  `return resume.to(input, input.tier)`,
   `return unknown(api)`,
-  `return api.tool.unknown(input)`,
-])('retains env, tiers and callee admission in captured helpers: %s', async body => {
+])('retains env and callee admission in captured helpers: %s', async body => {
   const input = await plugin({ 'main.ts': `let captured;
     export function register(on) {
       on('tool.call', ($, e, next) => captured($, e, next));
@@ -474,7 +506,7 @@ test.each([
   await expect(loadModDeclaration(input)).rejects.toThrow(/unsupported|literal|escape/)
 })
 
-test('keeps capture bindings separate across lexical shadows and same-name modules', async () => {
+test('refuses a capture of $ whatever the lexical shadows and same-name modules', async () => {
   const input = await plugin({
     'main.ts': `import { read } from './selected'; import './decoy'; let first;
       export function register(on) {
@@ -488,9 +520,7 @@ test('keeps capture bindings separate across lexical shadows and same-name modul
     'selected.ts': `export function read(api) { let first = api; return first.env.get('LOCAL_CAPTURE'); }`,
     'decoy.ts': `let first = external; first = other; unknown(first);`,
   })
-  const result = await loadModDeclaration(input)
-  expect(result.calls).toEqual(['env.get'])
-  expect(result.env).toEqual({ reads: ['LOCAL_CAPTURE', 'MODULE_CAPTURE'], writes: [] })
+  await expect(loadModDeclaration(input)).rejects.toThrow('$ itself is')
 })
 
 test.each([
@@ -511,7 +541,7 @@ test.each([
   const input = await plugin({ 'main.ts': `export function register(on) {
     on('tool.call', ($, e) => { ${body} });
   }` })
-  await expect(loadModDeclaration(input)).rejects.toThrow(/unsupported|escape/)
+  await expect(loadModDeclaration(input)).rejects.toThrow(/unsupported|escape|itself|used as a value/)
 })
 
 test('treats for-of initialization as an unknown write to a local capture', async () => {
@@ -527,16 +557,7 @@ test('does not admit a replaced isFrozen through an alias of the builtin Object'
   const input = await plugin({ 'main.ts': `const Builtin = Object;
     Builtin.isFrozen = unknown;
     export function register(on) { on('tool.call', ($) => Object.isFrozen($)); }` })
-  await expect(loadModDeclaration(input)).rejects.toThrow(/escape/)
-})
-
-test('does not confuse destructuring property keys with capture writes', async () => {
-  const input = await plugin({ 'main.ts': `let first;
-    export function register(on) {
-      on('session.start', ($) => { first = $; });
-      on('tool.call', ($, e) => { let value; ({first:value} = e); return first.clock.now(); });
-    }` })
-  expect((await loadModDeclaration(input)).calls).toEqual(['clock.now'])
+  await expect(loadModDeclaration(input)).rejects.toThrow(/escape|itself/)
 })
 
 test.each([
@@ -545,7 +566,7 @@ test.each([
 ])('rejects identity observation after builtin mutation: %s', async mutation => {
   const input = await plugin({ 'main.ts': `${mutation};
     export function register(on) { on('tool.call', ($) => Object.isFrozen($)); }` })
-  await expect(loadModDeclaration(input)).rejects.toThrow(/escape/)
+  await expect(loadModDeclaration(input)).rejects.toThrow(/escape|itself/)
 })
 
 test.each([
@@ -553,13 +574,13 @@ test.each([
   `resume.to(e, 'unknown')`,
   `unknown(resume)`,
   `resume['to'](e, 'core')`,
-])('retains Next restrictions through a module let capture: %s', async expression => {
+])('refuses a module let capture of next: %s', async expression => {
   const input = await plugin({ 'main.ts': `let resume;
     export function register(on) {
       on('tool.call', ($, e) => ${expression});
       on('session.start', ($, e, next) => { resume = next; });
     }` })
-  await expect(loadModDeclaration(input)).rejects.toThrow(/unsupported|literal|escape/)
+  await expect(loadModDeclaration(input)).rejects.toThrow('"next" (the hook\'s next) is assigned to another name')
 })
 
 test.each([
@@ -577,22 +598,21 @@ test.each([
   else {
     const result = await loadModDeclaration(input)
     expect(result.calls).toEqual(body.startsWith('api.') ? ['env.get'] : [])
-    expect(result.nextTiers).toEqual(body.startsWith('resume.') ? ['core'] : [])
+    expect(result.nextTiers).toEqual([])
   }
 })
 
-test('tracks a module capture exported from a later imported module', async () => {
+test('refuses a module capture of next exported from a later imported module', async () => {
   const input = await plugin({
     'main.ts': `import { first } from './other'; export function register(on) {
-      on('tool.call', () => first.env.get('IMPORTED_CAPTURE'));
+      on('tool.call', ($, e) => first.to(e, 'core'));
     }`,
     'other.ts': `export let first; export function register(on) {
-      on('session.start', ($) => { first = $; });
+      on('session.start', ($, e, next) => { first = next; });
     }`,
   })
-  const result = await loadModDeclaration({ ...input, entrypoints: [...input.entrypoints, join(input.pluginRoot, 'other.ts')] })
-  expect(result.calls).toEqual(['env.get'])
-  expect(result.env).toEqual({ reads: ['IMPORTED_CAPTURE'], writes: [] })
+  await expect(loadModDeclaration({ ...input, entrypoints: [...input.entrypoints, join(input.pluginRoot, 'other.ts')] }))
+    .rejects.toThrow('"next" (the hook\'s next) is assigned to another name')
 })
 
 test.each([
@@ -605,19 +625,17 @@ test.each([
   const input = await plugin({ 'main.ts': `export function register(on) {
     on('tool.call', ($, e) => { ${body} });
   }` })
-  await expect(loadModDeclaration(input)).rejects.toThrow(/unsupported|escape|assignment/)
+  await expect(loadModDeclaration(input)).rejects.toThrow(/unsupported|escape|assignment|itself/)
 })
 
 test.each([
-  `let first = $; const firstLater = () => first.env.get('LOCAL_CLOSURE'); firstLater()`,
-  `let first = $; { let first = e; unknown(first); } first.env.get('LOCAL_CLOSURE')`,
-])('preserves local capture closures without confusing ordinary shadows: %s', async body => {
+  `let first = next; const firstLater = () => first.to(e, 'core'); firstLater()`,
+  `let first = next; { let first = e; unknown(first); } first.to(e, 'core')`,
+])('refuses a local capture of next: %s', async body => {
   const input = await plugin({ 'main.ts': `export function register(on) {
-    on('tool.call', ($, e) => { ${body} });
+    on('tool.call', ($, e, next) => { ${body} });
   }` })
-  const result = await loadModDeclaration(input)
-  expect(result.calls).toEqual(['env.get'])
-  expect(result.env).toEqual({ reads: ['LOCAL_CLOSURE'], writes: [] })
+  await expect(loadModDeclaration(input)).rejects.toThrow('"next" (the hook\'s next) is bound to another name')
 })
 
 test.each([
@@ -629,7 +647,7 @@ test.each([
   const input = await plugin({ 'main.ts': `export function register(on) {
     on('tool.call', ($, e) => { ${body} });
   }` })
-  await expect(loadModDeclaration(input)).rejects.toThrow(/escape/)
+  await expect(loadModDeclaration(input)).rejects.toThrow(/escape|itself/)
 })
 
 test('rejects a same-name imported Object instead of assuming the builtin', async () => {
@@ -639,24 +657,25 @@ test('rejects a same-name imported Object instead of assuming the builtin', asyn
     }`,
     'object.ts': `export const Object = {isFrozen:unknown};`,
   })
-  await expect(loadModDeclaration(input)).rejects.toThrow(/escape/)
+  await expect(loadModDeclaration(input)).rejects.toThrow(/escape|itself/)
 })
 
-test('tracks captured method aliases and a single stable helper target', async () => {
-  const input = await plugin({ 'main.ts': `let read, write, to, captured;
+test('refuses a captured next.to alias', async () => {
+  const input = await plugin({ 'main.ts': `let to, captured;
     function helper(api) { return api.clock.now(); }
     export function register(on) {
-      on('tool.call', ($, e) => {
-        read('METHOD_READ'); write('METHOD_WRITE', 'value'); captured($); return to(e, 'core');
-      });
-      on('session.start', ($, e, next) => {
-        read = $.env.get; write = $.env.set; to = next.to; captured = helper; captured = helper;
-      });
+      on('tool.call', ($, e) => { captured($); return to(e, 'core'); });
+      on('session.start', ($, e, next) => { to = next.to; captured = helper; captured = helper; });
     }` })
-  const result = await loadModDeclaration(input)
-  expect(result.calls).toEqual(['clock.now', 'env.get', 'env.set'])
-  expect(result.env).toEqual({ reads: ['METHOD_READ'], writes: ['METHOD_WRITE'] })
-  expect(result.nextTiers).toEqual(['core'])
+  await expect(loadModDeclaration(input)).rejects.toThrow('next.to is used as a value (bound, passed or read)')
+})
+
+test('refuses a captured method alias of $ with the official text', async () => {
+  const input = await plugin({ 'main.ts': `let read;
+    export function register(on) {
+      on('session.start', ($, e, next) => { read = $.env.get; return next(e); });
+    }` })
+  await expect(loadModDeclaration(input)).rejects.toThrow('main.ts, compiled line 4 `read = $.env.get;`: $.env.get is used as a value (an event of $ bound, passed or read) instead of called; $ is always spelled')
 })
 
 test.each([
@@ -667,15 +686,14 @@ test.each([
   const input = await plugin({ 'main.ts': `export function register(on) {
     on('tool.call', ($, e, next) => { ${body} });
   }` })
-  await expect(loadModDeclaration(input)).rejects.toThrow(/mixed.*assignments/)
+  await expect(loadModDeclaration(input)).rejects.toThrow(/mixed.*assignments|used as a value/)
 })
 
-test('allows supported capabilities through stable local aliases and helper returns', async () => {
+test('allows supported capabilities through helper returns', async () => {
   const input = await plugin({ 'main.ts': `export function register(on) {
     on('tool.call', async ($, e) => {
-      let first; first = $; const alias = first;
       function fetch(api, input) { return api.http.fetch(input); }
-      await alias.http.fetch(e);
+      await $.http.fetch(e);
       return fetch($, e);
     });
   }` })
@@ -688,16 +706,15 @@ test('follows renamed imports, re-exports and method aliases without guessing pa
       export function register(on) { on('tool.call', ($, e, next) => invoke($, e, next)); }`,
     'barrel.ts': `export { work as forwarded } from './helper';`,
     'helper.ts': `export function work(value, input, continuation) {
-      const api = value; const env = api.env; const read = env.get;
-      const write = api.env.set; const resume = continuation; const to = resume.to;
-      read('IMPORTED_READ'); write('IMPORTED_WRITE', 'value');
+      const resume = continuation; const to = resume.to;
+      value.env.get('IMPORTED_READ'); value.env.set('IMPORTED_WRITE', 'value');
       return to({...input, budget:resume.budget}, 'core');
     }`,
   })
   const result = await loadModDeclaration(input)
   expect(result.calls).toEqual(['env.get', 'env.set'])
   expect(result.env).toEqual({ reads: ['IMPORTED_READ'], writes: ['IMPORTED_WRITE'] })
-  expect(result.nextTiers).toEqual(['core'])
+  expect(result.nextTiers).toEqual([])
 })
 
 test.each([
@@ -715,7 +732,7 @@ test('does not treat a helper return as an engine.create handler return', async 
         return (await reveal($, e, next)).tool.register(e);
       }); }`,
   })
-  await expect(loadModDeclaration(input)).rejects.toThrow(/escape/)
+  await expect(loadModDeclaration(input)).rejects.toThrow('"next" is passed on or bound inside an engine.create hook (its value is $)')
 })
 
 test.each([
@@ -726,12 +743,11 @@ test.each([
   `function helper(api) { unknown(api) }; helper($)`,
   `function helper(api) { return api }; helper($).clock.now()`,
   `function helper(api) { const read = api.env.get; return read(e.name) }; helper($)`,
-  `function helper(resume) { const to = resume.to; return to(e, e.tier) }; helper(next)`,
   `function helper(api) { api.clock.now() }; { const helper = external; helper($) }`,
   `function helper(api) { api.clock.now() }; function wrapper(helper) { helper($) }; wrapper(external)`,
 ])('rejects untrackable or inadmissible helper capability flow: %s', async body => {
   const input = await plugin({ 'main.ts': `export function register(on) { on('tool.call', ($, e, next) => { ${body} }); }` })
-  await expect(loadModDeclaration(input)).rejects.toThrow(/unsupported|literal|escape/)
+  await expect(loadModDeclaration(input)).rejects.toThrow(/unsupported|literal|escape|itself|used as a value/)
 })
 
 test('follows the selected module and lexical binding, not same-name or conventional parameters', async () => {
@@ -753,17 +769,18 @@ test('follows the selected module and lexical binding, not same-name or conventi
   const result = await loadModDeclaration(input)
   expect(result.calls).toEqual(['env.get', 'fs.read'])
   expect(result.env).toEqual({ reads: ['SELECTED'], writes: [] })
-  expect(result.nextTiers).toEqual(['append'])
+  expect(result.nextTiers).toEqual([])
 })
 
-test('allows direct engine noun forwarding only at the engine.create return boundary', async () => {
+// Official 2.1.329 holds the value of next(e) at engine.create to the rule for $.
+test('refuses an engine noun of next(e) bound to a name inside engine.create', async () => {
   const input = await plugin({ 'main.ts': `export function register(on) {
     on('engine.create', async ($, e, next) => {
       const below = await next(e); const clock = below.clock;
       await clock.now(); return { ...below, clock };
     });
   }` })
-  expect((await loadModDeclaration(input)).calls).toEqual(['clock.now'])
+  await expect(loadModDeclaration(input)).rejects.toThrow('$.clock is used as a value (a noun of $ bound, passed or read)')
 })
 
 test('rejects renaming env into store in an engine provider return', async () => {
@@ -771,7 +788,7 @@ test('rejects renaming env into store in an engine provider return', async () =>
     on('engine.create', async ($, e, next) => { const below = await next(e); return {...below, store:below.env}; });
     on('tool.call', ($) => $.store.get('HIDDEN_ENV_NAME'));
   }` })
-  await expect(loadModDeclaration(input)).rejects.toThrow(/noun.*alias|alias.*noun/)
+  await expect(loadModDeclaration(input)).rejects.toThrow('$.env is used as a value (a noun of $ bound, passed or read)')
 })
 
 test('rejects renaming a core noun into a custom provider to bypass call admission', async () => {
@@ -779,7 +796,7 @@ test('rejects renaming a core noun into a custom provider to bypass call admissi
     on('engine.create', async ($, e, next) => { const below = await next(e); return {...below, safe:below.tool}; });
     on('session.start', ($, e) => $.safe.register(e));
   }` })
-  await expect(loadModDeclaration(input)).rejects.toThrow(/noun.*alias|alias.*noun/)
+  await expect(loadModDeclaration(input)).rejects.toThrow('$.tool is used as a value (a noun of $ bound, passed or read)')
 })
 
 test('rejects engine nouns hidden in ordinary objects inside engine.create', async () => {
@@ -789,7 +806,7 @@ test('rejects engine nouns hidden in ordinary objects inside engine.create', asy
       hidden.clock.now(); return below;
     });
   }` })
-  await expect(loadModDeclaration(input)).rejects.toThrow(/escape/)
+  await expect(loadModDeclaration(input)).rejects.toThrow('$.clock is used as a value (a noun of $ bound, passed or read)')
 })
 
 test('rejects an engine returned by recursively calling an inline named handler as a helper', async () => {
@@ -800,14 +817,14 @@ test('rejects an engine returned by recursively calling an inline named handler 
       return hidden.tool.register(e);
     });
   }` })
-  await expect(loadModDeclaration(input)).rejects.toThrow(/escape/)
+  await expect(loadModDeclaration(input)).rejects.toThrow('"next" is passed on or bound inside an engine.create hook (its value is $)')
 })
 
 test('rejects a hidden engine returned through a Next method alias', async () => {
   const input = await plugin({ 'main.ts': `export function register(on) {
     on('engine.create', async ($, e, next) => { const to = next.to; return (await to(e, 'core')).tool.register(e); });
   }` })
-  await expect(loadModDeclaration(input)).rejects.toThrow(/escape/)
+  await expect(loadModDeclaration(input)).rejects.toThrow('next.to is used as a value (bound, passed or read) instead of called as next.to(e, "<tier>")')
 })
 
 test('rejects unresolved higher-order helper targets even with a known capability argument', async () => {
@@ -823,7 +840,7 @@ test('rejects capability member growth in recursive helpers', async () => {
     'main.ts': `function descend(api) { return descend(api.more); }
       export function register(on) { on('tool.call', ($) => descend($)); }`,
   })
-  await expect(loadModDeclaration(input)).rejects.toThrow(/static.*capability|capabilit.*static/)
+  await expect(loadModDeclaration(input)).rejects.toThrow('$.more is used as a value (a noun of $ bound, passed or read)')
 })
 
 test('builds module bindings before inspecting imported top-level initializer calls', async () => {
@@ -835,16 +852,14 @@ test('builds module bindings before inspecting imported top-level initializer ca
   expect((await loadModDeclaration(input)).calls).toEqual([])
 })
 
-test('records two specializations of one helper without mixing capabilities and Next', async () => {
+test('refuses an event of $ passed to a helper with the official text', async () => {
   const input = await plugin({
     'main.ts': `function invoke(fn, value) { return fn(value); }
       export function register(on) { on('tool.call', ($, e, next) => {
         invoke($.clock.now, e); return invoke(next, e);
       }); }`,
   })
-  const result = await loadModDeclaration(input)
-  expect(result.calls).toEqual(['clock.now'])
-  expect(result.nextTiers).toEqual([])
+  await expect(loadModDeclaration(input)).rejects.toThrow('$.clock.now is used as a value (an event of $ bound, passed or read) instead of called')
 })
 
 test('rejects spread arguments that obscure helper capability parameter positions', async () => {
@@ -862,7 +877,7 @@ test('rejects capability aliases hidden in catch destructuring defaults', async 
     }
     export function register(on) { on('tool.call', ($) => helper($)); }`,
   })
-  await expect(loadModDeclaration(input)).rejects.toThrow(/alias\/escape/)
+  await expect(loadModDeclaration(input)).rejects.toThrow('$ itself is used in a AssignmentPattern')
 })
 
 test('rejects reassignment of a helper through a loop target', async () => {
@@ -872,13 +887,11 @@ test('rejects reassignment of a helper through a loop target', async () => {
   await expect(loadModDeclaration(input)).rejects.toThrow(/assignment/)
 })
 
-test('preserves direct method aliases and local closure helpers with precise calls', async () => {
+test('preserves local closure helpers with precise calls', async () => {
   const input = await plugin({ 'main.ts': `export function register(on) {
     on('session.start', ($, e, next) => {
-      const invoke = $.clock.now;
       const helper = api => api.clock.sleep(e);
-      const alias = next;
-      invoke(e); helper($); return alias(e);
+      $.clock.now(e); helper($); return next(e);
     });
   }` })
   const result = await loadModDeclaration(input)
@@ -896,7 +909,7 @@ test('resolves the official self-namespace default re-export helper pattern', as
   })
   const result = await loadModDeclaration(input)
   expect(result.calls).toEqual([])
-  expect(result.nextTiers).toEqual(['append'])
+  expect(result.nextTiers).toEqual([])
 })
 
 test('follows a named default-exported helper through a renamed re-export', async () => {
@@ -933,10 +946,10 @@ test('rejects genuinely ambiguous helper star exports', async () => {
   await expect(loadModDeclaration(input)).rejects.toThrow('ambiguous helper export')
 })
 
-test('tracks namespace and star re-export helpers, multi-hop calls, and recursive bindings', async () => {
+test('tracks star re-export helpers, multi-hop calls, and recursive bindings', async () => {
   const input = await plugin({
-    'main.ts': `import * as helpers from './barrel'; export function register(on) {
-      on('tool.call', ($, e, next) => helpers.work($, e, next));
+    'main.ts': `import { work } from './barrel'; export function register(on) {
+      on('tool.call', ($, e, next) => work($, e, next));
     }`,
     'barrel.ts': `export * from './helper';`,
     'helper.ts': `import { leaf as finish } from './leaf';
@@ -952,7 +965,7 @@ test('tracks namespace and star re-export helpers, multi-hop calls, and recursiv
   const result = await loadModDeclaration(input)
   expect(result.calls).toEqual(['env.get'])
   expect(result.env).toEqual({ reads: ['MULTIHOP'], writes: [] })
-  expect(result.nextTiers).toEqual(['core'])
+  expect(result.nextTiers).toEqual([])
 })
 
 test('tracks renamed capabilities, closures, provider function parameters, and catch handlers lexically', async () => {
@@ -960,17 +973,17 @@ test('tracks renamed capabilities, closures, provider function parameters, and c
     'main.ts': `export function register(listen) {
       listen('engine.create', async (host, input, resume) => {
         const beneath = await resume(input)
-        function calculate(host) { return host + 1 }
+        function calculate(value) { return value + 1 }
         return { ...beneath, arithmetic: {
           add: async (left, right, third) => ({ value: calculate(left.value) + right }),
           time: async (input) => beneath.clock.now(input),
         } }
       })
       listen('session.start', async (host, input, resume) => {
-        const calculate = (host, resume) => host + resume
-        { const host = { tool: { register() {} } }; host.tool.register() }
-        for (const host of [1]) calculate(host, 2)
-        try { calculate(1, 2) } catch (host) { String(host) }
+        const calculate = (left, right) => left + right
+        { const other = { tool: { register() {} } }; other.tool.register() }
+        for (const item of [1]) calculate(item, 2)
+        try { calculate(1, 2) } catch (error) { String(error) }
         const captured = () => host.arithmetic.add({ value: 2 })
         await captured()
         return resume(input)
@@ -986,6 +999,19 @@ test('tracks renamed capabilities, closures, provider function parameters, and c
   expect(result.calls).toEqual(['arithmetic.add', 'clock.now', 'clock.sleep'])
 })
 
+test.each([
+  `const h = async ($, e, next) => next(e)`,
+  `const h = function ($, e, next) { return next(e) }`,
+])('admits a hook bound to a top-level const like official: %s', async binding => {
+  const input = await plugin({ 'main.ts': `${binding}\nexport function register(on) { on('session.start', h) }` })
+  expect((await loadModDeclaration(input)).events).toEqual(['session.start'])
+})
+
+test('refuses a hook bound with let', async () => {
+  const input = await plugin({ 'main.ts': `let h = async ($, e, next) => next(e)\nexport function register(on) { on('session.start', h) }` })
+  await expect(loadModDeclaration(input)).rejects.toThrow('the hook "h" is not a function declared at the top of this file')
+})
+
 test('rejects registration handle escape that would hide catch-handler capabilities', async () => {
   const input = await plugin({ 'main.ts': `export function register(on) {
     const handle = on('tool.call', (host, event, next) => next(event))
@@ -995,11 +1021,17 @@ test('rejects registration handle escape that would hide catch-handler capabilit
 })
 
 test.each([
-  `on('engine.create', async (host, e, next) => { const engine = await next.to(e, 'core'); return engine.tool.unknown(e) })`,
   `on('engine.create', async (host, e, next) => (await next(e)).tool.call(e))`,
   `on('engine.create', async (host, e, next) => { const reveal = () => below; const below = await next(e); return reveal().tool.call(e) })`,
   `on('engine.create', async (host, e, next) => { const below = await next(e); function reveal() { return below }; return reveal().tool.call(e) })`,
   `on('engine.create', async (host, e, next) => { const below = await next(e); const reveal = () => ({ ...below }); return reveal().tool.call(e) })`,
+])('loads an engine.create escape official fails only at engine.create: %s', async body => {
+  const input = await plugin({ 'main.ts': `export function register(on) { ${body} }` })
+  expect((await loadModDeclaration(input)).validation.engineSpelling).toBeUndefined()
+  expect((await loadModDeclaration({ ...input, readsEngineForm: true })).validation.engineSpelling).toMatch(/escape/)
+})
+
+test.each([
   `on('tool.call', function(host, e, next) { return arguments[0].tool.register(e) })`,
   `const extra = register; extra((name, callback) => callback({}, {}, () => ({})))`,
 ])('rejects untracked capability escape: %s', async body => {
@@ -1011,20 +1043,19 @@ test.each([
   [`on(['tool.call'], () => {})`, /literal/],
   [`const event = 'tool.call'; on(event, () => {})`, /literal/],
   [`on('tool.call', (e) => true, () => {})`, /matcher/],
-  [`on('tool.call', handler)`, /inline/],
+  [`on('tool.call', handler)`, /the hook "handler" is not a function declared at the top of this file/],
   [`on?.('tool.call', () => {})`, /optional/],
-  [`on('turn.step', () => {})`, /async generators/],
+  [`on('turn.step', () => {})`, /the hook on "turn\.step" is not an async generator: turn\.step streams/],
   [`const alias = on; alias('tool.call', () => {})`, /alias/],
-  [`on('session.start', ($, e, next) => $.tool.unknown(e))`, /unsupported core capability/],
-  [`on('session.start', ($, e, next) => $.tool['register'](e))`, /computed/],
+  [`on('session.start', ($, e, next) => $.tool['register'](e))`, /\$\.tool is used as a value/],
   [`on('session.start', ($, e, next) => $['clock'].now(e))`, /computed/],
-  [`on('session.start', ($, e, next) => $.clock['now'](e))`, /computed/],
-  [`on('session.start', ($, e, next) => $.clock?.now(e))`, /optional/],
-  [`on('session.start', ($, e, next) => $.clock.now?.(e))`, /optional/],
-  [`on('session.start', ($, e, next) => { const { clock } = $; clock.now(e) })`, /alias/],
+  [`on('session.start', ($, e, next) => $.clock['now'](e))`, /\$\.clock is used as a value/],
+  [`on('session.start', ($, e, next) => $.clock?.now(e))`, /\$\.clock is used as a value/],
+  [`on('session.start', ($, e, next) => $.clock.now?.(e))`, /\$\.clock\.now is used as a value \(an event of \$ bound, passed or read\) instead of called/],
+  [`on('session.start', ($, e, next) => { const { clock } = $; clock.now(e) })`, /\$ itself is bound to a name/],
   [`on('session.start', ($, e, next) => next.to(e, e.tier))`, /literal/],
-  [`on('session.start', ($, e, next) => next['to'](e, 'core'))`, /literal/],
-  [`on('session.start', ($, e, next) => next.to(e, 'unknown'))`, /literal/],
+  [`on('session.start', ($, e, next) => next['to'](e, 'core'))`, /computed member access on "next"/],
+  [`on('session.start', ($, e, next) => next.to(e, 'unknown'))`, /names "unknown", which is not a tier a dispatch continues at/],
   [`on('engine.create', ($, e, next) => next(e)).catch(() => {})`, /engine.create catch/],
   [`on('session.start', ({ clock }, e, next) => clock.now(e))`, /parameters/],
   [`on('session.start', ($, ...args) => args[1].to(args[0], 'core'))`, /parameters/],
@@ -1035,22 +1066,45 @@ test.each([
 })
 
 test.each([
-  [`import fs from 'node:fs'; export function register(on) {}`, /bare/],
-  [`import 'some-package'; export function register(on) {}`, /bare/],
-  [`import '/absolute.js'; export function register(on) {}`, /bare/],
+  [`import fs from 'node:fs'; export function register(on) {}`, /by relative path and "claude-code", nothing else/],
+  [`import 'some-package'; export function register(on) {}`, /by relative path and "claude-code", nothing else/],
+  [`import '/absolute.js'; export function register(on) {}`, /by relative path and "claude-code", nothing else/],
   [`import { on } from 'claude-code'; export function register(listen) {}`, /claude-code runtime exports only atom, derive, memberOf, read and update/],
-  [`export default function register(on) {}`, /named register/],
+  [`export default function register(on) {}`, /no export named register/],
   [`export { register } from './helper.ts'`, /re-exported register/],
   [`import { register } from './helper.ts'; export { register }`, /re-exported register/],
   [`export function register(on) { import('./helper.ts') }`, /dynamic import/],
   [`export function register(on) { if (false) import('./helper.ts') }`, /dynamic import/],
-  [`export function register(on) { require('./helper.ts') }`, /unsupported/],
-  [`export function register(on) { eval('1') }`, /unsupported/],
-  [`export function register(on) { new Function('return 1') }`, /unsupported/],
   [`export function register(on) { return import.meta.url }`, /unsupported/],
 ])('rejects unsupported module syntax: %s', async (source, diagnostic) => {
   const input = await plugin({ 'main.ts': source, 'helper.ts': 'export function register(on) {}' })
   await expect(loadModDeclaration(input)).rejects.toThrow(diagnostic)
+})
+
+test.each([
+  `export function register(on) { require('./helper.ts') }`,
+  `export function register(on) { eval('1') }`,
+  `export function register(on) { new Function('return 1') }`,
+  `export function register(on) { on('session.start', async ($, e, next) => { await (await $).clock.now(); return next(e) }) }`,
+  `export function register(on) { on('session.start', async ($, e, next) => { await $.clock.constructor(); return next(e) }) }`,
+  `export function register(on) { on('session.start', ($, e, next) => $.tool.__proto__(e)) }`,
+])('admits what official scans past and leaves to run time: %s', async source => {
+  await expect(loadModDeclaration(await plugin({ 'main.ts': source }))).resolves.toBeDefined()
+})
+
+test.each([
+  `on('session.start', async ($, e, next) => { [1].map(($) => $); return next(e) })`,
+  `on('session.start', async ($, e, next) => { try {} catch ($) {} return next(e) })`,
+  `on('session.start', async (host, e, next) => { function inner(host) {} inner(1); return next(e) })`,
+])('refuses a second declaration of the name holding $ like official: %s', async body => {
+  await expect(loadModDeclaration(await plugin({ 'main.ts': `export function register(on) { ${body} }` })))
+    .rejects.toThrow('(which holds $) is declared again (shadowed)')
+})
+
+test('refuses a second declaration of the continuation like official', async () => {
+  await expect(loadModDeclaration(await plugin({ 'main.ts': `export function register(on) {
+    on('session.start', async ($, e, next) => { [1].map((next) => next); return next(e) })
+  }` }))).rejects.toThrow('"next" (the continuation) is declared again (shadowed); rename the inner binding')
 })
 
 test.each([
@@ -1105,6 +1159,7 @@ test('loads a direct .cts ESM entrypoint', async () => {
   expect(declaration.modules[0]?.source).not.toContain('event: string')
 })
 
+// Official 2.1.329 runs a .js, .mjs or .cjs file as written.
 test('resolves an extensionless import to a .cjs ESM module and snapshots its source', async () => {
   const input = await plugin({
     'main.ts': `import { value } from './helper'; export function register(on) { on('tool.call', () => ({ result: value })) }`,
@@ -1114,7 +1169,7 @@ test('resolves an extensionless import to a .cjs ESM module and snapshots its so
   const original = await loadModDeclaration(input)
 
   expect(original.links).toContainEqual({ from: input.entrypoints[0], specifier: './helper', to: helper })
-  expect(original.modules).toContainEqual({ path: helper, source: expect.stringContaining('value = "first"') })
+  expect(original.modules).toContainEqual({ path: helper, source: `export const value = 'first'` })
   await writeFile(helper, `export const value = 'second'`)
   expect((await loadModDeclaration(input)).fingerprint).not.toBe(original.fingerprint)
 })
@@ -1242,22 +1297,22 @@ test('normalizes actual VM registrations and keeps scan consistency for every pa
   }])).toThrow('absent from scan')
 })
 
-test('rejects an unsupported capability hidden in an imported helper', async () => {
+test('follows an unknown capability into an imported helper', async () => {
   const input = await plugin({
     'main.ts': `import { helper } from './helper.js'; export function register(on) {
       on('session.start', (host, e, next) => helper(host))
     }`,
     'helper.js': `export function helper(value) { return value.tool.unknown({}) }`,
   })
-  await expect(loadModDeclaration(input)).rejects.toThrow('unsupported core capability tool.unknown')
+  expect((await loadModDeclaration(input)).calls).toEqual(['tool.unknown'])
 })
 
 test('collects a renamed Next parameter from the selected module despite a same-name decoy', async () => {
   const input = await plugin({
     'main.ts': `import { helper } from './selected'; import './decoy'; export function register(on) {
-      on('tool.describe', ($, e, next) => helper(e, next));
+      on('tool.describe', helper);
     }`,
-    'selected.ts': `export function helper(e, value) { return value.to(e, 'append'); }`,
+    'selected.ts': `export function helper($, e, value) { return value.to(e, 'append'); }`,
     'decoy.ts': `export function helper(next, e) { return next.to(e, 'core'); }`,
   })
   const result = await loadModDeclaration(input)
@@ -1268,10 +1323,10 @@ test('collects a renamed Next parameter from the selected module despite a same-
 test('does not approve an imported capability helper through an unrelated same-name function', async () => {
   const input = await plugin({
     'main.ts': `import { helper } from './unsafe.js'; import './safe.js'; export function register(on) {
-      on('tool.describe', ($, e, next) => helper(e, next))
+      on('tool.describe', ($, e, next) => helper(e, $))
     }`,
     'unsafe.js': `export function helper(e, value) { return unknown(value) }`,
-    'safe.js': `export function helper(next, e) { return next(e) }`,
+    'safe.js': `export function helper(api, e) { return api.clock.now() }`,
   })
   await expect(loadModDeclaration(input)).rejects.toThrow('helpers')
 })
@@ -1286,7 +1341,7 @@ test('tracks passing the whole engine to an imported capability helper', async (
   expect((await loadModDeclaration(input)).calls).toEqual(['clock.now'])
 })
 
-test('scans capabilities and tiers in imported helpers that receive next', async () => {
+test('loads an imported helper that receives next without listing its tiers', async () => {
   const input = await plugin({
     'main.ts': `import { continuePastUsers } from './helper.js'; export function register(on) {
       on('tool.describe', ($, e, next) => continuePastUsers(e, next))
@@ -1295,7 +1350,7 @@ test('scans capabilities and tiers in imported helpers that receive next', async
   })
   const result = await loadModDeclaration(input)
   expect(result.events).toEqual(['tool.describe'])
-  expect(result.nextTiers).toEqual(['append'])
+  expect(result.nextTiers).toEqual([])
 })
 
 test('enforces lexical and realpath containment for entrypoints and relative imports', async () => {
@@ -1306,13 +1361,13 @@ test('enforces lexical and realpath containment for entrypoints and relative imp
   })
   await symlink(outside.entrypoints[0]!, join(input.pluginRoot, 'escape.ts'))
   await symlink(join(input.pluginRoot, 'inside.ts'), join(input.pluginRoot, 'safe.ts'))
-  await expect(loadModDeclaration(input)).rejects.toThrow('realpath is outside')
-  await expect(loadModDeclaration({ ...input, entrypoints: [join(input.pluginRoot, 'escape.ts')] })).rejects.toThrow('realpath is outside')
+  await expect(loadModDeclaration(input)).rejects.toThrow('cannot import "./escape.ts" (from main.ts): no such file under')
+  await expect(loadModDeclaration({ ...input, entrypoints: [join(input.pluginRoot, 'escape.ts')] })).rejects.toThrow("resolves outside the plugin's folder")
   await expect(loadModDeclaration({ ...input, entrypoints: outside.entrypoints })).rejects.toThrow('outside plugin root')
   await expect(loadModDeclaration({ ...input, entrypoints: ['inside.ts'] })).rejects.toThrow('absolute')
   expect((await loadModDeclaration({ ...input, entrypoints: [join(input.pluginRoot, 'safe.ts')] })).modules).toHaveLength(1)
   await writeFile(input.entrypoints[0]!, `import '../${outside.pluginRoot.split('/').at(-1)}/main.ts'; export function register(on) {}`)
-  await expect(loadModDeclaration(input)).rejects.toThrow('outside plugin root')
+  await expect(loadModDeclaration(input)).rejects.toThrow("it is outside the plugin's folder")
   await mkdir(join(input.pluginRoot, 'directory.ts'))
   await expect(loadModDeclaration({ ...input, entrypoints: [join(input.pluginRoot, 'directory.ts')] })).rejects.toThrow('regular file')
 })
@@ -1446,12 +1501,12 @@ test('rejects escaping directory symlinks and unsupported relative module format
   const outside = await plugin({ 'helper.ts': 'export const value = 1' })
   const input = await plugin({ 'main.ts': `import './linked/helper.ts'; export function register(on) {}` })
   await symlink(outside.pluginRoot, join(input.pluginRoot, 'linked'))
-  await expect(loadModDeclaration(input)).rejects.toThrow('realpath is outside')
+  await expect(loadModDeclaration(input)).rejects.toThrow(`cannot import "./linked/helper.ts" (from main.ts): no such file under ${input.pluginRoot}`)
   await writeFile(input.entrypoints[0]!, `import './data.json'; export function register(on) {}`)
   await writeFile(join(input.pluginRoot, 'data.json'), '{}')
   await expect(loadModDeclaration(input)).rejects.toThrow('TS/JS ESM')
   await writeFile(input.entrypoints[0]!, `import './missing.ts'; export function register(on) {}`)
-  await expect(loadModDeclaration(input)).rejects.toThrow('cannot resolve relative import')
+  await expect(loadModDeclaration(input)).rejects.toThrow('cannot import "./missing.ts" (from main.ts): no such file under')
 })
 
 test('snapshots a TS entrypoint and collects literal registrations and capabilities', async () => {

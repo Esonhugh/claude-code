@@ -40,6 +40,8 @@ import {
 } from '../../Tool.js'
 import type { BashToolInput } from '../../tools/BashTool/BashTool.js'
 import { AGENT_TOOL_NAME } from '../../tools/AgentTool/constants.js'
+import { ASYNC_AGENT_ALLOWED_TOOLS, COORDINATOR_MODE_ALLOWED_TOOLS } from '../../constants/tools.js'
+import { isEnvTruthy } from '../../utils/envUtils.js'
 import { startSpeculativeClassifierCheck } from '../../tools/BashTool/bashPermissions.js'
 import { BASH_TOOL_NAME } from '../../tools/BashTool/toolName.js'
 import { codeModeOnlyToolSuffix, codeModeRefusesDirectCall, isCodeModeEnabled } from '../../tools/REPLTool/codeModeGate.js'
@@ -129,6 +131,7 @@ import {
 } from '../../utils/toolSearch.js'
 import {
   getConnectionTimeoutMs,
+  getToolListRefresh,
   McpAuthError,
   McpToolCallError_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
 } from '../mcp/client.js'
@@ -150,9 +153,10 @@ import {
 import { isAnt } from 'src/utils/userType.js'
 import {
   runModToolCall,
+  runAdmittedModTool,
   type ModToolExecutionRecord,
 } from '../mods/toolAdapter.js'
-import { createToolCatalogForContext } from '../mods/toolCatalog.js'
+import { createToolCatalogForContext, isToolOffered } from '../mods/toolCatalog.js'
 import { createModToolHost } from '../mods/toolHost.js'
 import { captureModSessionUsage } from '../mods/sessionUsage.js'
 
@@ -354,7 +358,7 @@ export type McpServerType =
   | 'claudeai-proxy'
   | undefined
 
-function findMcpServerConnection(
+export function findMcpServerConnection(
   toolName: string,
   mcpClients: MCPServerConnection[],
 ): MCPServerConnection | undefined {
@@ -475,6 +479,12 @@ const SWITCHABLE_BUILT_IN_TOOLS = new Set([
   'LSP',
 ])
 
+function isCoordinatorModeActive(): boolean {
+  if (!feature('COORDINATOR_MODE')) return false
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  return (require('../../coordinator/coordinatorMode.js') as typeof import('../../coordinator/coordinatorMode.js')).isCoordinatorMode()
+}
+
 /**
  * Why a built-in tool the model called is missing, as official 2.1.311 words
  * it, so the model stops retrying it.
@@ -485,6 +495,7 @@ export function unknownToolSuffix(
   sessionToolNames: readonly string[] = [],
   embeddedSearch = hasEmbeddedSearchTools(),
   subagent = getAgentContext() !== undefined,
+  coordinator = isCoordinatorModeActive(),
 ): string {
   const codeModeOnly = codeModeOnlyToolSuffix(toolName, sessionToolNames)
   if (codeModeOnly) return codeModeOnly
@@ -503,7 +514,20 @@ export function unknownToolSuffix(
       ? `. ${toolName} is disabled for this session, in subagents as well as here.`
       : ''
   }
-  return !known.isEnabled() || getDenyRuleForTool(context, known)
+  const disabled = !known.isEnabled() || getDenyRuleForTool(context, known) !== null
+  // Like official 2.1.329: a coordinator reaching for a worker's tool is pointed at a worker.
+  if (
+    coordinator &&
+    !subagent &&
+    !isEnvTruthy(process.env.CLAUDE_CODE_SIMPLE) &&
+    !disabled &&
+    known.name !== REPL_TOOL_NAME &&
+    ASYNC_AGENT_ALLOWED_TOOLS.has(known.name) &&
+    !COORDINATOR_MODE_ALLOWED_TOOLS.has(known.name) &&
+    sessionToolNames.includes(AGENT_TOOL_NAME)
+  )
+    return `. ${toolName} is not available to you as the coordinator \u2014 run it from a worker via the ${AGENT_TOOL_NAME} tool instead.`
+  return disabled
     ? `. ${toolName} is disabled for this session, in subagents as well as here.`
     : `. ${toolName} is not among the tools available here. Continue with the tools you have.`
 }
@@ -538,6 +562,28 @@ export async function* runToolUse(
       toolName,
       toolUseContext.getAppState().mcp.clients,
     )
+    // The server may have announced this tool a moment ago: its
+    // tools/list_changed refresh is still running, so the pool lacks the tool.
+    const listRefresh = server && getToolListRefresh(server.name)
+    if (listRefresh) {
+      // The refresh is shared, so an aborted call leaves it running.
+      const { signal } = toolUseContext.abortController
+      await Promise.race([
+        listRefresh,
+        new Promise<void>(resolve => {
+          if (signal.aborted) resolve()
+          else signal.addEventListener('abort', () => resolve(), { once: true })
+        }),
+      ])
+      const tools = refreshTools()
+      if (findToolByName(tools, toolName)) {
+        yield* runToolUse(toolUse, assistantMessage, canUseTool, {
+          ...toolUseContext,
+          options: { ...toolUseContext.options, tools },
+        })
+        return
+      }
+    }
     if (isWaitablePendingMcpServer(server)) {
       const wait = await waitForPendingMcpTool(
         toolName,
@@ -597,6 +643,10 @@ export async function* runToolUse(
 
   // Code Mode: a tool hidden from the API answers as missing to a model call.
   if (tool && codeModeRefusesDirectCall(tool, currentTools, toolUseContext)) tool = undefined
+
+  const offerSnapshot = toolUseContext.modsSnapshot
+  if (tool && offerSnapshot?.hasHooks('tool.offer') && !toolUseContext.modToolCallResult && !toolUseContext.replScriptCall &&
+      !(await isToolOffered(tool, offerSnapshot, toolUseContext.agentId, toolUseContext.agentType, toolUseContext.abortController.signal))) tool = undefined
 
   // Check if the tool exists
   if (!tool) {
@@ -777,7 +827,7 @@ function streamedCheckPermissionsAndCallTool(
     : toolUseContext
   const closeNotice = snapshot?.toolNotices?.open(toolUseID, toolUseContext.modSpawnedBy)
   const wrapped = snapshot !== undefined &&
-    (snapshot.hasHooks('tool.call') || toolUseContext.modToolCallResult !== undefined)
+    (snapshot.hasHooks('tool.call') || snapshot.hasHooks('tool.run', { tool: tool.name }) || toolUseContext.modToolCallResult !== undefined)
   const managedPass: ManagedPreToolUsePass = {}
   const core = (
     args: Record<string, unknown>,
@@ -1074,6 +1124,46 @@ export function buildSchemaNotSentHint(
   )
 }
 
+/**
+ * Appended to an MCP tool's own error when the model called the tool without
+ * having seen its schema: the error may be about the input, and the model has
+ * nothing to correct it against. Null if the schema was sent.
+ */
+export function buildInputSchemaNotInPromptHint(
+  tool: Tool,
+  messages: Message[],
+  tools: readonly { name: string }[],
+): string | null {
+  if (tool.inputJSONSchema === undefined) return null
+  if (!isToolSearchEnabledOptimistic()) return null
+  if (!isToolSearchToolAvailable(tools)) return null
+  if (!isDeferredTool(tool)) return null
+  if (extractDiscoveredToolNames(messages).has(tool.name)) return null
+  const loadTool = `call ${TOOL_SEARCH_TOOL_NAME} with query "select:${tool.name}" to load the tool, then call it again.`
+  // Say it once per tool: a repeat means the hint did not help.
+  const alreadyHinted = messages.some(
+    message =>
+      message.type === 'user' &&
+      Array.isArray(message.message.content) &&
+      message.message.content.some(
+        block =>
+          block.type === 'tool_result' &&
+          typeof block.content === 'string' &&
+          block.content.endsWith(loadTool),
+      ),
+  )
+  if (alreadyHinted) return null
+  const notInPrompt = `\n\nThis tool's input schema was not in your prompt when you called it. `
+  const schema = jsonStringify(tool.inputJSONSchema)
+  if (schema.length > 10_000) {
+    return `${notInPrompt}If the error above is about the input, ${loadTool}`
+  }
+  return (
+    `${notInPrompt}The input schema is: ${schema}\n` +
+    `If your input does not match this schema, correct it and call the tool again. If it matches, the error above has another cause. If the corrected call fails the same way, ${loadTool}`
+  )
+}
+
 async function checkPermissionsAndCallTool(
   tool: Tool,
   toolUseID: string,
@@ -1342,6 +1432,46 @@ async function checkPermissionsAndCallTool(
       case 'additionalContext':
         resultingMessages.push(result.message)
         break
+      case 'defer': {
+        if (!toolUseContext.options.isNonInteractiveSession) {
+          logForDebugging(
+            `Hook ${result.hookName} returned permissionDecision=defer in interactive mode; ignoring (defer is print-mode only)`,
+            { level: 'warn' },
+          )
+          break
+        }
+        const batchSize = Array.isArray(assistantMessage.message.content)
+          ? assistantMessage.message.content.filter(
+              block => block.type === 'tool_use',
+            ).length
+          : 1
+        if (batchSize > 1) {
+          logForDebugging(
+            `Hook ${result.hookName} returned permissionDecision=defer but ${batchSize} tool calls are in this batch; ignoring (defer is solo-only — siblings would be orphaned on resume)`,
+            { level: 'warn' },
+          )
+          break
+        }
+        getStatsStore()?.observe(
+          'pre_tool_hook_duration_ms',
+          Date.now() - preToolHookStart,
+        )
+        // No tool_result: the call stays open in the transcript, and
+        // `-p --resume` finds this marker and runs it through PreToolUse again.
+        resultingMessages.push({
+          message: createAttachmentMessage({
+            type: 'hook_deferred_tool',
+            toolUseID,
+            toolName: tool.name,
+            toolInput: processedInput as Record<string, unknown>,
+            hookName: result.hookName,
+            hookEvent: 'PreToolUse',
+            permissionMode:
+              toolUseContext.getAppState().toolPermissionContext.mode,
+          }),
+        })
+        return resultingMessages
+      }
       case 'stop':
         getStatsStore()?.observe(
           'pre_tool_hook_duration_ms',
@@ -1349,8 +1479,13 @@ async function checkPermissionsAndCallTool(
         )
         resultingMessages.push({
           message: createUserMessage({
-            content: [createToolResultStopMessage(toolUseID)],
-            toolUseResult: `Error: ${stopReason}`,
+            content: [
+              {
+                ...createToolResultStopMessage(toolUseID),
+                ...(result.stopReason && { content: result.stopReason }),
+              },
+            ],
+            toolUseResult: `Error: ${result.stopReason ?? stopReason}`,
             sourceToolAssistantUUID: assistantMessage.uuid,
           }),
         })
@@ -1778,34 +1913,41 @@ async function checkPermissionsAndCallTool(
       executionRecord.input = callInput
       if (tool.isReadOnly(callInput)) executionRecord.isReadOnly = true
     }
-    toolUseContext.onReplToolCall?.()
-    const result = await tool.call(
-      callInput,
-      {
-        ...toolUseContext,
-        onReplToolCall: undefined,
-        // ToolSearch consumes description admission and Agent consumes
-        // agent.offer dispatch admission. Other background/nested tools must not
-        // retain an invocation snapshot past the executor's release.
-        ...(toolUseContext.modsSnapshot &&
-        tool.name !== TOOL_SEARCH_TOOL_NAME &&
-        tool.name !== AGENT_TOOL_NAME &&
-        tool.name !== 'SendMessage'
-          ? { modsSnapshot: undefined }
-          : {}),
-        modToolCallResult: undefined,
-        toolUseId: toolUseID,
-        userModified: permissionDecision.userModified ?? false,
-      },
-      canUseTool,
-      assistantMessage,
-      progress => {
-        onToolProgress({
-          toolUseID: progress.toolUseID,
-          data: progress.data,
-        })
-      },
-    )
+    const run = (abortController: AbortController) => {
+      toolUseContext.onReplToolCall?.()
+      return tool.call(
+        callInput,
+        {
+          ...toolUseContext,
+          onReplToolCall: undefined,
+          abortController,
+          // ToolSearch consumes description admission and Agent consumes
+          // agent.offer dispatch admission. Other background/nested tools must not
+          // retain an invocation snapshot past the executor's release.
+          ...(toolUseContext.modsSnapshot &&
+          tool.name !== TOOL_SEARCH_TOOL_NAME &&
+          tool.name !== AGENT_TOOL_NAME &&
+          tool.name !== 'SendMessage'
+            ? { modsSnapshot: undefined }
+            : {}),
+          modToolCallResult: undefined,
+          toolUseId: toolUseID,
+          userModified: permissionDecision.userModified ?? false,
+        },
+        canUseTool,
+        assistantMessage,
+        progress => {
+          onToolProgress({
+            toolUseID: progress.toolUseID,
+            data: progress.data,
+          })
+        },
+      )
+    }
+    const snapshot = toolUseContext.modsSnapshot
+    const result = snapshot?.hasHooks('tool.run', {tool:tool.name})
+      ? await runAdmittedModTool(snapshot, tool, callInput, toolUseID, toolUseContext, executionRecord, run)
+      : await run(toolUseContext.abortController)
     if (executionRecord) {
       executionRecord.hasResult = true
       executionRecord.result = result.data
@@ -2334,6 +2476,22 @@ async function checkPermissionsAndCallTool(
         ...(mcpServerScope && { mcp_server_scope: mcpServerScope }),
       })
     }
+    const inputSchemaHint =
+      error instanceof
+        McpToolCallError_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS &&
+      !toolUseContext.replScriptCall
+        ? buildInputSchemaNotInPromptHint(
+            tool,
+            toolUseContext.messages,
+            toolUseContext.options.tools,
+          )
+        : null
+    if (inputSchemaHint) {
+      logEvent('tengu_deferred_tool_schema_not_sent', {
+        toolName: sanitizeToolNameForAnalytics(tool.name),
+        isMcp: tool.isMcp ?? false,
+      })
+    }
     const content = formatError(error)
 
     // Determine if this was a user interrupt
@@ -2366,7 +2524,7 @@ async function checkPermissionsAndCallTool(
           content: [
             {
               type: 'tool_result',
-              content,
+              content: content + (inputSchemaHint ?? ''),
               is_error: true,
               tool_use_id: toolUseID,
             },

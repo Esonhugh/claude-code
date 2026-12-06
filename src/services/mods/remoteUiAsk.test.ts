@@ -42,22 +42,24 @@ test('asks only the first client that answers a request and reads its composer',
   expect(sent).toEqual([{ subtype: 'ui_prompt_read', surface: 'desktop', client_id: 'a' }])
 })
 
-test('an unanswered read is the empty box and an unanswered fill or suggest is false', async () => {
+test('an unanswered read is the empty box and an unanswered copy reports unanswered', async () => {
   const host = createModRemoteUiHost({ clients: () => [desktop('a')], ask: async () => undefined })
   expect(await host.prompt.read()).toEqual({ text: '', cursor: 0 })
   expect(await host.prompt.fill({ text: 'x', mode: 'replace' })).toEqual({ isFilled: false })
   expect(await host.prompt.suggest!('x', 'owner')).toBe(false)
-  expect(await host.copy('x', 'desktop', 'p')).toBe(false)
+  expect(await host.copy('x', 'desktop', 'p')).toEqual({ isCopied: false, reason: 'unanswered' })
   expect(await host.selection()).toBeUndefined()
 })
 
-test('no answering client: fill refuses no_composer and copy reports nobody there', async () => {
+test('no answering client or explicit decline: fill refuses no_composer and copy reports no-clipboard', async () => {
   const sent: Sent[] = []
   const host = createModRemoteUiHost({ clients: () => [], ask: async request => { sent.push(request); return {} } })
   expect(await host.prompt.fill({ text: 'x', mode: 'append' })).toEqual({ isFilled: false, refusal: 'no_composer' })
-  expect(await host.copy('x', 'desktop', 'p')).toBeUndefined()
+  expect(await host.copy('x', 'desktop', 'p')).toEqual({ isCopied: false, reason: 'no-clipboard' })
   expect(await host.prompt.read()).toEqual({ text: '', cursor: 0 })
   expect(sent).toEqual([])
+  const declined = createModRemoteUiHost({ clients: () => [desktop('a')], ask: async () => ({ copied: false }) })
+  expect(await declined.copy('x', 'desktop', 'p')).toEqual({ isCopied: false, reason: 'no-clipboard' })
 })
 
 test('fill carries mode and normalized decorations, omitting an empty list', async () => {
@@ -71,6 +73,17 @@ test('fill carries mode and normalized decorations, omitting an empty list', asy
   expect(sent).toEqual([
     { subtype: 'ui_prompt_fill', surface: 'desktop', client_id: 'a', text: 'hello', mode: 'insert', decorations: [{ start: 0, end: 5, bold: true }] },
     { subtype: 'ui_prompt_fill', surface: 'desktop', client_id: 'a', text: 'hi', mode: 'replace' },
+  ])
+})
+
+test('paint updates one opaque layer without asking for a fill or rewriting text', async () => {
+  const sent: Sent[] = []
+  const host = createModRemoteUiHost({ clients: () => [desktop('a')], ask: async request => { sent.push(request); return {painted:true} } })
+  expect(await host.prompt.paint!('owner', {text:'hi',decorations:[{start:0,end:9,bold:true}]})).toBe(true)
+  expect(await host.prompt.paint!('owner', {decorations:[]})).toBe(true)
+  expect(sent).toEqual([
+    {subtype:'ui_prompt_paint',client_id:'a',surface:'desktop',layer:'owner',text:'hi',decorations:[{start:0,end:2,bold:true}]},
+    {subtype:'ui_prompt_paint',client_id:'a',surface:'desktop',layer:'owner'},
   ])
 })
 
@@ -129,7 +142,7 @@ test('a headless plugin reaches the attached client composer, clipboard and sele
     prompt: () => host.prompt,
     uiSelection: () => host.selection(),
     uiCopy: async ({ text, surface }, plugin) =>
-      surface !== 'terminal' && await host.copy(text, surface, plugin) ? { isCopied: true } : { isCopied: false, reason: 'no-clipboard' },
+      surface !== 'terminal' ? host.copy(text, surface, plugin) : { isCopied: false, reason: 'no-clipboard' },
   })
   bound.runtime = value
   value.remoteClients.attach({ surface: 'desktop', clientId: 'silent' })

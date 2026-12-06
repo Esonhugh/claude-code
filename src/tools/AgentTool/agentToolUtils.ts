@@ -20,6 +20,10 @@ import {
   logEvent,
 } from '../../services/analytics/index.js'
 import { clearDumpState } from '../../services/api/dumpPrompts.js'
+import { providerForAgent } from '../../services/mods/agentOffer.js'
+import { deliverAgentReport } from '../../services/mods/agentReport.js'
+import type { ModSnapshot } from '../../services/mods/runtime.js'
+import { updateTaskState } from '../../utils/task/framework.js'
 import {
   getMcpPrefix,
   getMcpServerRuleNames,
@@ -45,6 +49,7 @@ import {
   isLocalAgentTask,
   refreshLastAssistantProgress,
   killAsyncAgent,
+  type LocalAgentTaskState,
   type ProgressTracker,
   updateAgentProgress as updateAsyncAgentProgress,
   updateProgressFromMessage,
@@ -79,10 +84,16 @@ import { isInProcessTeammate } from '../../utils/teammateContext.js'
 import { getTokenCountFromUsage } from '../../utils/tokens.js'
 import { EXIT_PLAN_MODE_V2_TOOL_NAME } from '../ExitPlanModeTool/constants.js'
 import { SYNTHETIC_OUTPUT_TOOL_NAME } from '../SyntheticOutputTool/SyntheticOutputTool.js'
+import { subagentToolsUsedLine } from '../PollTool/toolsUsed.js'
 import {
+  isHandbackProvenanceEnabled,
+  subagentHandbackReport,
   subagentResultText,
   takeSubagentHandbackResult,
+  withHarnessNote,
+  withSubagentHandbackReport,
 } from '../../utils/subagentHandback.js'
+import type { SubagentHandbackOutcome } from '../../utils/subagentHandback.js'
 import {
   AGENT_TOOL_NAME,
   LEGACY_AGENT_TOOL_NAME,
@@ -90,7 +101,7 @@ import {
 } from './constants.js'
 import type { AgentDefinition } from './loadAgentsDir.js'
 import { parkAgentForChildren } from './backgroundOwner.js'
-import { MAX_SUBAGENT_DEPTH } from './subagentDepth.js'
+import { getMaxSubagentDepth } from './subagentDepth.js'
 import {
   CODE_MODE_ONLY_TOOLS,
   POLL_TOOL_NAME,
@@ -148,7 +159,7 @@ export function filterToolsForAgent({
   return tools.filter(tool => {
     // An agent at the nesting limit cannot spawn, so it never sees the Agent tool.
     if (
-      agentDepth >= MAX_SUBAGENT_DEPTH &&
+      agentDepth >= getMaxSubagentDepth() &&
       (toolMatchesName(tool, AGENT_TOOL_NAME) ||
         toolMatchesName(tool, LEGACY_AGENT_TOOL_NAME))
     ) {
@@ -509,6 +520,8 @@ export const agentToolResultSchema = lazySchema(() =>
     // 'flagged' hold the delivered report (a flagged one under its review
     // warning, the first harness note); 'withheld' delivered nothing.
     handback: z.enum(['send', 'flagged', 'withheld']).optional(),
+    // The SubagentHandback call that delivered a 'send' or 'flagged' report.
+    handbackToolUseId: z.string().optional(),
     harnessNoteCount: z.number().optional(),
     harnessTailCount: z.number().optional(),
     harnessSectionHash: z.string().optional(),
@@ -542,21 +555,46 @@ export class AgentApiError extends Error {
   constructor(
     message: string,
     readonly quotaLimits: ClaudeAILimits | undefined,
+    /** The API error as the response said it, which a workflow agent's row shows. */
+    readonly responseText?: string,
   ) {
     super(message)
   }
 }
 
-export function getAgentTerminalError(messages: MessageType[]): Error | undefined {
+// Like official 2.1.329, a run that ended on an API error fails with the termination text,
+// which the task's error, its SDK task_notification summary and the parent's notice all show.
+export function getAgentTerminalError(messages: MessageType[], runModel: string): Error | undefined {
   const lastAssistantMessage = getLastAssistantMessage(messages)
   if (!lastAssistantMessage?.isApiErrorMessage && !lastAssistantMessage?.error) {
     return undefined
   }
-  const message = extractTextContent(lastAssistantMessage.message.content, '\n').trim()
+  const text = extractTextContent(lastAssistantMessage.message.content, '\n').trim()
+  const message = agentApiTerminationText(messages, runModel) ?? text
   return new AgentApiError(
     message || errorMessage(lastAssistantMessage.error) || 'Agent API request failed',
     lastAssistantMessage.error === 'rate_limit' ? lastAssistantMessage.quotaLimits : undefined,
+    text || undefined,
   )
+}
+
+/**
+ * Official 2.1.329 AgentApiErrorTerminationError's text for a run whose last
+ * response is an API error, with what places it: the error type, HTTP status,
+ * request id and the model a request reached (the run's model unless the response names another).
+ */
+export function agentApiTerminationText(messages: MessageType[], runModel: string): string | undefined {
+  const last = getLastAssistantMessage(messages)
+  if (!last?.isApiErrorMessage) return undefined
+  const text = extractTextContent(last.message.content, '\n')
+  const sent = last.apiErrorStatus !== undefined || !!last.requestId
+  const details = [
+    last.error && `error type ${String(last.error)}`,
+    last.apiErrorStatus !== undefined && `HTTP ${last.apiErrorStatus}`,
+    last.requestId && `request id ${last.requestId}`,
+    sent && `model sent to the API: ${last.requestedModel ?? runModel}`,
+  ].filter((detail): detail is string => typeof detail === 'string')
+  return `Agent terminated early due to an API error: ${details.length > 0 ? `${text} (${details.join(', ')})` : text}`
 }
 
 export function countToolUses(messages: MessageType[]): number {
@@ -643,7 +681,7 @@ export function finalizeAgentTool(
   if (lastAssistantMessage === undefined) {
     throw new Error('No assistant messages found')
   }
-  const terminalError = getAgentTerminalError(agentMessages)
+  const terminalError = getAgentTerminalError(agentMessages, resolvedAgentModel)
   if (terminalError) throw terminalError
   const unresolvedToolUses = findUnresolvedToolUses(agentMessages)
   if (unresolvedToolUses.length > 0) {
@@ -699,11 +737,11 @@ export function finalizeAgentTool(
   }
 
   const turnLimit = turnLimitFromMessages(agentMessages)
+  let cutoffNote: string | undefined
   if (turnLimit !== undefined) {
     // Same notice as official 2.1.311, so the parent continues the agent
     // instead of taking the partial output as its report.
-    const note = `NOTE: this agent stopped at its ${turnLimit}-turn limit before finishing.${content.length === 0 ? ' It was still calling tools and had produced no report.' : ' The text below is PARTIAL output; treat it as incomplete.'} Send the agent a message (${SEND_MESSAGE_TOOL_NAME}) to let it continue from where it stopped.\n`
-    content = [{ type: 'text', text: note }, ...content]
+    cutoffNote = `NOTE: this agent stopped at its ${turnLimit}-turn limit before finishing.${content.length === 0 ? ' It was still calling tools and had produced no report.' : ' The text below is PARTIAL output; treat it as incomplete.'} Send the agent a message (${SEND_MESSAGE_TOOL_NAME}) to let it continue from where it stopped.\n`
   }
 
   const structuredOutput = structuredOutputFromMessages(agentMessages)
@@ -712,11 +750,13 @@ export function finalizeAgentTool(
     agentId,
     !ONE_SHOT_BUILTIN_AGENT_TYPES.has(agentType),
   )
+  // The cutoff note is the harness's: a note above the report once framed.
+  const own = cutoffNote === undefined ? { content } : withHarnessNote({ content: content as AgentToolResult['content'] }, cutoffNote)
   return {
     agentId,
     agentType,
     // @ts-ignore - recovered code
-    content,
+    ...own,
     ...handback,
     totalDurationMs: Date.now() - startTime,
     totalTokens,
@@ -769,6 +809,7 @@ export async function classifyHandoffIfNeeded({
   abortSignal,
   subagentType,
   totalToolUseCount,
+  onReview,
 }: {
   agentMessages: MessageType[]
   tools: Tools
@@ -776,6 +817,7 @@ export async function classifyHandoffIfNeeded({
   abortSignal: AbortSignal
   subagentType: string
   totalToolUseCount: number
+  onReview?: (review:'cleared'|'flagged'|'unavailable') => void
 }): Promise<string | null> {
   if (feature('TRANSCRIPT_CLASSIFIER')) {
     if (toolPermissionContext.mode !== 'auto') return null
@@ -799,6 +841,7 @@ export async function classifyHandoffIfNeeded({
       abortSignal,
     )
 
+    onReview?.(classifierResult.unavailable ? 'unavailable' : classifierResult.shouldBlock ? 'flagged' : 'cleared')
     const handoffDecision = classifierResult.unavailable
       ? 'unavailable'
       : classifierResult.shouldBlock
@@ -875,6 +918,236 @@ export function extractPartialResult(
   return undefined
 }
 
+type AgentReportReview = { review: 'cleared' | 'flagged' | 'refused' | 'unavailable' | 'none' | 'off'; warning?: string }
+type AgentReportAnswer = { text: string; review: AgentReportReview['review']; warning?: string } | { consumed: string }
+type AgentReport = { text: string; review: () => Promise<AgentReportReview>; handback?: SubagentHandbackOutcome; handbackToolUseId?: string }
+
+/** Who a run reports as to agent.report; read at launch, as a task drops its agent when the run ends. */
+export type AgentReportTarget = { agent: AgentDefinition; parentAgentId?: string }
+
+/** Whether the mode runs auto mode's hand-off review; agent.report reports `off` where it does not. */
+const handoffReviewRuns = (toolPermissionContext: ToolPermissionContext): boolean =>
+  feature('TRANSCRIPT_CLASSIFIER') ? toolPermissionContext.mode === 'auto' : false
+
+/** A failed or stopped run's report: nothing reviewed it, `none` in auto mode and `off` in a mode with no review. */
+export const unreviewedAgentReport = (text: string, toolUseContext: Pick<ToolUseContext, 'getAppState'>): AgentReport => ({
+  text,
+  review: async () => ({ review: handoffReviewRuns(toolUseContext.getAppState().toolPermissionContext) ? 'none' : 'off' }),
+})
+
+/** auto mode's handoff review of a finished run, as agent.report's review. */
+export async function reviewAgentHandoff(
+  args: Omit<Parameters<typeof classifyHandoffIfNeeded>[0], 'onReview'>,
+): Promise<AgentReportReview> {
+  if (!handoffReviewRuns(args.toolPermissionContext)) return { review: 'off' }
+  let review: AgentReportReview['review'] = 'none'
+  const warning = await classifyHandoffIfNeeded({ ...args, onReview: value => { review = value } })
+  return { review, ...(warning && { warning }) }
+}
+
+/** A finished run's own report: a hand-back carries the verdict its call got; anything else is reviewed by `review`. */
+export function agentReportOf(result: AgentToolResult, review: () => Promise<AgentReportReview>): AgentReport {
+  if (result.handback === undefined) return { text: subagentResultText(result), review }
+  const { text, ...verdict } = subagentHandbackReport({ ...result, handback: result.handback })
+  return { text, review: async () => verdict, handback: result.handback, ...(result.handbackToolUseId !== undefined && { handbackToolUseId: result.handbackToolUseId }) }
+}
+
+/**
+ * agent.report between a run's end and its parent. With no hook, or no
+ * target (a workflow's agent()), only the review runs; its warning still
+ * reaches the parent.
+ */
+export async function reportAgentEnd(
+  snapshot: ModSnapshot | undefined,
+  target: AgentReportTarget | undefined,
+  agentId: string,
+  status: 'completed' | 'failed' | 'stopped',
+  report: AgentReport,
+): Promise<AgentReportAnswer> {
+  let reviewed: Promise<AgentReportReview> | undefined
+  const review = () => (reviewed ??= report.review())
+  const unreported = async () => {
+    const { review: verdict, warning } = await review()
+    return { text: report.text, review: verdict, ...(warning && { warning }) }
+  }
+  if (!target || !snapshot || !(snapshot.hasHooks('agent.report') || snapshot.agentReportWarnings?.has(agentId))) return unreported()
+  try {
+    const answer = await deliverAgentReport(snapshot, {
+      agentId,
+      subagentType: target.agent.agentType,
+      provider: providerForAgent(target.agent, snapshot),
+      ...(target.parentAgentId && { parentAgentId: target.parentAgentId }),
+      status,
+      text: report.text,
+    }, review)
+    return 'consumed' in answer ? answer : { text: answer.text, review: answer.review, ...(answer.warning && { warning: answer.warning }) }
+  } catch (error) {
+    // The parent still gets the run's own report, reviewed once.
+    logForDebugging(`agent.report failed for agent ${agentId}: ${errorMessage(error)}`, { level: 'warn' })
+    return unreported()
+  }
+}
+
+/** The result a parent reads once agent.report answered; a consumed report leaves only its reason. */
+export function applyAgentReport<T extends AgentToolResult>(result: T, report: AgentReport, answer: { text: string; warning?: string } | { consumed: string }): T {
+  if ('consumed' in answer) {
+    const { handback, handbackToolUseId: _call, harnessNoteCount: _notes, harnessTailCount: _tail, harnessSectionHash: _hash, ...rest } = result
+    // The reason is the mod's, not the agent's: with hand-back enabled a framed result shows it as a note with no report under it.
+    return withHarnessNote({ ...rest, ...(handback !== undefined && { handback: 'withheld' }), content: [] } as unknown as T, answer.consumed)
+  }
+  if (result.handback !== undefined) {
+    const own = subagentHandbackReport({ ...result, handback: result.handback })
+    if (answer.text === own.text && answer.warning === own.warning) return result
+    return { ...result, ...withSubagentHandbackReport({ ...result, handback: result.handback }, answer.text, answer.warning) }
+  }
+  // A rewritten report replaces the run's text and the harness notes over it.
+  const { harnessNoteCount: _notes, harnessTailCount: _tail, harnessSectionHash: _hash, ...rest } = result
+  const reported = answer.text === report.text ? result : { ...rest, content: [{ type: 'text' as const, text: answer.text }] } as T
+  return answer.warning ? withHarnessNote(reported, answer.warning) : reported
+}
+
+/** The report a finished run's result carries, without the harness's notes on it. */
+export function agentResultReport(result: Pick<AgentToolResult, 'content' | 'harnessNoteCount' | 'harnessTailCount'>): string {
+  return result.content.slice(result.harnessNoteCount ?? 0, result.content.length - (result.harnessTailCount ?? 0)).map(block => block.text).join('\n')
+}
+
+/**
+ * Official `gYo` (2.1.322): a foreground run's plain report gets a note naming
+ * the tools the subagent used that the parent has not seen yet. A script or
+ * workflow reading the result gets the bare report.
+ */
+export function withSubagentToolsUsed<T extends AgentToolResult>(result: T, agentMessages: MessageType[], toolUseContext: Pick<ToolUseContext, 'messages' | 'innerCall' | 'workflowAgentCall'>): T {
+  if (result.handback !== undefined || result.content.length <= (result.harnessNoteCount ?? 0) || toolUseContext.innerCall === true || toolUseContext.workflowAgentCall === true || !isHandbackProvenanceEnabled()) return result
+  const line = subagentToolsUsedLine(agentMessages, toolUseContext.messages)
+  return line === undefined ? result : withHarnessNote(result, `${line}\n`)
+}
+
+/** Runs `fn` on a snapshot of the mods now loaded, as a report can outlive the turn that started its run. */
+export async function withAgentReportSnapshot<T>(
+  toolUseContext: Pick<ToolUseContext, 'mods' | 'modsSnapshot'>,
+  fn: (snapshot: ModSnapshot | undefined) => Promise<T>,
+): Promise<T> {
+  let owned: ModSnapshot | undefined
+  try {
+    owned = toolUseContext.mods?.capture()
+  } catch (error) {
+    logForDebugging(`agent.report could not capture mods: ${errorMessage(error)}`, { level: 'warn' })
+  }
+  try {
+    return await fn(owned ?? toolUseContext.modsSnapshot)
+  } finally {
+    owned?.release()
+  }
+}
+
+type AgentNotice = Parameters<typeof enqueueAgentNotification>[0]
+
+/**
+ * The one end of a background run: agent.report, then the parent's
+ * notification, its result built by `message` from the answer. A consumed
+ * report notifies no one, but the run counts as notified so nothing waits on
+ * it. Returns the answer, or undefined when the run was already notified. A
+ * run stopped in a sweep counts as notified from the kill, yet still reports.
+ */
+export async function notifyAgentEnd(
+  toolUseContext: ToolUseContext,
+  target: AgentReportTarget | undefined,
+  notice: Omit<AgentNotice, 'finalMessage' | 'consumed'>,
+  report: AgentReport,
+  message: (answer: { text: string; warning?: string }) => string | undefined,
+  { deliver = true }: { deliver?: boolean } = {},
+): Promise<AgentReportAnswer | undefined> {
+  const task = (toolUseContext.getAppStateForTasks ?? toolUseContext.getAppState)().tasks[notice.taskId]
+  if (isLocalAgentTask(task) && task.notified && !task.waitingNotice && task.status !== 'killed') return undefined
+  const status = notice.status === 'killed' ? 'stopped' : notice.status
+  const answer = await withAgentReportSnapshot(toolUseContext, snapshot =>
+    reportAgentEnd(snapshot, target, notice.taskId, status, report))
+  if (!deliver) return answer
+  if ('consumed' in answer) enqueueAgentNotification({ ...notice, consumed: answer.consumed, ...(report.handback === 'withheld' && { handback: report.handback }) })
+  else enqueueAgentNotification({ ...notice, finalMessage: message(answer), ...reportForSdk(report, answer) })
+  return answer
+}
+
+/**
+ * How SDK hosts show a delivered report, as official 2.1.329: a hand-back as
+ * the report it delivered, anything else as its summary when no review of it
+ * is to come (`off`) and it carries no warning.
+ */
+function reportForSdk(report: AgentReport, answer: { text: string; review: AgentReportReview['review']; warning?: string }): Pick<AgentNotice, 'summaryIsReport' | 'handback' | 'handbackReport'> {
+  if (report.handback === undefined) return { summaryIsReport: answer.review === 'off' && !answer.warning && answer.text.trim() !== '' }
+  if (report.handback === 'withheld') return { handback: 'withheld' }
+  return { handback: answer.warning ? 'flagged' : 'send', handbackReport: {
+    text: answer.text,
+    ...(answer.warning && { warning: answer.warning }),
+    ...(report.handbackToolUseId !== undefined && { toolUseId: report.handbackToolUseId }),
+  } }
+}
+
+/** auto mode's review of a finished background run; a review that fails is a post-processing warning. */
+export function backgroundHandoffReview({
+  taskId,
+  agentMessages,
+  toolUseContext,
+  abortSignal,
+  subagentType,
+  totalToolUseCount,
+  setAppState,
+  failureWarning,
+}: {
+  taskId: string
+  agentMessages: MessageType[]
+  toolUseContext: ToolUseContext
+  abortSignal: AbortSignal
+  subagentType: string
+  totalToolUseCount: number
+  setAppState: SetAppState
+  failureWarning: string
+}): () => Promise<AgentReportReview> {
+  return async () => {
+    try {
+      return await reviewAgentHandoff({
+        agentMessages,
+        tools: toolUseContext.options.tools,
+        toolPermissionContext: toolUseContext.getAppState().toolPermissionContext,
+        abortSignal,
+        subagentType,
+        totalToolUseCount,
+      })
+    } catch (error) {
+      logForDebugging(
+        `Agent handoff classification failed after completion: ${errorMessage(error)}`,
+        { level: 'warn' },
+      )
+      addAgentTaskWarning(taskId, failureWarning, setAppState)
+      return { review: 'unavailable', warning: failureWarning }
+    }
+  }
+}
+
+/**
+ * The notification text for a finished background run once agent.report
+ * answered: a hand-back's warning is its first line, a plain result's a
+ * paragraph above it.
+ */
+export function reportedAgentMessage(result: AgentToolResult, answer: { text: string; warning?: string }, prefix?: string): string {
+  const plain = result.handback === undefined
+  const reported = applyAgentReport(result, agentReportOf(result, async () => ({ review: 'none' })), plain ? { text: answer.text } : answer)
+  return [prefix, plain ? answer.warning : undefined, subagentResultText(reported)].filter(Boolean).join('\n\n')
+}
+
+/** A parked owner's last notification: it reports once its own agents have, with the result it parked on. */
+export function parkedAgentEnd(
+  toolUseContext: ToolUseContext,
+  target: AgentReportTarget | undefined,
+  review: () => Promise<AgentReportReview>,
+): NonNullable<Parameters<typeof parkAgentForChildren>[0]['notifyEnd']> {
+  return (notice, result) => {
+    const own = result ? agentReportOf(result, review) : unreviewedAgentReport('', toolUseContext)
+    return notifyAgentEnd(toolUseContext, target, notice, notice.status === 'completed' ? own : unreviewedAgentReport(own.text, toolUseContext),
+      answer => result ? reportedAgentMessage(result, answer) : answer.text || undefined)
+  }
+}
+
 type SetAppState = (f: (prev: AppState) => AppState) => void
 
 /**
@@ -896,6 +1169,7 @@ export async function runAsyncAgentLifecycle({
   priorToolUses,
   resume,
   shouldNotifyOwner,
+  unreported,
 }: {
   taskId: string
   abortController: AbortController
@@ -913,6 +1187,8 @@ export async function runAsyncAgentLifecycle({
   priorToolUses?: number
   resume?: (prompt: string, promptIsMeta?: boolean) => Promise<unknown>
   shouldNotifyOwner?: () => boolean
+  /** A workflow's agent() raises no agent.report. */
+  unreported?: boolean
   getWorktreeResult: () => Promise<{
     worktreePath?: string
     worktreeBranch?: string
@@ -935,6 +1211,18 @@ export async function runAsyncAgentLifecycle({
       toolUseContext.getAppStateForTasks ?? toolUseContext.getAppState,
       rootSetAppState,
     )
+  const launched = toolUseContext.getAppState().tasks[taskId]
+  const reportTarget: AgentReportTarget | undefined = !unreported && isLocalAgentTask(launched) && launched.selectedAgent
+    ? { agent: launched.selectedAgent, ...(launched.parentAgentId && { parentAgentId: launched.parentAgentId }) }
+    : undefined
+  // An inline resume hands its result to the waiting call, which reads it from the task.
+  const end = async (notice: Parameters<typeof notifyAgentEnd>[2], report: AgentReport, message: Parameters<typeof notifyAgentEnd>[4]) => {
+    const deliver = shouldNotifyOwner?.() !== false
+    const answer = await notifyAgentEnd(toolUseContext, reportTarget, notice, report, message, { deliver })
+    if (deliver || !answer) return
+    updateTaskState<LocalAgentTaskState>(taskId, rootSetAppState, task =>
+      task.result ? { ...task, result: applyAgentReport(task.result, report, answer) } : task)
+  }
   try {
     const onCacheSafeParams = enableSummarization
       ? (params: CacheSafeParams, ownRequests: AgentOwnRequests) => {
@@ -1037,9 +1325,24 @@ export async function runAsyncAgentLifecycle({
     // not gate the status transition (gh-20236).
     onRunSettled?.()
     completeAsyncAgent(agentResult, rootSetAppState)
-    if (parkAgentForChildren({ taskId, toolUseContext, resume, getWorktreeResult })) {
+    const review = backgroundHandoffReview({
+      taskId,
+      agentMessages,
+      toolUseContext,
+      abortSignal: abortController.signal,
+      subagentType: metadata.agentType,
+      totalToolUseCount: agentResult.totalToolUseCount,
+      setAppState: rootSetAppState,
+      failureWarning: postProcessingWarning,
+    })
+    const report = agentReportOf(agentResult, review)
+    const notifyEnd = parkedAgentEnd(toolUseContext, reportTarget, review)
+    if (parkAgentForChildren({ taskId, toolUseContext, resume, getWorktreeResult, notifyEnd })) {
       const parked = toolUseContext.getAppState().tasks[taskId]
       const ownWork = isLocalAgentTask(parked) && [...parked.keepaliveReasons ?? []].some(reason => reason.startsWith('shell:'))
+      const delivered = agentResult.handback === 'send' || agentResult.handback === 'flagged'
+        ? { handback: agentResult.handback, ...subagentHandbackReport({ ...agentResult, handback: agentResult.handback }) }
+        : undefined
       if (ownWork && shouldNotifyOwner?.() !== false) enqueueAgentNotification({
         taskId,
         description,
@@ -1048,6 +1351,12 @@ export async function runAsyncAgentLifecycle({
         setAppState: rootSetAppState,
         finalMessage: subagentResultText(agentResult),
         turnLimit: agentResult.turnLimit,
+        // A report already delivered shows as one while the agent waits; a withheld one is not a report yet.
+        ...(delivered && { handback: delivered.handback, handbackReport: {
+          text: delivered.text,
+          ...(delivered.warning && { warning: delivered.warning }),
+          ...(agentResult.handbackToolUseId !== undefined && { toolUseId: agentResult.handbackToolUseId }),
+        } }),
         usage: {
           totalTokens: finalProgress.tokenCount,
           toolUses: finalProgress.toolUseCount,
@@ -1059,33 +1368,8 @@ export async function runAsyncAgentLifecycle({
     }
     killOwnShells()
 
-    let finalMessage = subagentResultText(agentResult)
-
-    if (feature('TRANSCRIPT_CLASSIFIER') && agentResult.handback === undefined) {
-      try {
-        const handoffWarning = await classifyHandoffIfNeeded({
-          agentMessages,
-          tools: toolUseContext.options.tools,
-          toolPermissionContext:
-            toolUseContext.getAppState().toolPermissionContext,
-          abortSignal: abortController.signal,
-          subagentType: metadata.agentType,
-          totalToolUseCount: agentResult.totalToolUseCount,
-        })
-        if (handoffWarning) {
-          finalMessage = `${handoffWarning}\n\n${finalMessage}`
-        }
-      } catch (error) {
-        logForDebugging(
-          `Agent handoff classification failed after completion: ${errorMessage(error)}`,
-          { level: 'warn' },
-        )
-        addAgentTaskWarning(taskId, postProcessingWarning, rootSetAppState)
-        finalMessage = `${postProcessingWarning}\n\n${finalMessage}`
-      }
-    }
-
     let worktreeResult: Awaited<ReturnType<typeof getWorktreeResult>> = {}
+    let worktreeWarning: string | undefined
     try {
       worktreeResult = await getWorktreeResult()
     } catch (error) {
@@ -1094,15 +1378,14 @@ export async function runAsyncAgentLifecycle({
         { level: 'warn' },
       )
       addAgentTaskWarning(taskId, postProcessingWarning, rootSetAppState)
-      finalMessage = `${postProcessingWarning}\n\n${finalMessage}`
+      worktreeWarning = postProcessingWarning
     }
 
-    if (shouldNotifyOwner?.() !== false) enqueueAgentNotification({
+    await end({
       taskId,
       description,
       status: 'completed',
       setAppState: rootSetAppState,
-      finalMessage,
       turnLimit: agentResult.turnLimit,
       usage: {
         totalTokens: finalProgress.tokenCount,
@@ -1111,7 +1394,7 @@ export async function runAsyncAgentLifecycle({
       },
       toolUseId: toolUseContext.toolUseId,
       ...worktreeResult,
-    })
+    }, report, answer => reportedAgentMessage(agentResult, answer, worktreeWarning))
   } catch (error) {
     onRunSettled?.()
     stopSummarization?.()
@@ -1123,6 +1406,7 @@ export async function runAsyncAgentLifecycle({
         { level: 'warn' },
       )
       addAgentTaskWarning(taskId, postProcessingWarning, rootSetAppState)
+      // The report itself may be what failed: tell the parent without it.
       if (shouldNotifyOwner?.() !== false) enqueueAgentNotification({
         taskId,
         description,
@@ -1138,7 +1422,8 @@ export async function runAsyncAgentLifecycle({
       // but only this catch handler has agentMessages, so the notification
       // must fire unconditionally. Transition status BEFORE worktree cleanup
       // so TaskOutput unblocks even if git hangs (gh-20236).
-      killAsyncAgent(taskId, rootSetAppState)
+      // Official 2.1.329 counts an abort nothing else claimed as the user's.
+      killAsyncAgent(taskId, rootSetAppState, 'system', 'user')
       logEvent('tengu_agent_tool_terminated', {
         agent_type:
           metadata.agentType as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
@@ -1156,7 +1441,6 @@ export async function runAsyncAgentLifecycle({
         resolveActivity,
         toolUseContext.options.tools,
       )
-      const terminalProgress = getProgressUpdate(tracker)
       let worktreeResult: Awaited<ReturnType<typeof getWorktreeResult>> = {}
       try {
         worktreeResult = await getWorktreeResult()
@@ -1167,21 +1451,15 @@ export async function runAsyncAgentLifecycle({
         )
         addAgentTaskWarning(taskId, postProcessingWarning, rootSetAppState)
       }
-      const partialResult = extractPartialResult(agentMessages)
-      if (shouldNotifyOwner?.() !== false) enqueueAgentNotification({
+      await end({
         taskId,
         description,
         status: 'killed',
         setAppState: rootSetAppState,
         toolUseId: toolUseContext.toolUseId,
-        finalMessage: partialResult,
-        usage: {
-          totalTokens: terminalProgress.tokenCount,
-          toolUses: terminalProgress.toolUseCount,
-          durationMs: Date.now() - metadata.startTime,
-        },
+        // Official 2.1.329 sends a stopped run's notice without <usage>.
         ...worktreeResult,
-      })
+      }, unreviewedAgentReport(extractPartialResult(agentMessages) ?? '', toolUseContext), answer => answer.text || undefined)
       return
     }
     const msg = errorMessage(error)
@@ -1192,7 +1470,6 @@ export async function runAsyncAgentLifecycle({
       resolveActivity,
       toolUseContext.options.tools,
     )
-    const terminalProgress = getProgressUpdate(tracker)
     let worktreeResult: Awaited<ReturnType<typeof getWorktreeResult>> = {}
     try {
       worktreeResult = await getWorktreeResult()
@@ -1203,20 +1480,16 @@ export async function runAsyncAgentLifecycle({
       )
       addAgentTaskWarning(taskId, postProcessingWarning, rootSetAppState)
     }
-    if (shouldNotifyOwner?.() !== false) enqueueAgentNotification({
+    await end({
       taskId,
       description,
       status: 'failed',
       error: msg,
       setAppState: rootSetAppState,
       toolUseId: toolUseContext.toolUseId,
-      usage: {
-        totalTokens: terminalProgress.tokenCount,
-        toolUses: terminalProgress.toolUseCount,
-        durationMs: Date.now() - metadata.startTime,
-      },
+      // Official 2.1.329 sends a failed run's notice without <usage>.
       ...worktreeResult,
-    })
+    }, unreviewedAgentReport('', toolUseContext), answer => answer.text || undefined)
   } finally {
     onRunSettled?.()
     clearInvokedSkillsForAgent(agentIdForCleanup)

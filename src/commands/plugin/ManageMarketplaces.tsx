@@ -19,6 +19,7 @@ import { count } from '../../utils/array.js'
 import { shouldSkipPluginAutoupdate } from '../../utils/config.js'
 import { errorMessage } from '../../utils/errors.js'
 import { clearAllCaches } from '../../utils/plugins/cacheUtils.js'
+import { loadInstalledPluginsV2 } from '../../utils/plugins/installedPluginsManager.js'
 import { ESONHUGH_MARKETPLACE_NAME } from '../../utils/plugins/esonhughMarketplace.js'
 import {
   createPluginId,
@@ -68,6 +69,24 @@ type MarketplaceState = {
 }
 
 type InternalViewState = 'list' | 'details' | 'confirm-remove'
+
+// Official 2.1.329 lists the plugins a marketplace removal uninstalls from the install records, so one that
+// failed to load is listed too; a loaded plugin gives its own name.
+export function pluginsRemovedWithMarketplace(
+  marketplace: string,
+  installedPlugins: LoadedPlugin[] = [],
+): { id: string; name: string }[] {
+  const suffix = `@${marketplace}`
+  const ids = Object.keys(loadInstalledPluginsV2().plugins).filter(id => id.endsWith(suffix))
+  const names = new Map(ids.map(id => [id, id.slice(0, -suffix.length)]))
+  const unrecorded: { id: string; name: string }[] = []
+  for (const plugin of installedPlugins) {
+    const id = ids.find(i => i === plugin.source) ?? ids.find(i => i.toLowerCase() === plugin.source.toLowerCase())
+    if (id === undefined) unrecorded.push({ id: plugin.source, name: plugin.name })
+    else names.set(id, plugin.name)
+  }
+  return [...[...names].map(([id, name]) => ({ id, name })), ...unrecorded]
+}
 
 export function ManageMarketplaces({
   setViewState,
@@ -658,7 +677,8 @@ export function ManageMarketplaces({
 
   // Show confirmation dialog
   if (internalView === 'confirm-remove' && selectedMarketplace) {
-    const pluginCount = selectedMarketplace.installedPlugins?.length || 0
+    const removedPlugins = pluginsRemovedWithMarketplace(selectedMarketplace.name, selectedMarketplace.installedPlugins)
+    const pluginCount = removedPlugins.length
     return (
       <Box flexDirection="column">
         <Text bold color="warning">
@@ -669,20 +689,14 @@ export function ManageMarketplaces({
             <Box marginTop={1}>
               <Text color="warning">
                 This will also uninstall {pluginCount}{' '}
-                {plural(pluginCount, 'plugin')} from this marketplace:
+                {plural(pluginCount, 'plugin')} and delete{' '}
+                {pluginCount === 1 ? 'its' : 'their'} settings and saved data:
               </Text>
             </Box>
           )}
-          {selectedMarketplace.installedPlugins &&
-            selectedMarketplace.installedPlugins.length > 0 && (
-              <Box flexDirection="column" marginTop={1} marginLeft={2}>
-                {selectedMarketplace.installedPlugins.map(plugin => (
-                  <Text key={plugin.name} dimColor>
-                    • {plugin.name}
-                  </Text>
-                ))}
-              </Box>
-            )}
+          {pluginCount > 0 && (
+            <Text dimColor>{removedPlugins.map(plugin => plugin.name).join(', ')}</Text>
+          )}
           <Box marginTop={1}>
             <Text>
               Press <Text bold>y</Text> to confirm or <Text bold>n</Text> to

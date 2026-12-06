@@ -1,6 +1,6 @@
 import { feature } from 'bun:bundle'
 import { randomBytes } from 'crypto'
-import { unwatchFile, watchFile } from 'fs'
+import { unwatchFile, watchFile, type Stats } from 'fs'
 import memoize from 'lodash-es/memoize.js'
 import pickBy from 'lodash-es/pickBy.js'
 import { basename, dirname, join, resolve } from 'path'
@@ -16,9 +16,10 @@ import { getCwd } from '../utils/cwd.js'
 import { registerCleanup } from './cleanupRegistry.js'
 import { logForDebugging } from './debug.js'
 import { logForDiagnosticsNoPII } from './diagLogs.js'
-import { getGlobalClaudeFile } from './env.js'
+import { getGlobalClaudeFile, getSharedGlobalClaudeFile } from './env.js'
 import { getClaudeConfigHomeDir, isEnvTruthy } from './envUtils.js'
-import { ConfigParseError, getErrnoCode } from './errors.js'
+import { getSettingsProfileDir } from './settingsProfile.js'
+import { ConfigParseError, errorMessage, getErrnoCode } from './errors.js'
 import { writeFileSyncAndFlush_DEPRECATED } from './file.js'
 import { getFsImplementation } from './fsOperations.js'
 import { findCanonicalGitRoot } from './git.js'
@@ -51,6 +52,17 @@ import { jsonParse, jsonStringify } from './slowOperations.js'
 // infinite recursion when the config file is corrupted. logEvent's sampling check
 // reads GrowthBook features from the global config, which calls getConfig again.
 let insideGetConfig = false
+// Why the last getConfig returned the defaults for a file that exists, if it did.
+let lastConfigReadError: unknown
+
+/** What kept the last config save from reading the file it was changing. */
+export function getConfigReadError(): string | undefined {
+  return lastConfigReadError === undefined
+    ? undefined
+    : errorMessage(lastConfigReadError)
+}
+
+class ConfigUnreadableError extends Error {}
 
 // Image dimension info for coordinate mapping (only set when image was resized)
 export type PastedContent = {
@@ -738,13 +750,16 @@ export function isPathTrusted(dir: string): boolean {
 /** Persists trust for `dir`, the latch a trust dialog writes for it. */
 export function savePathTrusted(dir: string): void {
   const key = normalizePathForConfigKey(resolve(dir))
-  saveGlobalConfig(current => ({
-    ...current,
-    projects: {
-      ...current.projects,
-      [key]: { ...(current.projects?.[key] ?? DEFAULT_PROJECT_CONFIG), hasTrustDialogAccepted: true },
+  saveProjectConfig(
+    key,
+    current => current.hasTrustDialogAccepted ? current : { ...current, hasTrustDialogAccepted: true },
+    (config, stats) => {
+      // Another process may have saved this trust while our watcher still has the old config.
+      globalConfigCache = { config: migrateConfigFields(config), mtime: stats.mtimeMs }
+      globalConfigCacheIsUnread = false
+      lastReadFileStats = { mtime: stats.mtimeMs, size: stats.size }
     },
-  }))
+  )
 }
 
 // We have to put this test code here because Jest doesn't support mocking ES modules :O
@@ -777,26 +792,29 @@ function wouldLoseAuthState(fresh: {
   return lostOauth || lostOnboarding
 }
 
+/** False when the change was not saved: the file could not be read, or the auth-loss guard refused the write. */
 export function saveGlobalConfig(
   updater: (currentConfig: GlobalConfig) => GlobalConfig,
-): void {
+): boolean {
   if (process.env.NODE_ENV === 'test') {
     const config = updater(TEST_GLOBAL_CONFIG_FOR_TESTING)
     // Skip if no changes (same reference returned)
     if (config === TEST_GLOBAL_CONFIG_FOR_TESTING) {
-      return
+      return true
     }
     Object.assign(TEST_GLOBAL_CONFIG_FOR_TESTING, config)
-    return
+    return true
   }
 
   let written: GlobalConfig | null = null
   let before: GlobalConfig | null = null
+  let refused = true
   try {
     const didWrite = saveConfigWithLock(
       getGlobalClaudeFile(),
       createDefaultGlobalConfig,
       current => {
+        refused = false
         const config = updater(current)
         // Skip if no changes (same reference returned)
         if (config === current) {
@@ -816,6 +834,7 @@ export function saveGlobalConfig(
     if (didWrite && written) {
       writeThroughGlobalConfigCache(written)
     }
+    if (refused) return false
   } catch (error) {
     logForDebugging(`Failed to save config with lock: ${error}`, {
       level: 'error',
@@ -824,22 +843,21 @@ export function saveGlobalConfig(
     // window: if another process is mid-write (or the file got truncated),
     // getConfig returns defaults. Refuse to write those over a good cached
     // config to avoid wiping auth. See GH #3117.
-    const currentConfig = getConfig(
-      getGlobalClaudeFile(),
-      createDefaultGlobalConfig,
-    )
+    const currentConfig =
+      error instanceof ConfigUnreadableError ? undefined : getConfigForSave()
+    if (!currentConfig) return false
     if (wouldLoseAuthState(currentConfig)) {
       logForDebugging(
         'saveGlobalConfig fallback: re-read config is missing auth that cache has; refusing to write. See GH #3117.',
         { level: 'error' },
       )
       logEvent('tengu_config_auth_loss_prevented', {})
-      return
+      return false
     }
     const config = updater(currentConfig)
     // Skip if no changes (same reference returned)
     if (config === currentConfig) {
-      return
+      return true
     }
     before = currentConfig
     written = {
@@ -850,7 +868,36 @@ export function saveGlobalConfig(
     writeThroughGlobalConfigCache(written)
   }
   if (before && written) mirrorUiPrefsToUserSettings(before, written)
+  return true
 }
+
+/**
+ * saveGlobalConfig for any of getAllGlobalClaudeFiles(), such as another
+ * settings profile's: the same lock, backup and 0600 write, without this
+ * process's cache. Backups go where that profile keeps them. False when the
+ * file can't be read or doesn't parse, which leaves it as it is (see
+ * saveGlobalConfig); throws when the file can't be locked or written.
+ */
+export function saveGlobalConfigFile(
+  file: string,
+  updater: (currentConfig: GlobalConfig) => GlobalConfig,
+): boolean {
+  if (file === getGlobalClaudeFile()) return saveGlobalConfig(updater)
+  const backupDir =
+    file === getSharedGlobalClaudeFile()
+      ? join(getClaudeConfigHomeDir(), 'backups')
+      : join(dirname(file), 'backups')
+  try {
+    saveConfigWithLock(file, createDefaultGlobalConfig, updater, backupDir)
+  } catch (error) {
+    if (error instanceof ConfigUnreadableError) return false
+    throw error
+  }
+  return true
+}
+
+// True while the cache holds the defaults of a startup read that failed.
+let globalConfigCacheIsUnread = false
 
 // Cache for global config
 let globalConfigCache: { config: GlobalConfig | null; mtime: number } = {
@@ -1009,6 +1056,7 @@ function startGlobalConfigFreshnessWatcher(): void {
             }),
             mtime: curr.mtimeMs,
           }
+          globalConfigCacheIsUnread = false
           lastReadFileStats = { mtime: curr.mtimeMs, size: curr.size }
         })
         .catch(() => {})
@@ -1025,6 +1073,7 @@ function startGlobalConfigFreshnessWatcher(): void {
 // freshness watcher skips re-reading our own write on its next tick.
 function writeThroughGlobalConfigCache(config: GlobalConfig): void {
   globalConfigCache = { config, mtime: Date.now() }
+  globalConfigCacheIsUnread = false
   lastReadFileStats = null
 }
 
@@ -1055,6 +1104,7 @@ export function getGlobalConfig(): GlobalConfig {
     const config = migrateConfigFields(
       getConfig(getGlobalClaudeFile(), createDefaultGlobalConfig),
     )
+    globalConfigCacheIsUnread = lastConfigReadError !== undefined
     globalConfigCache = {
       config,
       mtime: stats?.mtimeMs ?? Date.now(),
@@ -1141,6 +1191,8 @@ function saveConfigWithLock<A extends object>(
   file: string,
   createDefault: () => A,
   mergeFn: (current: A) => A,
+  backupDir = getConfigBackupDir(),
+  onUnchanged?: (current: A, stats: Stats) => void,
 ): boolean {
   const defaultConfig = createDefault()
   const dir = dirname(file)
@@ -1178,12 +1230,16 @@ function saveConfigWithLock<A extends object>(
 
     // Check for stale write - file changed since we last read it
     // Only check for global config file since lastReadFileStats tracks that specific file
-    if (lastReadFileStats && file === getGlobalClaudeFile()) {
+    let readStats: Stats | undefined
+    if (file === getGlobalClaudeFile() && (lastReadFileStats || onUnchanged)) {
       try {
         const currentStats = fs.statSync(file)
+        readStats = currentStats
         if (
-          currentStats.mtimeMs !== lastReadFileStats.mtime ||
-          currentStats.size !== lastReadFileStats.size
+          lastReadFileStats && (
+            currentStats.mtimeMs !== lastReadFileStats.mtime ||
+            currentStats.size !== lastReadFileStats.size
+          )
         ) {
           logEvent('tengu_config_stale_write', {
             read_mtime: lastReadFileStats.mtime,
@@ -1194,7 +1250,7 @@ function saveConfigWithLock<A extends object>(
         }
       } catch (e) {
         const code = getErrnoCode(e)
-        if (code !== 'ENOENT') {
+        if (lastReadFileStats && code !== 'ENOENT') {
           throw e
         }
         // File doesn't exist yet, no stale check needed
@@ -1204,7 +1260,23 @@ function saveConfigWithLock<A extends object>(
     // Re-read the current config to get latest state. If the file is
     // momentarily corrupted (concurrent writes, kill-during-write), this
     // returns defaults -- we must not write those back over good config.
-    const currentConfig = getConfig(file, createDefault)
+    // Another profile's file has no cache to fall back on, so a read that
+    // fails or doesn't parse stops the save.
+    let currentConfig: A | undefined
+    let readFromDisk = false
+    if (file === getGlobalClaudeFile()) {
+      currentConfig = getConfigForSave(onUnchanged ? () => { readFromDisk = true } : undefined) as A | undefined
+    } else {
+      try {
+        currentConfig = getConfig(file, createDefault, true)
+        if (lastConfigReadError !== undefined) currentConfig = undefined
+      } catch (error) {
+        if (!(error instanceof ConfigParseError)) throw error
+      }
+    }
+    if (!currentConfig) {
+      throw new ConfigUnreadableError(`${file} could not be read`)
+    }
     if (file === getGlobalClaudeFile() && wouldLoseAuthState(currentConfig)) {
       logForDebugging(
         'saveConfigWithLock: re-read config is missing auth that cache has; refusing to write to avoid wiping ~/.claude.json. See GH #3117.',
@@ -1219,6 +1291,21 @@ function saveConfigWithLock<A extends object>(
 
     // Skip write if no changes (same reference returned)
     if (mergedConfig === currentConfig) {
+      if (onUnchanged && readFromDisk && readStats) {
+        // Use the revision read under the lock, not a recovery snapshot or a newer file.
+        let after: Stats | undefined
+        try {
+          after = fs.statSync(file)
+        } catch {
+          // Without file metadata there is no cache revision to adopt.
+        }
+        if (
+          after && after.dev === readStats.dev && after.ino === readStats.ino &&
+          after.mtimeMs === readStats.mtimeMs && after.ctimeMs === readStats.ctimeMs && after.size === readStats.size
+        ) {
+          onUnchanged(currentConfig, readStats)
+        }
+      }
       return false
     }
 
@@ -1235,7 +1322,6 @@ function saveConfigWithLock<A extends object>(
     // keep the home directory clean.
     try {
       const fileBase = basename(file)
-      const backupDir = getConfigBackupDir()
 
       // Ensure backup directory exists
       try {
@@ -1348,10 +1434,11 @@ export function enableConfigs(): void {
 
 /**
  * Returns the directory where config backup files are stored.
- * Uses ~/.claude/backups/ to keep the home directory clean.
+ * Uses ~/.claude/backups/ to keep the home directory clean; a settings
+ * profile (`claude web`, the desktop app) keeps its own next to its config.
  */
 function getConfigBackupDir(): string {
-  return join(getClaudeConfigHomeDir(), 'backups')
+  return join(getSettingsProfileDir() ?? getClaudeConfigHomeDir(), 'backups')
 }
 
 /**
@@ -1413,6 +1500,7 @@ function getConfig<A>(
   file: string,
   createDefault: () => A,
   throwOnInvalid?: boolean,
+  onDiskRead?: () => void,
 ): A {
   // Log a warning if config is accessed before it's allowed
   if (!configReadingAllowed && process.env.NODE_ENV !== 'test') {
@@ -1420,14 +1508,21 @@ function getConfig<A>(
   }
 
   const fs = getFsImplementation()
+  lastConfigReadError = undefined
 
   try {
-    const fileContent = fs.readFileSync(file, {
-      encoding: 'utf-8',
-    })
+    let fileContent: string
+    try {
+      fileContent = fs.readFileSync(file, { encoding: 'utf-8' })
+    } catch (error) {
+      if (getErrnoCode(error) === 'ENOENT') throw error
+      // A read can fail in passing (EIO, a sandbox); the second failure is reported below.
+      fileContent = fs.readFileSync(file, { encoding: 'utf-8' })
+    }
     try {
       // Strip BOM before parsing - PowerShell 5.x adds BOM to UTF-8 files
       const parsedConfig = jsonParse(stripBOM(fileContent))
+      if (onDiskRead && parsedConfig && typeof parsedConfig === 'object' && !Array.isArray(parsedConfig)) onDiskRead()
       return {
         ...createDefault(),
         ...parsedConfig,
@@ -1444,6 +1539,29 @@ function getConfig<A>(
     if (errCode === 'ENOENT') {
       const backupPath = findMostRecentBackup(file)
       if (backupPath) {
+        // Another concurrent process may have initialized the config file and
+        // created its first backup between our ENOENT read and the backup scan.
+        // Re-read once so concurrent startup does not emit a false missing-file warning.
+        try {
+          const retryContent = fs.readFileSync(file, { encoding: 'utf-8' })
+          const parsedConfig = jsonParse(stripBOM(retryContent))
+          if (
+            onDiskRead &&
+            parsedConfig &&
+            typeof parsedConfig === 'object' &&
+            !Array.isArray(parsedConfig)
+          ) {
+            onDiskRead()
+          }
+          return {
+            ...createDefault(),
+            ...parsedConfig,
+          }
+        } catch (retryError) {
+          if (getErrnoCode(retryError) !== 'ENOENT') {
+            return createDefault()
+          }
+        }
         process.stderr.write(
           `\nClaude configuration file not found at: ${file}\n` +
             `A backup file exists at: ${backupPath}\n` +
@@ -1569,10 +1687,37 @@ function getConfig<A>(
       } else {
         process.stderr.write(`\n`)
       }
+    } else {
+      lastConfigReadError = error
+      logForDebugging(`Config file ${file} could not be read: ${error}`, {
+        level: 'error',
+      })
     }
 
     return createDefault()
   }
+}
+
+/**
+ * The config a save builds on. A read that failed says nothing about what is
+ * stored, so the defaults it returns must not be written back: the save builds
+ * on what this process read earlier, unless the file has changed since (another
+ * process wrote it). Without either there is nothing to build on.
+ */
+function getConfigForSave(onDiskRead?: () => void): GlobalConfig | undefined {
+  const file = getGlobalClaudeFile()
+  const config = getConfig(file, createDefaultGlobalConfig, undefined, onDiskRead)
+  if (lastConfigReadError === undefined) return config
+  if (globalConfigCacheIsUnread || !globalConfigCache.config) return undefined
+  try {
+    // Same test as the freshness watcher: a later mtime is someone else's write.
+    if (getFsImplementation().statSync(file).mtimeMs > globalConfigCache.mtime) {
+      return undefined
+    }
+  } catch {
+    return undefined
+  }
+  return globalConfigCache.config
 }
 
 // Memoized function to get the project path for config lookup
@@ -1613,26 +1758,41 @@ export function getCurrentProjectConfig(): ProjectConfig {
   return projectConfig
 }
 
+/** False when the change was not saved, as for saveGlobalConfig. */
 export function saveCurrentProjectConfig(
   updater: (currentConfig: ProjectConfig) => ProjectConfig,
-): void {
+): boolean {
   if (process.env.NODE_ENV === 'test') {
     const config = updater(TEST_PROJECT_CONFIG_FOR_TESTING)
     // Skip if no changes (same reference returned)
     if (config === TEST_PROJECT_CONFIG_FOR_TESTING) {
-      return
+      return true
     }
     Object.assign(TEST_PROJECT_CONFIG_FOR_TESTING, config)
-    return
+    return true
   }
-  const absolutePath = getProjectPathForConfig()
+  return saveProjectConfig(getProjectPathForConfig(), updater)
+}
+
+function saveProjectConfig(
+  absolutePath: string,
+  updater: (currentConfig: ProjectConfig) => ProjectConfig,
+  onUnchanged?: (config: GlobalConfig, stats: Stats) => void,
+): boolean {
+  if (process.env.NODE_ENV === 'test') {
+    const projects = (TEST_GLOBAL_CONFIG_FOR_TESTING.projects ??= {})
+    projects[absolutePath] = updater(projects[absolutePath] ?? DEFAULT_PROJECT_CONFIG)
+    return true
+  }
 
   let written: GlobalConfig | null = null
+  let refused = true
   try {
     const didWrite = saveConfigWithLock(
       getGlobalClaudeFile(),
       createDefaultGlobalConfig,
       current => {
+        refused = false
         const currentProjectConfig =
           current.projects?.[absolutePath] ?? DEFAULT_PROJECT_CONFIG
         const newProjectConfig = updater(currentProjectConfig)
@@ -1649,10 +1809,13 @@ export function saveCurrentProjectConfig(
         }
         return written
       },
+      undefined,
+      onUnchanged,
     )
     if (didWrite && written) {
       writeThroughGlobalConfigCache(written)
     }
+    if (refused) return false
   } catch (error) {
     logForDebugging(`Failed to save config with lock: ${error}`, {
       level: 'error',
@@ -1660,21 +1823,23 @@ export function saveCurrentProjectConfig(
 
     // Same race window as saveGlobalConfig's fallback -- refuse to write
     // defaults over good cached config. See GH #3117.
-    const config = getConfig(getGlobalClaudeFile(), createDefaultGlobalConfig)
+    const config =
+      error instanceof ConfigUnreadableError ? undefined : getConfigForSave()
+    if (!config) return false
     if (wouldLoseAuthState(config)) {
       logForDebugging(
-        'saveCurrentProjectConfig fallback: re-read config is missing auth that cache has; refusing to write. See GH #3117.',
+      'saveProjectConfig fallback: re-read config is missing auth that cache has; refusing to write. See GH #3117.',
         { level: 'error' },
       )
       logEvent('tengu_config_auth_loss_prevented', {})
-      return
+      return false
     }
     const currentProjectConfig =
       config.projects?.[absolutePath] ?? DEFAULT_PROJECT_CONFIG
     const newProjectConfig = updater(currentProjectConfig)
     // Skip if no changes (same reference returned)
     if (newProjectConfig === currentProjectConfig) {
-      return
+      return true
     }
     written = {
       ...config,
@@ -1686,6 +1851,7 @@ export function saveCurrentProjectConfig(
     saveConfig(getGlobalClaudeFile(), written, DEFAULT_GLOBAL_CONFIG)
     writeThroughGlobalConfigCache(written)
   }
+  return true
 }
 
 export function isAutoUpdaterDisabled(): boolean {

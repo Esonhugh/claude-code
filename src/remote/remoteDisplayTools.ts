@@ -4,8 +4,11 @@ import { BashTool } from '../tools/BashTool/BashTool.js'
 import { FileEditTool } from '../tools/FileEditTool/FileEditTool.js'
 import { FileReadTool } from '../tools/FileReadTool/FileReadTool.js'
 import { FileWriteTool } from '../tools/FileWriteTool/FileWriteTool.js'
+import { GlobTool } from '../tools/GlobTool/GlobTool.js'
 import { GoalTool } from '../tools/GoalTool/GoalTool.js'
+import { GrepTool } from '../tools/GrepTool/GrepTool.js'
 import { MCPTool } from '../tools/MCPTool/MCPTool.js'
+import { NotebookEditTool } from '../tools/NotebookEditTool/NotebookEditTool.js'
 import { SendMessageTool } from '../tools/SendMessageTool/SendMessageTool.js'
 import { TaskCreateTool } from '../tools/TaskCreateTool/TaskCreateTool.js'
 import { TaskGetTool } from '../tools/TaskGetTool/TaskGetTool.js'
@@ -26,7 +29,10 @@ function getKnownRemoteDisplayTools(): Tools {
     FileEditTool,
     FileReadTool,
     FileWriteTool,
+    GlobTool,
     GoalTool,
+    GrepTool,
+    NotebookEditTool,
     SendMessageTool,
     TaskCreateTool,
     TaskGetTool,

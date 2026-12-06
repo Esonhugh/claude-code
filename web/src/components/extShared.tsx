@@ -10,6 +10,9 @@ export type ExtProps = {
   /** The prototype's bottom toast. */
   flash: (text: string) => void
   control?: Control
+  /** The session on screen, and a session's title by id (Channels names the receiving session). */
+  sessionId?: string
+  sessionTitle?: (id: string) => string | undefined
 }
 
 export function Switch({

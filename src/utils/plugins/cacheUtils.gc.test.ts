@@ -1,5 +1,6 @@
 import { expect, test, spyOn } from 'bun:test'
-import { mkdirSync, mkdtempSync, realpathSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, normalize, relative, sep } from 'node:path'
 
@@ -7,7 +8,7 @@ const cases = new Set([
   'producer-minimum', 'fresh-formats', 'temp-age-boundaries', 'temp-exact-grammar',
   'installed-prefix', 'normalized-installed', 'record-empty', 'record-missing',
   'record-corrupt', 'record-unreadable', 'marker-containment', 'installed-outside-marker',
-  'version-age-boundaries', 'zip-and-symlink-container', 'marker-symlink',
+  'version-age-boundaries', 'in-use-markers', 'zip-and-symlink-container', 'marker-symlink',
   'version-symlink', 'directory-read-error', 'container-refill', 'ordinary-file-container', 'special-container',
 ])
 const DAY = 86_400_000, HOUR = 3_600_000
@@ -16,48 +17,58 @@ const NOW = 1_791_158_400_000
 // Keep filesystem module interception and Date/Math spies inside one fresh child.
 // The parent shares no production imports or mocks with other Bun test files.
 if (process.env.CLAUDE_CACHE_GC_TEST_CHILD !== '1') {
-  for (const selected of cases) {
-    test(`plugin cache GC: ${selected}`, async () => {
-      const run = realpathSync(mkdtempSync(join(tmpdir(), 'cc-cache-gc-case-')))
-      for (const name of ['home', 'config', 'tmp', 'transpile']) mkdirSync(join(run, name))
-      console.log(`PLUGIN_CACHE_GC_OWNED_ROOT ${selected} ${run}`)
-      const child = Bun.spawn([process.execPath, 'test', import.meta.path], {
-        cwd: run,
-        env: {
-          PATH: process.env.PATH,
-          HOME: join(run, 'home'),
-          CLAUDE_CONFIG_DIR: join(run, 'config'),
-          TMPDIR: join(run, 'tmp'),
-          BUN_RUNTIME_TRANSPILER_CACHE_PATH: join(run, 'transpile'),
-          NODE_ENV: 'test',
-          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
-          DISABLE_TELEMETRY: '1',
-          CLAUDE_CACHE_GC_TEST_CHILD: '1',
-          CLAUDE_CACHE_GC_TEST_CASE: selected,
-        },
-        stdout: 'pipe', stderr: 'pipe', timeout: 30000,
-      })
-      try {
-        const [exitCode, stdout, stderr] = await Promise.all([
-          child.exited,
-          new Response(child.stdout).text(),
-          new Response(child.stderr).text(),
-        ])
-        console.log(stdout, stderr)
-        expect(exitCode).toBe(0)
-        expect(stdout).toContain(`PL1_A_CASE_SETTLED ${selected}`)
-        expect(stderr).toMatch(/(?:^|\n) 1 pass(?:\n|$)/)
-        expect(stderr).toMatch(/(?:^|\n) 0 fail(?:\n|$)/)
-      } finally {
-        if (child.exitCode === null) {
-          child.kill('SIGKILL')
-          await child.exited
-        }
+  const runCase = async (selected: string, root = tmpdir()) => {
+    const run = realpathSync(mkdtempSync(join(root, 'cc-cache-gc-case-')))
+    // Log before creating subdirectories so a half-initialized root (e.g. ENOSPC) stays traceable.
+    console.log(`PLUGIN_CACHE_GC_OWNED_ROOT ${selected} ${run}`)
+    for (const name of ['home', 'config', 'tmp']) mkdirSync(join(run, name))
+    const child = Bun.spawn([process.execPath, 'test', import.meta.path], {
+      cwd: run,
+      env: {
+        PATH: process.env.PATH,
+        HOME: join(run, 'home'),
+        CLAUDE_CONFIG_DIR: join(run, 'config'),
+        TMPDIR: join(run, 'tmp'),
+        // A one-shot child never reuses its transpiler cache (~18 MB per run).
+        BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0',
+        NODE_ENV: 'test',
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+        DISABLE_TELEMETRY: '1',
+        CLAUDE_CACHE_GC_TEST_CHILD: '1',
+        CLAUDE_CACHE_GC_TEST_CASE: selected,
+      },
+      stdout: 'pipe', stderr: 'pipe', timeout: 30000,
+    })
+    try {
+      const [exitCode, stdout, stderr] = await Promise.all([
+        child.exited,
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+      ])
+      console.log(stdout, stderr)
+      expect(exitCode).toBe(0)
+      expect(stdout).toContain(`PL1_A_CASE_SETTLED ${selected}`)
+      expect(stderr).toMatch(/(?:^|\n) 1 pass(?:\n|$)/)
+      expect(stderr).toMatch(/(?:^|\n) 0 fail(?:\n|$)/)
+    } finally {
+      if (child.exitCode === null) {
+        child.kill('SIGKILL')
+        await child.exited
       }
-      // Retain only this uniquely allocated run for failure/audit evidence.
-      // Never scan or remove another test, user, or Claude process's directories.
-    }, 35000)
+    }
+    // Only reached when every assertion passed; a failed run keeps its root as evidence.
+    // Never scan or remove another test, user, or Claude process's directories.
+    await rm(run, { recursive: true, force: true })
   }
+  for (const selected of cases) {
+    test(`plugin cache GC: ${selected}`, () => runCase(selected), 35000)
+  }
+  test('plugin cache GC: a passing case removes its owned root', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'cc-cache-gc-cleanup-')))
+    await runCase('producer-minimum', root)
+    expect(readdirSync(root)).toEqual([])
+    await rm(root, { recursive: true, force: true })
+  }, 35000)
 } else {
   const selected = process.env.CLAUDE_CACHE_GC_TEST_CASE
   if (!selected || !cases.has(selected)) throw new Error('Unknown plugin cache GC case')
@@ -194,6 +205,26 @@ test(`PL1 A ${selected}`, async () => {
       const result = await Promise.all(rows.map(async row => ({ ...row, after: await tree(row.path) })))
       await observe(selected, result)
       for (const row of result) expect(row.after).toEqual(row.age > 14 * DAY ? null : row.before)
+    } else if (selected === 'in-use-markers') {
+      // Official 2.1.332 keeps an expired version a live session has marked in use.
+      const { getProcessStartMetadata } = await import('../genericProcessUtils.js')
+      const marked = async (name: string, owner?: object) => {
+        const path = join(cache, `${name}/plugin/1.0.0`)
+        await version(path, NOW, 30 * DAY)
+        if (owner) {
+          await real.mkdir(join(path, '.in_use'), { recursive: true })
+          await real.writeFile(join(path, '.in_use', String(process.pid)), JSON.stringify(owner))
+        }
+        return path
+      }
+      const live = await marked('live-session', { pid: process.pid, ...(await getProcessStartMetadata(process.pid)) })
+      const reused = await marked('reused-pid', { pid: process.pid, procStart: 'Thu Jan  1 00:00:00 1970' })
+      const unmarked = await marked('no-session')
+      const before = await tree(live)
+      await gc.cleanupOrphanedPluginVersionsInBackground()
+      const result = { live: await tree(live), reused: await tree(reused), unmarked: await tree(unmarked) }
+      await observe(selected, result)
+      expect(result).toEqual({ live: before, reused: null, unmarked: null })
     } else if (selected === 'zip-and-symlink-container') {
       const archive = join(cache, 'container/archived'), linked = join(cache, 'container/linked')
       const outside = join(ownedRoot, 'container-target')

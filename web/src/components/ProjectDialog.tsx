@@ -4,6 +4,7 @@ import { tilde } from '../files'
 import type { ModelOption } from '../protocol'
 import { effortChoices, shownModels } from './Composer'
 import { Dialog } from './Dialog'
+import { configSummary, useProfiles } from './SessionConfig'
 import { FootMenu, type T } from './ui'
 
 /** The task default model choices; null inherits the coordinator's model (CLAUDE_CODE_SUBAGENT_MODEL unset). */
@@ -36,10 +37,29 @@ export function taskDefaultMenu(
   workerEffort: string | null,
   inheritModel: string | undefined,
   expanded: boolean,
+  query = '',
 ): { shown: { value: string | null; label: string }[]; hidden: number; efforts: (string | null)[] } {
   const choices = workerModelChoices(models, workerModel)
   const listed = models.filter(m => m.value !== 'default')
   const picked = workerModel ?? inheritModel
+  const trimmed = query.trim().toLowerCase()
+  if (trimmed) {
+    const tokens = trimmed.split(/\s+/).filter(Boolean)
+    const byValue = new Map(listed.map(m => [m.value, m]))
+    const shown = choices.filter(c => {
+      if (c.value === null) return false
+      const meta = byValue.get(c.value)
+      const haystack = [c.label, c.value, meta?.resolvedModel ?? '', meta?.description ?? '']
+        .join(' ')
+        .toLowerCase()
+      return tokens.every(token => haystack.includes(token))
+    })
+    return {
+      shown,
+      hidden: 0,
+      efforts: [null, ...effortChoices(picked, models, workerEffort ?? undefined)],
+    }
+  }
   const shownValues = new Set(shownModels(listed, picked, expanded).map(m => m.value))
   const shown = choices.filter(c => c.value === null || !listed.length || shownValues.has(c.value) || c.value === workerModel)
   return {
@@ -47,6 +67,92 @@ export function taskDefaultMenu(
     hidden: choices.length - shown.length,
     efforts: [null, ...effortChoices(picked, models, workerEffort ?? undefined)],
   }
+}
+
+function WorkerModelMenu({
+  t,
+  models,
+  workerModel,
+  workerEffort,
+  inheritModel,
+  onModel,
+  onEffort,
+  close,
+}: {
+  t: T
+  models: ModelOption[]
+  workerModel: string | null
+  workerEffort: string | null
+  inheritModel: string | undefined
+  onModel: (value: string | null) => void
+  onEffort: (level: string | null) => void
+  close: () => void
+}) {
+  const [moreModels, setMoreModels] = useState(false)
+  const [query, setQuery] = useState('')
+  const trimmedQuery = query.trim()
+  const menu = taskDefaultMenu(models, workerModel, workerEffort, inheritModel, moreModels, trimmedQuery)
+  return (
+    <>
+      <input
+        className="mm-search"
+        placeholder={t('searchModels')}
+        aria-label={t('searchModels')}
+        autoComplete="off"
+        autoFocus
+        value={query}
+        onChange={e => setQuery(e.target.value)}
+        onKeyDown={e => {
+          if (e.key === 'Enter') {
+            e.preventDefault()
+            if (trimmedQuery && menu.shown.length > 0) {
+              onModel(menu.shown[0]!.value)
+              close()
+            }
+          }
+        }}
+      />
+      {menu.shown.length === 0 && trimmedQuery ? (
+        <div className="mm-empty">{t('noModelsMatch', { q: trimmedQuery })}</div>
+      ) : (
+        menu.shown.map(m => (
+          <button
+            type="button"
+            role="menuitemradio"
+            key={m.value ?? ''}
+            aria-checked={workerModel === m.value}
+            onClick={() => {
+              onModel(m.value)
+              close()
+            }}
+          >
+            {m.label || t('inheritModel')}
+          </button>
+        ))
+      )}
+      {menu.hidden > 0 && (
+        <button type="button" className="mm-more" onClick={() => setMoreModels(true)}>
+          {t('moreModels', { n: String(menu.hidden) })} <span aria-hidden="true">›</span>
+        </button>
+      )}
+      <div className="mm-effort">
+        <div className="mh">{t('effort')}</div>
+        <div className="seg" role="radiogroup" aria-label={t('effort')}>
+          {menu.efforts.map(level => (
+            <button
+              type="button"
+              role="radio"
+              key={level ?? ''}
+              aria-checked={workerEffort === level}
+              onClick={() => onEffort(level)}
+            >
+              {level ?? t('inheritModel')}
+            </button>
+          ))}
+        </div>
+      </div>
+    </>
+  )
 }
 
 /** New project (no `project`) or its settings: the prototype's `pjForm`. */
@@ -74,8 +180,9 @@ export function ProjectDialog({
   const [workerModel, setWorkerModel] = useState<string | null>(project?.worker_model ?? null)
   const choices = workerModelChoices(models, workerModel)
   const [workerEffort, setWorkerEffort] = useState<string | null>(project?.worker_effort ?? null)
-  const [moreModels, setMoreModels] = useState(false)
-  const menu = taskDefaultMenu(models, workerModel, workerEffort, inheritModel, moreModels)
+  const { profiles } = useProfiles()
+  const [profileId, setProfileId] = useState<string | null>(project?.coordinator_profile_id ?? null)
+  const profile = profiles?.find(p => p.id === profileId)
   const [trustDir, setTrustDir] = useState<string>()
   const [error, setError] = useState<string>()
   const [busy, setBusy] = useState(false)
@@ -85,7 +192,14 @@ export function ProjectDialog({
     setBusy(true)
     setError(undefined)
     try {
-      const fields = { name: name.trim(), instructions: instructions.trim(), worker_model: workerModel, worker_effort: workerEffort }
+      const fields = {
+        name: name.trim(),
+        instructions: instructions.trim(),
+        worker_model: workerModel,
+        worker_effort: workerEffort,
+        // Not sent before the profiles load, or while it names a deleted one.
+        ...(profiles && { coordinator_profile_id: profile ? profileId : null }),
+      }
       onSaved(
         project
           ? await patchProject(project.id, fields)
@@ -171,45 +285,40 @@ export function ProjectDialog({
             }
           >
             {close => (
-              <>
-                {menu.shown.map(m => (
-                <button
-                  type="button"
-                  role="menuitemradio"
-                  key={m.value ?? ''}
-                  aria-checked={workerModel === m.value}
-                  onClick={() => {
-                    setWorkerModel(m.value)
-                    close()
-                  }}
-                >
-                  {m.label || t('inheritModel')}
-                </button>
-                ))}
-                {menu.hidden > 0 && (
-                  <button type="button" className="mm-more" onClick={() => setMoreModels(true)}>
-                    {t('moreModels', { n: String(menu.hidden) })} <span aria-hidden="true">›</span>
-                  </button>
-                )}
-                <div className="mm-effort">
-                  <div className="mh">{t('effort')}</div>
-                  <div className="seg" role="radiogroup" aria-label={t('effort')}>
-                    {menu.efforts.map(level => (
-                      <button
-                        type="button"
-                        role="radio"
-                        key={level ?? ''}
-                        aria-checked={workerEffort === level}
-                        onClick={() => setWorkerEffort(level)}
-                      >
-                        {level ?? t('inheritModel')}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </>
+              <WorkerModelMenu
+                t={t}
+                models={models}
+                workerModel={workerModel}
+                workerEffort={workerEffort}
+                inheritModel={inheritModel}
+                onModel={setWorkerModel}
+                onEffort={setWorkerEffort}
+                close={close}
+              />
             )}
           </FootMenu>
+        </div>
+        <div className="setrow">
+          <div>
+            <b>{t('coordinatorProfile')}</b>
+            <small>
+              {t('coordinatorProfileHint')} {profile && `(${configSummary(t, profile.config)})`}
+            </small>
+          </div>
+          <select
+            id="pj-profile"
+            aria-label={t('coordinatorProfile')}
+            value={profile ? profile.id : ''}
+            disabled={!profiles}
+            onChange={e => setProfileId(e.target.value || null)}
+          >
+            <option value="">{t('noProfile')}</option>
+            {profiles?.map(p => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
         </div>
         {trustDir && (
           <div className="gate" role="alertdialog" aria-label={t('trustTitle')}>

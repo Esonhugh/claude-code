@@ -135,8 +135,8 @@ export const USER_CLAUDE_MD_RULE =
   'Memories here belong to this project. Only when the user explicitly asks you to remember something for all projects, add it to `~/.claude/CLAUDE.md` instead; never move a memory there on your own judgment.'
 
 /** Replaces the MEMORY.md index when memory.sqlite.enabled is on. */
-export const SEARCH_MEMORY_GUIDELINE =
-  "`MEMORY.md` is not loaded into context, so the SearchMemory tool is how you read memory. Memories attached automatically are only keyword matches on the user's message and miss paraphrases, other languages and needs that come up mid-task. Unless an attached memory already answers it, call SearchMemory before you answer or act whenever saved preferences, conventions or project decisions could apply (branches, releases, deploys, tests, commits, naming, config values, people), when the user refers to earlier work, and before you say you don't know or pick a default. It is local and cheap. Memories may be written in another language than the user's message, so put English keywords and the user's own words in the query. Read the matching files for full text, and search before saving a memory to find one to update."
+export const RECALL_GUIDELINE =
+  "`MEMORY.md` is not loaded into context, so the Recall tool is how you read memory. Memories attached automatically are only keyword matches on the user's message and miss paraphrases, other languages and needs that come up mid-task. Unless an attached memory already answers it, call Recall before you answer or act whenever saved preferences, conventions or project decisions could apply (branches, releases, deploys, tests, commits, naming, config values, people), when the user refers to earlier work, and before you say you don't know or pick a default. It is local and cheap. Memories may be written in another language than the user's message, so put English keywords and the user's own words in the query. Read the matching files for full text, and search before saving a memory to find one to update."
 
 /**
  * `## What NOT to save in memory` section. Identical across both modes.

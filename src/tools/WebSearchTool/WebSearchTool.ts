@@ -184,8 +184,12 @@ export const WebSearchTool = buildTool({
       return supportsWebSearch
     }
 
-    // Foundry and OpenAI Responses provide server-side Web Search.
-    if (provider === 'foundry' || provider === 'openai') {
+    // Foundry, OpenAI Responses, and Gemini (Google Search grounding) provide server-side Web Search.
+    if (
+      provider === 'foundry' ||
+      provider === 'openai' ||
+      provider === 'gemini'
+    ) {
       return true
     }
 

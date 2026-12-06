@@ -32,7 +32,6 @@ import {
 import { commandBelongsToServer } from '../services/mcp/utils.js'
 import { getDefaultAppState } from '../state/AppStateStore.js'
 import { SkillTool } from '../tools/SkillTool/SkillTool.js'
-import { ReadMcpResourceDirTool } from '../tools/ReadMcpResourceDirTool/ReadMcpResourceDirTool.js'
 import { ReadMcpResourceTool } from '../tools/ReadMcpResourceTool/ReadMcpResourceTool.js'
 import './loadSkillsDir.js'
 import {
@@ -54,6 +53,7 @@ type TestMcpClient = {
   }) => Promise<unknown>
   listResources: ConnectedMCPServer['client']['listResources']
   readResource: ConnectedMCPServer['client']['readResource']
+  getNegotiatedProtocolVersion?: () => string | undefined
 }
 
 function connectedClient(
@@ -63,6 +63,27 @@ function connectedClient(
   extensions: ConnectedMCPServer['capabilities']['extensions'] = {},
 ): ConnectedMCPServer {
   const pluginRuntime = serverName === CODEX_APPS_PLUGIN_RUNTIME_SERVER_NAME
+  client.getNegotiatedProtocolVersion ??= () => '2026-07-28'
+  const request = client.request
+  if (request) {
+    client.request = async input => {
+      const result = await request(input)
+      if (
+        input.method !== 'skills/get' ||
+        typeof result !== 'object' ||
+        result === null ||
+        !('skills' in result) ||
+        !Array.isArray(result.skills)
+      ) {
+        return result
+      }
+      return {
+        skill: result.skills.find(
+          (entry: { uri?: unknown }) => entry.uri === input.params?.uri,
+        ),
+      }
+    }
+  }
   const config = trusted
     ? markHostOwnedCodexAppsConfig(
         {
@@ -91,10 +112,35 @@ function connectedClient(
 }
 
 const originalConfigDir = process.env.CLAUDE_CONFIG_DIR
+const gitWorkflowMarkdown = `---
+name: git-workflow
+description: Review repository changes
+---
+# Review changes`
+const originalSkillOverMcp = process.env.CLAUDE_CODE_EXPERIMENTAL_SKILL_OVER_MCP
 let temporaryConfigDir: string | undefined
 
 function sha256(text: string): string {
   return createHash('sha256').update(text).digest('hex')
+}
+
+function skillCacheKey(uri: string, markdown: string): string {
+  return createHash('sha256')
+    .update(uri)
+    .update('\0')
+    .update(sha256(markdown))
+    .update('\0')
+    .digest('hex')
+}
+
+function skillManifest(uri: string, markdown: string) {
+  return [
+    {
+      uri,
+      digest: `sha256:${sha256(markdown)}`,
+      size: Buffer.byteLength(markdown),
+    },
+  ]
 }
 
 function mcpSkillArchivesDir(): string {
@@ -111,6 +157,7 @@ async function onlyArchiveSlugDir(): Promise<string> {
 beforeEach(async () => {
   temporaryConfigDir = await mkdtemp(join(tmpdir(), 'mcp-skill-cache-'))
   process.env.CLAUDE_CONFIG_DIR = temporaryConfigDir
+  process.env.CLAUDE_CODE_EXPERIMENTAL_SKILL_OVER_MCP = '1'
 })
 
 afterEach(async () => {
@@ -128,6 +175,11 @@ afterEach(async () => {
   }
   if (originalConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR
   else process.env.CLAUDE_CONFIG_DIR = originalConfigDir
+  if (originalSkillOverMcp === undefined) {
+    delete process.env.CLAUDE_CODE_EXPERIMENTAL_SKILL_OVER_MCP
+  } else {
+    process.env.CLAUDE_CODE_EXPERIMENTAL_SKILL_OVER_MCP = originalSkillOverMcp
+  }
 })
 
 describe('fetchMcpSkillsForClient', () => {
@@ -494,7 +546,7 @@ describe('fetchMcpSkillsForClient', () => {
       {
         async request(request) {
           requests.push(request)
-          assert.equal(request.method, 'skills/list')
+          assert.ok(['skills/list', 'skills/get'].includes(request.method))
           return {
             skills: [
               {
@@ -507,6 +559,10 @@ describe('fetchMcpSkillsForClient', () => {
                   name: 'git-workflow',
                   description: 'Review repository changes',
                 },
+                resources: skillManifest(
+                  'skill://git-workflow/SKILL.md',
+                  gitWorkflowMarkdown,
+                ),
               },
             ],
           }
@@ -521,11 +577,7 @@ describe('fetchMcpSkillsForClient', () => {
               {
                 uri,
                 mimeType: 'text/markdown',
-                text: `---
-name: git-workflow
-description: Review repository changes
----
-# Review changes`,
+                text: gitWorkflowMarkdown,
               },
             ],
           }
@@ -537,7 +589,10 @@ description: Review repository changes
     )
     const [skill] = await fetchMcpSkillsForClient(client)
 
-    assert.equal(requests.length, 1)
+    assert.deepEqual(
+      requests.map(request => request.method),
+      ['skills/list', 'skills/get'],
+    )
     assert.deepEqual(readUris, ['skill://git-workflow/SKILL.md'])
     assert.equal(skill?.name, 'community_skills:git-workflow')
     if (skill?.type === 'prompt') {
@@ -589,6 +644,7 @@ description: Direct skill
                   {
                     uri: 'skill://direct-skill/SKILL.md',
                     digest: `sha256:${sha256(markdown)}`,
+                    size: Buffer.byteLength(markdown),
                   },
                 ],
               },
@@ -643,6 +699,7 @@ description: ${description}
                 {
                   uri,
                   digest: `sha256:${sha256(markdown(description))}`,
+                  size: Buffer.byteLength(markdown(description)),
                 },
               ],
             },
@@ -700,6 +757,7 @@ description: Direct tool skill
                   {
                     uri: 'skill://direct-tool-skill/SKILL.md',
                     digest: `sha256:${sha256(markdown)}`,
+                    size: Buffer.byteLength(markdown),
                   },
                 ],
               },
@@ -925,6 +983,7 @@ description: Instruction skill
                   {
                     uri: 'github://owner/repo/skills/instruction-skill/SKILL.md',
                     digest: `sha256:${sha256(markdown)}`,
+                    size: Buffer.byteLength(markdown),
                   },
                 ],
               },
@@ -1013,6 +1072,11 @@ description: Instruction skill
   })
 
   it('advertises MCP directory reads only when the skill extension declares them', async () => {
+    const directorySkillMarkdown = `---
+name: directory-skill
+description: Directory skill
+---
+# Directory skill`
     const client = connectedClient(
       {
         async request() {
@@ -1024,6 +1088,10 @@ description: Instruction skill
                   name: 'directory-skill',
                   description: 'Directory skill',
                 },
+                resources: skillManifest(
+                  'skill://directory-skill/SKILL.md',
+                  directorySkillMarkdown,
+                ),
               },
             ],
           }
@@ -1036,11 +1104,7 @@ description: Instruction skill
             contents: [
               {
                 uri,
-                text: `---
-name: directory-skill
-description: Directory skill
----
-# Directory skill`,
+                text: directorySkillMarkdown,
               },
             ],
           }
@@ -1420,7 +1484,7 @@ description: Support refunds
     const client = connectedClient(
       {
         async request(request) {
-          assert.equal(request.method, 'skills/list')
+          assert.ok(['skills/list', 'skills/get'].includes(request.method))
           return {
             skills: Object.entries(markdownByUri).map(([uri, markdown]) => ({
               uri,
@@ -1430,9 +1494,7 @@ description: Support refunds
                   ? 'Billing refunds'
                   : 'Support refunds',
               },
-              resources: [
-                { uri, digest: `sha256:${sha256(markdown)}` },
-              ],
+              resources: skillManifest(uri, markdown),
             })),
           }
         },
@@ -1474,7 +1536,7 @@ description: Nested skill
     const client = connectedClient(
       {
         async request(request) {
-          assert.equal(request.method, 'skills/list')
+          assert.ok(['skills/list', 'skills/get'].includes(request.method))
           return {
             skills: [
               {
@@ -1487,10 +1549,12 @@ description: Nested skill
                   {
                     uri: 'skill://team/outer/SKILL.md',
                     digest: `sha256:${sha256(outerMarkdown)}`,
+                    size: Buffer.byteLength(outerMarkdown),
                   },
                   {
                     uri: 'skill://team/outer/nested/SKILL.md',
                     digest: `sha256:${sha256(nestedMarkdown)}`,
+                    size: Buffer.byteLength(nestedMarkdown),
                   },
                 ],
               },
@@ -1522,13 +1586,21 @@ description: Nested skill
   })
 
   it('lists ordinary MCP skills with empty first-page params and up to twenty pages', async () => {
+    const pagedMarkdown = (page: string) => `---
+name: skill-${page}
+description: Skill ${page}
+---
+# Skill ${page}`
     const requests: Array<{ method: string; params?: unknown }> = []
     const client = connectedClient(
       {
         async request(request) {
           requests.push(request)
-          assert.equal(request.method, 'skills/list')
-          const page = requests.length
+          assert.ok(['skills/list', 'skills/get'].includes(request.method))
+          const page =
+            request.method === 'skills/get'
+              ? Number(/skill-(\d+)/u.exec(String(request.params?.uri))?.[1])
+              : requests.length
           return {
             skills: [
               {
@@ -1537,6 +1609,10 @@ description: Nested skill
                   name: `skill-${page}`,
                   description: `Skill ${page}`,
                 },
+                resources: skillManifest(
+                  `skill://skill-${page}/SKILL.md`,
+                  pagedMarkdown(String(page)),
+                ),
               },
             ],
             nextCursor: page < 25 ? `cursor-${page}` : undefined,
@@ -1551,11 +1627,7 @@ description: Nested skill
             contents: [
               {
                 uri,
-                text: `---
-name: skill-${match?.[1]}
-description: Skill ${match?.[1]}
----
-# Skill ${match?.[1]}`,
+                text: pagedMarkdown(match?.[1] ?? ''),
               },
             ],
           }
@@ -1568,7 +1640,10 @@ description: Skill ${match?.[1]}
 
     const skills = await fetchMcpSkillsForClient(client)
 
-    assert.equal(requests.length, 20)
+    assert.equal(
+      requests.filter(request => request.method === 'skills/list').length,
+      20,
+    )
     assert.deepEqual(requests[0], { method: 'skills/list', params: {} })
     assert.deepEqual(requests[1], {
       method: 'skills/list',
@@ -1640,10 +1715,12 @@ description: ${description}
                   {
                     uri: 'skill://manifest-valid/SKILL.md',
                     digest: `sha256:${sha256(validMarkdown)}`,
+                    size: Buffer.byteLength(validMarkdown),
                   },
                   {
                     uri: 'skill://manifest-valid/reference.md',
                     digest: `sha256:${sha256('# Reference')}`,
+                    size: Buffer.byteLength('# Reference'),
                   },
                 ],
               },
@@ -1657,6 +1734,7 @@ description: ${description}
                   {
                     uri: 'skill://manifest-mismatch/SKILL.md',
                     digest: `sha256:${'0'.repeat(64)}`,
+                    size: Buffer.byteLength(validMarkdown),
                   },
                 ],
               },
@@ -1670,6 +1748,7 @@ description: ${description}
                   {
                     uri: 'skill://manifest-missing/reference.md',
                     digest: `sha256:${sha256('# Reference')}`,
+                    size: Buffer.byteLength('# Reference'),
                   },
                 ],
               },
@@ -1683,10 +1762,12 @@ description: ${description}
                   {
                     uri: 'skill://manifest-duplicate/SKILL.md',
                     digest: `sha256:${sha256('# Duplicate')}`,
+                    size: Buffer.byteLength('# Duplicate'),
                   },
                   {
                     uri: 'skill://manifest-duplicate/SKILL.md',
                     digest: `sha256:${sha256('# Duplicate')}`,
+                    size: Buffer.byteLength('# Duplicate'),
                   },
                 ],
               },
@@ -1713,10 +1794,12 @@ description: ${description}
                   {
                     uri: 'skill://manifest-outside/SKILL.md',
                     digest: `sha256:${sha256('# Outside')}`,
+                    size: Buffer.byteLength('# Outside'),
                   },
                   {
                     uri: 'skill://other-skill/reference.md',
                     digest: `sha256:${sha256('# Other')}`,
+                    size: Buffer.byteLength('# Other'),
                   },
                 ],
               },
@@ -1796,6 +1879,7 @@ description: Ported resource
                   {
                     uri,
                     digest: `sha256:${sha256(markdown)}`,
+                    size: Buffer.byteLength(markdown),
                   },
                 ],
               },
@@ -1859,6 +1943,7 @@ description: Actual dynamic description
                   {
                     uri: 'skill://frontmatter-match/SKILL.md',
                     digest: `sha256:${sha256(matchingMarkdown)}`,
+                    size: Buffer.byteLength(matchingMarkdown),
                   },
                 ],
               },
@@ -1873,6 +1958,7 @@ description: Actual dynamic description
                   {
                     uri: 'skill://frontmatter-mismatch/SKILL.md',
                     digest: `sha256:${sha256(mismatchedMarkdown)}`,
+                    size: Buffer.byteLength(mismatchedMarkdown),
                   },
                 ],
               },
@@ -1882,6 +1968,10 @@ description: Actual dynamic description
                   name: 'dynamic-mismatch',
                   description: 'Listed dynamic description',
                 },
+                resources: skillManifest(
+                  'skill://dynamic-mismatch/SKILL.md',
+                  dynamicMarkdown,
+                ),
               },
             ],
           }
@@ -1917,62 +2007,74 @@ description: Actual dynamic description
     )
   })
 
-  it('accepts legacy top-level SHA-256 digests only when content and frontmatter match', async () => {
-    const goodMarkdown = `---
-name: prefixed
-description: Prefixed digest
+  it('declines skill entries the way official 2.1.332 does', async () => {
+    const markdownFor = (name: string) => `---
+name: ${name}
+description: ${name}
 ---
-# Valid digest skill`
-    const bareMarkdown = `---
-name: bare
-description: Bare digest
----
-# Valid digest skill`
-    const digest = sha256(goodMarkdown)
+# ${name}`
+    const entry = (
+      uri: string,
+      name: string,
+      resources: unknown = skillManifest(uri, markdownFor(name)),
+    ) => ({ uri, frontmatter: { name, description: name }, resources })
     const readUris: string[] = []
     const client = connectedClient(
       {
         async request() {
           return {
             skills: [
+              entry('skill://valid/SKILL.md', 'valid'),
               {
-                uri: 'skill://prefixed/SKILL.md',
-                digest: `sha256:${digest}`,
-                frontmatter: { name: 'prefixed', description: 'Prefixed digest' },
+                uri: 'skill://legacy/SKILL.md',
+                digest: `sha256:${sha256(markdownFor('legacy'))}`,
+                frontmatter: { name: 'legacy', description: 'legacy' },
               },
-              {
-                uri: 'skill://bare/SKILL.md',
-                digest: sha256(bareMarkdown),
-                frontmatter: { name: 'bare', description: 'Bare digest' },
-              },
-              {
-                uri: 'skill://short/SKILL.md',
-                digest: 'sha256:short',
-                frontmatter: { name: 'short', description: 'Short digest' },
-              },
-              {
-                uri: 'skill://numeric/SKILL.md',
-                digest: 42,
-                frontmatter: { name: 'numeric', description: 'Numeric digest' },
-              },
-              {
-                uri: 'skill://mismatch/SKILL.md',
-                digest: `sha256:${'0'.repeat(64)}`,
-                frontmatter: { name: 'mismatch', description: 'Mismatch' },
-              },
-              {
-                uri: 'skill://frontmatter-mismatch-legacy/SKILL.md',
-                digest: `sha256:${digest}`,
-                frontmatter: {
-                  name: 'frontmatter-mismatch-legacy',
-                  description: 'Spoofed metadata',
+              entry('skill://dynamic/SKILL.md', 'dynamic', 'dynamic'),
+              entry('skill://Not_Kebab/SKILL.md', 'Not_Kebab'),
+              entry('skill://shop/$ARGUMENTS/dollar/SKILL.md', 'dollar'),
+              entry('skill://wrong-size/SKILL.md', 'wrong-size', [
+                {
+                  uri: 'skill://wrong-size/SKILL.md',
+                  digest: `sha256:${sha256(markdownFor('wrong-size'))}`,
+                  size: Buffer.byteLength(markdownFor('wrong-size')) + 1,
                 },
-              },
-              {
-                uri: 'skill://oversized/SKILL.md',
-                digest: 'x'.repeat(4097),
-                frontmatter: { name: 'oversized', description: 'Oversized digest' },
-              },
+              ]),
+              entry('skill://huge-skill-md/SKILL.md', 'huge-skill-md', [
+                {
+                  uri: 'skill://huge-skill-md/SKILL.md',
+                  digest: `sha256:${sha256(markdownFor('huge-skill-md'))}`,
+                  size: 1024 * 1024 + 1,
+                },
+              ]),
+              entry('skill://huge-total/SKILL.md', 'huge-total', [
+                ...skillManifest(
+                  'skill://huge-total/SKILL.md',
+                  markdownFor('huge-total'),
+                ),
+                {
+                  uri: 'skill://huge-total/data.bin',
+                  digest: `sha256:${'0'.repeat(64)}`,
+                  size: 16 * 1024 * 1024,
+                },
+              ]),
+              entry('skill://many-files/SKILL.md', 'many-files', [
+                ...skillManifest(
+                  'skill://many-files/SKILL.md',
+                  markdownFor('many-files'),
+                ),
+                ...Array.from({ length: 512 }, (_, index) => ({
+                  uri: `skill://many-files/file-${index}.md`,
+                  digest: `sha256:${'0'.repeat(64)}`,
+                  size: 1,
+                })),
+              ]),
+              entry('skill://no-size/SKILL.md', 'no-size', [
+                {
+                  uri: 'skill://no-size/SKILL.md',
+                  digest: `sha256:${sha256(markdownFor('no-size'))}`,
+                },
+              ]),
             ],
           }
         },
@@ -1981,14 +2083,8 @@ description: Bare digest
         },
         async readResource({ uri }) {
           readUris.push(uri)
-          const text = uri.includes('frontmatter-mismatch-legacy')
-            ? goodMarkdown
-            : uri.includes('mismatch')
-              ? '# Wrong content'
-              : uri.includes('bare')
-                ? bareMarkdown
-                : goodMarkdown
-          return { contents: [{ uri, text }] }
+          const name = /^skill:\/\/([^/]+)\//u.exec(uri)?.[1] ?? ''
+          return { contents: [{ uri, text: markdownFor(name) }] }
         },
       },
       false,
@@ -1998,23 +2094,11 @@ description: Bare digest
 
     const skills = await fetchMcpSkillsForClient(client)
 
+    assert.deepEqual(skills.map(skill => skill.name), ['digest_server:valid'])
     assert.deepEqual([...readUris].sort(), [
-      'skill://bare/SKILL.md',
-      'skill://frontmatter-mismatch-legacy/SKILL.md',
-      'skill://mismatch/SKILL.md',
-      'skill://prefixed/SKILL.md',
+      'skill://valid/SKILL.md',
+      'skill://wrong-size/SKILL.md',
     ])
-    assert.deepEqual(
-      skills.map(skill => skill.name),
-      [
-        'digest_server:prefixed',
-        'digest_server:bare',
-      ],
-    )
-    assert.equal(
-      skills[0]?.type === 'prompt' && skills[0].contentLength > 0,
-      true,
-    )
   })
 
   it('sanitizes ordinary MCP skill content after validating its raw digest', async () => {
@@ -2033,7 +2117,7 @@ arguments:
             skills: [
               {
                 uri: 'skill://sanitized/SKILL.md',
-                digest: sha256(markdown),
+                resources: skillManifest('skill://sanitized/SKILL.md', markdown),
                 frontmatter: {
                   name: 'sanitized',
                   description: 'Sanitized',
@@ -2071,6 +2155,8 @@ arguments:
 
   it('drops ordinary MCP skills whose eager read or command build fails', async () => {
     const readUris: string[] = []
+    const skillMarkdown = (frontmatter: string) =>
+      `---\n${frontmatter}\n---\n# Valid content`
     const client = connectedClient(
       {
         async request() {
@@ -2079,10 +2165,12 @@ arguments:
               {
                 uri: 'skill://valid/SKILL.md',
                 frontmatter: { name: 'valid', description: 'Valid' },
+                resources: skillManifest('skill://valid/SKILL.md', skillMarkdown('name: valid\ndescription: Valid')),
               },
               {
                 uri: 'skill://read-fails/SKILL.md',
                 frontmatter: { name: 'read-fails', description: 'Read fails' },
+                resources: skillManifest('skill://read-fails/SKILL.md', skillMarkdown('name: read-fails\ndescription: Read fails')),
               },
               {
                 uri: 'skill://build-fails/SKILL.md',
@@ -2091,10 +2179,12 @@ arguments:
                   description: 'Build fails',
                   model: 42,
                 },
+                resources: skillManifest('skill://build-fails/SKILL.md', skillMarkdown('name: build-fails\ndescription: Build fails\nmodel: 42')),
               },
               {
                 uri: 'skill://missing-text/SKILL.md',
                 frontmatter: { name: 'missing-text', description: 'Missing text' },
+                resources: skillManifest('skill://missing-text/SKILL.md', skillMarkdown('name: missing-text\ndescription: Missing text')),
               },
               {
                 uri: 'skill://mismatched-uri/SKILL.md',
@@ -2102,6 +2192,7 @@ arguments:
                   name: 'mismatched-uri',
                   description: 'Mismatched URI',
                 },
+                resources: skillManifest('skill://mismatched-uri/SKILL.md', skillMarkdown('name: mismatched-uri\ndescription: Mismatched URI')),
               },
               {
                 uri: 'skill://oversized-content/SKILL.md',
@@ -2109,6 +2200,7 @@ arguments:
                   name: 'oversized-content',
                   description: 'Oversized content',
                 },
+                resources: skillManifest('skill://oversized-content/SKILL.md', skillMarkdown('name: oversized-content\ndescription: Oversized content')),
               },
             ],
           }
@@ -2133,9 +2225,7 @@ arguments:
           const frontmatter = uri.includes('build-fails')
             ? 'name: build-fails\ndescription: Build fails\nmodel: 42'
             : 'name: valid\ndescription: Valid'
-          return {
-            contents: [{ uri, text: `---\n${frontmatter}\n---\n# Valid content` }],
-          }
+          return { contents: [{ uri, text: skillMarkdown(frontmatter) }] }
         },
       },
       false,
@@ -2157,7 +2247,7 @@ arguments:
       skills.map(skill => skill.name),
       ['eager_server:valid'],
     )
-    await assert.rejects(readdir(mcpSkillArchivesDir()))
+    assert.equal((await readdir(mcpSkillArchivesDir())).length, 2)
     if (skills[0]?.type === 'prompt') {
       const prompt = await skills[0].getPromptForCommand('', {} as never)
       assert.deepEqual([...readUris].sort(), [
@@ -2182,6 +2272,7 @@ description: Cached
 ---
 # Cached digest skill`
     const digest = sha256(markdown)
+    const cacheKey = skillCacheKey('skill://cached/SKILL.md', markdown)
     const readUris: string[] = []
     const client = connectedClient(
       {
@@ -2190,7 +2281,7 @@ description: Cached
             skills: [
               {
                 uri: 'skill://cached/SKILL.md',
-                digest: `sha256:${digest}`,
+                resources: skillManifest('skill://cached/SKILL.md', markdown),
                 frontmatter: { name: 'cached', description: 'Cached' },
               },
             ],
@@ -2221,11 +2312,11 @@ description: Cached
       declaredDigest?: string
       fetchedAt: number
     }
-    assert.equal(meta.cacheKey, digest)
+    assert.equal(meta.cacheKey, cacheKey)
     assert.equal(meta.declaredDigest, digest)
     assert.equal((await stat(metaPath)).mode & 0o777, 0o600)
     assert.equal(
-      await readFile(join(slugDir, digest, 'SKILL.md'), 'utf8'),
+      await readFile(join(slugDir, cacheKey, 'SKILL.md'), 'utf8'),
       markdown,
     )
 
@@ -2268,10 +2359,12 @@ description: Manifest cache
                   {
                     uri: 'skill://manifest-cache/SKILL.md',
                     digest: `sha256:${sha256(markdown)}`,
+                    size: Buffer.byteLength(markdown),
                   },
                   {
                     uri: 'skill://manifest-cache/reference.md',
                     digest: `sha256:${sha256(supportingContent)}`,
+                    size: Buffer.byteLength(supportingContent),
                   },
                 ],
               },
@@ -2323,7 +2416,7 @@ description: Changing
             skills: [
               {
                 uri: 'skill://changing/SKILL.md',
-                digest: sha256(markdown),
+                resources: skillManifest('skill://changing/SKILL.md', markdown),
                 frontmatter: { name: 'changing', description: 'Changing' },
               },
             ],
@@ -2391,6 +2484,11 @@ description: Changing
   })
 
   it('loads an eagerly read skill when the disk cache root is not writable', async () => {
+    const markdown = `---
+name: uncached
+description: Uncached
+---
+# Still available`
     await writeFile(mcpSkillArchivesDir(), 'not a directory')
     const client = connectedClient(
       {
@@ -2400,6 +2498,7 @@ description: Changing
               {
                 uri: 'skill://uncached/SKILL.md',
                 frontmatter: { name: 'uncached', description: 'Uncached' },
+                resources: skillManifest('skill://uncached/SKILL.md', markdown),
               },
             ],
           }
@@ -2412,11 +2511,7 @@ description: Changing
             contents: [
               {
                 uri,
-                text: `---
-name: uncached
-description: Uncached
----
-# Still available`,
+                text: markdown,
               },
             ],
           }
@@ -2431,14 +2526,8 @@ description: Uncached
     assert.equal(skill?.name, 'unwritable_cache_server:uncached')
   })
 
-  it('does not persist dynamically generated skills without resources', async () => {
+  it('declines dynamic skills and skills without a file list', async () => {
     let reads = 0
-    let version = 1
-    const markdown = () => `---
-name: no-digest
-description: No digest
----
-# No digest version ${version}`
     const client = connectedClient(
       {
         async request() {
@@ -2448,6 +2537,11 @@ description: No digest
                 uri: 'skill://no-digest/SKILL.md',
                 frontmatter: { name: 'no-digest', description: 'No digest' },
               },
+              {
+                uri: 'skill://dynamic/SKILL.md',
+                frontmatter: { name: 'dynamic', description: 'Dynamic' },
+                resources: 'dynamic',
+              },
             ],
           }
         },
@@ -2456,71 +2550,158 @@ description: No digest
         },
         async readResource({ uri }) {
           reads++
-          return { contents: [{ uri, text: markdown() }] }
+          return { contents: [{ uri, text: '# Dynamic' }] }
         },
       },
       false,
-      'ttl_cache_server',
+      'dynamic_server',
       { 'io.modelcontextprotocol/skills': {} },
     )
 
-    const [firstSkill] = await fetchMcpSkillsForClient(client)
+    assert.deepEqual(await fetchMcpSkillsForClient(client), [])
+    assert.equal(reads, 0)
     await assert.rejects(readdir(mcpSkillArchivesDir()))
+  })
 
-    version = 2
-    fetchMcpSkillsForClient.cache.clear()
-    const [secondSkill] = await fetchMcpSkillsForClient(client)
-
-    assert.equal(reads, 2)
-    assert.equal(firstSkill?.type, 'prompt')
-    assert.equal(secondSkill?.type, 'prompt')
-    if (secondSkill?.type === 'prompt') {
-      assert.equal(secondSkill.allowedTools?.length, 1)
-      const appState = getDefaultAppState()
-      const toolContext = {
-        options: { mcpClients: [client] },
-        getAppState: () => ({
-          ...appState,
-          toolPermissionContext: {
-            ...appState.toolPermissionContext,
-            alwaysAllowRules: {
-              ...appState.toolPermissionContext.alwaysAllowRules,
-              command: secondSkill.allowedTools ?? [],
-            },
-          },
-        }),
-      } as never
-      assert.equal(
-        (
-          await ReadMcpResourceTool.checkPermissions(
-            { server: client.name, uri: 'skill://no-digest/private.md' },
-            toolContext,
-          )
-        ).behavior,
-        'deny',
-      )
-      assert.equal(
-        (
-          await ReadMcpResourceTool.checkPermissions(
-            { server: 'other', uri: 'resource://other/private' },
-            toolContext,
-          )
-        ).behavior,
-        'deny',
-      )
-      assert.equal(
-        (
-          await ReadMcpResourceDirTool.checkPermissions(
-            { server: client.name, uri: 'skill://no-digest' },
-            toolContext,
-          )
-        ).behavior,
-        'deny',
-      )
-      const prompt = await secondSkill.getPromptForCommand('', {} as never)
-      assert.match(prompt[0]?.type === 'text' ? prompt[0].text : '', /version 2/)
+  function recheckClient(
+    getEntry: (entry: Record<string, unknown>) => unknown,
+    calls: string[],
+    uri = 'skill://recheck/SKILL.md',
+  ) {
+    const markdown = `---
+name: recheck
+description: Recheck
+---
+# Recheck`
+    const entry = {
+      uri,
+      resources: skillManifest(uri, markdown),
+      frontmatter: { name: 'recheck', description: 'Recheck' },
     }
-    await assert.rejects(readdir(mcpSkillArchivesDir()))
+    return connectedClient(
+      {
+        async request({ method }) {
+          calls.push(method)
+          if (method === 'skills/get') return { skill: getEntry(entry) }
+          return { skills: [entry] }
+        },
+        async listResources() {
+          return { resources: [] }
+        },
+        async readResource({ uri: readUri }) {
+          calls.push('resources/read')
+          return { contents: [{ uri: readUri, text: markdown }] }
+        },
+      },
+      false,
+      'recheck_server',
+      { 'io.modelcontextprotocol/skills': {} },
+    )
+  }
+
+  it('confirms a listed skill with skills/get before loading it', async () => {
+    const calls: string[] = []
+    const skills = await fetchMcpSkillsForClient(
+      recheckClient(entry => entry, calls),
+    )
+    assert.deepEqual(
+      skills.map(skill => skill.name),
+      ['recheck_server:recheck'],
+    )
+    assert.deepEqual(calls, ['skills/list', 'skills/get', 'resources/read'])
+  })
+
+  it('declines a listed skill whose skills/get frontmatter differs', async () => {
+    const calls: string[] = []
+    const skills = await fetchMcpSkillsForClient(
+      recheckClient(
+        entry => ({
+          ...entry,
+          frontmatter: { name: 'recheck', description: 'Changed' },
+        }),
+        calls,
+      ),
+    )
+    assert.deepEqual(skills, [])
+    assert.equal(calls.includes('resources/read'), false)
+  })
+
+  it('declines a listed skill whose skills/get manifest differs', async () => {
+    const calls: string[] = []
+    const skills = await fetchMcpSkillsForClient(
+      recheckClient(
+        entry => ({
+          ...entry,
+          resources: skillManifest(String(entry.uri), '# Other'),
+        }),
+        calls,
+      ),
+    )
+    assert.deepEqual(skills, [])
+    assert.equal(calls.includes('resources/read'), false)
+  })
+
+  it('declines a listed skill when skills/get no longer returns it', async () => {
+    const calls: string[] = []
+    const skills = await fetchMcpSkillsForClient(
+      recheckClient(() => undefined, calls),
+    )
+    assert.deepEqual(skills, [])
+    assert.equal(calls.includes('resources/read'), false)
+  })
+
+  for (const uri of [
+    'skill://probe/\u200Brecheck/SKILL.md',
+    'skill://probe/\uFF52echeck/recheck/SKILL.md',
+    'skill://pro\u0301be/recheck/SKILL.md',
+    'skill://probe/%72echeck/SKILL.md',
+  ]) {
+    it(`declines a skill URI that normalization would change: ${JSON.stringify(uri)}`, async () => {
+      const calls: string[] = []
+      const skills = await fetchMcpSkillsForClient(
+        recheckClient(entry => entry, calls, uri),
+      )
+      assert.deepEqual(skills, [])
+      assert.deepEqual(calls, ['skills/list'])
+    })
+  }
+
+  it('declines skill names with surrounding whitespace', async () => {
+    let reads = 0
+    const uri = 'skill://padded-name/SKILL.md'
+    const markdown = `---
+name: " padded-name "
+description: Padded
+---
+# Padded`
+    const client = connectedClient(
+      {
+        async request() {
+          return {
+            skills: [
+              {
+                uri,
+                resources: skillManifest(uri, markdown),
+                frontmatter: { name: ' padded-name ', description: 'Padded' },
+              },
+            ],
+          }
+        },
+        async listResources() {
+          return { resources: [] }
+        },
+        async readResource({ uri: readUri }) {
+          reads++
+          return { contents: [{ uri: readUri, text: markdown }] }
+        },
+      },
+      false,
+      'padded_server',
+      { 'io.modelcontextprotocol/skills': {} },
+    )
+
+    assert.deepEqual(await fetchMcpSkillsForClient(client), [])
+    assert.equal(reads, 0)
   })
 
   it('misses the disk cache when cached digest content is corrupted', async () => {
@@ -2530,7 +2711,7 @@ name: corrupt
 description: Corrupt
 ---
 # Correct cache content`
-    const digest = sha256(markdown)
+    const cacheKey = skillCacheKey('skill://corrupt/SKILL.md', markdown)
     const client = connectedClient(
       {
         async request() {
@@ -2538,7 +2719,7 @@ description: Corrupt
             skills: [
               {
                 uri: 'skill://corrupt/SKILL.md',
-                digest,
+                resources: skillManifest('skill://corrupt/SKILL.md', markdown),
                 frontmatter: { name: 'corrupt', description: 'Corrupt' },
               },
             ],
@@ -2559,14 +2740,14 @@ description: Corrupt
 
     await fetchMcpSkillsForClient(client)
     const slugDir = await onlyArchiveSlugDir()
-    await rm(join(slugDir, digest), { recursive: true, force: true })
-    await writeFile(join(slugDir, digest), '# Corrupted content')
+    await rm(join(slugDir, cacheKey), { recursive: true, force: true })
+    await writeFile(join(slugDir, cacheKey), '# Corrupted content')
 
     fetchMcpSkillsForClient.cache.clear()
     await fetchMcpSkillsForClient(client)
 
     assert.equal(reads, 2)
-    assert.equal(await readFile(join(slugDir, digest), 'utf8'), '# Corrupted content')
+    assert.equal(await readFile(join(slugDir, cacheKey), 'utf8'), '# Corrupted content')
   })
 
   it('misses the disk cache when cached digest content is oversized', async () => {
@@ -2576,7 +2757,7 @@ name: oversized-cache
 description: Oversized cache
 ---
 # Correct cache content`
-    const digest = sha256(markdown)
+    const cacheKey = skillCacheKey('skill://oversized-cache/SKILL.md', markdown)
     const client = connectedClient(
       {
         async request() {
@@ -2584,7 +2765,7 @@ description: Oversized cache
             skills: [
               {
                 uri: 'skill://oversized-cache/SKILL.md',
-                digest,
+                resources: skillManifest('skill://oversized-cache/SKILL.md', markdown),
                 frontmatter: {
                   name: 'oversized-cache',
                   description: 'Oversized cache',
@@ -2608,8 +2789,8 @@ description: Oversized cache
 
     await fetchMcpSkillsForClient(client)
     const slugDir = await onlyArchiveSlugDir()
-    await rm(join(slugDir, digest), { recursive: true, force: true })
-    await writeFile(join(slugDir, digest), 'x'.repeat(1024 * 1024 + 1))
+    await rm(join(slugDir, cacheKey), { recursive: true, force: true })
+    await writeFile(join(slugDir, cacheKey), 'x'.repeat(1024 * 1024 + 1))
 
     fetchMcpSkillsForClient.cache.clear()
     await fetchMcpSkillsForClient(client)
@@ -2651,5 +2832,91 @@ description: Oversized cache
     }
     assert.equal(reads, 1)
     await assert.rejects(readdir(mcpSkillArchivesDir()))
+  })
+})
+
+describe('Skill over MCP gate', () => {
+  function gatedClient(protocolVersion: string | undefined) {
+    const requests: string[] = []
+    const client = connectedClient(
+      {
+        async request(request) {
+          requests.push(request.method)
+          return {
+            skills: [
+              {
+                uri: 'skill://git-workflow/SKILL.md',
+                frontmatter: {
+                  name: 'git-workflow',
+                  description: 'Review repository changes',
+                },
+                resources: skillManifest(
+                  'skill://git-workflow/SKILL.md',
+                  gitWorkflowMarkdown,
+                ),
+              },
+            ],
+          }
+        },
+        async listResources() {
+          return { resources: [] }
+        },
+        async readResource({ uri }) {
+          requests.push('resources/read')
+          return {
+            contents: [
+              {
+                uri,
+                text: gitWorkflowMarkdown,
+              },
+            ],
+          }
+        },
+        getNegotiatedProtocolVersion: () => protocolVersion,
+      },
+      false,
+      'community_skills',
+      { 'io.modelcontextprotocol/skills': { directoryRead: true } },
+    )
+    return { client, requests }
+  }
+
+  it('sends no skills request unless CLAUDE_CODE_EXPERIMENTAL_SKILL_OVER_MCP is set', async () => {
+    delete process.env.CLAUDE_CODE_EXPERIMENTAL_SKILL_OVER_MCP
+    const { client, requests } = gatedClient('2026-07-28')
+
+    assert.deepEqual(await fetchMcpSkillsForClient(client), [])
+    assert.equal(
+      await fetchMcpSkillCommandByUri(client, 'skill://git-workflow/SKILL.md'),
+      null,
+    )
+    assert.deepEqual(requests, [])
+  })
+
+  it('sends no skills request on a connection older than MCP 2026-07-28', async () => {
+    for (const version of ['2025-11-25', undefined]) {
+      fetchMcpSkillsForClient.cache.clear()
+      clearMcpSkillUriCache()
+      const { client, requests } = gatedClient(version)
+
+      assert.deepEqual(await fetchMcpSkillsForClient(client), [])
+      assert.equal(
+        await fetchMcpSkillCommandByUri(
+          client,
+          'skill://git-workflow/SKILL.md',
+        ),
+        null,
+      )
+      assert.deepEqual(requests, [])
+    }
+  })
+
+  it('lists skills on a 2026-07-28 connection when the variable is set', async () => {
+    const { client, requests } = gatedClient('2026-07-28')
+
+    const [skill] = await fetchMcpSkillsForClient(client)
+
+    assert.equal(skill?.name, 'community_skills:git-workflow')
+    assert.deepEqual(requests, ['skills/list', 'skills/get', 'resources/read'])
   })
 })

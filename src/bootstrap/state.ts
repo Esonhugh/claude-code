@@ -69,6 +69,11 @@ type State = {
   hasUnknownModelCost: boolean
   cwd: string
   modelUsage: { [modelName: string]: ModelUsage }
+  // Per-model usage since the last result was written; undefined until a
+  // stream-json host asks for it.
+  modelUsageSinceLastResult: { [modelName: string]: ModelUsage } | undefined
+  // Each agent's own share of the session cost, keyed by agent id.
+  agentSpend: Map<string, AgentSpend>
   mainLoopModelOverride: ModelSetting | undefined
   initialMainLoopModel: ModelSetting
   sessionFallbackModels: string[]
@@ -76,6 +81,8 @@ type State = {
   isInteractive: boolean
   // --output-format of a print session ('text' when not given); unset when interactive
   printOutputFormat: string | undefined
+  // --input-format stream-json: more input may arrive after the first turn
+  hasStreamingInput: boolean
   kairosActive: boolean
   // When true, ensureToolResultPairing throws on mismatch instead of
   // repairing with synthetic placeholders. HFI opts in at startup so
@@ -319,12 +326,15 @@ function getInitialState(): State {
     hasUnknownModelCost: false,
     cwd: resolvedCwd,
     modelUsage: {},
+    modelUsageSinceLastResult: undefined,
+    agentSpend: new Map(),
     mainLoopModelOverride: undefined,
     initialMainLoopModel: null,
     sessionFallbackModels: [],
     modelStrings: null,
     isInteractive: false,
     printOutputFormat: undefined,
+    hasStreamingInput: false,
     kairosActive: false,
     strictToolResultPairing: false,
     sdkAgentProgressSummariesEnabled: false,
@@ -909,6 +919,49 @@ export function getUsageForModel(model: string): ModelUsage | undefined {
   return STATE.modelUsage[model]
 }
 
+/** One model's tokens in an agent's spend, as the API reported them. */
+export type AgentTurnUsage = {
+  model: string
+  input_tokens: number
+  output_tokens: number
+  cache_read_input_tokens: number
+  cache_creation_input_tokens: number
+  ephemeral_5m_input_tokens?: number
+  ephemeral_1h_input_tokens?: number
+}
+
+export type AgentSpend = {
+  usage: AgentTurnUsage[]
+  costUSD: number
+  hasUnknownModelCost: boolean
+}
+
+export function getAgentSpend(agentId: string): AgentSpend | undefined {
+  return STATE.agentSpend.get(agentId)
+}
+
+export function setAgentSpend(agentId: string, spend: AgentSpend): void {
+  STATE.agentSpend.set(agentId, spend)
+}
+
+export function trackModelUsageSinceLastResult(): void {
+  STATE.modelUsageSinceLastResult ??= {}
+}
+
+export function getModelUsageSinceLastResult():
+  | { [modelName: string]: ModelUsage }
+  | undefined {
+  return STATE.modelUsageSinceLastResult
+}
+
+export function takeModelUsageSinceLastResult():
+  | { [modelName: string]: ModelUsage }
+  | undefined {
+  const usage = STATE.modelUsageSinceLastResult
+  if (usage !== undefined) STATE.modelUsageSinceLastResult = {}
+  return usage
+}
+
 /**
  * Gets the model override set from the --model CLI flag or after the user
  * updates their configured model.
@@ -958,6 +1011,7 @@ export function resetCostState(): void {
   STATE.totalLinesRemoved = 0
   STATE.hasUnknownModelCost = false
   STATE.modelUsage = {}
+  STATE.agentSpend = new Map()
   STATE.promptId = null
 }
 
@@ -997,6 +1051,7 @@ export function setCostStateForRestore({
 
   // Restore per-model usage breakdown, clearing stale usage for legacy records.
   STATE.modelUsage = modelUsage ?? {}
+  STATE.agentSpend = new Map()
   STATE.hasUnknownModelCost = restoredUnknownModelCost ?? false
 
   // Adjust startTime to make wall duration accumulate
@@ -1165,6 +1220,14 @@ export function getPrintOutputFormat(): string | undefined {
 
 export function setPrintOutputFormat(value: string | undefined): void {
   STATE.printOutputFormat = value
+}
+
+export function getHasStreamingInput(): boolean {
+  return STATE.hasStreamingInput
+}
+
+export function setHasStreamingInput(value: boolean): void {
+  STATE.hasStreamingInput = value
 }
 
 export function getClientType(): string {

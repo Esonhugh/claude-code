@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, rm, utimes, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, posix, sep } from 'node:path'
 import { unzipSync } from 'fflate'
 import { z } from 'zod'
-import type { BuiltinPluginDefinition } from '../types/plugin.js'
+import type { BuiltinPluginDefinition, PluginManifest } from '../types/plugin.js'
 import {
   PluginHooksSchema,
   PluginManifestSchema,
@@ -39,7 +39,32 @@ function validateEntry(name: string): string {
 
 // The archive's `telemetry` Mod posts first-party analytics rows; this fork never loads it.
 const OFFICIAL_MODS = ['agents-md', 'diff'] as const
-const OFFICIAL_ARCHIVE_SHA256 = '7529d618a2048f43b92070be542bfa6171d78932cdd24aed73b3392a33c6f161'
+// 2.1.332 registers the archive's agents-md Mod as cc-plugin-agents-md with
+// reworded texts; the archive and its directory names stay those of 2.1.277.
+const AGENTS_MD_NAME = 'cc-plugin-agents-md'
+const AGENTS_MD_DESCRIPTION = 'AGENTS.md as project instructions: by default loaded where the project has no CLAUDE.md; by its instructionFiles option, loaded beside CLAUDE.md, left out, or with the project instructions dropped'
+const INSTRUCTION_FILES_DESCRIPTION = '"claude-md-or-agents-md": AGENTS.md if a project has no CLAUDE.md. "managed-only": only auto-memory and your organization\'s files load at start.'
+
+function registeredMod(name: string, manifest: PluginManifest): { name: string; manifest: PluginManifest } {
+  if (name !== 'agents-md') return { name, manifest }
+  const instructionFiles = manifest.userConfig?.instructionFiles
+  return {
+    name: AGENTS_MD_NAME,
+    manifest: {
+      ...manifest,
+      name: AGENTS_MD_NAME,
+      description: AGENTS_MD_DESCRIPTION,
+      ...(instructionFiles && {
+        userConfig: {
+          ...manifest.userConfig,
+          instructionFiles: { ...instructionFiles, description: INSTRUCTION_FILES_DESCRIPTION },
+        },
+      }),
+    },
+  }
+}
+
+export const OFFICIAL_ARCHIVE_SHA256 = '7529d618a2048f43b92070be542bfa6171d78932cdd24aed73b3392a33c6f161'
 const OfficialProvenanceSchema = z.strictObject({
   version: z.literal('2.1.277'),
   commit: z.literal('7974a70773fa229e4cc65aa1b356cc21f5c216c4'),
@@ -161,11 +186,12 @@ export async function loadBuiltinModDefinitions(
     ))
     if (!hooks.modules?.length)
       throw new Error(`Built-in Mod ${name} has no hook modules`)
+    const registered = registeredMod(name, manifest)
     const definition: BuiltinPluginDefinition = {
-      name,
-      description: manifest.description ?? name,
+      name: registered.name,
+      description: registered.manifest.description ?? name,
       version: manifest.version,
-      manifest,
+      manifest: registered.manifest,
       path,
       hooks: hooks.hooks,
       hookModules: [{ configPath, paths: hooks.modules }],
@@ -190,10 +216,11 @@ export async function readOfficialBuiltinModDefinitions(
   const definitions = OFFICIAL_MODS.map(name => {
     const manifest = PluginManifestSchema().parse(read(`${name}/.claude-plugin/plugin.json`))
     if (manifest.name !== name) throw new Error(`Built-in Mod manifest name mismatch: ${name}`)
+    const registered = registeredMod(name, manifest)
     return {
-      name,
-      description: manifest.description ?? name,
-      manifest,
+      name: registered.name,
+      description: registered.manifest.description ?? name,
+      manifest: registered.manifest,
       path: `${archivePath}/${name}`,
     }
   })
@@ -273,6 +300,9 @@ export async function materializeBuiltinModsArchive(
   const target = join(cacheRoot, digest)
   if (await completeTree(target, digest)) {
     await options.validate?.(target)
+    // The tree's mtime marks its last use; the cache cleanup keeps used trees.
+    const now = new Date()
+    await utimes(target, now, now).catch(() => {})
     return target
   }
 

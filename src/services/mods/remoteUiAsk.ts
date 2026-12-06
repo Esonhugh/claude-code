@@ -9,6 +9,7 @@ import {
   type PromptFillResult,
 } from './promptAdapter.js'
 import { normalizePromptDecorations } from './promptEdit.js'
+import type { ModUiCopyResult } from './uiCopy.js'
 import type { ModUiSelection } from './uiSelection.js'
 
 export const MOD_REMOTE_ASK_TIMEOUT_MS = 5000
@@ -17,7 +18,7 @@ const REMOTE_TEXT_LIMIT = 1_000_000
 export type ModRemoteAnsweringClient = { clientId: string; surface: SDKUIRemoteSurface }
 /** The client's answer, or undefined when it timed out, refused or answered unparsably. */
 export type ModRemoteUiAsk = (
-  request: { subtype: Exclude<SDKUIAnswer, 'ui_prompt_paint'>; surface: SDKUIRemoteSurface; client_id: string } & Record<string, unknown>,
+  request: { subtype: SDKUIAnswer; surface: SDKUIRemoteSurface; client_id: string } & Record<string, unknown>,
 ) => Promise<Record<string, unknown> | undefined>
 
 /**
@@ -32,7 +33,7 @@ export function createModRemoteUiHost({
   clients(answer: SDKUIAnswer, surface?: SDKUIRemoteSurface): readonly ModRemoteAnsweringClient[]
   ask: ModRemoteUiAsk
 }) {
-  const askFirst = (answer: Exclude<SDKUIAnswer, 'ui_prompt_paint'>, fields: Record<string, unknown> = {}, surface?: SDKUIRemoteSurface) => {
+  const askFirst = (answer: SDKUIAnswer, fields: Record<string, unknown> = {}, surface?: SDKUIRemoteSurface) => {
     const client = clients(answer, surface)[0]
     return client
       ? ask({ subtype: answer, surface: client.surface, client_id: client.clientId, ...fields })
@@ -56,6 +57,12 @@ export function createModRemoteUiHost({
       })
       return { isFilled: answer?.filled === true }
     },
+    async paint(layer, {text, decorations}) {
+      if (text !== undefined && text.length > REMOTE_TEXT_LIMIT) return false
+      const runs = normalizePromptDecorations(decorations, text ?? '')
+      return (await askFirst('ui_prompt_paint', {layer, ...(text === undefined ? {} : {text}),
+        ...(runs.length ? {decorations:runs} : {})}))?.painted === true
+    },
     async suggest(text) {
       if (text.length > REMOTE_TEXT_LIMIT) return false
       return (await askFirst('ui_prompt_suggest', { text }))?.shown === true
@@ -63,11 +70,13 @@ export function createModRemoteUiHost({
   }
   return {
     prompt,
-    /** undefined when no client on that surface answers ui_copy. */
-    async copy(text: string, surface: SDKUIRemoteSurface, plugin: string): Promise<boolean | undefined> {
-      if (!clients('ui_copy', surface).length) return undefined
-      if (text.length > REMOTE_TEXT_LIMIT) return false
-      return (await askFirst('ui_copy', { plugin, text }, surface))?.copied === true
+    async copy(text: string, surface: SDKUIRemoteSurface, plugin: string): Promise<ModUiCopyResult> {
+      if (!clients('ui_copy', surface).length || text.length > REMOTE_TEXT_LIMIT) {
+        return { isCopied: false, reason: 'no-clipboard' }
+      }
+      const answer = await askFirst('ui_copy', { plugin, text }, surface)
+      if (answer === undefined) return { isCopied: false, reason: 'unanswered' }
+      return answer.copied === true ? { isCopied: true } : { isCopied: false, reason: 'no-clipboard' }
     },
     async selection(): Promise<ModUiSelection | undefined> {
       const asks = clients('ui_read_selection').map(async client => {

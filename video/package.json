@@ -1,0 +1,38 @@
+{
+  "name": "release-2.1.299-video",
+  "version": "1.0.0",
+  "description": "v2.1.299 dev branch release promo video",
+  "private": true,
+  "license": "UNLICENSED",
+  "engines": {
+    "node": "^20.19.0 || ^22.13.0 || >=24"
+  },
+  "dependencies": {
+    "@remotion/cli": "4.0.548",
+    "@remotion/fonts": "4.0.548",
+    "@remotion/media": "4.0.548",
+    "react": "19.2.3",
+    "react-dom": "19.2.3",
+    "remotion": "4.0.548"
+  },
+  "devDependencies": {
+    "@remotion/eslint-config-flat": "4.0.548",
+    "@types/react": "19.2.7",
+    "@types/web": "0.0.166",
+    "eslint": "10.12.0",
+    "prettier": "3.8.1",
+    "typescript": "5.9.3"
+  },
+  "scripts": {
+    "dev": "remotion studio",
+    "build": "remotion bundle",
+    "audio": "bun ./scripts/make-audio.mjs",
+    "fonts": "bash ./scripts/make-fonts.sh",
+    "render": "remotion render Release299 out/release-2.1.299.mp4 --crf=30",
+    "render:cover": "remotion still Release299Cover out/cover-2.1.299.png",
+    "lint": "eslint src && tsc"
+  },
+  "allowScripts": {
+    "esbuild": false
+  }
+}

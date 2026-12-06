@@ -10,7 +10,8 @@ import {
   PDF_MAX_PAGES_PER_READ,
 } from '../../constants/apiLimits.js'
 import { hasBinaryExtension } from '../../constants/files.js'
-import { memoryFreshnessNote } from '../../memdir/memoryAge.js'
+import { memoryFreshnessNote, memoryUnusedText, memoryUpdatedMs } from '../../memdir/memoryAge.js'
+import { unusedDaysOnUse } from '../../memdir/memoryUse.js'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../../services/analytics/growthbook.js'
 import { logEvent } from '../../services/analytics/index.js'
 import {
@@ -72,6 +73,7 @@ import type { PermissionDecision } from '../../utils/permissions/PermissionResul
 import { matchWildcardPattern } from '../../utils/permissions/shellRuleMatching.js'
 import { readFileInRange } from '../../utils/readFileInRange.js'
 import { semanticNumber } from '../../utils/semanticNumber.js'
+import { remapFormerSessionPath } from '../../utils/sessionStorage.js'
 import { jsonStringify } from '../../utils/slowOperations.js'
 import { BASH_TOOL_NAME } from '../BashTool/toolName.js'
 import { getDefaultFileReadingLimits } from './limits.js'
@@ -383,7 +385,7 @@ export const FileReadTool = buildTool({
     // hooks.mdx documents file_path as absolute; expand so hook allowlists
     // can't be bypassed via ~ or relative paths.
     if (typeof input.file_path === 'string') {
-      input.file_path = expandPath(input.file_path)
+      input.file_path = remapFormerSessionPath(expandPath(input.file_path))
     }
   },
   // Like 2.1.311: a one-element array, a negative offset, a limit of 0 or
@@ -559,8 +561,9 @@ export const FileReadTool = buildTool({
 
     const ext = path.extname(file_path).toLowerCase().slice(1)
     // Use expandPath for consistent path normalization with FileEditTool/FileWriteTool
-    // (especially handles whitespace trimming and Windows path separators)
-    const fullFilePath = expandPath(file_path)
+    // (especially handles whitespace trimming and Windows path separators).
+    // A tool result saved before the transcript moved is read where it is now.
+    const fullFilePath = remapFormerSessionPath(expandPath(file_path))
 
     // Dedup: if we've already read this exact range and the file hasn't
     // changed on disk, return a stub instead of re-sending the full content.
@@ -770,18 +773,31 @@ function formatFileLines(file: { content: string; startLine: number }): string {
 }
 
 /**
- * Side-channel from call() to mapToolResultToToolResultBlockParam: mtime
- * of auto-memory files, keyed by the `data` object identity. Avoids
- * adding a presentation-only field to the output schema (which flows
+ * Side-channel from call() to mapToolResultToToolResultBlockParam: the
+ * staleness note of an auto-memory file, keyed by the `data` object identity.
+ * Avoids adding a presentation-only field to the output schema (which flows
  * into SDK types) and avoids sync fs in the mapper. WeakMap auto-GCs
  * when the data object becomes unreachable after rendering.
  */
-const memoryFileMtimes = new WeakMap<object, number>()
+const memoryFileNotes = new WeakMap<object, string>()
 
 function memoryFileFreshnessPrefix(data: object): string {
-  const mtimeMs = memoryFileMtimes.get(data)
-  if (mtimeMs === undefined) return ''
-  return memoryFreshnessNote(mtimeMs)
+  return memoryFileNotes.get(data) ?? ''
+}
+
+/**
+ * A memory neither updated nor used for long gets the stronger caveat. Only a
+ * read by the main session counts as a use: background agents read every file.
+ */
+function memoryFileNote(filePath: string, content: string, mtimeMs: number, isMainSession: boolean): string {
+  if (path.basename(filePath) === 'MEMORY.md') return memoryFreshnessNote(mtimeMs)
+  const unusedDays = unusedDaysOnUse(
+    [{ path: filePath, updatedMs: memoryUpdatedMs(content, mtimeMs) }],
+    isMainSession,
+  ).get(filePath)
+  return unusedDays === undefined
+    ? memoryFreshnessNote(mtimeMs)
+    : `<system-reminder>${memoryUnusedText(unusedDays)}</system-reminder>\n`
 }
 
 async function validateContentTokens(
@@ -1089,7 +1105,7 @@ async function callInner(
     },
   }
   if (isAutoMemFile(fullFilePath)) {
-    memoryFileMtimes.set(data, mtimeMs)
+    memoryFileNotes.set(data, memoryFileNote(fullFilePath, content, mtimeMs, !context.agentId))
   }
 
   logFileOperation({

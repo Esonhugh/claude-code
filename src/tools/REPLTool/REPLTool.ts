@@ -26,8 +26,10 @@ import {
   deliverReplEvent,
   detachReplEval,
   dispatchReplEval,
+  endLateReplEval,
   finishReplEval,
   formatReplEvalEvent,
+  formatReplLateEvent,
   getReplSession,
   MAIN_REPL_SESSION,
   replCancelledBeforeStartText,
@@ -36,7 +38,7 @@ import {
 } from './sessions.js'
 import { isUserStop, partwayNote, replStopOf, replStopReport, type ReplStop } from './stopReport.js'
 import { createReplToolHost, getReplCallableTools, type ReplToolDescriptor } from './toolWrappers.js'
-import { renderToolUseMessage } from './UI.js'
+import { renderToolUseErrorMessage, renderToolUseMessage, replErrorLine } from './UI.js'
 import { collectResultBlocks, resultBlockContent } from './resultBlocks.js'
 
 export const REPL_ALIAS = 'Eval'
@@ -164,19 +166,22 @@ function pendingCapMessage(depth: number): string {
   return `async REPL dispatch rejected: ${depth} evals already waiting or running \u2014 wait for their settles (Poll) before dispatching more`
 }
 
-function withEvalId(output: string, evalId: number | undefined): string {
-  return evalId === undefined ? output : output.replace('<repl-output>', `<repl-output eval="${evalId}">`)
-}
-
-/** Official: a dispatched script that failed shows as a REPL call of its own (virtual, not sent to the API). */
-function failurePair(code: string, description: string | undefined, output: string): Message[] {
-  const id = `repl_eval_${randomUUID()}`
+/**
+ * Official `tyn`: a script's own failure as a virtual errored call with no
+ * code, which draws one line. `shownOnCall` marks a dispatched script's, whose
+ * Code row its call already drew.
+ */
+function failurePair(result: ReplRunResult, shownOnCall: boolean): Message[] {
+  if (result.error === undefined || result.interrupted) return []
+  const id = `repl-error-${randomUUID()}`
+  const error = replErrorLine(result.error)
   const assistant = createAssistantMessage({
-    content: [{ type: 'tool_use', id, name: REPL_TOOL_NAME, input: { code, ...(description ? { description } : {}) } }] as never,
+    content: [{ type: 'tool_use', id, name: REPL_TOOL_NAME, input: {} }] as never,
     isVirtual: true,
   })
   const user = createUserMessage({
-    content: [{ type: 'tool_result', tool_use_id: id, content: output }],
+    content: [{ type: 'tool_result', tool_use_id: id, content: error, is_error: true }],
+    toolUseResult: { error, ...(shownOnCall && { shownOnCall: true }) },
     isVirtual: true,
     sourceToolAssistantUUID: assistant.uuid,
   })
@@ -292,6 +297,11 @@ function notices(result: ReplRunResult, fresh: boolean, context: ToolUseContext)
   return []
 }
 
+/** A dispatched script's notices go in its outcome (the receipt came before the context was known): the first <log>. */
+function withNotices(output: string, lines: string[]): string {
+  return lines.length === 0 ? output : output.replace('<repl-output>\n', () => `<repl-output>\n<log>${lines.join('\n')}</log>\n`)
+}
+
 export const REPLTool = buildTool({
   name: REPL_TOOL_NAME,
   aliases: [REPL_ALIAS],
@@ -343,6 +353,7 @@ export const REPLTool = buildTool({
     return summary ? `Running ${summary}` : 'Running code'
   },
   renderToolUseMessage,
+  renderToolUseErrorMessage,
   async call(input, context, canUseTool, _parentMessage, onProgress) {
     if (isCodeModeEnabled()) saveCodeMode(true)
     const session = getReplSession(context.agentId ?? MAIN_REPL_SESSION)
@@ -352,7 +363,7 @@ export const REPLTool = buildTool({
     if (asyncLane && session.depth >= REPL_MAX_PENDING_EVALS) {
       const error = pendingCapMessage(session.depth)
       return {
-        data: { code: input.code, stdout: '', stderr: '', error, output: formatReplOutput({ error }), asyncDispatched: true },
+        data: { code: input.code, stdout: '', stderr: '', error, output: `error: ${error}`, asyncDispatched: true },
         newMessages: takeReplLateMessages(session) as never,
       }
     }
@@ -394,7 +405,8 @@ export const REPLTool = buildTool({
       let startedAt = Date.now()
       let began = false
       let stop: ReplStop | undefined
-      if (evalId !== undefined) dispatchReplEval(session, evalId, input.code, input.description)
+      if (evalId !== undefined) dispatchReplEval(session, evalId, input.code, input.description, context.toolUseId)
+      const lateLogs: string[] = []
       const running = session.executor.run(input.code, {
         timeoutMs: input.timeout,
         totalCapMs: asyncLane ? asyncTiming.wallCapMs : replTotalCapFor(mode),
@@ -418,6 +430,7 @@ export const REPLTool = buildTool({
         ...(asyncLane && {
           detachAfterMs: asyncTiming.detachMs,
           evalId,
+          onLateLog: text => lateLogs.push(text),
           onDetach: () => detachReplEval(session, evalId!),
           onStart: () => {
             began = true
@@ -427,9 +440,12 @@ export const REPLTool = buildTool({
         }),
       })
       if (evalId !== undefined) {
-        const finish = () => finishReplEval(session, evalId)
-        void running.then(finish, finish)
-        session.pending.set(evalId, { id: evalId, startedAt, abort: reason => controller.abort(reason) })
+        void running.then(
+          done => finishReplEval(session, evalId, { late: done.leftRunning !== undefined }),
+          () => finishReplEval(session, evalId),
+        )
+        const pendingEval = { id: evalId, startedAt, abort: (reason: unknown) => controller.abort(reason) }
+        session.pending.set(evalId, pendingEval)
         // Official 2.1.325 (chunk-x5qyz3j2.js `registerScriptTask`): in an
         // interactive session the script is a background task until it ends,
         // so the footer counts it and Shift+Down can stop it.
@@ -464,14 +480,22 @@ export const REPLTool = buildTool({
               session.pending.delete(evalId)
               return
             }
-            const output = withEvalId(late.output, evalId)
+            const settled = withNotices(late.output, late.contextReset ? [REPL_NEW_CONTEXT_NOTICE, REPL_TIMEOUT_RESET_NOTE] : [])
             const messages = [
               ...host.drainMessages(),
-              ...(late.error === undefined ? [] : failurePair(input.code, input.description, output)),
+              ...failurePair(late, true),
             ]
-            const event = { id: evalId, text: formatReplEvalEvent(evalId, Date.now() - startedAt, late.output), ...startsTurn() }
+            const event = { id: evalId, text: formatReplEvalEvent(evalId, Date.now() - startedAt, settled), ...startsTurn() }
             deliverReplEvent(session, event, messages)
-            session.pending.delete(evalId)
+            // A late eval's running()[i].abort() still stops the calls it left running.
+            if (late.leftRunning) session.pending.set(evalId, pendingEval)
+            else session.pending.delete(evalId)
+            // Official late phase: what the script logs once its calls answer goes out as an event of its own.
+            void late.leftRunning?.then(() => {
+              const text = formatReplLateEvent(evalId, [...lateLogs, host.lateReport()].join('\n'))
+              deliverReplEvent(session, { id: evalId, text, ...startsTurn() }, host.drainMessages())
+              endLateReplEval(session, evalId)
+            })
           },
           (error: unknown) => {
             // Official `tr` with its failure flag: the host failed before the script settled.
@@ -515,7 +539,7 @@ export const REPLTool = buildTool({
         // Official: only a script that settled without an error carries its calls' images and PDFs.
         ...(done.error === undefined ? collectResultBlocks(host.calls()) : {}),
       }
-      return { data, newMessages: [...takeReplLateMessages(session), ...host.drainMessages()] as never }
+      return { data, newMessages: [...takeReplLateMessages(session), ...host.drainMessages(), ...failurePair(done, false)] as never }
     } finally {
       if (!dispatched) cleanup()
     }
@@ -524,8 +548,10 @@ export const REPLTool = buildTool({
     return {
       tool_use_id: toolUseID,
       type: 'tool_result',
-      // Never is_error: an error is part of the <repl-output>, which resume inference reads from non-error results.
+      // Not is_error for a script that ran: its error is part of the <repl-output>, which resume inference reads from non-error results.
       content: resultBlockContent(resultText(data), data) ?? resultText(data),
+      // Official: a refused dispatch ran nothing, and is a plain error result.
+      ...(data.asyncDispatched && data.error !== undefined && { is_error: true }),
     }
   },
 } satisfies ToolDef<InputSchema, Output>)

@@ -30,6 +30,7 @@ import { safeParseJSON } from '../json.js'
 import { logError } from '../log.js'
 import { withLockSync } from '../lockfile.js'
 import { getPlatform } from '../platform.js'
+import { APP_SETTINGS_PROFILES, getSettingsProfileDir, seedSettingsProfileFile } from '../settingsProfile.js'
 import { clone, jsonStringify } from '../slowOperations.js'
 import { profileCheckpoint } from '../startupProfiler.js'
 import {
@@ -324,15 +325,98 @@ function getUserSettingsFilePath(): string {
   return 'settings.json'
 }
 
+/**
+ * Under a settings profile, the user settings.json the terminal CLI reads.
+ * Still guarded like a settings file: a write to it lands in every CLI session.
+ */
+export function getSharedUserSettingsFilePath(): string | undefined {
+  if (!getSettingsProfileDir()) return undefined
+  return join(getSettingsRootPathForSource('userSettings'), getUserSettingsFilePath())
+}
+
+/**
+ * The user settings files of the other apps: the terminal CLI's shared file
+ * and the `web` and `desktop` profiles' copies, less the one this process
+ * reads. Only files that exist.
+ */
+export function getOtherAppUserSettingsFilePaths(): string[] {
+  const root = getSettingsRootPathForSource('userSettings')
+  const name = getUserSettingsFilePath()
+  const own = resolve(getSettingsFilePathForSource('userSettings')!)
+  return uniq([join(root, name), ...APP_SETTINGS_PROFILES.map(profile => join(root, profile, name))]).filter(
+    path => path !== own && getFsImplementation().existsSync(path),
+  )
+}
+
+type RecordSettingsKey = 'enabledPlugins' | 'extraKnownMarketplaces'
+
+/**
+ * Drops the keys `remove` picks from record fields of the other apps' user
+ * settings (see getOtherAppUserSettingsFilePaths), so an uninstall or a
+ * removed marketplace isn't declared back by the CLI, web or desktop. Each
+ * file is edited under the same lock as updateSettingsForSource and written
+ * only when something changed; one that doesn't parse is left alone. Returns
+ * the files it changed.
+ */
+export function removeFromOtherAppUserSettings(
+  remove: Partial<Record<RecordSettingsKey, (key: string) => boolean>>,
+): string[] {
+  const changed: string[] = []
+  for (const path of getOtherAppUserSettingsFilePaths()) {
+    try {
+      withLockSync(
+        path,
+        () => {
+          let content: string
+          try {
+            content = readFileSync(path)
+          } catch (e) {
+            if (isENOENT(e)) return
+            throw e
+          }
+          // A copy: safeParseJSON hands out its cached object.
+          const data = clone(safeParseJSON(content))
+          if (!data || typeof data !== 'object' || Array.isArray(data)) return
+          const settings = data as Record<string, unknown>
+          let dirty = false
+          for (const [field, pick] of Object.entries(remove) as [RecordSettingsKey, (key: string) => boolean][]) {
+            const record = settings[field]
+            if (!record || typeof record !== 'object' || Array.isArray(record)) continue
+            for (const key of Object.keys(record)) {
+              if (!pick(key)) continue
+              delete (record as Record<string, unknown>)[key]
+              dirty = true
+            }
+          }
+          if (!dirty) return
+          const next = jsonStringify(settings, null, 2) + '\n'
+          writeFileSyncAndFlush_DEPRECATED(path, next, { encoding: 'utf-8' })
+          markInternalWrite(path, next)
+          changed.push(path)
+        },
+        reason => logForDebugging(`Settings write to ${path} ran unlocked: ${reason}`),
+      )
+    } catch (error) {
+      logError(error)
+    }
+  }
+  if (changed.length > 0) resetSettingsCache()
+  return changed
+}
+
 export function getSettingsFilePathForSource(
   source: SettingSource,
 ): string | undefined {
   switch (source) {
-    case 'userSettings':
-      return join(
-        getSettingsRootPathForSource(source),
-        getUserSettingsFilePath(),
-      )
+    case 'userSettings': {
+      const shared = join(getSettingsRootPathForSource(source), getUserSettingsFilePath())
+      // The root stays the config dir, so relative paths in the copy resolve as before.
+      const profileDir = getSettingsProfileDir()
+      if (!profileDir) return shared
+      const path = join(profileDir, getUserSettingsFilePath())
+      seedSettingsProfileFile(path, shared)
+      return path
+    }
     case 'projectSettings':
     case 'localSettings': {
       return join(
@@ -479,6 +563,7 @@ const RESTRICTIVE_SETTING_PATHS: {
   { path: ['allowManagedHooksOnly'], restrictive: true },
   { path: ['allowManagedMcpServersOnly'], restrictive: true },
   { path: ['disableAllHooks'], restrictive: true },
+  { path: ['disableCommandPluginSources'], restrictive: true },
   { path: ['disableSideloadFlags'], restrictive: true },
   { path: ['disableWorkflows'], restrictive: true },
   { path: ['fastModePerSessionOptIn'], restrictive: true },
@@ -487,6 +572,8 @@ const RESTRICTIVE_SETTING_PATHS: {
   { path: ['disableDeepLinkRegistration'], restrictive: 'disable' },
   { path: ['permissions', 'disableBypassPermissionsMode'], restrictive: 'disable' },
   { path: ['permissions', 'disableAutoMode'], restrictive: 'disable' },
+  { path: ['permissions', 'blockWritesOutsideWorkingDirectories'], restrictive: true },
+  { path: ['permissions', 'denyInsteadOfPrompting'], restrictive: true },
   { path: ['autoMode', 'classifyAllShell'], restrictive: true },
   { path: ['enableWorkflows'], restrictive: false },
   { path: ['useAutoModeDuringPlan'], restrictive: false },
@@ -503,6 +590,7 @@ const RESTRICTIVE_SETTING_PATHS: {
   { path: ['sandbox', 'autoAllowBashIfSandboxed'], restrictive: false },
   { path: ['sandbox', 'allowUnsandboxedCommands'], restrictive: false },
   { path: ['sandbox', 'enableWeakerNestedSandbox'], restrictive: false },
+  { path: ['sandbox', 'allowNestedUserNamespaces'], restrictive: false },
   { path: ['sandbox', 'enableWeakerNetworkIsolation'], restrictive: false },
   { path: ['sandbox', 'network', 'allowManagedDomainsOnly'], restrictive: true },
   { path: ['sandbox', 'network', 'allowAllUnixSockets'], restrictive: false },
@@ -630,8 +718,9 @@ export function getPolicySettingsOrigin():
 export function updateSettingsForSource(
   source: EditableSettingSource,
   // An updater is called under the lock with the current settings, for
-  // changes computed from them (e.g. adding to a rule list).
-  settings: SettingsJson | ((existing: SettingsJson) => SettingsJson),
+  // changes computed from them (e.g. adding to a rule list). It returns null
+  // when there is nothing to write.
+  settings: SettingsJson | ((existing: SettingsJson) => SettingsJson | null),
   options?: { atomicOnly?: boolean },
 ): { error: Error | null } {
   if (
@@ -725,7 +814,9 @@ export function updateSettingsForSource(
         const update = (base: SettingsJson) =>
           typeof settings === 'function' ? settings(clone(base)) : settings
         const base = existingSettings || {}
-        const updatedSettings = mergeWith(base, update(base), mergeUpdate)
+        const changes = update(base)
+        if (changes === null) return null
+        const updatedSettings = mergeWith(base, changes, mergeUpdate)
 
         const content = jsonStringify(updatedSettings, null, 2) + '\n'
         writeFileSyncAndFlush_DEPRECATED(filePath, content, {
@@ -739,7 +830,7 @@ export function updateSettingsForSource(
             ...accepted,
             settings: mergeWith(
               clone(accepted.settings ?? {}),
-              update(accepted.settings ?? {}),
+              update(accepted.settings ?? {}) ?? {},
               mergeUpdate,
             ),
           })
@@ -830,6 +921,8 @@ export function getManagedSettingsKeysForLogging(
       'disableBypassPermissionsMode',
       ...(feature('TRANSCRIPT_CLASSIFIER') ? ['disableAutoMode'] : []),
       'additionalDirectories',
+      'blockWritesOutsideWorkingDirectories',
+      'denyInsteadOfPrompting',
     ]),
     sandbox: new Set([
       'enabled',
@@ -841,6 +934,7 @@ export function getManagedSettingsKeysForLogging(
       'excludedCommands',
       'autoAllowBashIfSandboxed',
       'enableWeakerNestedSandbox',
+      'allowNestedUserNamespaces',
       'enableWeakerNetworkIsolation',
       'ripgrep',
     ]),
@@ -1110,6 +1204,21 @@ export function hasSkipDangerousModePermissionPrompt(): boolean {
     getSettingsForSource('localSettings')?.skipDangerousModePermissionPrompt ||
     getSettingsForSource('flagSettings')?.skipDangerousModePermissionPrompt ||
     getSettingsForSource('policySettings')?.skipDangerousModePermissionPrompt
+  )
+}
+
+/**
+ * permissions.denyInsteadOfPrompting (official 2.1.329). projectSettings and
+ * localSettings are excluded: a project must not be able to take the
+ * permission prompt away.
+ */
+export function isDenyInsteadOfPromptingEnabled(): boolean {
+  return getEnabledSettingSources().some(
+    source =>
+      source !== 'projectSettings' &&
+      source !== 'localSettings' &&
+      getSettingsForSource(source)?.permissions?.denyInsteadOfPrompting ===
+        true,
   )
 }
 

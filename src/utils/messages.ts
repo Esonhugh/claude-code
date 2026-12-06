@@ -78,7 +78,8 @@ import {
 } from './advisor.js'
 import {
   createAdvisorToolChangeMarker,
-  isAdvisorToolChangeMarker,
+  createSystemNoticeMarker,
+  isSystemTurnMarker,
 } from './advisorToolChangeWire.js'
 import { isAgentSwarmsEnabled } from './agentSwarmsEnabled.js'
 import { count } from './array.js'
@@ -225,6 +226,8 @@ export function deriveShortMessageId(uuid: string): string {
 export const INTERRUPT_MESSAGE = '[Request interrupted by user]'
 export const INTERRUPT_MESSAGE_FOR_TOOL_USE =
   '[Request interrupted by user for tool use]'
+export const TOOL_CALL_INTERRUPTED_MESSAGE =
+  "[Tool call interrupted: the session ended before this call's result was recorded, so its outcome is unknown. Check whether it took effect before relying on it or running it again.]"
 export const CANCEL_MESSAGE =
   "The user doesn't want to take this action right now. STOP what you are doing and wait for the user to tell you how to proceed."
 export const REJECT_MESSAGE =
@@ -257,6 +260,9 @@ export function SUBAGENT_NO_PROMPT_REJECT_MESSAGE(
   agentType: string,
 ): string {
   return `Permission to use ${toolName} has been denied: the ${agentType} agent cannot ask for approval because this session has no permission dialog (non-interactive -p or SDK run). ${DENIAL_WORKAROUND_GUIDANCE}`
+}
+export function NO_APPROVAL_SURFACE_REJECT_MESSAGE(askMessage: string): string {
+  return `Permission for this tool use was denied. It requires approval, and this session has no approval surface — nobody can answer a permission prompt here — so it was denied automatically. The action was NOT performed; do not claim it succeeded, and do not retry it: this action, and anything else that requires approval, will be denied the same way for the rest of this session. Tell the user what was blocked and why you needed it, then continue with the parts of the task that do not require approval. What required approval: ${askMessage}`
 }
 export function DONT_ASK_REJECT_MESSAGE(toolName: string): string {
   return `Permission to use ${toolName} has been denied because Claude Code is running in don't ask mode. ${DENIAL_WORKAROUND_GUIDANCE}`
@@ -371,7 +377,7 @@ export function getLastAssistantMessage(
   messages: Message[],
 ): AssistantMessage | undefined {
   // findLast exits early from the end — much faster than filter + last for
-  // large message arrays (called on every REPL render via useFeedbackSurvey).
+  // large message arrays (called on every REPL render).
   return messages.findLast(
     (msg): msg is AssistantMessage => msg.type === 'assistant',
   )
@@ -427,10 +433,13 @@ function baseCreateAssistantMessage({
     uuid: randomUUID(),
     timestamp: new Date().toISOString(),
     message: {
+      // @ts-ignore - not in the SDK's message type; official 2.1.329 sends both as null
+      diagnostics: null,
       id: randomUUID(),
       container: null,
       model: SYNTHETIC_MODEL,
       role: 'assistant',
+      stop_details: null,
       stop_reason: 'stop_sequence',
       stop_sequence: '',
       type: 'message',
@@ -519,6 +528,7 @@ export function createUserMessage({
   imagePasteIds,
   sourceToolAssistantUUID,
   permissionMode,
+  isTerminalCommand,
   origin,
 }: {
   content: string | ContentBlockParam[]
@@ -543,6 +553,7 @@ export function createUserMessage({
   sourceToolAssistantUUID?: UUID
   // Permission mode when message was sent (for rewind restoration)
   permissionMode?: PermissionMode
+  isTerminalCommand?: boolean
   summarizeMetadata?: {
     messagesSummarized: number
     userContext?: string
@@ -574,6 +585,7 @@ export function createUserMessage({
     imagePasteIds,
     sourceToolAssistantUUID,
     permissionMode,
+    ...(isTerminalCommand !== undefined && { isTerminalCommand }),
     origin,
   }
   return m
@@ -785,7 +797,8 @@ export function isNotEmptyMessage(message: Message): boolean {
   if (
     message.type === 'assistant' &&
     message.message.content[0]?.type === 'thinking' &&
-    'openAIReasoning' in message.message.content[0]
+    ('openAIReasoning' in message.message.content[0] ||
+      'geminiThought' in message.message.content[0])
   ) {
     return false
   }
@@ -1157,7 +1170,9 @@ function isHookAttachmentMessage(
       // @ts-ignore - recovered code
       message.attachment.type === 'hook_additional_context' ||
       // @ts-ignore - recovered code
-      message.attachment.type === 'hook_stopped_continuation')
+      message.attachment.type === 'hook_stopped_continuation' ||
+      // @ts-ignore - recovered code
+      message.attachment.type === 'hook_deferred_tool')
   )
 }
 
@@ -2218,6 +2233,7 @@ export function normalizeMessagesForAPI(
   tools: Tools = [],
   {
     advisorToolChanges = false,
+    systemNotices = false,
   }: {
     /**
      * The request declares the advisor deferred under the mid-conversation
@@ -2225,6 +2241,11 @@ export function normalizeMessagesForAPI(
      * an AdvisorToolChangeMarker instead of a reminder.
      */
     advisorToolChanges?: boolean
+    /**
+     * The request takes role:"system" turns: a `systemTurn` notice becomes a
+     * SystemNoticeMarker instead of a reminder.
+     */
+    systemNotices?: boolean
   } = {},
 ): (UserMessage | AssistantMessage)[] {
   // Build set of available tool names for filtering unavailable tool references
@@ -2349,8 +2370,25 @@ export function normalizeMessagesForAPI(
             )
           }
 
-          // @ts-ignore - recovered code
-          if (normalizedMessage.origin?.kind === 'task-notification') {
+          // Official 2.1.329 sends a stop notice as its own role:"system"
+          // turn after the user turn, with no reminder wrapper.
+          if (
+            systemNotices &&
+            normalizedMessage.systemTurn === true &&
+            typeof normalizedMessage.message.content === 'string'
+          ) {
+            normalizedMessage = {
+              ...normalizedMessage,
+              message: {
+                ...normalizedMessage.message,
+                content: [
+                  createSystemNoticeMarker(
+                    frameTaskNotification(normalizedMessage.message.content),
+                  ),
+                ],
+              },
+            }
+          } else if (normalizedMessage.origin?.kind === 'task-notification') {
             const content = normalizedMessage.message.content
             normalizedMessage = {
               ...normalizedMessage,
@@ -2464,14 +2502,19 @@ export function normalizeMessagesForAPI(
           // like 'caller' from tool_use blocks, as these are only valid with the
           // tool search beta header
           const toolSearchEnabled = isToolSearchEnabledOptimistic()
-          const content =
-            getAPIProvider() === 'openai'
-              ? message.message.content
-              : message.message.content.filter(
-                  block =>
-                    !('openAIReasoning' in block) &&
-                    !('openAIReasoningSummary' in block),
-                )
+          const provider = getAPIProvider()
+          const content = message.message.content.filter(block => {
+            if (
+              provider !== 'openai' &&
+              ('openAIReasoning' in block || 'openAIReasoningSummary' in block)
+            ) {
+              return false
+            }
+            if (provider !== 'gemini' && 'geminiThought' in block) {
+              return false
+            }
+            return true
+          })
           if (message.message.content.length > 0 && content.length === 0) return
           const normalizedMessage: AssistantMessage = {
             ...message,
@@ -2488,9 +2531,27 @@ export function normalizeMessagesForAPI(
                       )
                     : block.input
                   const canonicalName = tool?.name ?? block.name
+                  const rawGeminiSig = (
+                    block as unknown as { geminiThoughtSignature?: unknown }
+                  ).geminiThoughtSignature
+                  const geminiSig =
+                    provider === 'gemini' && typeof rawGeminiSig === 'string'
+                      ? rawGeminiSig
+                      : undefined
 
                   // When tool search is enabled, preserve all fields including 'caller'
                   if (toolSearchEnabled) {
+                    if (provider !== 'gemini' && 'geminiThoughtSignature' in block) {
+                      const { geminiThoughtSignature: _dropped, ...rest } =
+                        block as typeof block & {
+                          geminiThoughtSignature?: unknown
+                        }
+                      return {
+                        ...rest,
+                        name: canonicalName,
+                        input: normalizedInput,
+                      }
+                    }
                     return {
                       ...block,
                       name: canonicalName,
@@ -2500,13 +2561,26 @@ export function normalizeMessagesForAPI(
 
                   // When tool search is NOT enabled, explicitly construct tool_use
                   // block with only standard API fields to avoid sending fields like
-                  // 'caller' that may be stored in sessions from tool search runs
+                  // 'caller' that may be stored in sessions from tool search runs.
+                  // Preserve Gemini thoughtSignature on tool_use blocks when running
+                  // on Gemini, as Gemini requires thoughtSignature to be round-tripped.
                   return {
                     type: 'tool_use' as const,
                     id: block.id,
                     name: canonicalName,
                     input: normalizedInput,
+                    ...(geminiSig ? { geminiThoughtSignature: geminiSig } : {}),
                   }
+                }
+                if (
+                  provider !== 'gemini' &&
+                  'geminiThoughtSignature' in block
+                ) {
+                  const { geminiThoughtSignature: _dropped, ...rest } =
+                    block as typeof block & {
+                      geminiThoughtSignature?: unknown
+                    }
+                  return rest
                 }
                 return block
               }),
@@ -2934,12 +3008,12 @@ export function mergeUserContentBlocks(
   // Universal smoosh (gated): fold all non-tool_result block types (text,
   // image, document, search_result) into tool_result.content. tool_result
   // blocks stay as siblings (hoisted later by hoistToolResults).
-  // Advisor tool-change markers become system turns, so they stay siblings.
+  // System-turn markers become system turns, so they stay siblings.
   const toSmoosh = b.filter(
-    x => x.type !== 'tool_result' && !isAdvisorToolChangeMarker(x),
+    x => x.type !== 'tool_result' && !isSystemTurnMarker(x),
   )
   const toolResults = b.filter(
-    x => x.type === 'tool_result' || isAdvisorToolChangeMarker(x),
+    x => x.type === 'tool_result' || isSystemTurnMarker(x),
   )
   if (toSmoosh.length === 0) {
     return [...a, ...b]
@@ -3106,7 +3180,11 @@ export function getToolUseID(message: NormalizedMessage): string | null {
   }
 }
 
-export function filterUnresolvedToolUses(messages: Message[]): Message[] {
+export function filterUnresolvedToolUses(
+  messages: Message[],
+  // Calls a resume is about to run (a deferred tool); they stay open.
+  keepToolUseIds?: ReadonlySet<string>,
+): Message[] {
   // Collect all tool_use IDs and tool_result IDs directly from message content blocks.
   // This avoids calling normalizeMessages() which generates new UUIDs — if those
   // normalized messages were returned and later recorded to the transcript JSONL,
@@ -3132,7 +3210,9 @@ export function filterUnresolvedToolUses(messages: Message[]): Message[] {
   }
 
   const unresolvedIds = new Set(
-    [...toolUseIds].filter(id => !toolResultIds.has(id)),
+    [...toolUseIds].filter(
+      id => !toolResultIds.has(id) && !keepToolUseIds?.has(id),
+    ),
   )
 
   if (unresolvedIds.size === 0) {
@@ -4780,6 +4860,7 @@ You have exited auto mode. The user may now want to interact more directly. You 
     case 'hook_error_during_execution':
     case 'hook_non_blocking_error':
     case 'hook_system_message':
+    case 'hook_deferred_tool':
     case 'structured_output':
     case 'hook_permission_decision':
       return []
@@ -5352,8 +5433,13 @@ function filterTrailingThinkingFromLastAssistant(
 
   const content = lastMessage.message.content
   const lastBlock = content.at(-1)
-  // @ts-ignore - recovered code
-  if (!lastBlock || !isThinkingBlock(lastBlock) || 'openAIReasoning' in lastBlock) {
+  if (
+    !lastBlock ||
+    // @ts-ignore - recovered code
+    !isThinkingBlock(lastBlock) ||
+    'openAIReasoning' in lastBlock ||
+    'geminiThought' in lastBlock
+  ) {
     return messages
   }
 
@@ -5361,8 +5447,13 @@ function filterTrailingThinkingFromLastAssistant(
   let lastValidIndex = content.length - 1
   while (lastValidIndex >= 0) {
     const block = content[lastValidIndex]
-    // @ts-ignore - recovered code
-    if (!block || !isThinkingBlock(block) || 'openAIReasoning' in block) {
+    if (
+      !block ||
+      // @ts-ignore - recovered code
+      !isThinkingBlock(block) ||
+      'openAIReasoning' in block ||
+      'geminiThought' in block
+    ) {
       break
     }
     lastValidIndex--
@@ -5579,7 +5670,8 @@ export function filterOrphanedThinkingOnlyMessages(
     const hasNonThinking = content.some(
       block =>
         (block.type !== 'thinking' && block.type !== 'redacted_thinking') ||
-        'openAIReasoning' in block,
+        'openAIReasoning' in block ||
+        'geminiThought' in block,
     )
     if (hasNonThinking && msg.message.id) {
       messageIdsWithNonThinkingContent.add(msg.message.id)
@@ -5643,15 +5735,26 @@ export function stripSignatureBlocks(messages: Message[]): Message[] {
     const content = msg.message.content
     if (!Array.isArray(content)) return msg
 
-    const filtered = content.filter(block => {
-      // @ts-ignore - recovered code
-      if (isThinkingBlock(block)) return false
-      if (feature('CONNECTOR_TEXT')) {
-        if (isConnectorTextBlock(block)) return false
-      }
-      return true
-    })
-    if (filtered.length === content.length) return msg
+    let blockStripped = false
+    const filtered = content
+      .filter(block => {
+        // @ts-ignore - recovered code
+        if (isThinkingBlock(block)) return false
+        if (feature('CONNECTOR_TEXT')) {
+          if (isConnectorTextBlock(block)) return false
+        }
+        return true
+      })
+      .map(block => {
+        if ('geminiThoughtSignature' in block) {
+          blockStripped = true
+          const { geminiThoughtSignature: _dropped, ...rest } =
+            block as typeof block & { geminiThoughtSignature?: unknown }
+          return rest
+        }
+        return block
+      })
+    if (filtered.length === content.length && !blockStripped) return msg
 
     // Strip to [] even for thinking-only messages. Streaming yields each
     // content block as a separate same-id AssistantMessage (claude.ts:2150),

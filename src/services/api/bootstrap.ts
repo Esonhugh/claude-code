@@ -15,6 +15,10 @@ import { withOAuth401Retry } from '../../utils/http.js'
 import { lazySchema } from '../../utils/lazySchema.js'
 import { logError } from '../../utils/log.js'
 import {
+  fetchGeminiModelDiscoveryResult,
+  getGeminiModelDiscoveryCacheKey,
+} from '../../utils/model/geminiModelOptions.js'
+import {
   fetchGatewayModels,
   fetchModelDiscoveryResult,
   getFirstPartyModelCacheKey,
@@ -155,6 +159,10 @@ export async function fetchBootstrapData(): Promise<void> {
     await openAIModelOptionsFetch
     return
   }
+  if (getAPIProvider() === 'gemini') {
+    await fetchGeminiModelOptions()
+    return
+  }
   // Gateway discovery keeps its own on-disk cache, so it is an independent leg
   // next to the bootstrap: either one failing must not skip the other.
   const servedCatalogRefresh = fetchServedModelCatalog()
@@ -239,6 +247,35 @@ async function fetchOpenAIModelOptions(): Promise<void> {
       additionalModelOptionsCacheKey,
     }))
     openAIModelOptionsRefreshed.emit()
+  } catch (error) {
+    logError(error)
+  }
+}
+
+async function fetchGeminiModelOptions(): Promise<void> {
+  try {
+    const discovery = await fetchGeminiModelDiscoveryResult()
+    if (!discovery || discovery.cacheKey !== getGeminiModelDiscoveryCacheKey()) {
+      return
+    }
+
+    const config = getGlobalConfig()
+    const additionalModelOptionsCacheKey =
+      getGeminiModelDiscoveryCacheKey() ?? undefined
+    if (
+      isEqual(config.additionalModelOptionsCache, discovery.options) &&
+      config.additionalModelOptionsCacheKey === additionalModelOptionsCacheKey
+    ) {
+      logForDebugging('[Bootstrap] Gemini model cache unchanged, skipping write')
+      return
+    }
+
+    logForDebugging('[Bootstrap] Gemini model cache updated, persisting to disk')
+    saveGlobalConfig(current => ({
+      ...current,
+      additionalModelOptionsCache: discovery.options,
+      additionalModelOptionsCacheKey,
+    }))
   } catch (error) {
     logError(error)
   }

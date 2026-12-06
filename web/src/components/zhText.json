@@ -1,6 +1,102 @@
 {
 "en": [
 [
+"本会话正在接收消息",
+"This session receives its messages"
+],
+[
+"」接收消息",
+"” receives its messages"
+],
+[
+"由「",
+"“"
+],
+[
+" 个会话已启用",
+" sessions have it on"
+],
+[
+"卸载会同时从命令行、网页版和桌面版移除这个插件",
+"Uninstalls it everywhere: CLI, web and desktop"
+],
+[
+"移除会同时从命令行、网页版和桌面版移除这个市场源及其插件",
+"Removes the marketplace and its plugins everywhere: CLI, web and desktop"
+],
+[
+"添加市场源：owner/repo、git URL、ssh 地址或本地路径",
+"Add marketplace: owner/repo, git URL, ssh address or local path"
+],
+[
+"这个插件没有可设置的选项。",
+"This plugin has no options to set."
+],
+[
+"已在所有应用中卸载 ",
+"Uninstalled everywhere: "
+],
+[
+"已在所有应用中移除 ",
+"Removed everywhere: "
+],
+[
+"，同时卸载了：",
+"; also uninstalled: "
+],
+[
+"已设置，留空保持不变",
+"Set; leave blank to keep"
+],
+[
+"本会话（--plugin-dir）",
+"This session (--plugin-dir)"
+],
+[
+"已刷新全部市场源",
+"Refreshed all marketplaces"
+],
+[
+"用户（所有项目）",
+"user (all projects)"
+],
+[
+"项目（共享）",
+"project (shared)"
+],
+[
+"本地（仅自己）",
+"local (only you)"
+],
+[
+"已保存配置",
+"Configuration saved"
+],
+[
+"保存配置",
+"Save configuration"
+],
+[
+"加载失败：",
+"Failed to load: "
+],
+[
+"刷新失败：",
+"Refresh failed: "
+],
+[
+"内置插件",
+"Built-in plugins"
+],
+[
+"全部刷新",
+"Refresh all"
+],
+[
+"安装到",
+"Install to "
+],
+[
 "此列表只读。要添加或修改 hook，请编辑 settings.json 或让 Claude 修改。",
 "This menu is read-only. To add or change a hook, edit settings.json or ask Claude."
 ],
@@ -855,9 +951,45 @@
 [
 "天",
 " days"
+],
+[
+"配置",
+"Configure"
+],
+[
+"必填",
+"required"
+],
+[
+"托管",
+"Managed"
 ]
 ],
 "hant": [
+[
+"接收消息",
+"接收訊息"
+],
+[
+"添加市场源：owner/repo、git URL、ssh 地址或本地路径",
+"新增市場源：owner/repo、git URL、ssh 位址或本機路徑"
+],
+[
+"已保存配置",
+"已儲存設定"
+],
+[
+"加载失败",
+"載入失敗"
+],
+[
+"保存配置",
+"儲存設定"
+],
+[
+"命令行",
+"命令列"
+],
 [
 "此列表只读。要添加或修改 hook，请编辑 settings.json 或让 Claude 修改。",
 "此列表唯讀。要新增或修改 hook，請編輯 settings.json 或讓 Claude 修改。"
@@ -1389,7 +1521,19 @@
 [
 "页",
 "頁"
+],
+[
+"配置",
+"設定"
+],
+[
+"选项",
+"選項"
+],
+[
+"托管",
+"託管"
 ]
 ],
-"chars": "项項对對结結长長时時写寫现現占佔条條标標户戶装裝发發续續范範还還围圍跃躍开開并並个個审審忆憶转轉检檢声聲设設没沒历歷记記场場应應这這运運动動关關号號闭閉话話刚剛间間载載钟鍾请請编編侧側败敗连連权權辑輯签籤随隨较較页頁认認峰峯准準远遠会會输輸临臨内內删刪后後评評里裏启啓过過读讀务務账賬录錄"
+"chars": "项項对對结結长長时時写寫现現占佔条條标標户戶装裝发發续續范範还還围圍跃躍开開并並个個审審忆憶转轉检檢声聲设設没沒历歷记記场場应應这這运運动動关關号號闭閉话話刚剛间間载載钟鍾请請编編侧側败敗连連权權辑輯签籤随隨较較页頁认認峰峯准準远遠会會输輸临臨内內删刪后後评評里裏启啓过過读讀务務账賬录錄从從仅僅变變网網径徑选選"
 }

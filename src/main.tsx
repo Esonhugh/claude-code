@@ -131,6 +131,7 @@ import { applyConfigEnvironmentVariables } from './utils/managedEnv.js'
 import { createSystemMessage, createUserMessage } from './utils/messages.js'
 import { getPlatform } from './utils/platform.js'
 import { getBaseRenderOptions } from './utils/renderOptions.js'
+import { getResumeHintLaunchFlags } from './utils/resumeHint.js'
 import { initializeFullscreenMode } from './utils/fullscreen.js'
 import { initScreenReaderMode } from './utils/screenReader.js'
 import { isFocusViewConfigured } from './utils/focusView.js'
@@ -214,6 +215,7 @@ import {
   fetchToolsForClient,
   getMcpToolsCommandsAndResources,
   prefetchAllMcpResources,
+  trackToolListRefresh,
 } from './services/mcp/client.js'
 import {
   VALID_INSTALLABLE_SCOPES,
@@ -328,6 +330,8 @@ import {
   getSettingsWithErrors,
 } from './utils/settings/settings.js'
 import { resetSettingsCache } from './utils/settings/settingsCache.js'
+import { SETTINGS_PROFILE_ENV, webSettingsProfile } from './utils/settingsProfile.js'
+import { getGlobalClaudeFile } from './utils/env.js'
 import type { ValidationError } from './utils/settings/validation.js'
 import { formatSettingsLoadReport } from './utils/settings/validation.js'
 import {
@@ -391,6 +395,7 @@ import { getFsImplementation, safeResolvePath } from 'src/utils/fsOperations.js'
 import {
   gracefulShutdown,
   gracefulShutdownSync,
+  setResumeHintLaunchFlags,
 } from 'src/utils/gracefulShutdown.js'
 import { setAllHookEventsEnabled } from 'src/utils/hooks/hookEvents.js'
 import { refreshModelCapabilities } from 'src/utils/model/modelCapabilities.js'
@@ -435,6 +440,7 @@ import {
   setStrictMcpConfig,
   setIsInteractive,
   setPrintOutputFormat,
+  setHasStreamingInput,
   setKairosActive,
   setOriginalCwd,
   setQuestionPreviewFormat,
@@ -463,6 +469,7 @@ import { migrateEnableAllProjectMcpServersToSettings } from './migrations/migrat
 import { migrateFennecToOpus } from './migrations/migrateFennecToOpus.js'
 import { migrateReplBridgeEnabledToRemoteControlAtStartup } from './migrations/migrateReplBridgeEnabledToRemoteControlAtStartup.js'
 import { migrateOpenAIModelToOwnSetting } from './migrations/migrateOpenAIModelToOwnSetting.js'
+import { migrateBuiltinPluginIds } from './migrations/migrateBuiltinPluginIds.js'
 import { syncUiPrefsFromUserSettings } from './utils/settings/uiPrefs.js'
 import { resetAutoModeOptInForDefaultOffer } from './migrations/resetAutoModeOptInForDefaultOffer.js'
 import { resetProToOpusDefault } from './migrations/resetProToOpusDefault.js'
@@ -658,7 +665,7 @@ async function logStartupTelemetry(): Promise<void> {
 }
 
 // Bump this when adding a new sync migration so existing users re-run the set.
-const CURRENT_MIGRATION_VERSION = 13
+const CURRENT_MIGRATION_VERSION = 14
 function runMigrations(): void {
   // Not versioned: official Claude Code may have changed these since the last run.
   syncUiPrefsFromUserSettings()
@@ -669,6 +676,7 @@ function runMigrations(): void {
     resetProToOpusDefault()
     migrateReplBridgeEnabledToRemoteControlAtStartup()
     migrateOpenAIModelToOwnSetting()
+    migrateBuiltinPluginIds()
     if (feature('TRANSCRIPT_CLASSIFIER')) {
       resetAutoModeOptInForDefaultOffer()
     }
@@ -1298,6 +1306,16 @@ async function run(): Promise<CommanderCommand> {
 
   let launchInput: ReturnType<typeof captureLaunchInitialize> | undefined
 
+  // `claude web` and the desktop app keep their own settings.json and
+  // .claude.json, whatever root options come before `web`. This runs before
+  // preAction's init() reads either; an explicit value (even empty) wins.
+  program.hook('preSubcommand', (_program, subcommand) => {
+    if (subcommand.name() !== 'web' || process.env[SETTINGS_PROFILE_ENV] !== undefined) return
+    process.env[SETTINGS_PROFILE_ENV] = webSettingsProfile(process.argv)
+    getGlobalClaudeFile.cache.clear?.()
+    resetSettingsCache()
+  })
+
   // Use preAction hook to run initialization only when executing a command,
   // not when displaying help. This avoids the need for env variable signaling.
   program.hook('preAction', async (thisCommand, actionCommand) => {
@@ -1916,6 +1934,11 @@ async function run(): Promise<CommanderCommand> {
     .action(async (prompt, options) => {
       profileCheckpoint('action_handler_start')
       configureTuiRestart(program)
+      setResumeHintLaunchFlags(
+        _pendingSSH?.host || _pendingConnect?.url
+          ? ''
+          : getResumeHintLaunchFlags(program.options, process.argv.slice(2)),
+      )
 
       // --bare = one-switch minimal mode. Sets SIMPLE so all the existing
       // gates fire (CLAUDE.md, skills, hooks inside executeHooks, agent
@@ -2350,18 +2373,15 @@ async function run(): Promise<CommanderCommand> {
       // Handle system prompt options
       let systemPrompt = options.systemPrompt
       if (options.systemPromptFile) {
-        if (options.systemPrompt) {
-          process.stderr.write(
-            chalk.red(
-              'Error: Cannot use both --system-prompt and --system-prompt-file. Please use only one.\n',
-            ),
-          )
-          process.exit(1)
-        }
-
         try {
           const filePath = resolve(options.systemPromptFile)
-          systemPrompt = readFileSync(filePath, 'utf8')
+          const fromFile = readFileSync(filePath, 'utf8')
+          // Both given: the file comes first, then --system-prompt.
+          systemPrompt = !options.systemPrompt
+            ? fromFile
+            : fromFile
+              ? `${fromFile.replace(/\r?\n$/, '')}\n\n${options.systemPrompt}`
+              : options.systemPrompt
         } catch (error) {
           const code = getErrnoCode(error)
           if (code === 'ENOENT') {
@@ -3920,6 +3940,7 @@ async function run(): Promise<CommanderCommand> {
       }
 
       if (isNonInteractiveSession) setPrintOutputFormat(outputFormat ?? 'text')
+      setHasStreamingInput(inputFormat === 'stream-json')
       logForDiagnosticsNoPII('info', 'started', {
         version: MACRO.VERSION,
         is_native_binary: isInBundledMode(),
@@ -4200,28 +4221,32 @@ async function run(): Promise<CommanderCommand> {
               if (client.type === 'connected' && client.capabilities?.tools?.listChanged) {
                 client.client.setNotificationHandler(
                   'notifications/tools/list_changed',
-                  async () => {
-                    try {
-                      clearFetchToolsCache(client.name)
-                      const newTools = await fetchToolsForClient(client)
-                      headlessStore.setState(prev => ({
-                        ...prev,
-                        mcp: {
-                          ...prev.mcp,
-                          tools: [
-                            ...prev.mcp.tools.filter(
-                              t => t.mcpInfo?.serverName !== client.name,
-                            ),
-                            ...newTools,
-                          ],
-                        },
-                      }))
-                    } catch (err) {
-                      logForDebugging(
-                        `[MCP] ${client.name} tools/list_changed refresh failed: ${err}`,
-                      )
-                    }
-                  },
+                  () =>
+                    trackToolListRefresh(
+                      client.name,
+                      (async () => {
+                        try {
+                          clearFetchToolsCache(client.name)
+                          const newTools = await fetchToolsForClient(client)
+                          headlessStore.setState(prev => ({
+                            ...prev,
+                            mcp: {
+                              ...prev.mcp,
+                              tools: [
+                                ...prev.mcp.tools.filter(
+                                  t => t.mcpInfo?.serverName !== client.name,
+                                ),
+                                ...newTools,
+                              ],
+                            },
+                          }))
+                        } catch (err) {
+                          logForDebugging(
+                            `[MCP] ${client.name} tools/list_changed refresh failed: ${err}`,
+                          )
+                        }
+                      })(),
+                    ),
                 )
               }
               headlessStore.setState(prev => ({
@@ -5962,11 +5987,7 @@ async function run(): Promise<CommanderCommand> {
     .command('serve')
     .description(`Start the Claude Code MCP server`)
     .option('-d, --debug', 'Enable debug mode', () => true)
-    .option(
-      '--verbose',
-      'Override verbose mode setting from config',
-      () => true,
-    )
+    .option('--verbose', 'Override the verbose setting', () => true)
     .action(
       async ({ debug, verbose }: { debug?: boolean; verbose?: boolean }) => {
         const { mcpServeHandler } = await import('./cli/handlers/mcp.js')
@@ -5986,7 +6007,7 @@ async function run(): Promise<CommanderCommand> {
     .description('Remove an MCP server')
     .option(
       '-s, --scope <scope>',
-      'Configuration scope (local, user, or project) - if not specified, removes from whichever scope it exists in',
+      'Configuration scope (local, user, or project); if not set, removes it from whichever scope has it',
     )
     .action(async (name: string, options: { scope?: string }) => {
       const { mcpRemoveHandler } = await import('./cli/handlers/mcp.js')
@@ -6018,7 +6039,7 @@ async function run(): Promise<CommanderCommand> {
     .description('Authenticate with an MCP server (HTTP, SSE, or claude.ai connector)')
     .option(
       '--no-browser',
-      'Print the authorization URL instead of opening a browser (for SSH/headless sessions — paste the redirect URL back when prompted)',
+      'Print the authorization URL instead of opening a browser (for SSH or no-browser sessions — paste the redirect URL back when prompted)',
     )
     .action(async (name: string, options: { browser?: boolean }) => {
       const { mcpLoginHandler } = await import('./cli/handlers/mcp.js')
@@ -6035,7 +6056,7 @@ async function run(): Promise<CommanderCommand> {
 
   mcp
     .command('add-json <name> <json>')
-    .description('Add an MCP server (stdio, SSE, HTTP, or WebSocket) with a JSON string')
+    .description('Add an MCP server (stdio, SSE, HTTP, or WebSocket) with a JSON string, or - to read it from stdin')
     .option(
       '-s, --scope <scope>',
       'Configuration scope (local, user, or project)',
@@ -6232,6 +6253,9 @@ async function run(): Promise<CommanderCommand> {
         'Load a plugin from a directory or .zip in every session (repeatable)',
         (val: string, prev: string[]) => [...prev, val],
         [] as string[],
+      )
+      .addOption(
+        new Option('--stdio', 'Serve the UI as JSON lines over stdin/stdout instead of a port (for the desktop app)').hideHelp(),
       )
       .action(
         async opts => {
@@ -6435,16 +6459,218 @@ async function run(): Promise<CommanderCommand> {
     .alias('plugins')
     .description('Manage Claude Code plugins')
     .configureHelp(createSortedHelpConfig())
+    // Built-ins are registered at session start; the plugin subcommands list,
+    // describe and configure them too. A missing archive only hides its plugin.
+    .hook('preAction', async () => {
+      try {
+        await initBuiltinPlugins()
+      } catch (error) {
+        logForDebugging(`plugin: built-in plugins not initialized: ${errorMessage(error)}`, { level: 'error' })
+      }
+    })
 
   pluginCmd
     .command('validate <path>')
-    .description('Validate a plugin or marketplace manifest')
+    .description('Validate a plugin or marketplace manifest, or the skills, agents, and commands in a directory')
+    .option('--json', 'Output the validation report as JSON (same exit codes)')
+    .option(
+      '--strict',
+      'Treat warnings as errors (exit 1). Use in CI to fail on unrecognized fields, missing metadata, and other issues that the runtime tolerates.',
+    )
+    .addOption(
+      new Option(
+        '--profile <name>',
+        'Also exit 1 when the plugin directory (the catalog that plugins are submitted to) would refuse a submission of the plugin on a check this command runs, such as a missing README, or when such a check could not be made: plugin.json lists more than 16 files for MCP servers or for hooks (16 of each are checked), or an MCP or hooks file is one these checks cannot use, such as one that is not valid JSON. With --strict, also fail on its warnings. The directory runs more checks.',
+      ).choices(['directory']),
+    )
     .addOption(coworkOption())
-    .action(async (manifestPath: string, options: { cowork?: boolean }) => {
+    .action(async (manifestPath: string, options: { cowork?: boolean; strict?: boolean; profile?: 'directory'; json?: boolean }) => {
       const { pluginValidateHandler } = await import(
         './cli/handlers/plugins.js'
       )
       await pluginValidateHandler(manifestPath, options)
+    })
+
+  pluginCmd
+    .command('tag [path]')
+    .description(
+      'Create a {name}--v{version} git tag for a plugin release, validating that plugin.json and any enclosing marketplace entry agree',
+    )
+    .option('--dry-run', 'Print what would be tagged without creating it')
+    .option(
+      '-f, --force',
+      'Skip the dirty-working-tree and tag-already-exists checks',
+    )
+    .option(
+      '-m, --message <msg>',
+      'Tag annotation message (use %s for the version)',
+    )
+    .option('--push', 'Push the tag to --remote after creating it')
+    .option('--remote <name>', 'Remote to push to with --push', 'origin')
+    .action(async (path: string | undefined, options) => {
+      const { pluginTagHandler } = await import('./cli/handlers/plugins.js')
+      await pluginTagHandler(path, options)
+    })
+
+  pluginCmd
+    .command('init <name>')
+    .alias('new')
+    .description(
+      'Scaffold a new plugin at ~/.claude/skills/<name>/ (auto-loads next session as <name>@skills-dir)',
+    )
+    .option('--author <name>', 'Author name (default: git config user.name)')
+    .option('--author-email <email>', 'Author email (default: git config user.email)')
+    .option('--description <text>', 'Manifest description')
+    .option('-f, --force', 'Overwrite an existing .claude-plugin/ at the target')
+    .option(
+      '--with <components...>',
+      'Also scaffold: skills, agents, hooks, mcp, lsp, output-style, channel',
+    )
+    .action(async (name: string, options) => {
+      const { pluginInitHandler } = await import('./cli/handlers/pluginInit.js')
+      await pluginInitHandler(name, options)
+    })
+
+  pluginCmd
+    .command('restore-set-aside <plugin>')
+    .description(
+      'Give a plugin id back the options and secrets set aside when a marketplace your organization declares replaced another source',
+    )
+    .option('--discard', 'Delete what is set aside instead of restoring it')
+    .allowExcessArguments()
+    .action(async (plugin: string, options: { discard?: boolean }) => {
+      const { pluginRestoreSetAsideHandler } = await import(
+        './cli/handlers/plugins.js'
+      )
+      await pluginRestoreSetAsideHandler(plugin, options)
+    })
+
+  pluginCmd
+    .command('configure <plugin>')
+    .description(
+      "Show a plugin's options and which are unset, or save values from stdin with --values-stdin",
+    )
+    .option('--json', 'Output as JSON')
+    .option(
+      '--values-stdin',
+      'Read option values from stdin as a JSON object of single-line strings; options left out keep their values',
+    )
+    .action(
+      async (
+        plugin: string,
+        options: { json?: boolean; valuesStdin?: boolean },
+      ) => {
+        const { pluginConfigureHandler } = await import(
+          './cli/handlers/plugins.js'
+        )
+        await pluginConfigureHandler(plugin, options)
+      },
+    )
+
+  pluginCmd
+    .command('details <name>')
+    .description(
+      "Show a plugin's component inventory and projected token cost",
+    )
+    .allowExcessArguments()
+    .action(async (name: string) => {
+      const { pluginDetailsHandler } = await import('./cli/handlers/plugins.js')
+      await pluginDetailsHandler(name)
+    })
+
+  const pluginEvalCmd = pluginCmd
+    .command('eval [target]')
+    .description(
+      'Run eval cases (<eval dir>/**/case.yaml or prompt.md + graders/*.md; the eval dir is evals/ unless --eval-dir or the manifest says otherwise) against a plugin and report scored results. Target is a path, a plugin name, or a `plugin@marketplace` id — installed and skills-dir plugins both resolve (and add a no-plugin baseline arm). It loads the plugin and runs its eval suite (prompts, graders; scaffold scripts and real MCP servers only when you opt in) on your machine, as you: only evaluate plugins you trust — the run\'s sandboxing limits what a malicious plugin can reach but is not a guarantee, and a bundled suite passing is not a security vetting. The first run in an untrusted plugin directory asks you to confirm (--trust-plugin answers for CI)',
+    )
+    .option('--case <glob>', 'Filter cases by name glob')
+    .option('--tag <tag...>', 'Filter cases by tag (repeatable)')
+    .option('--model <model>', 'Override model for all cases')
+    .option('--judge-model <model>', 'Override LLM-grader model (default: haiku)')
+    .option('--runs <n>', 'Override per-case runs (default: case.runs ?? 3)')
+    .option(
+      '-j, --concurrency <n>',
+      'Run up to <n> agent runs at once (1-8; default 1). Each run is a full claude child on your own credential, so they share one rate limit; results and the report keep case order',
+    )
+    .option('--threshold <0..1>', 'Exit 1 if any case score is below this threshold (default: 1.0)')
+    .option(
+      '--max-cost-usd <usd>',
+      'Optional hard cost ceiling; abort and report partial results if hit (exit 2). The ceiling is checked before each run launches, so overrun is bounded to the runs in flight (one, or up to --concurrency) — when a run breaches, paid graders (llm/baseline) are skipped while free graders still score it. Runs are already bounded by max_turns and timeout_seconds — only set this when you need a strict budget',
+    )
+    .option(
+      '--ablation <mode>',
+      'Run a no-plugin baseline arm and report the score delta (none | with-without; default: with-without whenever a plugin resolves — by name, or from the target path — and none when nothing does; under with-without, graders marked with-only, incl. `tool_used: Skill`, are a plugin-fired indicator rather than part of the score)',
+    )
+    .option(
+      '--mocks <mode>',
+      'Mock stand-ins for MCP servers, from <eval dir>/mocks/ (record | off; default: record). record: a plugin server with no mock is NOT started (see --allow-real-servers); off: no stand-ins, every real server starts (as you, outside the OS sandbox), its tools gated by --allow-tools',
+    )
+    .option(
+      '--allow-real-servers',
+      'With --mocks record: also start the plugin\'s REAL MCP server processes for servers that have no mock (they run as you, outside the OS sandbox that confines shell tools; use only on plugins you trust)',
+    )
+    .option(
+      '--allow-tools <tools...>',
+      'Operator grant for gated tools (Bash, Write, Edit, WebFetch, mcp__*). Supports Tool(pattern:*) syntax',
+    )
+    .option(
+      '--disallow-tools <tools...>',
+      'Built-in tools to keep from Claude in every case, even if granted (e.g. Agent TaskStop)',
+    )
+    .option(
+      '--eval-dir <dir>',
+      'Directory name (below the plugin) that holds the eval cases; results go to <plugin>/<dir>/results/ — for an installed-plugin target, ./<dir>/results/ with this flag, else ./evals/results/ (default dir: the manifest\'s experimental.evals value, else evals/)',
+    )
+    .option(
+      '--output-dir <dir>',
+      'Directory for aggregate-result.json (default: ./<eval dir>/results/<timestamp>/)',
+    )
+    .option(
+      '--json [path]',
+      'Print the full run result (prompts, graders, per-run scores) as JSON to stdout, or write it to this .json file',
+    )
+    .option(
+      '--report <path>',
+      'Write the self-contained HTML report (scores, prompts, grader verdicts) to <path> instead of the results dir',
+    )
+    .option('--no-publish', 'Keep the HTML report local only; skip publishing it to claude.ai')
+    .option(
+      '--publish-report',
+      'Also require publishing the report to claude.ai (already the default when your account supports it); explains why if unavailable',
+    )
+    .option(
+      '--scaffold',
+      'Run each case\'s scaffold_script (runs author-supplied bash as you; off by default — only use on case files you authored)',
+    )
+    .option('--no-scaffold', 'Explicitly skip scaffold_script')
+    .option('--keep-temp', 'Keep scaffold directories for debugging')
+    .option(
+      '--trust-plugin',
+      'Assert that you trust this plugin\'s code and eval suite, and skip the first-run trust prompt (for CI; like --dangerously-skip-permissions, only pass it for plugins you would run yourself). Does not imply --scaffold, --allow-tools or --mocks off',
+    )
+    .option('--verbose', 'Log per-message trace events to the debug log (use --debug-file to read them)')
+    .action(async (target: string | undefined, options) => {
+      const { pluginEvalHandler } = await import('./cli/handlers/pluginEval.js')
+      await pluginEvalHandler(target, options)
+    })
+
+  pluginEvalCmd
+    .command('init [name]')
+    .description(
+      'Author an eval suite under the eval dir (evals/ unless --eval-dir or the manifest says otherwise) via an interview that sources inputs and designs graders. Use --bare <name> for a blank single-case template.',
+    )
+    .option('--bare', 'Write a blank template (prompt.md + graders/criteria.md) instead of running the interview')
+    .option(
+      '--eval-dir <dir>',
+      'Directory (below the current directory) to write cases into (default: experimental.evals from the plugin.json in the current directory, else evals/)',
+    )
+    .option(
+      '-i, --interactive',
+      'Run the authoring interview (already the default in a terminal); requires an interactive terminal',
+    )
+    .action(async (name: string | undefined, options) => {
+      const { pluginEvalInitHandler } = await import('./cli/handlers/pluginEval.js')
+      await pluginEvalInitHandler(name, options)
     })
 
   pluginCmd
@@ -6558,17 +6784,45 @@ async function run(): Promise<CommanderCommand> {
     )
     .option(
       '-y, --yes',
-      'Accept the displayed marketplace-declared command of a command plugin source (it must be confirmed; pass -y when not interactive)',
+      'Accept the displayed marketplace-declared command without the confirmation prompt \u2014 a plugin installed by running a command, or one whose archive is fetched through a headersHelper command (required when stdin or stdout is not a TTY)',
+    )
+    .option(
+      '--marketplace <source>',
+      "Install <plugin> (its bare name) from the marketplace at this source: owner/repo, a git or https URL, or a path. A marketplace not added yet is added first, in user settings, under the same checks as 'plugin marketplace add'",
+    )
+    .option(
+      '--accept-command <sha256>',
+      'Accept the marketplace-declared command (a command-source install, or the headersHelper that fetches the archive) whose sha256 a previous --json run reported as shownCommand.sha256; counts as -y for exactly that command, for that plugin and marketplace catalog, and nothing else. If either changed (a refresh that moved the catalog counts), the run refuses and reports the command again, to be shown to a person again',
+    )
+    .option(
+      '--json',
+      'Print one machine-readable result line on stdout instead of the human message (same exit codes; a marketplace-declared command is still shown and must be confirmed \u2014 pass -y when not interactive)',
     )
     .addOption(coworkOption())
+    .allowExcessArguments()
     .action(
       async (
         plugin: string,
-        options: { scope?: string; cowork?: boolean; yes?: boolean },
+        options: {
+          scope?: string
+          cowork?: boolean
+          yes?: boolean
+          marketplace?: string
+          acceptCommand?: string
+          json?: boolean
+        },
+        command: { args: string[] },
       ) => {
-        const { pluginInstallHandler } = await import(
-          './cli/handlers/plugins.js'
-        )
+        const { pluginInstallFromSourceHandler, pluginInstallHandler } =
+          await import('./cli/handlers/plugins.js')
+        if (options.marketplace !== undefined) {
+          await pluginInstallFromSourceHandler(
+            command.args,
+            options.marketplace,
+            options,
+          )
+          return
+        }
         await pluginInstallHandler(plugin, options)
       },
     )
@@ -6588,16 +6842,63 @@ async function run(): Promise<CommanderCommand> {
       '--keep-data',
       "Preserve the plugin's persistent data directory (~/.claude/plugins/data/{id}/)",
     )
+    .option(
+      '--prune',
+      'Also remove auto-installed dependencies that are no longer needed (requires -y in non-interactive contexts)',
+    )
+    .option(
+      '-y, --yes',
+      'Skip the --prune confirmation prompt (required when input or output is piped or redirected)',
+    )
+    .option(
+      '--json',
+      'Print one machine-readable result line on stdout instead of the human message (same exit codes; not with --prune)',
+    )
     .addOption(coworkOption())
     .action(
       async (
         plugin: string,
-        options: { scope?: string; cowork?: boolean; keepData?: boolean },
+        options: {
+          scope?: string
+          cowork?: boolean
+          keepData?: boolean
+          prune?: boolean
+          yes?: boolean
+          json?: boolean
+        },
       ) => {
         const { pluginUninstallHandler } = await import(
           './cli/handlers/plugins.js'
         )
         await pluginUninstallHandler(plugin, options)
+      },
+    )
+
+  // Plugin prune command
+  pluginCmd
+    .command('prune')
+    .alias('autoremove')
+    .description('Remove auto-installed dependencies that are no longer needed')
+    .option('--dry-run', 'List what would be removed without removing')
+    .option(
+      '-s, --scope <scope>',
+      'Prune at scope: user, project, or local',
+      'user',
+    )
+    .option(
+      '-y, --yes',
+      'Skip the confirmation prompt (required when input or output is piped or redirected)',
+    )
+    .addOption(coworkOption())
+    .action(
+      async (options: {
+        scope?: string
+        dryRun?: boolean
+        yes?: boolean
+        cowork?: boolean
+      }) => {
+        const { pluginPruneHandler } = await import('./cli/handlers/plugins.js')
+        await pluginPruneHandler(options)
       },
     )
 
@@ -6609,9 +6910,16 @@ async function run(): Promise<CommanderCommand> {
       '-s, --scope <scope>',
       `Installation scope: ${VALID_INSTALLABLE_SCOPES.join(', ')} (default: auto-detect)`,
     )
+    .option(
+      '--json',
+      'Print one machine-readable result line on stdout instead of the human message (same exit codes)',
+    )
     .addOption(coworkOption())
     .action(
-      async (plugin: string, options: { scope?: string; cowork?: boolean }) => {
+      async (
+        plugin: string,
+        options: { scope?: string; cowork?: boolean; json?: boolean },
+      ) => {
         const { pluginEnableHandler } = await import(
           './cli/handlers/plugins.js'
         )
@@ -6628,11 +6936,20 @@ async function run(): Promise<CommanderCommand> {
       '-s, --scope <scope>',
       `Installation scope: ${VALID_INSTALLABLE_SCOPES.join(', ')} (default: auto-detect)`,
     )
+    .option(
+      '--json',
+      'Print one machine-readable result line on stdout instead of the human message (same exit codes)',
+    )
     .addOption(coworkOption())
     .action(
       async (
         plugin: string | undefined,
-        options: { scope?: string; cowork?: boolean; all?: boolean },
+        options: {
+          scope?: string
+          cowork?: boolean
+          all?: boolean
+          json?: boolean
+        },
       ) => {
         const { pluginDisableHandler } = await import(
           './cli/handlers/plugins.js'
@@ -6649,17 +6966,31 @@ async function run(): Promise<CommanderCommand> {
     )
     .option(
       '-s, --scope <scope>',
-      `Installation scope: ${VALID_UPDATE_SCOPES.join(', ')} (default: user)`,
+      `Installation scope: ${VALID_UPDATE_SCOPES.join(', ')} (default: auto-detect)`,
     )
     .option(
       '-y, --yes',
-      'Accept the displayed marketplace-declared command of a command plugin source (it must be confirmed; pass -y when not interactive)',
+      'Accept the displayed marketplace-declared command without the confirmation prompt \u2014 a changed install command, or the headersHelper command that fetches its archive (required when stdin or stdout is not a TTY)',
+    )
+    .option(
+      '--accept-command <sha256>',
+      'Accept the marketplace-declared command (a command-source install, or the headersHelper that fetches the archive) whose sha256 a previous --json run reported as shownCommand.sha256; counts as -y for exactly that command, for that plugin and marketplace catalog, and nothing else. If either changed (a refresh that moved the catalog counts), the run refuses and reports the command again, to be shown to a person again',
+    )
+    .option(
+      '--json',
+      'Print one machine-readable result line on stdout instead of the human message (same exit codes; a marketplace-declared command is still shown and must be confirmed \u2014 pass -y when not interactive)',
     )
     .addOption(coworkOption())
     .action(
       async (
         plugin: string,
-        options: { scope?: string; cowork?: boolean; yes?: boolean },
+        options: {
+          scope?: string
+          cowork?: boolean
+          yes?: boolean
+          acceptCommand?: string
+          json?: boolean
+        },
       ) => {
         const { pluginUpdateHandler } = await import(
           './cli/handlers/plugins.js'
@@ -6884,6 +7215,18 @@ async function run(): Promise<CommanderCommand> {
     .action(async (path: string | undefined, opts: { dryRun?: boolean; yes?: boolean; interactive?: boolean; all?: boolean }) => {
       const { purgeProjectHandler } = await import('./cli/handlers/purge.js')
       await purgeProjectHandler(path, opts)
+    })
+
+  program
+    .command('reset-identity')
+    .description(
+      'Rotate the device id and delete unsent telemetry on this computer (run after logging out)',
+    )
+    .option('--dry-run', 'List what would be reset without changing anything')
+    .option('-y, --yes', 'Skip confirmation prompt')
+    .action(async (opts: { dryRun?: boolean; yes?: boolean }) => {
+      const { resetIdentityHandler } = await import('./cli/handlers/resetIdentity.js')
+      await resetIdentityHandler(opts)
     })
 
   bgUsage(

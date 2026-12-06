@@ -288,8 +288,8 @@ if (!process.env.P7_CONTRACT_TEST_CHILD) {
     const { zipSync, strToU8 } = await import('fflate')
     const zip = join(root, 'valid.zip')
     writeFileSync(zip, zipSync({
-      '.claude-plugin/plugin.json': strToU8(JSON.stringify({ name: 'example', types: './types.ts' })),
-      'types.ts': strToU8("declare module 'claude-code' { interface PluginState { example: { value: string }; forged: { value: string } } }"),
+      '.claude-plugin/plugin.json': strToU8(JSON.stringify({ name: 'example', types: './types.d.ts' })),
+      'types.d.ts': strToU8("declare module 'claude-code' { interface PluginState { example: { value: string }; forged: { value: string } } }"),
       'hooks/register.ts': strToU8('throw new Error("PLUGIN EXECUTED")'),
     }))
     record(zip)
@@ -298,7 +298,7 @@ if (!process.env.P7_CONTRACT_TEST_CHILD) {
     expect(result.complete).toBe(true)
     expect(result.errors).toEqual([])
     const plugin = result.enabled.find(p => p.source === 'example@test')!
-    expect(plugin.contractFiles?.['types.ts']).toBeDefined()
+    expect(plugin.contractFiles?.['types.d.ts']).toBeDefined()
     const { resolveForeignModStateDeclarations } = await import('./validatePlugin.js')
     const foreign = await resolveForeignModStateDeclarations([plugin], 'owner')
     expect(foreign.declarations?.map(d => d.plugin)).toEqual(['example'])
@@ -359,6 +359,22 @@ if (!process.env.P7_CONTRACT_TEST_CHILD) {
     expect(result.plugins[0]?.hookModules).toBeUndefined()
     expect(result.plugins[0]?.settings).toBeUndefined()
     expect(snapshot(root)).toEqual(before)
+  })
+
+  test('hooks.json drops broken non-guard hooks and refuses a broken guard hook (#1595)', async () => {
+    const path = plugin('guards')
+    mkdirSync(join(path, 'hooks'))
+    const ok = { type: 'command' as const, command: 'true' }
+    write(join(path, 'hooks/hooks.json'), { hooks: { Stop: {}, Nope: [], SessionStart: [{ hooks: [ok, { type: 'x' }] }] } })
+    const dropped = await loader.loadSessionOnlyPlugins([path], {})
+    expect(dropped.errors).toEqual([])
+    expect(dropped.plugins[0]?.hooksConfig).toEqual({ SessionStart: [{ hooks: [ok] }] })
+    write(join(path, 'hooks/hooks.json'), { hooks: { PreToolUse: {}, SessionStart: [{ hooks: [ok] }] } })
+    const refused = await loader.loadSessionOnlyPlugins([path], {})
+    expect(refused.plugins).toEqual([])
+    expect(refused.errors).toEqual([
+      expect.objectContaining({ type: 'generic-error', error: expect.stringContaining('hooks.PreToolUse: must be an array of matchers; received an object — a PreToolUse/PermissionRequest hook that cannot be loaded') }),
+    ])
   })
 
   test('local discovery shares manifest fallback and strict conflict rules', async () => {

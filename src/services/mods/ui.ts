@@ -5,7 +5,7 @@ import type { ModTerminalSize } from './terminalClient.js'
 import type { ModClients, ModClientHandle, ModClientSite } from './client.js'
 
 export type ModRenderSurface = 'terminal' | 'desktop' | 'mobile' | 'vscode'
-export type ModRenderComponent = 'AskUserQuestion' | 'UserMessage' | 'AssistantMessage' | 'ToolUse' | 'ToolResult' | 'ToolGroup' | 'ToolProgress' | 'CommandOutput' | 'Spinner' | 'TurnDuration' | 'InfoNotice' | 'SessionMode' | 'PromptHint' | 'AbovePrompt' | 'Pane'
+export type ModRenderComponent = 'AskUserQuestion' | 'UserMessage' | 'AssistantMessage' | 'ToolUse' | 'ToolResult' | 'ToolGroup' | 'ToolProgress' | 'CommandOutput' | 'Spinner' | 'TurnDuration' | 'InfoNotice' | 'SessionMode' | 'PromptHint' | 'AbovePrompt' | 'Pane' | 'AbovePromptList' | 'AgentRow' | 'ContextMenu' | 'Placed' | 'Backdrop'
 export type ModRenderInput = {
   surface: ModRenderSurface
   component: ModRenderComponent
@@ -1302,7 +1302,7 @@ export function createModUi({
             if (disposed) throw new Error('Mod UI render site is stale')
             if (request.surface !== consumer.surface || !['terminal', 'desktop', 'mobile', 'vscode'].includes(request.surface))
               throw new TypeError('Mod UI render surface must match its consumer')
-            if (!['AskUserQuestion', 'UserMessage', 'AssistantMessage', 'ToolUse', 'ToolResult', 'ToolGroup', 'ToolProgress', 'CommandOutput', 'Spinner', 'TurnDuration', 'InfoNotice', 'SessionMode', 'PromptHint', 'AbovePrompt', 'Pane'].includes(request.component))
+            if (!['AskUserQuestion', 'UserMessage', 'AssistantMessage', 'ToolUse', 'ToolResult', 'ToolGroup', 'ToolProgress', 'CommandOutput', 'Spinner', 'TurnDuration', 'InfoNotice', 'SessionMode', 'PromptHint', 'AbovePrompt', 'Pane', 'AbovePromptList', 'AgentRow', 'ContextMenu', 'Placed', 'Backdrop'].includes(request.component))
               throw new TypeError('Unknown Mod UI render component')
             if (typeof request.requestId !== 'string' || !request.props || typeof request.props !== 'object' || Array.isArray(request.props))
               throw new TypeError('Mod UI render requires a requestId and props')
@@ -1331,6 +1331,7 @@ export function createModUi({
             const previousInput = current
             const previousResolve = resolveEngine
             const previousClientSite = clientSites.get(owner)
+            const previousHandles = new Set([...instances.values()].map(entry => entry.handle))
             let painting = true
             let published = false
             try {
@@ -1365,16 +1366,29 @@ export function createModUi({
               await syncClients()
               controller.signal.throwIfAborted()
               await paint()
-              controller.signal.throwIfAborted()
               published = true
               if (previous !== undefined) {
                 await releaseDrawing(owner, previous)
               }
             } catch (error) {
               if (!published && drawing === next) {
-                clientSites.delete(owner)
-                await Promise.all([...instances.values()].map(entry => entry.handle.dispose()))
-                instances.clear()
+                if (previous === undefined || disposed) {
+                  clientSites.delete(owner)
+                  await Promise.all([...instances.values()].map(entry => entry.handle.dispose()))
+                  instances.clear()
+                } else {
+                  // Preserve live Client handles owned by the previously published drawing so
+                  // superseded or failed redraws do not destroy active Worker state or leave
+                  // retained terminal handles stale; dispose only newly created handles.
+                  const created: ModClientHandle[] = []
+                  for (const [key, entry] of instances) {
+                    if (!previousHandles.has(entry.handle)) {
+                      instances.delete(key)
+                      created.push(entry.handle)
+                    }
+                  }
+                  await Promise.all(created.map(handle => handle.dispose()))
+                }
                 drawing = previous
                 tree = previousTree
                 current = previousInput
@@ -2206,17 +2220,30 @@ export function createModUi({
           }
         }
         for (const pane of prepared) active.set(pane.id, pane)
-        for (const pane of prepared) {
+        // Opened after the candidates were drawn: commit them like opens on an active owner.
+        const late = [...(candidates.get(owner)?.values() ?? [])].filter(pane => {
+          if (replacements.has(pane.id)) return false
+          const current = active.get(pane.id)
+          return !current || current.owner === owner || current.owner === replacedOwner
+        })
+        for (const pane of late) active.set(pane.id, pane)
+        for (const pane of [...prepared, ...late]) {
           if (pane.requestedFocus && pane.visible) focusRequestedId = pane.id
           delete pane.requestedFocus
         }
-        const preferred = prepared.find(pane => pane.focused)
+        // A late remote pane is selected over an unfocused shown one, as ui.open does on a committed owner.
+        const lateRemote = late.findLast(pane => pane.presentation.headless && pane.visible)
+        const preferred = [...prepared, ...late].find(pane => pane.focused) ??
+          (lateRemote && ([...active.values()].find(pane => pane.visible && pane.focused) ?? lateRemote))
         reconcileShown(preferred)
         candidates.delete(owner)
         activeOwners.add(owner)
         if (replacedOwner !== undefined) activeOwners.delete(replacedOwner)
-        if (removed.length > 0 || prepared.length > 0) publish()
-        return Promise.all(removed.map(pane => releaseLease(pane).catch(() => {}))).then(() => {})
+        if (removed.length > 0 || prepared.length > 0 || late.length > 0) publish()
+        return Promise.all([
+          ...removed.map(pane => releaseLease(pane).catch(() => {})),
+          ...late.filter(pane => pane.visible && !pane.presentation.headless).map(pane => redraw(pane).catch(() => {})),
+        ]).then(() => {})
       }
     },
 

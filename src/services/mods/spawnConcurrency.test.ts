@@ -173,3 +173,32 @@ test('reserve before launch is acknowledged and detach completed launches from c
     await pending.catch(() => {})
   }
 })
+
+test('an unregistered spawn stops polling and frees capacity when its owning plugin unloads', async () => {
+  process.env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS = '1'
+  let calls = 0
+  let polls = 0
+  const runtime = createModsRuntime({ services: {
+    tasks: () => { polls++; return state.tasks },
+    agentSpawn: async (_input, _snapshot, _signal, _plugin, leftRunning) => {
+      calls++
+      leftRunning?.(asAgentId('unregistered-' + calls))
+      return { model: 'model', agentId: 'unregistered-' + calls }
+    },
+  } })
+  runtimes.push(runtime)
+  await runtime.bind({ cwd: root, surface: null, isInteractive: false, sessionId: 'unregistered-spawn' })
+  const author = await plugin('author')
+  await runtime.reconcile([author])
+  const invoke = async () => JSON.parse((await runtime.dispatch('command.run', { command: 'author', count: 1 }, async () => ({})) as { text: string }).text) as { results: unknown[]; error?: string }
+  expect((await invoke()).results).toHaveLength(1)
+  expect((await invoke()).error).toBe('author: $.agent.spawn refused: 1 spawns are running at once')
+  await runtime.reconcile([])
+  await delay(250)
+  const pollsAfterUnload = polls
+  await delay(250)
+  expect(polls).toBe(pollsAfterUnload)
+  await runtime.reconcile([author])
+  expect((await invoke()).results).toHaveLength(1)
+  expect(calls).toBe(2)
+})

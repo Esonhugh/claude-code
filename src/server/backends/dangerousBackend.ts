@@ -8,6 +8,8 @@ export type SpawnSessionOptions = {
   model?: string
   /** `--effort` (low, medium, high, xhigh, max). */
   effort?: string
+  /** The context window it starts with; it can still change it (`apply_flag_settings`). */
+  autoCompactWindow?: number
   /** Continue this existing transcript (its id becomes the session id). */
   resume?: boolean
   /** `plugin:<name>@<marketplace>` entries passed as `--channels`. */
@@ -17,6 +19,22 @@ export type SpawnSessionOptions = {
   appendSystemPrompt?: string
   /** Extra environment for the child, such as CLAUDE_CODE_COORDINATOR_MODE. */
   env?: Record<string, string>
+  /**
+   * `--settings` JSON of this session (claude web's session config). A process reads only the
+   * first `--settings`, so it takes the place of the one in `sessionArgs`; the caller merges that in.
+   */
+  settings?: string
+}
+
+/** `args` without their `--settings` flag and value. */
+export function withoutSettingsFlag(args: string[]): string[] {
+  const out: string[] = []
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!
+    if (arg === '--settings') i++
+    else if (!arg.startsWith('--settings=')) out.push(arg)
+  }
+  return out
 }
 
 /**
@@ -57,11 +75,13 @@ export class DangerousBackend {
     permissionMode,
     model,
     effort,
+    autoCompactWindow,
     resume,
     channels,
     systemPrompt,
     appendSystemPrompt,
     env: extraEnv,
+    settings,
   }: SpawnSessionOptions): ChildProcess {
     const [command, ...entry] = isInBundledMode()
       ? [process.execPath]
@@ -72,7 +92,7 @@ export class DangerousBackend {
     if (this.options.fileCheckpointing) env.CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING = '1'
     if (this.options.emitSessionState) env.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS = '1'
     if (this.options.mcpAppsHost) env.CLAUDE_CODE_MCP_APPS_HOST = '1'
-    return spawn(
+    const child = spawn(
       command,
       [
         ...entry,
@@ -101,9 +121,23 @@ export class DangerousBackend {
         ...(this.options.addDirs ?? []).flatMap(dir => ['--add-dir', dir]),
         ...(this.options.replayUserMessages ? ['--replay-user-messages'] : []),
         ...(this.options.includeHookEvents ? ['--include-hook-events'] : []),
-        ...(this.options.sessionArgs ?? []),
+        ...(settings
+          ? [...withoutSettingsFlag(this.options.sessionArgs ?? []), '--settings', settings]
+          : (this.options.sessionArgs ?? [])),
       ],
       { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] },
     )
+    // No flag sets it, and CLAUDE_CODE_AUTO_COMPACT_WINDOW would win over later changes: the first line on stdin
+    // applies it. The page ignores the response, whose id is not one of its own.
+    if (autoCompactWindow) {
+      child.stdin?.write(
+        JSON.stringify({
+          type: 'control_request',
+          request_id: 'server-context-window',
+          request: { subtype: 'apply_flag_settings', settings: { autoCompactWindow } },
+        }) + '\n',
+      )
+    }
+    return child
   }
 }

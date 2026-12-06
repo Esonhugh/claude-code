@@ -5,6 +5,7 @@ import {
   SUMMARY_TAG,
   TASK_ID_TAG,
   TASK_NOTIFICATION_TAG,
+  TASK_RUN_ID_TAG,
   TOOL_USE_ID_TAG,
   WORKTREE_BRANCH_TAG,
   WORKTREE_PATH_TAG,
@@ -18,6 +19,7 @@ import type { Tools } from '../../Tool.js'
 import { findToolByName } from '../../Tool.js'
 import type { AgentToolResult } from '../../tools/AgentTool/agentToolUtils.js'
 import type { AgentDefinition } from '../../tools/AgentTool/loadAgentsDir.js'
+import type { SubagentKillReason, SubagentOutcome } from '../../tools/AgentTool/subagentStats.js'
 import { SYNTHETIC_OUTPUT_TOOL_NAME } from '../../tools/SyntheticOutputTool/SyntheticOutputTool.js'
 import { asAgentId, type AgentId } from '../../types/ids.js'
 import type { Message, MessageOrigin } from '../../types/message.js'
@@ -45,7 +47,9 @@ import {
   updateTaskState,
 } from '../../utils/task/framework.js'
 import { emitTaskProgress } from '../../utils/task/sdkProgress.js'
-import { emitTaskTerminatedSdk } from '../../utils/sdkEventQueue.js'
+import { emitTaskTerminatedSdk, getTaskRunId } from '../../utils/sdkEventQueue.js'
+import type { SdkHandbackReport } from '../../utils/sdkEventQueue.js'
+import type { SubagentHandbackOutcome } from '../../utils/subagentHandback.js'
 import type { TaskState } from '../types.js'
 import { SEND_MESSAGE_TOOL_NAME } from '../../tools/SendMessageTool/constants.js'
 
@@ -244,7 +248,11 @@ export type LocalAgentTaskState = TaskStateBase & {
   /** The owner was told this run stopped with its own background work still running. */
   waitingNotice?: boolean
   spawnDepth: number
+  /** The Agent tool spawn this task counts toward in result.subagent_stats. */
+  spawnedSubagent?: SubagentOutcome
   model?: string
+  /** Its own directory: a worktree or an explicit cwd; absent when it works in the session's. */
+  cwd?: string
   abortController?: AbortController
   unregisterCleanup?: () => void
   error?: string
@@ -388,14 +396,25 @@ export function enqueueAgentNotification({
   worktreeBranch,
   waiting,
   turnLimit,
+  consumed,
+  summaryIsReport,
+  handback,
+  handbackReport,
 }: {
   taskId: string
   description: string
   status: 'completed' | 'failed' | 'killed'
+  /** agent.report consumed the report for this reason: the parent is not told. */
+  consumed?: string
   /** Interim notice: the agent stopped with its own background work still running. */
   waiting?: boolean
   /** The agent stopped at its maxTurns limit; its result is partial. */
   turnLimit?: number
+  /** SDK hosts: the result is the report its owner is given, with no review to come. */
+  summaryIsReport?: boolean
+  /** SDK hosts: how a hand-back's report reached the owner, and the report a 'send' or 'flagged' one delivered. */
+  handback?: SubagentHandbackOutcome
+  handbackReport?: SdkHandbackReport
   error?: string
   setAppState: SetAppState
   finalMessage?: string
@@ -414,6 +433,8 @@ export function enqueueAgentNotification({
   // paths synchronously while that enqueue is pending.
   let shouldEnqueue = false
   let routedAgentId: AgentId | undefined
+  let ownerTaskId: string | undefined
+  let runId: string | undefined
   let stoppedBy = ''
   let userMessages: string[] | undefined
   setAppState(prev => {
@@ -423,19 +444,41 @@ export function enqueueAgentNotification({
     }
 
     shouldEnqueue = true
+    runId = getTaskRunId(taskId)
     userMessages = task.userMessages
     stoppedBy = task.stoppedByUser ? ' by user' : task.stoppedByParent ? ' by Claude' : ''
-    if (task.ownerAgentId) {
-      const parentTask = prev.tasks[task.ownerAgentId]
+    ownerTaskId = task.ownerAgentId
+    if (ownerTaskId) {
+      const parentTask = prev.tasks[ownerTaskId]
       if (isLiveLocalAgentTask(parentTask)) {
-        routedAgentId = asAgentId(task.ownerAgentId)
+        routedAgentId = asAgentId(ownerTaskId)
       }
     }
 
-    return userMessages ? { ...prev, tasks: { ...prev.tasks, [taskId]: { ...task, userMessages: undefined } } } : prev
+    return userMessages && consumed === undefined ? { ...prev, tasks: { ...prev.tasks, [taskId]: { ...task, userMessages: undefined } } } : prev
   })
 
   if (!shouldEnqueue) return
+  if (consumed !== undefined) {
+    // The parent waits no longer; SDK consumers still see the end, with no output file named.
+    // Like official 2.1.329, the summary is the description: the reason is the mod's, for the model.
+    // Its report is then only that reason, a harness note, so summary_is_report never holds; a
+    // withheld hand-back stays withheld, with no report to render.
+    emitTaskTerminatedSdk(taskId, status === 'killed' ? 'stopped' : status, {
+      runId,
+      toolUseId,
+      parentTaskId: ownerTaskId ?? null,
+      summary: description,
+      ...(status === 'completed' && handback === 'withheld' && { handback }),
+      usage: usage && {
+        total_tokens: usage.totalTokens,
+        tool_uses: usage.toolUses,
+        duration_ms: usage.durationMs,
+      },
+    })
+    updateTaskState<LocalAgentTaskState>(taskId, setAppState, task => ({ ...task, notified: true, waitingNotice: undefined }))
+    return
+  }
 
   // Abort any active speculation — background task state changed, so speculated
   // results may reference stale task output. The prompt suggestion text is
@@ -454,6 +497,8 @@ export function enqueueAgentNotification({
   const toolUseIdLine = toolUseId
     ? `\n<${TOOL_USE_ID_TAG}>${escapeXml(toolUseId)}</${TOOL_USE_ID_TAG}>`
     : ''
+  // A queued report can outlive this run or be rerouted to main. Keep its original identity.
+  const runIdLine = runId ? `\n<${TASK_RUN_ID_TAG}>${escapeXml(runId)}</${TASK_RUN_ID_TAG}>` : ''
   const escapedResult = finalMessage ? escapeXml(finalMessage) : ''
   const truncatedResult = escapedResult.length > NOTIFICATION_RESULT_MAX_CHARS
     ? `${escapedResult.slice(0, NOTIFICATION_RESULT_MAX_CHARS)}\n... (truncated ${escapedResult.length - NOTIFICATION_RESULT_MAX_CHARS} chars, full result in ${escapeXml(outputPath)})`
@@ -473,28 +518,34 @@ export function enqueueAgentNotification({
     : ''
 
   const message = `<${TASK_NOTIFICATION_TAG}>
-<${TASK_ID_TAG}>${escapeXml(taskId)}</${TASK_ID_TAG}>${toolUseIdLine}
+<${TASK_ID_TAG}>${escapeXml(taskId)}</${TASK_ID_TAG}>${runIdLine}${toolUseIdLine}
 <${OUTPUT_FILE_TAG}>${escapeXml(outputPath)}</${OUTPUT_FILE_TAG}>
 <${STATUS_TAG}>${status}</${STATUS_TAG}>
 <${SUMMARY_TAG}>${summary}</${SUMMARY_TAG}>${noteSection}${userSection}${resultSection}${usageSection}${worktreeSection}
 </${TASK_NOTIFICATION_TAG}>`
 
-  // Like official 2.1.311, SDK consumers get task_notification as the agent
-  // stops, before it leaves background_tasks_changed; a finished agent's
-  // summary is its result text.
+  // Like official 2.1.329, SDK consumers get task_notification as the agent
+  // stops, before it leaves background_tasks_changed. A finished agent's
+  // summary is its result text and carries its usage; a failed one's is the
+  // error it failed on, a stopped one's its description.
   emitTaskTerminatedSdk(taskId, status === 'killed' ? 'stopped' : status, {
+    runId,
     toolUseId,
+    parentTaskId: ownerTaskId ?? null,
+    notificationToMain: ownerTaskId !== undefined && routedAgentId === undefined,
     summary:
-      status === 'completed' && !waiting && finalMessage
-        ? finalMessage
-        : summaryText,
+      status === 'completed'
+        ? !waiting && finalMessage ? finalMessage : summaryText
+        : status === 'failed' ? error || 'Unknown error' : description,
     outputFile: outputPath,
     waiting,
-    usage: usage && {
+    summaryIsReport: status === 'completed' && !waiting && summaryIsReport && !!finalMessage,
+    ...(status === 'completed' && handback !== undefined && { handback, handbackReport }),
+    usage: status === 'completed' && usage ? {
       total_tokens: usage.totalTokens,
       tool_uses: usage.toolUses,
       duration_ms: usage.durationMs,
-    },
+    } : undefined,
   })
   const markNotified = () =>
     updateTaskState<LocalAgentTaskState>(taskId, setAppState, task =>
@@ -565,6 +616,8 @@ export function killAsyncAgent(
   taskId: string,
   setAppState: SetAppState,
   source: 'system' | 'user' | 'parent' = 'system',
+  /** The kill reason subagent_stats records, when it is not the source. */
+  countAs: SubagentKillReason = source,
 ): void {
   let killed = false
   updateTaskState<LocalAgentTaskState>(taskId, setAppState, task => {
@@ -572,6 +625,7 @@ export function killAsyncAgent(
       return task
     }
     killed = true
+    task.spawnedSubagent?.killed(countAs)
     if (source === 'user') {
       void markAgentMetadataStoppedByUser(asAgentId(taskId), task.agentType).catch(error => {
         logForDebugging(`[AgentCancellation] failed to persist user stop agent_id=${taskId}: ${error}`, { level: 'warn' })
@@ -613,6 +667,31 @@ export function killAllRunningAgentTasks(
     killAsyncAgent(task.id, setAppState, 'user')
   }
   return killed
+}
+
+/**
+ * Stop the live background agents, as official does on a print-mode
+ * interrupt: each reports stopped and SDK consumers see it end, but the model
+ * gets no notification. The turn's abort stops foreground agents itself.
+ */
+export function stopBackgroundAgentTasks(
+  tasks: Record<string, TaskState>,
+  setAppState: SetAppState,
+): LocalAgentTaskState[] {
+  const stopped = Object.values(tasks).filter(isLiveLocalAgentTask).filter(task => task.isBackgrounded)
+  for (const task of stopped) {
+    killAsyncAgent(task.id, setAppState, 'user')
+    // The sweep's notices go to the main thread (enqueueStopSweepNotices), owned or not.
+    emitTaskTerminatedSdk(task.id, 'stopped', {
+      toolUseId: task.toolUseId,
+      parentTaskId: task.ownerAgentId ?? null,
+      notificationToMain: task.ownerAgentId !== undefined,
+      summary: task.description,
+      outputFile: getTaskOutputPath(task.id),
+    })
+    markAgentsNotified(task.id, setAppState)
+  }
+  return stopped
 }
 
 /**
@@ -742,6 +821,7 @@ export function completeAgentTask(
 
     const waiting = task.isBackgrounded && (task.keepaliveReasons?.size ?? 0) > 0
     if (!waiting) task.unregisterCleanup?.()
+    task.spawnedSubagent?.completed()
 
     return {
       ...task,
@@ -790,6 +870,7 @@ export function failAgentTask(
     }
 
     task.unregisterCleanup?.()
+    task.spawnedSubagent?.failed()
 
     return {
       ...task,
@@ -829,6 +910,7 @@ export function registerAsyncAgent({
   spawnedBy,
   forkedSkillName,
   spawnDepth,
+  spawnedSubagent,
 }: {
   agentId: string
   description: string
@@ -842,6 +924,7 @@ export function registerAsyncAgent({
   spawnedBy?: string
   forkedSkillName?: string
   spawnDepth: number
+  spawnedSubagent?: SubagentOutcome
 }): LocalAgentTaskState {
   void initTaskOutputAsSymlink(
     agentId,
@@ -866,6 +949,7 @@ export function registerAsyncAgent({
     spawnedBy,
     forkedSkillName,
     spawnDepth,
+    spawnedSubagent,
     abortController,
     retrieved: false,
     lastReportedToolCount: 0,
@@ -911,6 +995,7 @@ export function registerAgentForeground({
   parentAgentId,
   ownerAgentId,
   spawnDepth,
+  spawnedSubagent,
 }: {
   agentId: string
   description: string
@@ -922,6 +1007,7 @@ export function registerAgentForeground({
   parentAgentId?: string
   ownerAgentId?: string
   spawnDepth: number
+  spawnedSubagent?: SubagentOutcome
 }): {
   taskId: string
   backgroundSignal: Promise<void>
@@ -949,6 +1035,7 @@ export function registerAgentForeground({
     parentAgentId,
     ownerAgentId,
     spawnDepth,
+    spawnedSubagent,
     abortController,
     unregisterCleanup,
     retrieved: false,

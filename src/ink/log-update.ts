@@ -542,7 +542,16 @@ function fullResetSequence_CAUSES_FLICKER(
   // After clearTerminal, cursor is at (0, 0)
   const screen = new VirtualScreen({ x: 0, y: 0 }, frame.viewport.width)
   renderFrame(screen, frame, stylePool, altScreen)
-  return [{ type: 'clearTerminal', reason, debug }, ...screen.diff]
+  return [
+    {
+      type: 'clearTerminal',
+      reason,
+      altScreen,
+      viewportRows: frame.viewport.height,
+      debug,
+    },
+    ...screen.diff,
+  ]
 }
 
 function renderFrame(

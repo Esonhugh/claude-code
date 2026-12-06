@@ -273,9 +273,9 @@ export async function resolveSessionPluginPath(
       if (preview) {
         extracted = `${destination}.preview-${hash.slice(0, 32)}`;
         if (!(await directoryExists(extracted)))
-          await publishDirectory(extracted, (staging) =>
-            extractZipToDirectory(path, staging, bytes),
-          );
+          await publishDirectory(extracted, async (staging) => {
+            await extractZipToDirectory(path, staging, bytes);
+          });
         const retained = (previews.get(destination) ?? []).filter(
           (p) => p !== extracted,
         );
@@ -287,9 +287,9 @@ export async function resolveSessionPluginPath(
         return;
       }
       if (current && current.sequence > sequence) return;
-      await publishDirectory(destination, (staging) =>
-        extractZipToDirectory(path, staging, bytes),
-      );
+      await publishDirectory(destination, async (staging) => {
+        await extractZipToDirectory(path, staging, bytes);
+      });
       published.set(destination, { hash, sequence });
       logForDebugging(
         `[Plugins:inline] published ${path} at ${destination} (${hash})`,

@@ -88,6 +88,18 @@ export const PermissionsSchema = lazySchema(() =>
         .array(z.string())
         .optional()
         .describe('Additional directories to include in the permission scope'),
+      blockWritesOutsideWorkingDirectories: z
+        .boolean()
+        .optional()
+        .describe(
+          'Make the file tools refuse writes outside the working directories in every permission mode; allow rules do not lift it. True in any settings source wins. Shell commands are not restricted.',
+        ),
+      denyInsteadOfPrompting: z
+        .boolean()
+        .optional()
+        .describe(
+          "Never wait for a person to answer a tool permission prompt: a call that would prompt is denied at once, the model is told, and the turn carries on. This is what --permission-prompts none does for -p, in every kind of session, subagents and agent teams included. Allow rules, the permission mode, auto mode's classifier and PermissionRequest hooks decide first; it only ever denies. Claude's questions and plan mode's tools are not offered to the model. Read from user settings, --settings and managed settings; project and local settings are ignored, and true in any of those sources wins.",
+        ),
     })
     .passthrough(),
 )
@@ -410,6 +422,12 @@ export const SettingsSchema = lazySchema(() =>
         .optional()
         .describe(
           'Default model when CLAUDE_CODE_USE_OPENAI is set. Kept apart from model, which official Claude Code also reads',
+        ),
+      geminiModel: z
+        .string()
+        .optional()
+        .describe(
+          'Default model when CLAUDE_CODE_USE_GEMINI is set. Kept apart from model, which official Claude Code also reads',
         ),
       fallbackModel: z
         .array(z.string())
@@ -1269,13 +1287,13 @@ export const SettingsSchema = lazySchema(() =>
                 .boolean()
                 .optional()
                 .describe(
-                  'Search memory with the SearchMemory tool (local SQLite FTS5 index) instead of loading MEMORY.md into every request. Memory files and MEMORY.md are still kept, so turning this off loses nothing. Requires auto-memory.',
+                  'Search memory with the Recall tool (local SQLite FTS5 index) instead of loading MEMORY.md into every request. Memory files and MEMORY.md are still kept, so turning this off loses nothing. Requires auto-memory.',
                 ),
               scopes: z
                 .array(z.enum(['user', 'project', 'session']))
                 .optional()
                 .describe(
-                  'What SearchMemory can search: user (memories saved in other projects, read-only), project (this project\'s memory directory), session (this project\'s past session transcripts). Defaults to all three.',
+                  'What Recall can search: user (memories saved in other projects, read-only), project (this project\'s memory directory), session (this project\'s past session transcripts). Defaults to all three.',
                 ),
             })
             .optional(),
@@ -1417,6 +1435,21 @@ export const SettingsSchema = lazySchema(() =>
             'Patterns are matched against absolute file paths using picomatch. ' +
             'Only applies to User, Project, and Local memory types (Managed/policy files cannot be excluded). ' +
             'Examples: "/home/user/monorepo/AGENTS.md", "**/AGENTS.md", "**/code/CLAUDE.md", "**/some-dir/.claude/rules/**"',
+        ),
+      disableCommandPluginSources: z
+        .boolean()
+        .optional()
+        .describe(
+          'Controls the `command` plugin source, whose plugin directory is produced by running a marketplace-declared command on this machine. true: command-sourced plugins are never installed, updated, or re-resolved (the command never runs). false: explicitly allowed. ' +
+            'Unset: follows allowManagedHooksOnly \u2014 an org that restricts hook execution to managed ' +
+            'settings gets command sources disabled too. Only honored from managed settings.',
+        ),
+      sessionMcpServers: z
+        .record(z.string(), z.boolean())
+        .optional()
+        .describe(
+          'MCP server name to on/off for this process only, set by claude web for one session. ' +
+            'Wins over disabledMcpServers / enabledMcpServers; managed allow and deny lists still apply. Only honored from --settings.',
         ),
       disableSideloadFlags: z
         .boolean()

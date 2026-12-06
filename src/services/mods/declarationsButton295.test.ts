@@ -23,10 +23,10 @@ test('public Button render nodes carry the same held children field as official2
     const child:RenderNode|undefined=button.children?.[0];`)).toEqual([])
 })
 
-const canonical=readFileSync(new URL('../../../assets/mods-2.1.303.d.ts.txt',import.meta.url),'utf8')
+const canonical=readFileSync(new URL('../../../assets/mods-2.1.329.d.ts.txt',import.meta.url),'utf8')
 const sha=(text:string)=>createHash('sha256').update(text).digest('hex')
 
-test('the 303 baseline carries Button children itself, so no overlay is applied',()=>{
+test('the 329 baseline carries Button children itself, so no overlay is applied',()=>{
   const output=generateModDeclarationFiles('2.1.280')[0]!.text
   const start=output.indexOf('// Claude Code function hooks:'),end=output.lastIndexOf('\n// Claude Code owned declaration sha256=')
   expect(output.slice(start,end)).toBe(canonical)
@@ -37,7 +37,7 @@ test('the 303 baseline carries Button children itself, so no overlay is applied'
 
 test('hash-pinned declaration assets keep their bytes in a CRLF checkout',()=>{
   const root=fileURLToPath(new URL('../../../',import.meta.url))
-  for(const path of ['assets/mods-2.1.292.d.ts.txt','assets/mods-2.1.303.d.ts.txt']){
+  for(const path of ['assets/mods-2.1.292.d.ts.txt','assets/mods-2.1.303.d.ts.txt','assets/mods-2.1.329.d.ts.txt']){
     const stored=execFileSync('git',['cat-file','blob',`HEAD:${path}`],{cwd:root})
     const checkedOut=execFileSync('git',['-c','core.autocrlf=true','cat-file','--filters',`HEAD:${path}`],{cwd:root})
     expect(sha(checkedOut.toString('utf8'))).toBe(sha(stored.toString('utf8')))

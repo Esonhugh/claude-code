@@ -21,7 +21,7 @@ import {
   getFlaggedPlugins,
   loadFlaggedPlugins,
 } from './pluginFlagging.js'
-import type { InstalledPluginsFileV2, PluginMarketplace } from './schemas.js'
+import { type InstalledPluginsFileV2, type PluginMarketplace, resolvePluginRename } from './schemas.js'
 
 /**
  * Detect plugins installed from a marketplace that are no longer listed there.
@@ -44,7 +44,11 @@ export function detectDelistedPlugins(
     if (!pluginId.endsWith(suffix)) continue
 
     const pluginName = pluginId.slice(0, -suffix.length)
-    if (!marketplacePluginNames.has(pluginName)) {
+    const renamed =
+      marketplace.renames !== undefined &&
+      Object.hasOwn(marketplace.renames, pluginName) &&
+      resolvePluginRename(pluginName, marketplace.renames, marketplacePluginNames).kind === 'renamed'
+    if (!marketplacePluginNames.has(pluginName) && !renamed) {
       delisted.push(pluginId)
     }
   }

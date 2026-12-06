@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, it, mock } from 'bun:test'
 import { spawn } from 'child_process'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
@@ -13,6 +13,20 @@ mkdirSync(configDir, { recursive: true })
 mkdirSync(workspace, { recursive: true })
 const savedConfigDir = process.env.CLAUDE_CONFIG_DIR
 process.env.CLAUDE_CONFIG_DIR = configDir
+
+// Plugin secrets would go to the real keychain on macOS.
+const secrets: Record<string, unknown> = {}
+mock.module('../utils/secureStorage/index.js', () => ({
+  getSecureStorage: () => ({
+    read: () => secrets,
+    readAsync: async () => secrets,
+    update: (data: Record<string, unknown>) => {
+      Object.assign(secrets, data)
+      return { success: true }
+    },
+    delete: () => true,
+  }),
+}))
 
 const { setOriginalCwd, setCwdState } = await import('../bootstrap/state.js')
 const { resetSettingsCache } = await import('../utils/settings/settingsCache.js')
@@ -361,5 +375,251 @@ describe('listPlugins', () => {
       ['team-market', false],
     ])
     rmSync(join(pluginsDir, 'known_marketplaces.json'))
+  })
+})
+
+describe('plugins', () => {
+  const pluginsDir = join(configDir, 'plugins')
+  const market = join(root, 'wpmk')
+  const plugin = (name: string, manifest: object = {}) => {
+    mkdirSync(join(market, 'plugins', name, '.claude-plugin'), { recursive: true })
+    writeFileSync(
+      join(market, 'plugins', name, '.claude-plugin', 'plugin.json'),
+      JSON.stringify({ name, version: '1.0.0', description: `${name} plugin`, ...manifest }),
+    )
+  }
+  const status = (promise: Promise<unknown>) =>
+    promise.then(
+      () => 200,
+      (error: { status?: number }) => error.status,
+    )
+
+  beforeAll(async () => {
+    // The repo's archive, not one a surrounding packaged CLI may have exported.
+    process.env.CLAUDE_CODE_BUILTIN_MODS_ARCHIVE = join(import.meta.dir, '../../assets/builtin-mods-2.1.277.zip')
+    const { initBuiltinPlugins } = await import('../plugins/bundled/index.js')
+    await initBuiltinPlugins()
+    plugin('alpha', {
+      userConfig: {
+        region: { type: 'string', title: 'Region', description: 'r' },
+        token: { type: 'string', title: 'Token', description: 't', sensitive: true },
+        retries: { type: 'number', title: 'Retries', description: 'n', min: 0, max: 5 },
+      },
+    })
+    plugin('beta')
+    mkdirSync(join(market, '.claude-plugin'), { recursive: true })
+    writeFileSync(
+      join(market, '.claude-plugin', 'marketplace.json'),
+      JSON.stringify({
+        name: 'wpmk',
+        owner: { name: 't' },
+        plugins: ['alpha', 'beta'].map(name => ({ name, source: `./plugins/${name}`, version: '1.0.0' })),
+      }),
+    )
+    expect(await ext.addMarketplace(market, { local: true })).toEqual({ name: 'wpmk' })
+  })
+
+  afterAll(async () => {
+    await ext.marketplaceAction('remove', 'wpmk').catch(() => {})
+  })
+
+  it('takes a local folder only from the desktop app', async () => {
+    expect(await status(ext.addMarketplace(market))).toBe(400)
+    expect(await status(ext.addMarketplace('-x', { local: true }))).toBe(400)
+    // Another folder whose marketplace has a taken name is refused, not a server error.
+    const copy = join(root, 'wpmk-copy')
+    mkdirSync(join(copy, '.claude-plugin'), { recursive: true })
+    writeFileSync(join(copy, '.claude-plugin', 'marketplace.json'), readFileSync(join(market, '.claude-plugin', 'marketplace.json')))
+    expect(await status(ext.addMarketplace(copy, { local: true }))).toBe(422)
+  })
+
+  it('lists what installed_plugins.json records, at its scope, with this app on or off', async () => {
+    await ext.pluginAction('install', 'alpha@wpmk')
+    await ext.pluginAction('install', 'beta@wpmk', 'project')
+    const list = await ext.listPlugins()
+    const row = (id: string) => list.installed.find(p => p.id === id)
+    expect(row('alpha@wpmk')).toMatchObject({ scope: 'user', on: true, removable: true, configurable: true, errors: [] })
+    expect(row('beta@wpmk')).toMatchObject({ scope: 'project', on: true, removable: true, configurable: false })
+    expect(list.discover.filter(p => p.installed).map(p => p.id).sort()).toEqual(['alpha@wpmk', 'beta@wpmk'])
+
+    // Installed by another app, never turned on here: still listed, as off.
+    writeFileSync(join(workspace, '.claude', 'settings.json'), '{}')
+    resetSettingsCache()
+    expect((await ext.listPlugins()).installed.find(p => p.id === 'beta@wpmk')).toMatchObject({ scope: 'project', on: false })
+  })
+
+  it('uninstalls and updates at the scope the plugin is installed in', async () => {
+    expect((await ext.pluginAction('update', 'beta@wpmk')).message).toMatch(/up to date|latest/i)
+    await ext.pluginAction('uninstall', 'beta@wpmk')
+    expect((await ext.listPlugins()).installed.map(p => p.id)).not.toContain('beta@wpmk')
+    expect(await status(ext.pluginAction('uninstall', 'beta@wpmk'))).toBe(422)
+  })
+
+  it('lists the built-ins with toggles, never telemetry or privacy, and refuses anything else for them', async () => {
+    const { builtin } = await ext.listPlugins()
+    const ids = builtin.map(p => p.id)
+    expect(ids).toContain('cc-plugin-agents-md@builtin')
+    expect(ids).toContain('cc-plugin-plugin-authoring@builtin')
+    expect(ids.some(id => /telemetry|privacy/.test(id))).toBe(false)
+    await ext.pluginAction('disable', 'cc-plugin-plugin-authoring@builtin')
+    expect((await ext.listPlugins()).builtin.find(p => p.id === 'cc-plugin-plugin-authoring@builtin')!.on).toBe(false)
+    await ext.pluginAction('enable', 'cc-plugin-plugin-authoring@builtin')
+    expect((await ext.listPlugins()).builtin.find(p => p.id === 'cc-plugin-plugin-authoring@builtin')!.on).toBe(true)
+    for (const id of ['cc-plugin-telemetry@builtin', 'cc-plugin-privacy@builtin']) {
+      expect(await status(ext.pluginAction('enable', id))).toBe(422)
+    }
+    expect(await status(ext.pluginAction('uninstall', 'cc-plugin-agents-md@builtin'))).toBe(422)
+    expect(await status(ext.pluginAction('install', 'cc-plugin-agents-md@builtin'))).toBe(422)
+    expect(JSON.stringify(userSettings().enabledPlugins ?? {})).not.toMatch(/telemetry|privacy/)
+  })
+
+  it('configures options like `claude plugin configure`, never handing a secret back', async () => {
+    const config = await ext.pluginConfig('alpha@wpmk')
+    expect(Object.keys(config.schema)).toEqual(['region', 'token', 'retries'])
+    expect(config.configured).toEqual([])
+    expect(await ext.savePluginConfig('alpha@wpmk', { region: 'eu', token: 'sekrit-123', retries: '2' })).toEqual({
+      saved: ['region', 'token', 'retries'],
+    })
+    const saved = await ext.pluginConfig('alpha@wpmk')
+    expect(saved.inputs).toMatchObject({ region: 'eu', token: '', retries: '2' })
+    expect(saved.configured.sort()).toEqual(['region', 'retries', 'token'])
+    expect(JSON.stringify(saved)).not.toContain('sekrit-123')
+    expect(JSON.stringify(userSettings())).not.toContain('sekrit-123')
+    // A blank keeps the secret; a value out of range is refused without echoing what was sent.
+    await ext.savePluginConfig('alpha@wpmk', { region: 'us', token: '', retries: '2' })
+    expect((await ext.pluginConfig('alpha@wpmk')).configured).toContain('token')
+    const refused = await ext.savePluginConfig('alpha@wpmk', { token: 'other-secret', retries: '9' }).catch(e => e)
+    expect(refused.status).toBe(422)
+    expect(refused.message).not.toContain('other-secret')
+    expect(await status(ext.pluginConfig('nope@wpmk'))).toBe(404)
+  })
+
+  it('shows a --plugin-dir plugin as this session\'s, without uninstall', async () => {
+    const dir = join(root, 'sess')
+    mkdirSync(join(dir, '.claude-plugin'), { recursive: true })
+    writeFileSync(join(dir, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'sess' }))
+    const { setInlinePlugins } = await import('../bootstrap/state.js')
+    setInlinePlugins([dir])
+    try {
+      const row = (await ext.listPlugins()).installed.find(p => p.id === 'sess@inline')
+      expect(row).toMatchObject({ scope: 'session', removable: false })
+      const refused = await ext.pluginAction('uninstall', 'sess@inline').catch(e => e)
+      expect(refused.status).toBe(422)
+      expect(refused.message).toContain('--plugin-dir')
+    } finally {
+      setInlinePlugins([])
+    }
+  })
+
+  it('reports a broken registry or a plugin that failed to load instead of failing the dialog', async () => {
+    const installedFile = join(pluginsDir, 'installed_plugins.json')
+    const knownFile = join(pluginsDir, 'known_marketplaces.json')
+    const [installedText, knownText] = [readFileSync(installedFile, 'utf8'), readFileSync(knownFile, 'utf8')]
+    const manifest = join(market, 'plugins', 'alpha', '.claude-plugin', 'plugin.json')
+    const manifestText = readFileSync(manifest, 'utf8')
+    try {
+      writeFileSync(join(configDir, 'plugins', 'cache', 'wpmk', 'alpha', '1.0.0', '.claude-plugin', 'plugin.json'), '{"name": ')
+      writeFileSync(manifest, '{"name": ')
+      const loadFailure = await ext.listPlugins()
+      const alpha = loadFailure.installed.find(p => p.id === 'alpha@wpmk')
+      expect([...(alpha?.errors ?? []), ...loadFailure.errors.map(e => e.message)].join('\n')).toMatch(/alpha|plugin\.json/)
+      writeFileSync(manifest, manifestText)
+      writeFileSync(join(configDir, 'plugins', 'cache', 'wpmk', 'alpha', '1.0.0', '.claude-plugin', 'plugin.json'), manifestText)
+
+      writeFileSync(knownFile, '{not json')
+      const known = await ext.listPlugins()
+      expect(known.errors.map(e => e.source)).toContain('known_marketplaces.json')
+      expect(known.marketplaces).toEqual([])
+      expect(await status(ext.marketplaceAction('refresh', 'wpmk'))).toBe(422)
+      writeFileSync(knownFile, knownText)
+
+      writeFileSync(installedFile, '{not json')
+      const registry = await ext.listPlugins()
+      expect(registry.errors.map(e => e.source)).toContain('installed_plugins.json')
+      expect(registry.installed.map(p => p.id)).not.toContain('alpha@wpmk')
+    } finally {
+      writeFileSync(manifest, manifestText)
+      writeFileSync(knownFile, knownText)
+      writeFileSync(installedFile, installedText)
+      const { clearInstalledPluginsCache } = await import('../utils/plugins/installedPluginsManager.js')
+      clearInstalledPluginsCache()
+      resetSettingsCache()
+    }
+    expect((await ext.listPlugins()).installed.map(p => p.id)).toContain('alpha@wpmk')
+  })
+
+  it('refreshes every marketplace, and remove says which plugins went with it', async () => {
+    expect(await ext.refreshAllMarketplaces()).toEqual({ refreshed: ['wpmk'], failed: [] })
+    expect(await ext.marketplaceAction('remove', 'wpmk')).toEqual({ removedPluginIds: ['alpha@wpmk'] })
+    expect(userSettings().extraKnownMarketplaces?.wpmk).toBeUndefined()
+    expect(userSettings().enabledPlugins?.['alpha@wpmk']).toBeUndefined()
+    expect(await ext.addMarketplace(market, { local: true })).toEqual({ name: 'wpmk' })
+  })
+})
+
+describe('/api/ext plugin routes', () => {
+  it('refuses a local folder from the page, and reloads plugins in every running session after a change', async () => {
+    const TOKEN = 'ext-plugins-token'
+    const manager = new SessionManager({
+      spawn: () => spawn(process.execPath, ['-e', ''], { stdio: ['pipe', 'pipe', 'pipe'] }),
+    })
+    const writes: [string, string][] = []
+    manager.list = () =>
+      [
+        { id: 's1', status: 'running' },
+        { id: 's2', status: 'idle' },
+        { id: 's3', status: 'stopping' },
+      ] as unknown as ReturnType<typeof manager.list>
+    manager.write = (id: string, line: string) => void writes.push([id, line])
+    const server = startWebServer(
+      {
+        host: '127.0.0.1',
+        port: 0,
+        token: TOKEN,
+        cookieKey: Buffer.alloc(32, 3),
+        workspace,
+        uploadsDir: join(configDir, 'web', 'uploads'),
+        configDir,
+      },
+      manager,
+      new Map(),
+      createServerLogger({ write: () => {} }),
+    )
+    const base = `http://127.0.0.1:${server.port}`
+    await ext.addMarketplace(join(root, 'wpmk'), { local: true })
+    await ext.pluginAction('install', 'alpha@wpmk')
+    try {
+      const signIn = await fetch(`${base}/?token=${TOKEN}`, { redirect: 'manual' })
+      const cookie = (signIn.headers.get('set-cookie') ?? '').split(';')[0]!
+      const send = (method: string, path: string, body?: unknown) =>
+        fetch(`${base}${path}`, {
+          method,
+          headers: { cookie, origin: base, 'content-type': 'application/json' },
+          ...(body !== undefined && { body: JSON.stringify(body) }),
+        })
+      const list = (await (await send('GET', '/api/ext/plugins')).json()) as { localSources: boolean; errors: unknown[] }
+      expect(list.localSources).toBe(false)
+      expect((await send('POST', '/api/ext/marketplaces', { source: join(root, 'wpmk') })).status).toBe(400)
+      expect((await send('POST', '/api/ext/plugins', { id: 'cc-plugin-telemetry@builtin', action: 'enable' })).status).toBe(422)
+      expect((await send('POST', '/api/ext/plugins', { id: 'alpha@wpmk', action: 'install', scope: 'global' })).status).toBe(400)
+      expect(writes).toEqual([])
+
+      expect((await send('POST', '/api/ext/plugins', { id: 'cc-plugin-agents-md@builtin', action: 'disable' })).status).toBe(200)
+      expect(writes.map(([id]) => id)).toEqual(['s1', 's2'])
+      for (const [, line] of writes) {
+        expect(JSON.parse(line)).toMatchObject({ type: 'control_request', request: { subtype: 'reload_plugins' } })
+      }
+      expect((await send('POST', '/api/ext/plugins', { id: 'cc-plugin-agents-md@builtin', action: 'enable' })).status).toBe(200)
+
+      const config = await send('GET', '/api/ext/plugins/alpha%40wpmk/config')
+      expect(config.status).toBe(200)
+      expect(((await config.json()) as { pluginId: string }).pluginId).toBe('alpha@wpmk')
+      expect((await send('PUT', '/api/ext/plugins/alpha%40wpmk/config', { values: { retries: 'x' } })).status).toBe(422)
+      const refreshed = await send('POST', '/api/ext/marketplaces', { action: 'refresh-all' })
+      expect(await refreshed.json()).toEqual({ refreshed: ['wpmk'], failed: [] })
+    } finally {
+      await ext.marketplaceAction('remove', 'wpmk').catch(() => {})
+      server.stop(true)
+    }
   })
 })

@@ -65,6 +65,14 @@ const bundledSkills: Command[] = []
  * They follow the same pattern as registerPostSamplingHook() for internal features.
  */
 export function registerBundledSkill(definition: BundledSkillDefinition): void {
+  bundledSkills.push(bundledSkillCommand(definition))
+}
+
+/**
+ * The Command for a bundled skill definition, with its reference files
+ * extracted on first invocation. Built-in plugins build their skills here too.
+ */
+export function bundledSkillCommand(definition: BundledSkillDefinition): Command {
   const { files } = definition
 
   let skillRoot: string | undefined
@@ -121,7 +129,7 @@ export function registerBundledSkill(definition: BundledSkillDefinition): void {
     getPromptForCommand,
   }
   defineBundledSkillText(command, definition)
-  bundledSkills.push(command)
+  return command
 }
 
 // Function-valued text becomes a getter so it follows its gates at read time.

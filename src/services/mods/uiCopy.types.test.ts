@@ -11,18 +11,18 @@ function diagnostics(author:string):readonly string[]{
  return ts.getPreEmitDiagnostics(ts.createProgram(Object.keys(files),options,host)).map(d=>ts.flattenDiagnosticMessageText(d.messageText,'\n'))
 }
 
-test('copy public, canonical operation and event envelope types match official 289',()=>{
+test('copy public, canonical operation and event envelope types match official 329',()=>{
  expect(diagnostics(`import type{UiCopyArgs,UiCopyResult,RenderSurface,EngineInterface,On,Args,OpEventOf,OpValueOf,ResultOf}from 'claude-code';import type{EngineCall,Engine}from 'claude-code/testing';
  type Equal<A,B>=(<T>()=>T extends A?1:2)extends(<T>()=>T extends B?1:2)?true:false;type Assert<T extends true>=T;
  type Input=Assert<Equal<UiCopyArgs,{text:string;surface?:RenderSurface}>>;
- type Result=Assert<Equal<UiCopyResult,{isCopied:true}|{isCopied:false;reason:'no-surface'|'no-clipboard'|'refused'}>>;
+ type Result=Assert<Equal<UiCopyResult,{isCopied:true}|{isCopied:false;reason:'no-surface'|'no-clipboard'|'unanswered'|'refused'}>>;
  type Public=Assert<Equal<EngineInterface['ui']['copy'],(args:UiCopyArgs)=>Promise<UiCopyResult>>>;
  type Op=Assert<Equal<OpEventOf['ui.copy'],UiCopyArgs>>;type Value=Assert<Equal<OpValueOf['ui.copy'],UiCopyResult>>;
  type Envelope={value:UiCopyResult;deny?:undefined}|{deny:string;value?:undefined};type Raw=Assert<Equal<ResultOf['ui.copy'],Envelope>>;
  declare const $:EngineInterface,on:On,engine:Engine,call:EngineCall<'ui.copy'>,args:Args<'ui.copy'>;
  const done:Promise<UiCopyResult>=$.ui.copy({text:'verbatim'}),raw:Promise<Envelope>=call(args);
  on('ui.copy',{surface:'terminal'},async($,e,next)=>{const event:'ui.copy'=next.event;const text:string=e.text;return next({...e,text})});
- on('ui.copy',()=>({value:{isCopied:false,reason:'refused'}}));on('ui.copy',()=>({deny:'held'}));
+ on('ui.copy',()=>({value:{isCopied:false,reason:'refused'}}));on('ui.copy',()=>({value:{isCopied:false,reason:'unanswered'}}));on('ui.copy',()=>({deny:'held'}));
  // @ts-expect-error Copy is an operation, not a testing Engine convenience call.
  engine.ui.copy({text:'x'});
  void[done,raw];export type{Input,Result,Public,Op,Value,Raw};`)).toEqual([])

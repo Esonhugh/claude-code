@@ -5,6 +5,8 @@ import {
   setAdditionalDirectoriesForClaudeMd,
   setInlinePlugins,
   setInlinePluginsNoMcp,
+  takeModelUsageSinceLastResult,
+  trackModelUsageSinceLastResult,
 } from '../bootstrap/state.js'
 import { setModToolCheckPermissionHost } from '../services/tools/toolHooks.js'
 import { getInitializePluginsApplied, joinReloadAddPlugins } from '../entrypoints/sdk/launchInitialize.js'
@@ -74,6 +76,7 @@ import {
   enqueue,
   enqueueTracked,
   hasCommandsInQueue,
+  isDrainableMainThreadCommand,
   peek,
   remove,
   subscribeToCommandQueue,
@@ -109,6 +112,7 @@ import {
   loadConversationForResume,
   type TurnInterruptionState,
 } from 'src/utils/conversationRecovery.js'
+import type { DeferredToolMarker } from '../utils/attachments.js'
 import { getMcpServerStatusSource } from 'src/services/mcp/types.js'
 import type {
   MCPServerConnection,
@@ -302,6 +306,7 @@ import {
   savePermissionMode,
   saveAiGeneratedTitle,
   saveCustomTitle,
+  getCurrentSessionTitle,
   getTranscriptPath,
   restoreSessionMetadata,
   recordTranscript,
@@ -310,7 +315,6 @@ import {
   getAgentTranscriptPath,
 } from 'src/utils/sessionStorage.js'
 import { incrementPromptCount } from 'src/utils/commitAttribution.js'
-import feedbackCommand, { feedbackDisabledReason } from '../commands/feedback/index.js'
 import { isAnalyticsDisabled } from '../services/analytics/config.js'
 import {
   backgroundAll,
@@ -320,7 +324,9 @@ import {
   stopShellTaskAtDeadline,
 } from '../tasks/LocalShellTask/LocalShellTask.js'
 import { isLocalShellTask } from '../tasks/LocalShellTask/guards.js'
-import { isLocalAgentTask } from '../tasks/LocalAgentTask/LocalAgentTask.js'
+import { isLocalAgentTask, stopBackgroundAgentTasks } from '../tasks/LocalAgentTask/LocalAgentTask.js'
+import { stopRunningWorkflowTasks } from '../tasks/LocalWorkflowTask/LocalWorkflowTask.js'
+import { enqueueStopSweepNotices } from '../tasks/userStopNotice.js'
 import { createSendNow, isSendNowPrompt } from '../utils/sendNow.js'
 import {
   setupSdkMcpClients,
@@ -434,6 +440,7 @@ import {
   restoreAgentFromSession,
   restoreGoalSessionFromLog,
   restoreSessionStateFromLog,
+  restoreWorktreeForResume,
 } from 'src/utils/sessionRestore.js'
 import { SandboxManager } from 'src/utils/sandbox/sandbox-adapter.js'
 import { exec as execShell } from 'src/utils/Shell.js'
@@ -501,7 +508,7 @@ import { hostTerminalInputSchema } from '../tools/TerminalTool/actionSchemas.js'
 import { askApplyPatchPerFile, isApplyPatchRule } from '../tools/ApplyPatchTool/askPerFile.js'
 import { APPLY_PATCH_TOOL_NAME } from '../tools/ApplyPatchTool/prompt.js'
 import { isTerminalTaskStatus } from '../taskStatus.js'
-import { drainSdkOutput, getTaskRunId, setSdkEventListener } from '../utils/sdkEventQueue.js'
+import { drainSdkOutput, enqueueSdkEvent, getTaskRunId, setSdkEventListener, taskNotificationSdkEvent } from '../utils/sdkEventQueue.js'
 import { initializeGrowthBook } from '../services/analytics/growthbook.js'
 import { errorMessage, toError } from '../utils/errors.js'
 import { sleep } from '../utils/sleep.js'
@@ -657,14 +664,24 @@ export function canBatchWith(
 }
 
 /**
- * Official 2.1.311: an empty -p prompt is an error, including with --resume or
- * --continue (official resumes a deferred tool there; this build has none).
+ * Official 2.1.329: an empty -p prompt is an error, unless --resume or
+ * --continue found a tool call that a PreToolUse hook deferred, which then runs.
  */
 export function getMissingPromptError(
   inputPrompt: string | AsyncIterable<string>,
-  options: { resume?: string | boolean; continue?: boolean; sdkUrl?: string },
+  options: {
+    resume?: string | boolean
+    continue?: boolean
+    sdkUrl?: string
+    deferredToolUse?: unknown
+  },
 ): string | null {
-  if (typeof inputPrompt !== 'string' || inputPrompt.trim() !== '' || options.sdkUrl) {
+  if (
+    typeof inputPrompt !== 'string' ||
+    inputPrompt.trim() !== '' ||
+    options.sdkUrl ||
+    options.deferredToolUse
+  ) {
     return null
   }
   if (inputPrompt !== '') {
@@ -673,7 +690,8 @@ export function getMissingPromptError(
   const resuming =
     (typeof options.resume === 'string' && options.resume.trim().length > 0) ||
     options.continue
-  return resuming
+  return resuming &&
+    !isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_DEFERRED_TOOL_RESUME)
     ? 'Error: No deferred tool marker found in the resumed session. Either the session was not deferred, the marker is stale (tool already ran), or it exceeds the tail-scan window. Provide a prompt to continue the conversation.\n'
     : 'Error: Input must be provided either through stdin or as a prompt argument when using --print\n'
 }
@@ -950,6 +968,7 @@ export async function runHeadless(
   const {
     messages: initialMessages,
     turnInterruptionState,
+    deferredToolUse,
     agentSetting: resumedAgentSetting,
   } = await loadInitialMessages(setAppState, {
     continue: options.continue,
@@ -962,6 +981,16 @@ export async function runHeadless(
     sessionStartHooksPromise: options.sessionStartHooksPromise,
     restoredWorkerState: structuredIO.restoredWorkerState,
   })
+
+  // Like official 2.1.329, a session that already has a name says so at startup.
+  const sessionTitle = getCurrentSessionTitle(getSessionId())
+  if (sessionTitle) {
+    enqueueSdkEvent({
+      type: 'system',
+      subtype: 'session_title_changed',
+      title: sessionTitle,
+    })
+  }
 
   setAppState(prev => ({
     ...prev,
@@ -1045,7 +1074,10 @@ export async function runHeadless(
     return
   }
 
-  const missingPromptError = getMissingPromptError(inputPrompt, options)
+  const missingPromptError = getMissingPromptError(inputPrompt, {
+    ...options,
+    deferredToolUse,
+  })
   if (missingPromptError) {
     process.stderr.write(missingPromptError)
     gracefulShutdownSync(1)
@@ -1082,6 +1114,7 @@ export async function runHeadless(
       toolPermissionContext: {
         ...prev.toolPermissionContext,
         shouldAvoidPermissionPrompts: true,
+        denyInsteadOfPrompting: true,
       },
     }))
   }
@@ -1155,6 +1188,11 @@ export async function runHeadless(
       : null
 
   headlessProfilerCheckpoint('before_runHeadlessStreaming')
+  // Like official 2.1.329, a stream-json or SDK host gets each result's
+  // per-model usage since the previous result.
+  if (options.sdkUrl || options.outputFormat === 'stream-json') {
+    trackModelUsageSinceLastResult()
+  }
   let resultIndex = 0
   for await (const message of runHeadlessStreaming(
     structuredIO,
@@ -1169,10 +1207,15 @@ export async function runHeadless(
     agents,
     options,
     turnInterruptionState,
+    deferredToolUse,
   )) {
     // Like official 2.1.311: each written result is numbered in run order.
     if (message.type === 'result') {
       message.result_index = resultIndex++
+      const usageSinceLastResult = takeModelUsageSinceLastResult()
+      if (usageSinceLastResult) {
+        message.model_usage_since_last_result = usageSinceLastResult
+      }
       // User sends still waiting, so a host knows another result follows.
       message.queued_turn_count = getCommandQueueSnapshot().filter(
         command =>
@@ -1210,8 +1253,11 @@ export async function runHeadless(
         (message.subtype === 'session_state_changed' ||
           message.subtype === 'ui_log' ||
           message.subtype === 'ui_toast' ||
+          message.subtype === 'ui_notify' ||
+          message.subtype === 'ui_notify_cancel' ||
           message.subtype === 'ui_status' ||
           message.subtype === 'ui_invalidate' ||
+          message.subtype === 'ui_placed' ||
           message.subtype === 'ui_panes' ||
           message.subtype === 'ui_scroll' ||
           message.subtype === 'ui_focus' ||
@@ -1343,8 +1389,11 @@ function runHeadlessStreaming(
     workload?: string | undefined
   },
   turnInterruptionState?: TurnInterruptionState,
+  deferredToolUse?: DeferredToolMarker,
 ): AsyncIterable<StdoutMessage> {
   let running = false
+  // Handed to the first turn only; later turns must not run the call again.
+  let pendingDeferredToolUse = deferredToolUse
   let runPhase:
     | 'draining_commands'
     | 'waiting_for_agents'
@@ -1858,7 +1907,14 @@ function runHeadlessStreaming(
     // appState instead so tools/list_changed and reconnects replace them.
     let allTools = uniqBy(
       mergeAndFilterTools(
-        [...tools.filter(tool => !isMcpTool(tool)), ...sdkTools, ...dynamicMcpState.tools],
+        [
+          ...tools.filter(tool => !isMcpTool(tool)),
+          // These win over `assembledTools` in the merge, so deny rules apply here too.
+          ...filterToolsByDenyRules(
+            [...sdkTools, ...dynamicMcpState.tools],
+            appState.toolPermissionContext,
+          ),
+        ],
         assembledTools,
         appState.toolPermissionContext.mode,
       ),
@@ -2220,11 +2276,12 @@ function runHeadlessStreaming(
   }
 
   // Background plugin installation for all headless users
-  // Installs marketplaces from extraKnownMarketplaces. Missing enabled plugins
-  // are cached only with CLAUDE_CODE_SYNC_PLUGIN_INSTALL=true: resolved in run()
-  // before the first query, whose refreshPluginState() runs the full loader, so
-  // plugins are guaranteed available on the first ask(). Without it only the
-  // plugin MCP servers are re-diffed from the cache-only load.
+  // Installs marketplaces from extraKnownMarketplaces and caches the enabled
+  // plugins of the ones it added or updated. With
+  // CLAUDE_CODE_SYNC_PLUGIN_INSTALL=true this is resolved in run() before the
+  // first query, whose refreshPluginState() runs the full loader, so plugins
+  // are guaranteed available on the first ask(). Without it only the plugin
+  // MCP servers are re-diffed once the install finishes.
   let pluginInstallPromise: Promise<void> | null = null
   // --bare / SIMPLE: skip plugin install. Scripted calls don't add plugins
   // mid-session; the next interactive run reconciles.
@@ -2384,7 +2441,7 @@ function runHeadlessStreaming(
     // Keep draining them even after stdin closes; their hooks must finish before output closes.
     if (peek(cmd => cmd.agentId === undefined && cmd.commandRunReceipt !== undefined)) void run()
     // A stopped agent notifies once its abort settles, which can be after run() stopped waiting for it.
-    if (!inputClosed && peek(cmd => cmd.agentId === undefined && cmd.mode === 'task-notification')) void run()
+    if (!inputClosed && peek(cmd => isDrainableMainThreadCommand(cmd) && cmd.mode === 'task-notification')) void run()
     const urgent = getCommandsByMaxPriority('now')
     if (abortController && urgent.length > 0) {
       // Bash and slash commands run only after the turn, so they still cut it.
@@ -2464,7 +2521,8 @@ function runHeadlessStreaming(
     // notifications are drained by the subagent's mid-turn gate in query.ts.
     // Defined outside the try block so it's accessible in the post-finally
     // queue re-checks at the bottom of run().
-    const isMainThread = (cmd: QueuedCommand) => cmd.agentId === undefined
+    // A passive notice waits for the next prompt's turn instead of starting one.
+    const isMainThread = isDrainableMainThreadCommand
 
     try {
       let command: QueuedCommand | undefined
@@ -2577,53 +2635,6 @@ function runHeadlessStreaming(
           // This matches TUI behavior where useQueueProcessor always feeds
           // notifications to the model regardless of coordinator mode.
           if (command.mode === 'task-notification') {
-            const notificationText =
-              typeof command.value === 'string' ? command.value : ''
-            // Parse the XML-formatted notification
-            const taskIdMatch = notificationText.match(
-              /<task-id>([^<]+)<\/task-id>/,
-            )
-            const toolUseIdMatch = notificationText.match(
-              /<tool-use-id>([^<]+)<\/tool-use-id>/,
-            )
-            const outputFileMatch = notificationText.match(
-              /<output-file>([^<]+)<\/output-file>/,
-            )
-            const statusMatch = notificationText.match(
-              /<status>([^<]+)<\/status>/,
-            )
-            const summaryMatch = notificationText.match(
-              /<summary>([^<]+)<\/summary>/,
-            )
-
-            const isValidStatus = (
-              s: string | undefined,
-            ): s is 'completed' | 'failed' | 'stopped' | 'killed' =>
-              s === 'completed' ||
-              s === 'failed' ||
-              s === 'stopped' ||
-              s === 'killed'
-            const rawStatus = statusMatch?.[1]
-            const status = isValidStatus(rawStatus)
-              ? rawStatus === 'killed'
-                ? 'stopped'
-                : rawStatus
-              : 'completed'
-
-            const usageMatch = notificationText.match(
-              /<usage>([\s\S]*?)<\/usage>/,
-            )
-            const usageContent = usageMatch?.[1] ?? ''
-            const totalTokensMatch = usageContent.match(
-              /<(subagent_tokens|total_tokens)>(\d+)<\/\1>/,
-            )
-            const toolUsesMatch = usageContent.match(
-              /<tool_uses>(\d+)<\/tool_uses>/,
-            )
-            const durationMsMatch = usageContent.match(
-              /<duration_ms>(\d+)<\/duration_ms>/,
-            )
-
             // Only emit a task_notification SDK event when a <status> tag is
             // present — that means this is a terminal notification (completed/
             // failed/stopped). Stream events from enqueueStreamEvent carry no
@@ -2631,26 +2642,13 @@ function runHeadlessStreaming(
             // default to 'completed' and falsely close the task for SDK
             // consumers. Terminal bookends are now emitted directly via
             // emitTaskTerminatedSdk, so skipping statusless events is safe.
-            if (statusMatch && !command.sdkTaskNotificationSent) {
+            const event = command.sdkTaskNotificationSent
+              ? undefined
+              : taskNotificationSdkEvent(command.value)
+            if (event) {
               output.enqueue({
-                type: 'system',
-                subtype: 'task_notification',
-                task_id: taskIdMatch?.[1] ?? '',
-                run_id: getTaskRunId(taskIdMatch?.[1] ?? ''),
-                tool_use_id: toolUseIdMatch?.[1],
-                status,
-                output_file: outputFileMatch?.[1] ?? '',
-                summary: summaryMatch?.[1] ?? '',
-                usage:
-                  totalTokensMatch && toolUsesMatch
-                    ? {
-                        total_tokens: parseInt(totalTokensMatch[2]!, 10),
-                        tool_uses: parseInt(toolUsesMatch[1]!, 10),
-                        duration_ms: durationMsMatch
-                          ? parseInt(durationMsMatch[1]!, 10)
-                          : 0,
-                      }
-                    : undefined,
+                ...event,
+                run_id: getTaskRunId(event.task_id),
                 session_id: getSessionId(),
                 uuid: randomUUID(),
               })
@@ -2727,6 +2725,8 @@ function runHeadlessStreaming(
               for (const event of drainSdkOutput()) output.enqueue(event)
             })
           })
+          const deferredToolUseForTurn = pendingDeferredToolUse
+          pendingDeferredToolUse = undefined
           try {
             await runWithWorkload(cmd.workload ?? options.workload, async () => {
               for await (const message of ask({
@@ -2804,6 +2804,7 @@ function runHeadlessStreaming(
               agents: options.modsSession?.runtime?.agents.projection({ activeAgents: currentAgents, allAgents: currentAgents }).activeAgents ?? currentAgents,
               allowedAgentTypes: resolveMainThreadAgentTools(allTools)?.allowedAgentTypes,
               orphanedPermission: cmd.orphanedPermission,
+              deferredToolUse: deferredToolUseForTurn,
               setSDKStatus: (status, compact) => {
                 output.enqueue({
                   type: 'system',
@@ -3412,9 +3413,16 @@ function runHeadlessStreaming(
       prompt: () => remoteUiHost.prompt,
       uiSelection: () => remoteUiHost.selection(),
       uiCopy: async ({ text, surface }, plugin) => {
-        const copied = surface === 'terminal' ? undefined : await remoteUiHost.copy(text, surface, plugin)
-        logForDebugging(`[Mods:${plugin}] ui.copy: ${text.length} chars to ${surface}: ${copied ? 'copied' : 'no client there took it; nothing copied'}`)
-        return copied ? { isCopied: true } : { isCopied: false, reason: 'no-clipboard' }
+        const result = surface === 'terminal'
+          ? { isCopied: false as const, reason: 'no-clipboard' as const }
+          : await remoteUiHost.copy(text, surface, plugin)
+        const outcome = result.isCopied
+          ? 'copied'
+          : 'reason' in result && result.reason === 'unanswered'
+            ? 'asked but unanswered'
+            : 'no client there took it; nothing copied'
+        logForDebugging(`[Mods:${plugin}] ui.copy: ${text.length} chars to ${surface}: ${outcome}`)
+        return result
       },
     } : {}),
     configRows: () =>
@@ -3462,10 +3470,16 @@ function runHeadlessStreaming(
       if (options.outputFormat !== 'stream-json') return logForDebugging(`[${plugin}] $.ui.status: ${text ?? '(cleared)'}`)
       output.enqueue({ type: 'system', subtype: 'ui_status', plugin, text: text ?? null, uuid: randomUUID(), session_id: getSessionId() })
     },
-    // No terminal draws here: the person's Notification hooks alone run.
-    uiNotify: async notification => {
+    uiNotify: async (notification, frame) => {
       await executeNotificationHooks(notification)
-      return 'no_surface'
+      if (!remoteUiHost || !frame) return 'no_surface'
+      output.enqueue({...frame, uuid:randomUUID(), session_id:getSessionId()})
+      return 'client'
+    },
+    uiCancelNotify: frame => {
+      if (!remoteUiHost) return false
+      output.enqueue({type:'system',subtype:'ui_notify_cancel',...frame,uuid:randomUUID(),session_id:getSessionId()})
+      return true
     },
     tools: () => getModToolContext().options.tools,
     toolCatalog: () => createToolCatalogForContext(getModToolContext()),
@@ -3636,6 +3650,7 @@ function runHeadlessStreaming(
     ready: () => inboundBinding ?? Promise.resolve(),
     runtime: () => options.modsSession?.runtime ?? undefined,
     invalidate: message => output.enqueue({...message, uuid:randomUUID(), session_id:getSessionId()}),
+    placed: message => output.enqueue({...message, uuid:randomUUID(), session_id:getSessionId()}),
     panes: message => output.enqueue({...message, uuid:randomUUID(), session_id:getSessionId()}),
     focus: message => output.enqueue({...message, uuid:randomUUID(), session_id:getSessionId()}),
     scroll: message => output.enqueue({...message, uuid:randomUUID(), session_id:getSessionId()}),
@@ -3717,6 +3732,7 @@ function runHeadlessStreaming(
           continue
         }
         if (message.request.subtype === 'interrupt') {
+          void options.modsSession?.runtime?.notifySessionStop(options.modsSession.runtime.activePublicTurnId !== undefined)
           // Track escapes for attribution (ant-only feature)
           if (feature('COMMIT_ATTRIBUTION')) {
             setAppState(prev => ({
@@ -3730,6 +3746,11 @@ function runHeadlessStreaming(
           if (abortController) {
             abortController.abort()
           }
+          // Like official, an interrupt also stops running background agents and workflows, idle session or not.
+          const stoppedForMain = [
+            ...stopBackgroundAgentTasks(getAppState().tasks, setAppState),
+            ...stopRunningWorkflowTasks(getAppState().tasks, setAppState),
+          ]
           shellAbortController?.abort('user-cancel')
           suggestionState.abortController?.abort()
           suggestionState.abortController = null
@@ -3745,7 +3766,11 @@ function runHeadlessStreaming(
           logForDebugging(
             `[print.ts] interrupt handled, stillQueued=${response.still_queued.length}`,
           )
+          // Like official 2.1.329, the background agents it stopped end ahead of its response.
+          for (const event of drainSdkOutput()) output.enqueue(event)
           sendControlResponseSuccess(message, response)
+          // The model hears of them with its next prompt, which they don't start.
+          enqueueStopSweepNotices(stoppedForMain, 'client')
         } else if (message.request.subtype === 'end_session') {
           logForDebugging(
             `[print.ts] end_session received, reason=${message.request.reason ?? 'unspecified'}`,
@@ -3956,7 +3981,7 @@ function runHeadlessStreaming(
                   shellAbortController = undefined
                   shellCommandRunning = false
                   const hasQueuedPrompt =
-                    peek(command => command.agentId === undefined) !== undefined
+                    peek(isDrainableMainThreadCommand) !== undefined
                   logForDebugging(
                     `[print.ts] direct SSH shell lifecycle released requestId=${request.request_id} queuedPrompt=${hasQueuedPrompt} inputClosed=${inputClosed}`,
                   )
@@ -5363,14 +5388,13 @@ function runHeadlessStreaming(
             )
         } else if (message.request.subtype === 'background_tasks') {
           const toolUseId = (message.request as { tool_use_id?: unknown }).tool_use_id
-          if (typeof toolUseId === 'string') {
-            sendControlResponseSuccess(message, {
-              backgrounded: backgroundTaskForToolUse(toolUseId, getAppState, setAppState),
-            })
-          } else {
-            backgroundAll(getAppState, setAppState)
-            sendControlResponseSuccess(message, {})
-          }
+          const backgrounded =
+            typeof toolUseId === 'string'
+              ? backgroundTaskForToolUse(toolUseId, getAppState, setAppState)
+              : (backgroundAll(getAppState, setAppState), undefined)
+          // Like official 2.1.329, what the request changed is reported ahead of its response.
+          for (const event of drainSdkOutput()) output.enqueue(event)
+          sendControlResponseSuccess(message, backgrounded === undefined ? {} : { backgrounded })
         } else if (message.request.subtype === 'message_rated') {
           const request = message.request as {
             messageUuid?: unknown
@@ -5399,13 +5423,11 @@ function runHeadlessStreaming(
             sendControlResponseSuccess(message, {})
           }
         } else if (message.request.subtype === 'submit_feedback') {
-          // A host-side /feedback upload is not built here; say why instead
-          // of Unsupported so the host can show it.
+          // This build sends no feedback; say so instead of Unsupported so
+          // the host can show it.
           sendControlResponseSuccess(message, {
             feedback_id: null,
-            unavailable_reason: feedbackDisabledReason() ?? (feedbackCommand.isEnabled?.() === false
-              ? '/feedback is disabled in this session'
-              : '/feedback from a host app is not supported by this build; run /feedback in the terminal'),
+            unavailable_reason: 'Feedback is not available in this build',
           })
         } else if (message.request.subtype === 'list_models') {
           sendControlResponseSuccess(message, { models: modelInfos })
@@ -5429,6 +5451,8 @@ function runHeadlessStreaming(
           } else {
             try {
               await saveCustomTitle(getSessionId() as UUID, title, getTranscriptPath())
+              // No turn may be running to flush session_title_changed.
+              for (const event of drainSdkOutput()) output.enqueue(event)
               sendControlResponseSuccess(message)
             } catch (error) {
               sendControlResponseError(message, errorMessage(error))
@@ -5824,6 +5848,7 @@ function runHeadlessStreaming(
           sendControlResponseError(
             message,
             `Unsupported control request subtype: ${(message.request as { subtype: string }).subtype}`,
+            'unsupported_request',
           )
         }
         continue
@@ -5908,12 +5933,19 @@ function runHeadlessStreaming(
 
       const remoteFields = structuredIO instanceof RemoteIO ? extractInboundMessageFields(message) : undefined
       if (structuredIO instanceof RemoteIO && !remoteFields) continue
+      // Official 2.1.329: content that is neither a string nor an array is
+      // dropped, and null or absent content is an empty prompt.
+      // @ts-ignore - recovered code
+      const inboundContent = remoteFields?.content ?? message.message.content ?? ''
+      if (typeof inboundContent !== 'string' && !Array.isArray(inboundContent)) {
+        logForDebugging(`Dropping user message with ${typeof inboundContent} content`, { level: 'warn' })
+        continue
+      }
       const inboundCommand: QueuedCommand = {
         mode: 'prompt',
         // file_attachments rides the protobuf catchall from the web composer.
         // Same-ref no-op when absent (no 'file_attachments' key).
-        // @ts-ignore - recovered code
-        value: await resolveAndPrepend(message, remoteFields?.content ?? message.message.content),
+        value: await resolveAndPrepend(message, inboundContent),
         // @ts-ignore - recovered code
         uuid: message.uuid,
         priority: message.priority,
@@ -5961,7 +5993,7 @@ function runHeadlessStreaming(
       suggestionState.abortController?.abort()
       suggestionState.abortController = null
       await options.modsSession?.runtime?.settleTurns()
-      if (running || peek(cmd => cmd.agentId === undefined) !== undefined) return
+      if (running || peek(isDrainableMainThreadCommand) !== undefined) return
       await finalizePendingAsyncHooks()
       unsubscribeSkillChanges()
       unsubscribeAuthStatus?.()
@@ -5973,12 +6005,27 @@ function runHeadlessStreaming(
     }
   })()
 
+  // Like official: a call that a PreToolUse hook deferred runs on resume, and
+  // the model is then asked to go on, with or without a prompt of the user's.
+  if (deferredToolUse) {
+    logForDebugging(
+      `[print.ts] Auto-resuming deferred tool: ${deferredToolUse.toolName} (${deferredToolUse.toolUseID})`,
+    )
+    enqueue({
+      mode: 'prompt',
+      value: 'Continue from where you left off.',
+      uuid: randomUUID(),
+      isMeta: true,
+    })
+    void run()
+  }
+
   // The live permission getter may admit held messages before the wake
   // callback is installed. Drain them once all streaming state is initialized.
   if (
     udsMessagingModule &&
     !inputClosed &&
-    peek(cmd => cmd.agentId === undefined)
+    peek(isDrainableMainThreadCommand)
   ) {
     void run()
   }
@@ -6343,7 +6390,11 @@ async function handleInitializeRequest(
       // @ts-ignore - recovered code
       hooks[event as HookEvent] = matchers.map(matcher => {
         const callbacks = matcher.hookCallbackIds.map(callbackId => {
-          return structuredIO.createHookCallback(callbackId, matcher.timeout)
+          return structuredIO.createHookCallback(
+            callbackId,
+            matcher.timeout,
+            matcher.onFailure,
+          )
         })
         return {
           matcher: matcher.matcher,
@@ -6363,6 +6414,7 @@ async function handleInitializeRequest(
   const initResponse: SDKControlInitializeResponse = {
     ...(pluginsApplied === undefined ? {} : { plugins_applied: pluginsApplied }),
     ...(capabilities.length ? { capabilities } : {}),
+    hook_on_failure_supported: true,
     // Mods' own commands join the list once they have loaded, as official 2.1.318 lists them.
     commands: toSdkSlashCommands(describeCommands ? await describeCommands(commands) : commands),
     agents: [...agents]
@@ -6962,10 +7014,12 @@ export function removeInterruptedMessage(
 type LoadInitialMessagesResult = {
   messages: Message[]
   turnInterruptionState?: TurnInterruptionState
+  deferredToolUse?: DeferredToolMarker
   agentSetting?: string
 }
 
-async function loadInitialMessages(
+// exported for testing
+export async function loadInitialMessages(
   setAppState: (f: (prev: AppState) => AppState) => void,
   options: {
     continue: boolean | undefined
@@ -7039,6 +7093,9 @@ async function loadInitialMessages(
             ? { ...result, sessionId: getSessionId(), worktreeSession: undefined }
             : result,
         )
+        if (!options.forkSession) {
+          restoreWorktreeForResume(result.worktreeSession)
+        }
         restoreSessionCosts(result, { forkSession: options.forkSession })
         setAppState(prev => {
           const toolPermissionContext = restorePermissionModeForResume(
@@ -7062,6 +7119,7 @@ async function loadInitialMessages(
         return {
           messages: result.messages,
           turnInterruptionState: result.turnInterruptionState,
+          deferredToolUse: result.deferredToolUse,
           agentSetting: result.agentSetting,
         }
       }
@@ -7283,6 +7341,9 @@ async function loadInitialMessages(
           ? { ...result, sessionId: getSessionId(), worktreeSession: undefined }
           : result,
       )
+      if (!options.forkSession) {
+        restoreWorktreeForResume(result.worktreeSession)
+      }
       restoreSessionCosts(result, { forkSession: options.forkSession })
       setAppState(prev => {
         const toolPermissionContext = restorePermissionModeForResume(
@@ -7304,6 +7365,7 @@ async function loadInitialMessages(
       return {
         messages: result.messages,
         turnInterruptionState: result.turnInterruptionState,
+        deferredToolUse: result.deferredToolUse,
         agentSetting: result.agentSetting,
       }
     } catch (error) {

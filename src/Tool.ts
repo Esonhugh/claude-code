@@ -140,6 +140,10 @@ export type ToolPermissionContext = DeepImmutable<{
   strippedDangerousRules?: ToolPermissionRulesBySource
   /** When true, permission prompts are auto-denied (e.g., background agents that can't show UI) */
   shouldAvoidPermissionPrompts?: boolean
+  /** permissions.denyInsteadOfPrompting or --permission-prompts none: a call that would prompt is denied, in every kind of session */
+  denyInsteadOfPrompting?: boolean
+  /** permissions.blockWritesOutsideWorkingDirectories: file tools refuse writes outside the working directories */
+  blockWritesOutsideWorkingDirectories?: boolean
   /** When true, automated checks (classifier, hooks) are awaited before showing the permission dialog (coordinator workers) */
   awaitAutomatedChecksBeforeDialog?: boolean
   /** Stores the permission mode before model-initiated plan mode entry, so it can be restored on exit */
@@ -217,6 +221,7 @@ export type ToolUseContext = {
   mods?: import('./services/mods/runtime.js').ModsRuntime
   modsSession?: import('./services/mods/session.js').ModsSession
   modsSnapshot?: import('./services/mods/runtime.js').ModSnapshot
+  modRequestTools?: { agentId: ToolUseContext['agentId']; names: ReadonlySet<string> }
   /** Invocation-local author result sink; never inherited by nested tools. */
   modToolCallResult?: (result: import('./services/mods/toolAdapter.js').ToolCallResult) => void
   /** Plugin that initiated an active host call, when the call came from Mods. */
@@ -225,6 +230,8 @@ export type ToolUseContext = {
   hookAskFloor?: true
   /** Resolves a Mods host spawn at AgentTool's internal launch boundary. */
   modAgentStarted?: (result: { model: string; agentId: string; teammateId?: string }) => void
+  /** Agent call made by a workflow; its report goes back to the workflow, not a model. */
+  workflowAgentCall?: true
   /** Workflow script runtime: official framing for the spawned subagent's system prompt. */
   workflowAgentSystemPrompt?: { replace: string } | { append: string }
   /** Workflow script runtime: per-spawn tool policy (agent() opts.disallowedTools / bashCommandClamp). */

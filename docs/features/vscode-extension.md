@@ -64,10 +64,20 @@ r5 background_tasks    success  {}
 | `/memory`、`/skills`、`/hooks`、`/permissions` | `get_memory_dialog`、`get_skills_dialog`、`get_hooks_listing`、`list_permission_rules` |
 | `/sandbox` | `get_sandbox_dialog` 读取沙箱状态，插件通过 `claude edit-sandbox-settings --json` 写回设置（检查与官方 2.1.311 一致） |
 | diff 与后台任务 | `get_workspace_diff`、`get_task_output`（任务结束后仍可读输出末尾 8 KiB）、`background_tasks` |
-| 回答评分、反馈 | `message_rated`、`submit_feedback`（返回 `unavailable_reason`，不从插件上传反馈；请在终端用 `/feedback`） |
+| 回答评分、反馈 | `message_rated`、`submit_feedback`（返回 `unavailable_reason`：本 fork 已删除反馈上传，`/feedback` 也不存在） |
 | 其他 | `set_prompt_suggestions_paused`、`mcp_status`、`--thinking-display` 参数 |
 
 通用的 SDK 控制请求（`initialize`、`set_model`、`read_file` 等）见 [agent-sdk.md](agent-sdk.md)。
+
+## 在 IDE 里看 diff 后接受或保存
+
+Claude 改文件时在 VS Code 里打开 diff，你直接接受，或在 diff 里改完再保存，写回的文件保留原来的 UTF-8 BOM 和末尾换行：
+
+- `Write` 接受或保存后，文件末尾的换行还在。此前 `new\n` 写成了 `new`。
+- 带 BOM 的文件，在 diff 里保存后 BOM 还在。此前 VS Code 交回的文本不含 BOM，写回时把 BOM 删掉了。
+- 你在编辑器里自己删掉或加上末尾换行，按你保存的内容写入。
+
+IDE 保存时交回 CRLF 换行的情况没有处理：`Edit` 按原文件的换行方式写回，`Write` 固定用 LF。
 
 ## 已知差异
 

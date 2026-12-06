@@ -1,5 +1,7 @@
 import {
+  createContext,
   type CSSProperties,
+  type Dispatch,
   type DragEvent,
   Fragment,
   type KeyboardEvent,
@@ -7,9 +9,12 @@ import {
   type PointerEvent,
   type ReactNode,
   useCallback,
+  useContext,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
 } from 'react'
@@ -21,6 +26,7 @@ import {
   messageTarget,
   canMessage,
   coordinatorApprovals,
+  coordinatorTaskNotes,
   isLive,
   notesByItem,
   TASK_GROUPS,
@@ -30,19 +36,25 @@ import {
   taskNoteText,
   type TaskState,
   withApprovals,
+  workspaceTreeScope,
   workerItems,
+  workerTaskNotes,
 } from '../projects'
-import { type Approval, type ApprovalChoice, type Block, currentTodos, initialState, type ModelOption, reduce, type TaskNote } from '../protocol'
+import { type Approval, type ApprovalChoice, type Block, type ChatState, currentTodos, initialState, type Item, type ModelOption, reduce, type TaskNote } from '../protocol'
 import type { HistoryEntry, SessionChat } from '../store'
 import { toolMessage } from '../tools'
+import type { HostRequest } from './BackgroundPanes'
 import { AskDock, ChatComposer, chatTools, type ComposerTools, type MentionTarget } from './Composer'
+import { DetailTabs, useCompactDetailPanel } from './DetailTabs'
 import { Dialog } from './Dialog'
 import { AgentConversation, joinTurns, Message, modelName, QuoteContext, QuoteOnSelect, replyPrompt, type SentMessage, useUnread } from './Message'
 import { WORKER_MODELS } from './ProjectDialog'
 import { mergeSkills, useEnabledSkills } from './StartPage'
 import { followScroll, readStored, type T, writeStored } from './ui'
+import { WorkspaceFiles } from './WorkspaceFiles'
 
 type Show = 'chat' | 'tasks'
+type ProjectTab = 'tasks' | 'workspace'
 
 /** The width of the coordinator column, kept per browser. */
 const WIDTH_KEY = 'claude-web-pv-width'
@@ -92,6 +104,27 @@ function TaskCard({
   )
 }
 
+type TaskPreview = { id: string; focused: boolean } | null
+type TaskPreviewAction = { type: 'activate' } | { type: 'focus' | 'hover' | 'leave' | 'close'; id: string }
+
+export function taskPreviewReducer(active: TaskPreview, action: TaskPreviewAction): TaskPreview {
+  if (action.type === 'activate') return null
+  if (action.type === 'focus') return active?.id === action.id && active.focused ? active : { id: action.id, focused: true }
+  if (action.type === 'hover') {
+    // A focused preview owns the space until blur, Escape or explicit activation.
+    return active?.focused || active?.id === action.id ? active : { id: action.id, focused: false }
+  }
+  if (active?.id !== action.id || (action.type === 'leave' && active.focused)) return active
+  return null
+}
+
+const TaskPreviewContext = createContext<{ active: TaskPreview; dispatch: Dispatch<TaskPreviewAction> } | null>(null)
+
+function TaskPreviewScope({ children }: { children: ReactNode }) {
+  const [active, dispatch] = useReducer(taskPreviewReducer, null)
+  return <TaskPreviewContext.Provider value={{ active, dispatch }}>{children}</TaskPreviewContext.Provider>
+}
+
 /** A dispatched task in the coordinator's chat: an inline link with a hover card of its state and latest activity. */
 export function TaskLink({
   t,
@@ -117,20 +150,106 @@ export function TaskLink({
   onMenu?: (e: MouseEvent) => void
 }) {
   const state = task.state
+  const previewId = useId()
+  const chipRef = useRef<HTMLButtonElement>(null)
+  const cardRef = useRef<HTMLSpanElement>(null)
+  const leaveTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const preview = useContext(TaskPreviewContext)
+  const dispatch = preview?.dispatch
+  const previewOpen = preview?.active?.id === previewId
+  useEffect(() => () => {
+    clearTimeout(leaveTimer.current)
+    dispatch?.({ type: 'close', id: previewId })
+  }, [dispatch, previewId])
+
+  useLayoutEffect(() => {
+    if (!previewOpen) return
+    const chip = chipRef.current!
+    const card = cardRef.current!
+    const link = chip.parentElement!
+    const feed = link.closest('.feed')
+    const place = () => {
+      const anchor = link.getBoundingClientRect()
+      const bounds = feed?.getBoundingClientRect()
+      const { clientWidth, clientHeight } = document.documentElement
+      const left = Math.max(0, bounds?.left ?? 0) + 8
+      const right = Math.min(clientWidth, bounds?.right ?? clientWidth) - 8
+      const top = Math.max(0, bounds?.top ?? 0) + 6
+      const bottom = Math.min(clientHeight, bounds?.bottom ?? clientHeight) - 6
+      const above = anchor.top - top - 6
+      const below = bottom - anchor.bottom - 6
+      const space = Math.max(above, below)
+      if (anchor.bottom <= top || anchor.top >= bottom || space < 40) return dispatch?.({ type: 'close', id: previewId })
+      card.style.setProperty('--tl-width', `${right - left}px`)
+      card.style.setProperty('--tl-space', `${space}px`)
+      card.style.left = `${Math.max(left, Math.min(anchor.left, right - card.offsetWidth))}px`
+      // Stay within the feed, flipping below the link near its top edge.
+      card.style.top = above >= below ? '' : `${anchor.bottom + 6}px`
+      card.style.bottom = above >= below ? `${clientHeight - anchor.top + 6}px` : ''
+    }
+    place()
+    const observer = new ResizeObserver(place)
+    observer.observe(card)
+    if (feed) observer.observe(feed)
+    feed?.addEventListener('scroll', place)
+    window.addEventListener('resize', place)
+    return () => {
+      observer.disconnect()
+      feed?.removeEventListener('scroll', place)
+      window.removeEventListener('resize', place)
+    }
+  }, [dispatch, previewId, previewOpen])
+
+  const showPreview = (type: 'hover' | 'focus') => {
+    clearTimeout(leaveTimer.current)
+    dispatch?.({ type, id: previewId })
+  }
+  const closePreview = (activate = false) => {
+    clearTimeout(leaveTimer.current)
+    dispatch?.(activate ? { type: 'activate' } : { type: 'close', id: previewId })
+  }
   return (
-    <span className="tasklink">
+    <span
+      className="tasklink"
+      onPointerEnter={e => { if (e.pointerType !== 'touch') showPreview('hover') }}
+      onPointerLeave={() => {
+        // Give the pointer time to cross the gap between the chip and card.
+        leaveTimer.current = setTimeout(() => dispatch?.({ type: 'leave', id: previewId }), 180)
+      }}
+      onFocus={e => {
+        if (previewOpen || (e.target === chipRef.current && e.target.matches(':focus-visible'))) showPreview('focus')
+      }}
+      onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) closePreview() }}
+      onKeyDown={e => {
+        if (!previewOpen || e.key !== 'Escape' || e.defaultPrevented) return
+        if (e.target !== chipRef.current && !cardRef.current?.contains(e.target as Node)) return
+        e.preventDefault()
+        e.stopPropagation()
+        if (e.target !== chipRef.current) chipRef.current?.focus({ preventScroll: true })
+        closePreview()
+      }}
+    >
       <span className="g">{sent ? '↗' : '↳'}</span>
       {t(sent ? 'sentTo' : 'handedTo')}
-      <button type="button" className={`tl-chip ${state}`} aria-current={current} data-task={task.id} onClick={onOpen} onContextMenu={onMenu}>
+      <button
+        ref={chipRef}
+        type="button"
+        className={`tl-chip ${state}`}
+        aria-controls={previewId}
+        aria-current={current}
+        data-task={task.id}
+        onClick={() => { closePreview(true); onOpen?.() }}
+        onContextMenu={e => { closePreview(true); onMenu?.(e) }}
+      >
         {state === 'running' ? <span className="spin" aria-hidden="true" /> : <span className={`dot ${state === 'done' ? '' : state}`} />}
         <span className="tt">{starting ? '' : '@'}{task.title}</span>
       </button>
-      <span className="tl-card" role="tooltip">
+      <span ref={cardRef} id={previewId} className="tl-card" role="group" aria-label={t('preview')} hidden={!previewOpen}>
         <span className="tl-row">
           <span className={`pjbadge ${state}`}>{t(`taskState_${state}`)}</span>
           {meta && <span className="mono">{meta}</span>}
         </span>
-        {activity && <span className="tl-act">{activity}</span>}
+        {activity && <span className="tl-act" tabIndex={0} role="region" aria-label={task.title}>{activity}</span>}
       </span>
     </span>
   )
@@ -173,11 +292,44 @@ function useWorkerTranscript(projectId: string, task: ProjectTask, followUntil: 
   return messages
 }
 
+function WorkerConversation({ t, chat, ownerId, history, items, model, models }: {
+  t: T
+  chat: SessionChat
+  ownerId: string
+  history: ChatState
+  items: Item[]
+  model?: string
+  models: ModelOption[]
+}) {
+  const notes = notesByItem(workerTaskNotes(chat, ownerId, history), items)
+  const agentCalls = useMemo(() => agentInputs(items), [items])
+  const showNotes = (afterId: string) => notes.get(afterId)?.map(note => {
+    const child = chat.tasks[note.taskId]
+    const call = note.toolUseId ? agentCalls.get(note.toolUseId) : undefined
+    const title = child?.title || child?.description || call?.description
+    const { key, vars } = taskNoteText(note, title ? { description: title, durationMs: child?.durationMs } : undefined)
+    return <Note key={noteKey(note)} text={t(key, vars)} />
+  })
+  return (
+    <>
+      {joinTurns(items, id => notes.has(id)).map(({ item, ids }) => (
+        <Fragment key={item.id}>
+          <Message item={item} t={t} who="worker" fallbackModel={model} models={models} streaming={false} />
+          {showNotes(ids.at(-1)!)}
+        </Fragment>
+      ))}
+      {showNotes('')}
+
+    </>
+  )
+}
+
 /** The open task: checklist, brief, the worker's conversation and its own input box. */
 function TaskPane({
   t,
   project,
   task,
+  chat,
   model,
   effort,
   models,
@@ -208,6 +360,7 @@ function TaskPane({
   t: T
   project: Project
   task: ProjectTask
+  chat: SessionChat
   model: string | undefined
   effort: string | undefined
   models: ModelOption[]
@@ -241,7 +394,8 @@ function TaskPane({
 }) {
   const quoteHere = useCallback((quote: string | undefined) => onQuote(task.id, quote), [onQuote, task.id])
   const messages = useWorkerTranscript(project.id, task, followUntil)
-  const items = useMemo(() => messages.reduce(reduce, initialState).items, [messages])
+  const history = useMemo(() => messages.reduce(reduce, initialState), [messages])
+  const { items } = history
   const shown = useMemo(() => workerItems(items, task.brief), [items, task.brief])
   const todos = useMemo(() => currentTodos(items), [items])
   const prompts = useMemo(() => items.flatMap(i => (i.kind === 'user' && i.text ? [i.text] : [])), [items])
@@ -289,9 +443,7 @@ function TaskPane({
           </div>
         )}
         <AgentConversation>
-          {joinTurns(shown).map(({ item }) => (
-            <Message key={item.id} item={item} t={t} who="worker" fallbackModel={model} models={models} streaming={false} />
-          ))}
+          <WorkerConversation t={t} chat={chat} ownerId={task.agent_id} history={history} items={shown} model={model} models={models} />
           {unread.map(m => (
             <Message key={m.id} item={{ kind: 'user', id: m.id, text: m.text }} t={t} streaming={false} />
           ))}
@@ -375,6 +527,7 @@ export function ProjectView({
   t,
   project,
   chat,
+  workspaceTreeSupported,
   models,
   menuButton,
   signedOut,
@@ -408,6 +561,7 @@ export function ProjectView({
   t: T
   project: Project
   chat: SessionChat
+  workspaceTreeSupported?: boolean
   models: ModelOption[]
   menuButton: ReactNode
   signedOut?: boolean
@@ -448,6 +602,10 @@ export function ProjectView({
   daybreak?: ComposerTools['model']['daybreak']
 }) {
   const [show, setShow] = useState<Show>('chat')
+  const [rightTab, setRightTab] = useState<ProjectTab>('tasks')
+  const compact = useCompactDetailPanel()
+  const workspaceSelected = !!workspaceTreeSupported && rightTab === 'workspace'
+  const tab = workspaceSelected ? 'workspace' : 'tasks'
   const [wide, setWide] = useState(false)
   const [width, setWidth] = useState<number | undefined>(() => readStored<number | undefined>(WIDTH_KEY, undefined))
   const [openId, setOpenId] = useState<string>()
@@ -527,7 +685,7 @@ export function ProjectView({
   useEffect(() => () => clearTimeout(flashTimer.current), [])
 
   const inputs = useMemo(() => agentInputs(chat.items), [chat.items])
-  const notes = useMemo(() => notesByItem(chat.taskNotes, chat.items), [chat.taskNotes, chat.items])
+  const notes = notesByItem(coordinatorTaskNotes(chat, tasks), chat.items)
   const byToolUse = useMemo(() => new Map(tasks.filter(x => x.tool_use_id).map(x => [x.tool_use_id!, x])), [tasks])
   // Until the coordinator's first turn reports them, the model and effort it was started with.
   const chatModel = chat.model ?? project.coordinator_model ?? undefined
@@ -570,15 +728,15 @@ export function ProjectView({
     const feed = feedRef.current
     if (feed && atBottom.current) feed.scrollTop = feed.scrollHeight
   }, [tasks, chat.tasks])
-  // Esc closes an open task, as the prototype does.
+  // Esc closes the visible open task, as the prototype does.
   useEffect(() => {
-    if (!openId) return
+    if (!openId || workspaceSelected) return
     const onKey = (e: globalThis.KeyboardEvent) => {
       if (e.key === 'Escape' && !e.defaultPrevented && !document.querySelector('.dialog, .ctxmenu')) setOpenId(undefined)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [openId])
+  }, [openId, workspaceSelected])
 
   const say = (text: string) => {
     setFlash(text)
@@ -590,6 +748,7 @@ export function ProjectView({
     setMenu(null)
     setOpenId(id)
     setShow('tasks')
+    setRightTab('tasks')
     setBoard(false)
     setTaskNotice(undefined)
   }
@@ -887,7 +1046,7 @@ export function ProjectView({
   const ownApprovals = coordinatorApprovals(tasks, chat.approvals)
   const approval = ownApprovals[0]
   const head = (
-    <div className="pv-head">
+    <div className="pv-head pv-project-head">
       {menuButton}
       <b>{project.name}</b>
       <span className="chip">
@@ -902,15 +1061,17 @@ export function ProjectView({
       </span>
       <span className="chip mono">{tilde(project.cwd)}</span>
       <span className="sp" />
-      {seg}
-      {ib(t('projectSettings'), '⚙', onSettings)}
+      <div className="pv-head-actions">
+        {seg}
+        {ib(t('projectSettings'), '⚙', onSettings)}
+      </div>
     </div>
   )
 
   const sideList = (
     <>
       <div className="pv-head">
-        {menuButton}
+        {!workspaceSelected && menuButton}
         <div className="pv-crumb">
           <button type="button" onClick={() => setOpenId(undefined)}>
             {t('pvTasks')}
@@ -958,7 +1119,7 @@ export function ProjectView({
 
   const taskHead = (task: ProjectTask) => (
     <div className="pv-head">
-      {menuButton}
+      {!workspaceSelected && menuButton}
       <div className="pv-crumb">
         <button type="button" onClick={() => setOpenId(undefined)}>
           {t('pvTasks')}
@@ -993,7 +1154,7 @@ export function ProjectView({
         role={item.kind === 'assistant' ? t('coordinatorRole') : undefined}
         taskCard={taskCard}
       />
-      {notes.get(ids.at(-1)!)?.map(note => <Note key={`${note.taskId}-${note.n}`} text={noteText(note)} />)}
+      {notes.get(ids.at(-1)!)?.map(note => <Note key={noteKey(note)} text={noteText(note)} />)}
     </Fragment>
   ))
 
@@ -1079,11 +1240,11 @@ export function ProjectView({
               </button>
             </div>
           )}
-          {feed}
+          <TaskPreviewScope>{feed}</TaskPreviewScope>
           {chat.queued.map(item => (
             <Message key={item.id} item={item} t={t} streaming={false} queued />
           ))}
-          {notes.get('')?.map(note => <Note key={`${note.taskId}-${note.n}`} text={noteText(note)} />)}
+          {notes.get('')?.map(note => <Note key={noteKey(note)} text={noteText(note)} />)}
           {(chat.busy || running + blocked > 0) && (
             <div className="status-line" role="status">
               <span className="glyph">✻</span>
@@ -1159,7 +1320,7 @@ export function ProjectView({
           />
         </div>
       </div>
-      <aside className="pv-side" aria-label={t('pvTasks')}>
+      <aside className="pv-side" aria-label={t(workspaceTreeSupported ? 'panel' : 'pvTasks')}>
         <div
           className="pv-drag"
           role="separator"
@@ -1170,42 +1331,82 @@ export function ProjectView({
           onPointerDown={drag}
           onKeyDown={dragKey}
         />
-        {open ? (
-          <TaskPane
-            key={open.id}
-            t={t}
-            project={project}
-            task={open}
-            model={modelOf(open)}
-            effort={picks[open.id]?.effort ?? open.effort ?? chatEffort}
-            models={models}
-            head={taskHead(open)}
-            approvals={chat.approvals.filter(a => a.agentId === open.id)}
-            tools={tools}
-            signedOut={signedOut}
-            draft={taskDrafts[open.id] ?? ''}
-            setDraft={v => setTaskDrafts(d => ({ ...d, [open.id]: v }))}
-            files={taskFiles[open.id] ?? []}
-            setFiles={next => setTaskFiles(f => ({ ...f, [open.id]: next }))}
-            notice={taskNotice}
-            followUntil={followUntil}
-            meta={metaOf(open)}
-            pick={picks[open.id] ?? {}}
-            onPick={pick => setPicks(p => ({ ...p, [open.id]: pick }))}
-            daybreak={daybreak}
-            sent={sentTo[open.id] ?? []}
-            dropSent={dropSent}
-            onSend={() => void sendTask(open)}
-            onAnswer={onAnswer}
-            targets={targetsFor(open)}
-            picked={pickedFor(open)}
-            onTarget={x => setTaskTo(to => ({ ...to, [open.id]: x }))}
-            quote={taskQuotes[open.id]}
-            onQuote={setTaskQuote}
+        {workspaceTreeSupported && (
+          <DetailTabs<ProjectTab>
+            panelId="project-details"
+            label={t('panel')}
+            tabs={[{ id: 'tasks', label: t('pvTasks') }, { id: 'workspace', label: t('workspaceFilesTab') }]}
+            selected={tab}
+            onSelect={setRightTab}
           />
-        ) : (
-          sideList
         )}
+        <div
+          id={workspaceTreeSupported ? 'project-details' : undefined}
+          role={workspaceTreeSupported ? 'tabpanel' : undefined}
+          aria-labelledby={workspaceTreeSupported ? `project-details-${tab}` : undefined}
+          tabIndex={workspaceTreeSupported ? 0 : undefined}
+          className="pv-tab-pane"
+        >
+          <div className="pv-tab-pane" hidden={workspaceSelected}>
+            {open ? (
+              <TaskPane
+                key={open.id}
+                t={t}
+                project={project}
+                task={open}
+                chat={chat}
+                model={modelOf(open)}
+                effort={picks[open.id]?.effort ?? open.effort ?? chatEffort}
+                models={models}
+                head={taskHead(open)}
+                approvals={chat.approvals.filter(a => a.agentId === open.id)}
+                tools={tools}
+                signedOut={signedOut}
+                draft={taskDrafts[open.id] ?? ''}
+                setDraft={v => setTaskDrafts(d => ({ ...d, [open.id]: v }))}
+                files={taskFiles[open.id] ?? []}
+                setFiles={next => setTaskFiles(f => ({ ...f, [open.id]: next }))}
+                notice={taskNotice}
+                followUntil={followUntil}
+                meta={metaOf(open)}
+                pick={picks[open.id] ?? {}}
+                onPick={pick => setPicks(p => ({ ...p, [open.id]: pick }))}
+                daybreak={daybreak}
+                sent={sentTo[open.id] ?? []}
+                dropSent={dropSent}
+                onSend={() => void sendTask(open)}
+                onAnswer={onAnswer}
+                targets={targetsFor(open)}
+                picked={pickedFor(open)}
+                onTarget={x => setTaskTo(to => ({ ...to, [open.id]: x }))}
+                quote={taskQuotes[open.id]}
+                onQuote={setTaskQuote}
+              />
+            ) : (
+              sideList
+            )}
+          </div>
+          {workspaceTreeSupported && (
+            <div className="pv-tab-pane" hidden={!workspaceSelected}>
+              {workspaceSelected && (
+                <div className="pv-head">
+                  {menuButton}
+                  <span className="sp" />
+                  {seg}
+                  {wideButton}
+                </div>
+              )}
+              <div className="pane">
+                <WorkspaceFiles
+                  scope={workspaceTreeScope(project.id, uploadTo)}
+                  sessionMode={chat.mode}
+                  active={workspaceSelected && (!compact || show === 'tasks')}
+                  t={t}
+                />
+              </div>
+            </div>
+          )}
+        </div>
       </aside>
       {board && (
         <Dialog t={t} title={t('taskBoardTitle')} xl onClose={() => setBoard(false)}>
@@ -1233,6 +1434,10 @@ export function ProjectView({
         )}
     </section>
   )
+}
+
+function noteKey(note: TaskNote): string {
+  return `${note.taskId}-${note.inTranscript ? 'log' : 'sys'}-${note.runId ?? note.n}`
 }
 
 function Note({ text }: { text: string }) {

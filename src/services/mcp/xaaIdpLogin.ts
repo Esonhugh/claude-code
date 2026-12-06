@@ -18,7 +18,6 @@ import {
 import { randomBytes } from 'crypto'
 import { createServer, type Server } from 'http'
 import { parse } from 'url'
-import xss from 'xss'
 import { openBrowser } from '../../utils/browser.js'
 import { isEnvTruthy } from '../../utils/envUtils.js'
 import { toError } from '../../utils/errors.js'
@@ -28,6 +27,10 @@ import { getSecureStorage } from '../../utils/secureStorage/index.js'
 import { getInitialSettings } from '../../utils/settings/settings.js'
 import { jsonParse } from '../../utils/slowOperations.js'
 import { buildRedirectUri, findAvailablePort } from './oauthPort.js'
+import {
+  firstQueryValue,
+  xaaIdpCallbackResponse,
+} from './oauthCallbackPage.js'
 
 export function isXaaEnabled(): boolean {
   return isEnvTruthy(process.env.CLAUDE_CODE_ENABLE_XAA)
@@ -337,46 +340,36 @@ function waitForCallback(
 
     server = createServer((req, res) => {
       const parsed = parse(req.url || '', true)
-      if (parsed.pathname !== '/callback') {
+      const query = parsed.query
+      const outcome = xaaIdpCallbackResponse(
+        parsed.pathname ?? '',
+        {
+          code: firstQueryValue(query.code),
+          state: firstQueryValue(query.state),
+          error: firstQueryValue(query.error),
+          errorDescription: firstQueryValue(query.error_description),
+        },
+        expectedState,
+      )
+
+      if (outcome.type === 'not_found') {
         res.writeHead(404)
         res.end()
         return
       }
-      const code = parsed.query.code as string | undefined
-      const state = parsed.query.state as string | undefined
-      const err = parsed.query.error as string | undefined
 
-      if (err) {
-        const desc = parsed.query.error_description as string | undefined
-        const safeErr = xss(err)
-        const safeDesc = desc ? xss(desc) : ''
-        res.writeHead(400, { 'Content-Type': 'text/html' })
-        res.end(
-          `<html><body><h3>IdP login failed</h3><p>${safeErr}</p><p>${safeDesc}</p></body></html>`,
-        )
-        rejectOnce(new Error(`XAA IdP: ${err}${desc ? ` — ${desc}` : ''}`))
-        return
-      }
+      res.writeHead(outcome.status, { 'Content-Type': 'text/html' })
+      res.end(outcome.html)
 
-      if (state !== expectedState) {
-        res.writeHead(400, { 'Content-Type': 'text/html' })
-        res.end('<html><body><h3>State mismatch</h3></body></html>')
+      if (outcome.type === 'provider_error') {
+        rejectOnce(new Error(outcome.message))
+      } else if (outcome.type === 'state_mismatch') {
         rejectOnce(new Error('XAA IdP: state mismatch (possible CSRF)'))
-        return
-      }
-
-      if (!code) {
-        res.writeHead(400, { 'Content-Type': 'text/html' })
-        res.end('<html><body><h3>Missing code</h3></body></html>')
+      } else if (outcome.type === 'missing_code') {
         rejectOnce(new Error('XAA IdP: callback missing code'))
-        return
+      } else {
+        resolveOnce(outcome.code)
       }
-
-      res.writeHead(200, { 'Content-Type': 'text/html' })
-      res.end(
-        '<html><body><h3>IdP login complete — you can close this window.</h3></body></html>',
-      )
-      resolveOnce(code)
     })
 
     server.on('error', (err: NodeJS.ErrnoException) => {

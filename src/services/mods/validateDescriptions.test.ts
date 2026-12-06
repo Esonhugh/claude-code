@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { validatePluginContents } from '../../utils/plugins/validatePlugin.js'
-import captured from './fixtures/validate-notes-official292.json'
+import captured from './fixtures/validate-notes-official329.json'
 
 const roots: string[] = []
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))) })
@@ -22,7 +22,7 @@ async function notes(source: string, dependencies: Record<string, string> = {}) 
   return result.notes!
 }
 
-test.each(captured.examples)('validate notes match captured official292 $name example registrations and helpers', async example => {
+test.each(captured.examples)('validate notes match captured official329 $name example registrations and helpers', async example => {
   const root = resolve(import.meta.dir, '../../../examples/mods', example.name)
   const result = (await validatePluginContents(root)).find(result => result.fileType === 'hooks')!
   expect(result.success).toBe(true)
@@ -42,7 +42,7 @@ test('validate formats regex, lists, nested fields and primitive constants using
     export function register(on) {
       on('tool.call', {tool:['Read',/File.*/i],flags:{enabled:true,count:4},input:{args:{kind:KIND}}}, ($,e,next) => next(e));
       on('ui.render', {component:'Pane',requestId:ID}, ($,e,next) => next(e));
-    }`)).toContain('./register.mjs hooks: tool.call{tool=Read|/"File.*"/i, flags has {enabled=true, count=4}, input.args has {kind=safe}}, ui.render{component=Pane, requestId="review pane"}')
+    }`)).toContain('./register.mjs hooks: tool.call{tool=Read|/"File.*"/i, flags has {enabled=true, count=4}, input.args has {kind=safe}}, ui.render{component=Pane, requestId="review pane"} (default matcher key: plugin)')
 })
 
 test('validate sorts distinct helper names and omits via when the same call is direct', async () => {

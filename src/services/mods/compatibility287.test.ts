@@ -209,7 +209,7 @@ test.each([
   `import {atom} from 'claude-code'; const count = atom({plugin:'fixture', key:Math.random()}, 0); export function register(on) { on('command.run', () => ({})); }`,
 ])('rejects unrecognized or dynamic state helper use %#', async source => {
   const input = await plugin(source)
-  await expect(loadModDeclaration(input)).rejects.toThrow(/capability escape|literal plugin and key/)
+  await expect(loadModDeclaration(input)).rejects.toThrow(/capability escape|literal plugin and key|\$ itself is passed/)
 })
 
 test('state helpers do not permit mutation of a plain reference after scanning', async () => {
@@ -346,7 +346,7 @@ test.each(['plugin', 'key'])('scanner rejects computed state %s', async field =>
   try {
     await runtime.reconcile([input])
     expect(runtime.hasHooks('command.run')).toBe(false)
-    expect(diagnostics.some(event => /literal plugin and key/.test(event.message))).toBe(true)
+    expect(diagnostics.some(event => /plugin and key are string literals/.test(event.message))).toBe(true)
   } finally {
     await runtime.dispose()
   }

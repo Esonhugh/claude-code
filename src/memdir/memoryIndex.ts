@@ -1,10 +1,12 @@
 /**
  * Local SQLite FTS5 index over auto-memory files and session transcripts,
- * used by SearchMemory when memory.sqlite.enabled is on.
+ * used by Recall when memory.sqlite.enabled is on.
  *
  * Files stay the source of truth: every search re-indexes the files whose
  * mtime or size changed and drops rows for files that disappeared, so the
- * index is only a cache and can be deleted at any time.
+ * index is only a cache and can be deleted at any time. The `usage` table is
+ * the one thing not derived from files: deleting the index forgets when each
+ * memory was last used, and staleness falls back to the update date.
  */
 import type { Database } from 'bun:sqlite'
 import { existsSync, rmSync } from 'fs'
@@ -14,6 +16,7 @@ import { getOriginalCwd, getSessionId } from '../bootstrap/state.js'
 import { getClaudeConfigHomeDir } from '../utils/envUtils.js'
 import { getProjectDir, getProjectsDir } from '../utils/sessionStorage.js'
 import { isENOENT } from '../utils/errors.js'
+import { memoryUpdatedMs } from './memoryAge.js'
 import { listFilesRecursive } from './memoryScan.js'
 import { foldForSearch } from './searchFold.js'
 import { getAutoMemPath, type SqliteMemoryScope } from './paths.js'
@@ -31,6 +34,8 @@ export type MemorySearchHit = {
   match?: [number, number]
   /** Memory files: the day the file was last saved (YYYY-MM-DD, UTC). */
   modified?: string
+  /** Memory files: when the memory was last updated (its `updated:` date, else the file's mtime). */
+  updatedMs?: number
 }
 
 export type MemoryIndexStatus = {
@@ -110,6 +115,8 @@ function initIndex(index: Database): void {
     index.run("INSERT INTO meta (key, value) VALUES ('schema_version', ?)", [SCHEMA_VERSION])
   }
   index.run('CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, mtime REAL, size INTEGER, lines INTEGER)')
+  // Kept across schema bumps and rebuilds: it cannot be rebuilt from the files.
+  index.run('CREATE TABLE IF NOT EXISTS usage (path TEXT PRIMARY KEY, last_used REAL, use_count INTEGER)')
   index.run(
     "CREATE VIRTUAL TABLE IF NOT EXISTS chunks USING fts5(body, text UNINDEXED, path UNINDEXED, kind UNINDEXED, project UNINDEXED, line UNINDEXED, tokenize = 'trigram')",
   )
@@ -307,6 +314,7 @@ async function forget(index: Database, path: string): Promise<void> {
     index.transaction(() => {
       index.run('DELETE FROM chunks WHERE path = ?', [path])
       index.run('DELETE FROM files WHERE path = ?', [path])
+      index.run('DELETE FROM usage WHERE path = ?', [path])
     }).immediate(),
   )
 }
@@ -378,8 +386,42 @@ export async function searchMemory(params: {
   return rows.map(({ body, text, mtime, ...hit }) => ({
     ...hit,
     ...snippetAround(body ?? '', text ?? body ?? '', words),
-    ...(hit.kind === 'memory' && mtime ? { modified: new Date(mtime).toISOString().slice(0, 10) } : {}),
+    ...(hit.kind === 'memory' && mtime
+      ? { modified: new Date(mtime).toISOString().slice(0, 10), updatedMs: memoryUpdatedMs(text ?? body ?? '', mtime) }
+      : {}),
   }))
+}
+
+/** When each of `paths` was last recalled or read; a memory never used has no entry. */
+export function memoryLastUsed(paths: readonly string[]): Map<string, number> {
+  if (paths.length === 0) return new Map()
+  const rows = openIndex()
+    .query(`SELECT path, last_used FROM usage WHERE path IN (${paths.map(() => '?').join(',')})`)
+    .all(...paths) as { path: string; last_used: number }[]
+  return new Map(rows.map(row => [row.path, row.last_used]))
+}
+
+/**
+ * Records that memory files were recalled or read just now. Dropped when
+ * another session holds the write lock: recall must not wait for a hint.
+ */
+export function recordMemoryUse(paths: readonly string[]): void {
+  if (paths.length === 0) return
+  const index = openIndex()
+  const now = Date.now()
+  const write = index.transaction(() => {
+    for (const path of paths) {
+      index.run(
+        'INSERT INTO usage (path, last_used, use_count) VALUES (?, ?, 1) ON CONFLICT(path) DO UPDATE SET last_used = excluded.last_used, use_count = use_count + 1',
+        [path, now],
+      )
+    }
+  })
+  try {
+    write.immediate()
+  } catch (e) {
+    if ((e as { code?: unknown }).code !== 'SQLITE_BUSY') throw e
+  }
 }
 
 type ChunkRow = {
@@ -582,6 +624,7 @@ export async function deleteProjectIndexRows(projectDir: string): Promise<void> 
   const remove = index.transaction(() => {
     index.run(`DELETE FROM chunks WHERE project = ? OR ${where}`, [project, ...args])
     index.run(`DELETE FROM files WHERE ${where}`, [...args])
+    index.run(`DELETE FROM usage WHERE ${where}`, [...args])
   })
   await whenUnlocked(() => remove.immediate())
 }
@@ -606,7 +649,7 @@ export function getMemoryIndexStatus(): MemoryIndexStatus {
   const files = count('SELECT count(*) AS n FROM files')
   return {
     path,
-    // Recall and SearchMemory fill the index on demand without a full build.
+    // Automatic recall and the Recall tool fill the index on demand without a full build.
     built: builtAt !== null || files > 0,
     builtAt: builtAt ? Number(builtAt.value) : undefined,
     files,
