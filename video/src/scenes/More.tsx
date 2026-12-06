@@ -10,7 +10,7 @@ const items = [
   { name: "Direct Connect", desc: "claude server + cc:// 远端执行、本机审批", shot: "direct-connect-done.png" },
   { name: "SSH 零凭据落盘", desc: "claude ssh 远端干活，API Key 永不离开本机", shot: "ssh-remote-run.png" },
   { name: "跨网关 /advisor", desc: "快模型干活请教强模型把关，OpenAI、Gemini 与网关通吃", shot: "openai-provider-model.png" },
-  { name: "可读 TS/TSX 源码", desc: "完整恢复源码树 + 二次开发文档，自由构建魔改", shot: "branding-custom.png" },
+  { name: "可读 TS/TSX 源码", desc: "完整恢复源码树 + 二次开发文档，自由构建魔改", shot: "keybindings-vim-file.png" },
 ];
 
 export const MORE_HEADER_FRAMES = 30;
@@ -55,6 +55,7 @@ const Item: React.FC<(typeof items)[number] & { index: number }> = ({ name, desc
       </div>
       <div
         style={{
+          position: "relative",
           fontSize: 124,
           fontWeight: 900,
           textAlign: "center",
@@ -65,7 +66,16 @@ const Item: React.FC<(typeof items)[number] & { index: number }> = ({ name, desc
       >
         {name}
       </div>
-      <div style={{ marginTop: 22, fontSize: 46, textAlign: "center", color: theme.accent2, opacity: interpolate(frame, [3, 6], [0, 1], clamp) }}>
+      <div
+        style={{
+          position: "relative",
+          marginTop: 22,
+          fontSize: 46,
+          textAlign: "center",
+          color: theme.accent2,
+          opacity: interpolate(frame, [3, 6], [0, 1], clamp),
+        }}
+      >
         {desc}
       </div>
     </AbsoluteFill>

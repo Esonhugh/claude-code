@@ -45,7 +45,7 @@ function writeWav(filename, samples) {
 }
 
 function makeMusic() {
-  const LEN = 74;
+  const LEN = 82;
   const DROP = 6.0;
   const total = LEN * SAMPLE_RATE;
   const out = new Float32Array(total);

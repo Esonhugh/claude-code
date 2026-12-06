@@ -96,7 +96,7 @@ const EcosystemShowcase: React.FC = () => {
         </Interactive.Div>
 
         <Interactive.Div
-          name="Branding and Mods"
+          name="Private Marketplace and Eval"
           style={{
             padding: "30px 34px",
             borderRadius: 22,
@@ -108,13 +108,13 @@ const EcosystemShowcase: React.FC = () => {
           }}
         >
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <span style={{ fontFamily: theme.sans, fontSize: 32, fontWeight: 900, color: theme.accent }}>品牌定制与内置市场</span>
-            <span style={{ fontFamily: theme.mono, fontSize: 19, color: theme.accent2 }}>Branding · Mods</span>
+            <span style={{ fontFamily: theme.sans, fontSize: 32, fontWeight: 900, color: theme.accent }}>纯净市场与插件评测</span>
+            <span style={{ fontFamily: theme.mono, fontSize: 19, color: theme.accent2 }}>Marketplace · Eval</span>
           </div>
-          <div style={{ marginTop: 10, fontSize: 25, color: theme.text }}>自定义产品名、ASCII 吉祥物、脚本状态栏与 Mod</div>
+          <div style={{ marginTop: 10, fontSize: 25, color: theme.text }}>移除官方在线目录绑定，支持团队私有源与离线评测</div>
           <div style={{ marginTop: 18, padding: "14px 18px", borderRadius: 12, backgroundColor: "rgba(12,11,10,0.85)", fontFamily: theme.mono, fontSize: 20 }}>
-            <div style={{ color: theme.accent2 }}>Mods 2.1.329 (94 APIs) + claude plugin eval</div>
-            <div style={{ marginTop: 6, color: theme.green }}>✓ 纯净内置 Esonhugh-Marketplace + 品牌定制</div>
+            <div style={{ color: theme.green }}>✓ 内置 Esonhugh-Marketplace · 私有 Git 源</div>
+            <div style={{ marginTop: 6, color: theme.accent2 }}>claude plugin eval ./mod · 本地报告不上传</div>
           </div>
         </Interactive.Div>
       </div>
@@ -126,7 +126,7 @@ const EcosystemShowcase: React.FC = () => {
 export const ModsScene: React.FC = () => (
   <Series>
     <Series.Sequence name="Ecosystem Question" durationInFrames={QUESTION_FRAMES}>
-      <Question index={5} question="换掉官方二进制，外围生态全断？" answer="直驱 VS Code 官方插件，免灰度解锁全生态。" />
+      <Question index={6} question="换掉官方二进制，外围生态全断？" answer="直驱 VS Code 官方插件，免灰度解锁全生态。" />
     </Series.Sequence>
     <Series.Sequence name="Ecosystem Showcase" durationInFrames={120}>
       <EcosystemShowcase />

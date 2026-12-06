@@ -3,6 +3,7 @@ import { AbsoluteFill, interpolate, Series, staticFile, useVideoConfig } from "r
 import { Background } from "./Background";
 import { BENCHMARK_FRAMES, BenchmarkScene } from "./scenes/BenchmarkScene";
 import { Chapter, chapterFrames, ChapterProps } from "./scenes/Chapter";
+import { CUSTOM_FRAMES, CustomScene } from "./scenes/CustomScene";
 import { DESKTOP_FRAMES, DesktopScene } from "./scenes/DesktopScene";
 import { Diff, DIFF_FRAMES } from "./scenes/Diff";
 import { Hook, HOOK_FRAMES } from "./scenes/Hook";
@@ -143,6 +144,7 @@ export const RELEASE_DURATION =
   CHAPTER_2_FRAMES +
   CHAPTER_3_FRAMES +
   BENCHMARK_FRAMES +
+  CUSTOM_FRAMES +
   MODS_FRAMES +
   MORE_FRAMES +
   DIFF_FRAMES +
@@ -181,7 +183,10 @@ export const ReleaseVideo: React.FC = () => (
       <Series.Sequence name="Chapter 4 Gateway & Benchmark" durationInFrames={BENCHMARK_FRAMES}>
         <BenchmarkScene />
       </Series.Sequence>
-      <Series.Sequence name="Chapter 5 Ecosystem" durationInFrames={MODS_FRAMES}>
+      <Series.Sequence name="Chapter 5 Deep Customization" durationInFrames={CUSTOM_FRAMES}>
+        <CustomScene />
+      </Series.Sequence>
+      <Series.Sequence name="Chapter 6 Ecosystem" durationInFrames={MODS_FRAMES}>
         <ModsScene />
       </Series.Sequence>
       <Series.Sequence name="More" durationInFrames={MORE_FRAMES}>

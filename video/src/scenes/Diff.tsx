@@ -8,6 +8,7 @@ const rows = [
   { topic: "隐私与净身", oldWay: "官方：默认遥测 + 问卷 + /feedback", newWay: "零遥测删问卷 + reset-identity 换标识" },
   { topic: "记忆系统", oldWay: "官方：受云端开关控制、纯文件读写", newWay: "默认全开 + SQLite FTS5 + 30 天回收站" },
   { topic: "多轮开销", oldWay: "官方：6 轮 TUI 消耗 640k tokens", newWay: "实测仅 235k tokens，直省 63% 上下文" },
+  { topic: "定制与扩展", oldWay: "官方：固定品牌界面、Vim 无选区模式", newWay: "全套品牌换肤 + Vim 选区 + 94 API Mods" },
 ];
 
 export const HEADING_FRAMES = 30;
