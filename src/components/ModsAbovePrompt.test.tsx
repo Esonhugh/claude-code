@@ -288,7 +288,7 @@ describe('ModsAbovePrompt', () => {
         surface: 'terminal', component: 'AbovePrompt', requestId: 'above-prompt',
         viewport: { columns: 80, rows: 24, isFullscreen: false },
         props: {
-          hasSurvey: false, isWorking: false, maxRows: 24, bodyColumns: 75,
+          hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 24, bodyColumns: 75,
           scroll: { offset: 0, bodyRows: 23 }, view: {},
         },
       })
@@ -298,7 +298,7 @@ describe('ModsAbovePrompt', () => {
         surface: 'terminal', component: 'AbovePrompt', requestId: 'above-prompt',
         viewport: { columns: 80, rows: 24, isFullscreen: false },
         props: {
-          hasSurvey: true, isWorking: true, maxRows: 24, bodyColumns: 75,
+          hasSurvey: true, isCollapsed: false, isWorking: true, maxRows: 24, bodyColumns: 75,
           scroll: { bodyRows: 23 }, view: { agentId: 'agent-1' },
         },
       })

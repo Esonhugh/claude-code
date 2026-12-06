@@ -3,7 +3,7 @@ import {logForDebugging} from '../../utils/debug.js'
 import type {ModRenderSurface} from './ui.js'
 
 export type ModUiCopyArgs = {text: string; surface?: ModRenderSurface}
-export type ModUiCopyResult = {isCopied: true} | {isCopied: false; reason: 'no-surface' | 'no-clipboard' | 'refused'}
+export type ModUiCopyResult = {isCopied: true} | {isCopied: false; reason: 'no-surface' | 'no-clipboard' | 'unanswered' | 'refused'}
 
 export function validateModUiCopyArgs(input: unknown): asserts input is ModUiCopyArgs {
   if (!input || typeof input !== 'object' || Array.isArray(input) || typeof (input as ModUiCopyArgs).text !== 'string')

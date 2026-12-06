@@ -9,6 +9,7 @@ import {
   type PromptFillResult,
 } from './promptAdapter.js'
 import { normalizePromptDecorations } from './promptEdit.js'
+import type { ModUiCopyResult } from './uiCopy.js'
 import type { ModUiSelection } from './uiSelection.js'
 
 export const MOD_REMOTE_ASK_TIMEOUT_MS = 5000
@@ -69,11 +70,13 @@ export function createModRemoteUiHost({
   }
   return {
     prompt,
-    /** undefined when no client on that surface answers ui_copy. */
-    async copy(text: string, surface: SDKUIRemoteSurface, plugin: string): Promise<boolean | undefined> {
-      if (!clients('ui_copy', surface).length) return undefined
-      if (text.length > REMOTE_TEXT_LIMIT) return false
-      return (await askFirst('ui_copy', { plugin, text }, surface))?.copied === true
+    async copy(text: string, surface: SDKUIRemoteSurface, plugin: string): Promise<ModUiCopyResult> {
+      if (!clients('ui_copy', surface).length || text.length > REMOTE_TEXT_LIMIT) {
+        return { isCopied: false, reason: 'no-clipboard' }
+      }
+      const answer = await askFirst('ui_copy', { plugin, text }, surface)
+      if (answer === undefined) return { isCopied: false, reason: 'unanswered' }
+      return answer.copied === true ? { isCopied: true } : { isCopied: false, reason: 'no-clipboard' }
     },
     async selection(): Promise<ModUiSelection | undefined> {
       const asks = clients('ui_read_selection').map(async client => {
