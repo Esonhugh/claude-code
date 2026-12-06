@@ -1147,7 +1147,9 @@ export function App() {
       // The model and effort shown go to a new process, unless they belong to the other provider (an account switch since).
       const chatProvider = current.env.account?.apiProvider
       const provider = account.account?.provider
-      const carry = !chatProvider || !provider || (chatProvider === 'openai') === (provider === 'openai')
+      const chatAuthProvider =
+        chatProvider === 'openai' || chatProvider === 'gemini' ? chatProvider : 'anthropic'
+      const carry = !chatProvider || !provider || chatAuthProvider === provider
       const spawned = !running && !owner
       if (owner) await openCoordinator(owner.id)
       else {

@@ -234,7 +234,12 @@ export function usageRows(t: T, chat: SessionChat, usage: Json | undefined): { r
   return { rows, cost: costText }
 }
 
-const PROVIDER_NAMES: Record<string, string> = { bedrock: 'Amazon Bedrock', vertex: 'Google Vertex AI', foundry: 'Microsoft Foundry' }
+const PROVIDER_NAMES: Record<string, string> = {
+  bedrock: 'Amazon Bedrock',
+  vertex: 'Google Vertex AI',
+  foundry: 'Microsoft Foundry',
+  gemini: 'Google Gemini',
+}
 
 /** The account line: plan and email for a sign-in, else where the key comes from in words. */
 export function accountText(t: T, env: SessionChat['env']): string | undefined {

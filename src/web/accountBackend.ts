@@ -1,6 +1,11 @@
 import { readFile, rm } from 'fs/promises'
 import { installOAuthTokens } from '../cli/handlers/auth.js'
 import { performLogout } from '../commands/logout/logout.js'
+import {
+  clearGeminiAuthCaches,
+  getGeminiAuthPath,
+  saveGeminiAuth,
+} from '../services/gemini-auth/storage.js'
 import { isOAuthTokenExpired } from '../services/oauth/client.js'
 import { OAuthService } from '../services/oauth/index.js'
 import { loginOpenAIWithOAuth } from '../services/openai-oauth/client.js'
@@ -8,11 +13,13 @@ import { getOpenAIAuthPath, saveOpenAIApiKey, saveOpenAIAuth } from '../services
 import type { OpenAIAuthDotJson } from '../services/openai-oauth/types.js'
 import type { OAuthTokens } from '../services/oauth/types.js'
 import {
+  DEFAULT_GEMINI_BASE_URL,
   getAnthropicApiKeyWithSource,
   getApiKeyFromConfigOrMacOSKeychain,
   getAuthTokenSource,
   getChatGPTOAuthInfo,
   getClaudeAIOAuthTokens,
+  getGeminiAuthInfo,
   getOauthAccountInfo,
   getOpenAIApiKey,
   getOpenAIAuthInfo,
@@ -33,18 +40,21 @@ import type {
   AuthProvider,
   KeyInfo,
   OAuthFlow,
+  OAuthProvider,
   WebSettings,
 } from './account.js'
 
 const BASE_URL_ENV: Record<AuthProvider, string> = {
   anthropic: 'ANTHROPIC_BASE_URL',
   openai: 'OPENAI_BASE_URL',
+  gemini: 'GEMINI_BASE_URL',
 }
 // Env credentials outrank stored ones, so a switch made from the page drops
 // them from this process; sessions started afterwards inherit the result.
 const ENV_CREDENTIALS: Record<AuthProvider, string[]> = {
   anthropic: ['ANTHROPIC_API_KEY'],
   openai: ['OPENAI_API_KEY', 'OPENAI_AUTH_TOKEN'],
+  gemini: ['GEMINI_API_KEY'],
 }
 const OAUTH_SOURCES = new Set([
   'claude.ai',
@@ -64,11 +74,35 @@ function clearAuthCaches(): void {
   getOpenAIAuthInfo.cache.clear?.()
   getChatGPTOAuthInfo.cache.clear?.()
   getOpenAIApiKey.cache.clear?.()
+  clearGeminiAuthCaches()
+}
+
+function clearSettingsProviderFlag(name: 'CLAUDE_CODE_USE_OPENAI' | 'CLAUDE_CODE_USE_GEMINI'): void {
+  try {
+    resetSettingsCache()
+    if (getInitialSettings().env?.[name] !== undefined) {
+      updateSettingsForSource('userSettings', { env: { [name]: undefined } } as SettingsJson)
+    }
+  } catch {
+    // Best-effort: process.env already reflects the switched provider.
+  }
 }
 
 function useProvider(provider: AuthProvider): void {
-  if (provider === 'openai') process.env.CLAUDE_CODE_USE_OPENAI = '1'
-  else delete process.env.CLAUDE_CODE_USE_OPENAI
+  if (provider === 'openai') {
+    process.env.CLAUDE_CODE_USE_OPENAI = '1'
+    delete process.env.CLAUDE_CODE_USE_GEMINI
+    clearSettingsProviderFlag('CLAUDE_CODE_USE_GEMINI')
+  } else if (provider === 'gemini') {
+    process.env.CLAUDE_CODE_USE_GEMINI = '1'
+    delete process.env.CLAUDE_CODE_USE_OPENAI
+    clearSettingsProviderFlag('CLAUDE_CODE_USE_OPENAI')
+  } else {
+    delete process.env.CLAUDE_CODE_USE_OPENAI
+    delete process.env.CLAUDE_CODE_USE_GEMINI
+    clearSettingsProviderFlag('CLAUDE_CODE_USE_OPENAI')
+    clearSettingsProviderFlag('CLAUDE_CODE_USE_GEMINI')
+  }
 }
 
 function dropEnvCredentials(provider: AuthProvider): void {
@@ -95,27 +129,51 @@ function openaiKey(): { key: string; source: string } | undefined {
   return info && !info.isChatGPT ? { key: info.accessToken, source: '~/.codex/auth.json' } : undefined
 }
 
-function keyInfo(provider: AuthProvider, found: { key: string | null; source: string } | undefined): KeyInfo {
-  const parked = readParked()[provider === 'anthropic' ? 'anthropicKey' : 'openaiKey']
+function geminiKey(): { key: string; source: string; baseUrl: string } | undefined {
+  const info = getGeminiAuthInfo()
+  if (!info) return undefined
+  return {
+    key: info.apiKey,
+    source: info.source === 'env' ? 'GEMINI_API_KEY' : '~/.gemini/auth.json',
+    baseUrl: info.baseUrlSource === 'default' || info.baseUrl === DEFAULT_GEMINI_BASE_URL ? '' : info.baseUrl,
+  }
+}
+
+function parkedKeyOf(provider: AuthProvider): keyof Pick<Parked, 'anthropicKey' | 'openaiKey' | 'geminiKey'> {
+  return provider === 'anthropic' ? 'anthropicKey' : provider === 'openai' ? 'openaiKey' : 'geminiKey'
+}
+
+function keyInfo(
+  provider: AuthProvider,
+  found: { key: string | null; source: string; baseUrl?: string } | undefined,
+): KeyInfo {
+  const parked = readParked()[parkedKeyOf(provider)]
   found ??= parked ? { key: parked, source: 'saved' } : undefined
+  const envBaseUrl = process.env[BASE_URL_ENV[provider]] ?? ''
+  const effectiveBaseUrl =
+    envBaseUrl && !(provider === 'gemini' && envBaseUrl.replace(/\/+$/, '') === DEFAULT_GEMINI_BASE_URL)
+      ? envBaseUrl
+      : found?.baseUrl ?? ''
   return {
     provider,
-    base_url: process.env[BASE_URL_ENV[provider]] ?? '',
+    base_url: effectiveBaseUrl,
     ...(found && { source: found.source, ...(found.key && { tail: keyTail(found.key) }) }),
   }
 }
 
 /**
  * The CLI uses one credential per provider: a Claude sign-in or an Anthropic key,
- * and a ChatGPT sign-in or an OpenAI key in ~/.codex/auth.json. The page's Auth
- * menu switches between all four, so the one it switches away from is parked
- * here (in the secure store) and put back when the page switches to it again.
+ * a ChatGPT sign-in or an OpenAI key in ~/.codex/auth.json, and a Gemini key in
+ * ~/.gemini/auth.json. The page's Auth menu switches between them, so the one it
+ * switches away from is parked here (in the secure store) and put back when the
+ * page switches to it again.
  */
 type Parked = {
   claude?: { oauth: OAuthTokens; account?: AccountInfo }
   anthropicKey?: string
   chatgpt?: OpenAIAuthDotJson
   openaiKey?: string
+  geminiKey?: string
 }
 const PARKED = 'webParkedCredentials'
 
@@ -152,6 +210,16 @@ async function readCodexAuth(): Promise<{ OPENAI_API_KEY?: string; auth_mode?: s
   }
 }
 
+async function readGeminiAuth(): Promise<{ GEMINI_API_KEY?: string; GEMINI_BASE_URL?: string } | undefined> {
+  try {
+    const parsed = JSON.parse(await readFile(getGeminiAuthPath(), 'utf-8'))
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined
+    return parsed as { GEMINI_API_KEY?: string; GEMINI_BASE_URL?: string }
+  } catch {
+    return undefined
+  }
+}
+
 /** Moves the stored Claude sign-in aside, so a stored key becomes what sessions use. */
 function parkClaude(): void {
   const data = store().read() ?? {}
@@ -177,8 +245,8 @@ async function parkCodexAuth(): Promise<void> {
 }
 
 /** Providers whose OAuth sign-in is stored or parked and still usable (unexpired, or refreshable). */
-function savedOAuth(): AuthProvider[] {
-  const saved: AuthProvider[] = []
+function savedOAuth(): OAuthProvider[] {
+  const saved: OAuthProvider[] = []
   const parked = readParked()
   if (usableClaude(getClaudeAIOAuthTokens()) || usableClaude(parked.claude?.oauth)) saved.push('anthropic')
   if (getChatGPTOAuthInfo() || parked.chatgpt?.tokens?.access_token) saved.push('openai')
@@ -189,9 +257,15 @@ async function status(): Promise<AccountStatus> {
   clearAuthCaches()
   const anthropic = anthropicKey()
   const openai = openaiKey()
-  const keys = [keyInfo('anthropic', anthropic), keyInfo('openai', openai)]
+  const gemini = geminiKey()
+  const keys = [keyInfo('anthropic', anthropic), keyInfo('openai', openai), keyInfo('gemini', gemini)]
   const oauth = savedOAuth()
-  if (getAPIProvider() === 'openai') {
+  const apiProvider = getAPIProvider()
+  if (apiProvider === 'gemini') {
+    if (gemini) return { kind: 'apikey', provider: 'gemini', source: gemini.source, keys, oauth }
+    return { kind: null, provider: 'gemini', keys, oauth }
+  }
+  if (apiProvider === 'openai') {
     const chatgpt = getChatGPTOAuthInfo()
     if (openai) return { kind: 'apikey', provider: 'openai', source: openai.source, keys, oauth }
     if (chatgpt) {
@@ -224,22 +298,27 @@ async function status(): Promise<AccountStatus> {
   if (anthropic) return { kind: 'apikey', provider: 'anthropic', source: anthropic.source, keys, oauth }
   // The rest of what `claude auth status` counts as logged in: ANTHROPIC_AUTH_TOKEN, an apiKeyHelper, a cloud provider.
   if (token.hasToken) return { kind: 'apikey', provider: 'anthropic', source: token.source, keys, oauth }
-  if (isUsing3PServices()) return { kind: 'apikey', provider: 'anthropic', source: getAPIProvider(), keys, oauth }
+  if (isUsing3PServices()) return { kind: 'apikey', provider: 'anthropic', source: apiProvider, keys, oauth }
   return { kind: null, provider: 'anthropic', keys, oauth }
 }
 
 async function useApiKey(provider: AuthProvider, key: string | undefined): Promise<void> {
-  const parked = readParked()[provider === 'anthropic' ? 'anthropicKey' : 'openaiKey']
+  const parked = readParked()[parkedKeyOf(provider)]
   // Without a new key this is a switch to the key already in use, or the parked one.
   const next = key || parked
   if (next && provider === 'anthropic') {
     parkClaude()
     await saveApiKey(next)
     writeParked({ anthropicKey: undefined })
-  } else if (next) {
+  } else if (next && provider === 'openai') {
     if ((await readCodexAuth())?.auth_mode === 'chatgpt') await parkCodexAuth()
     await saveOpenAIApiKey(next)
     writeParked({ openaiKey: undefined })
+  } else if (next && provider === 'gemini') {
+    const existing = await readGeminiAuth()
+    const baseUrl = process.env.GEMINI_BASE_URL || existing?.GEMINI_BASE_URL
+    await saveGeminiAuth({ apiKey: next, ...(baseUrl ? { baseUrl } : {}) })
+    writeParked({ geminiKey: undefined })
   }
   if (next) dropEnvCredentials(provider)
   useProvider(provider)
@@ -247,9 +326,11 @@ async function useApiKey(provider: AuthProvider, key: string | undefined): Promi
 }
 
 async function removeStoredApiKey(provider: AuthProvider): Promise<void> {
-  writeParked(provider === 'anthropic' ? { anthropicKey: undefined } : { openaiKey: undefined })
+  writeParked({ [parkedKeyOf(provider)]: undefined })
   if (provider === 'anthropic') {
     await removeApiKey()
+  } else if (provider === 'gemini') {
+    await rm(getGeminiAuthPath(), { force: true })
   } else if (getOpenAIAuthInfo()?.isChatGPT === false && !process.env.OPENAI_API_KEY && !process.env.OPENAI_AUTH_TOKEN) {
     // auth.json holds only the key here; a ChatGPT login stays.
     await rm(getOpenAIAuthPath(), { force: true })
@@ -260,17 +341,29 @@ async function removeStoredApiKey(provider: AuthProvider): Promise<void> {
 
 async function setBaseUrl(provider: AuthProvider, url: string): Promise<void> {
   const name = BASE_URL_ENV[provider]
-  if ((process.env[name] ?? '') === url) return
-  // `undefined` deletes the key (updateSettingsForSource's merge rule).
-  const { error } = updateSettingsForSource('userSettings', {
-    env: { [name]: url || undefined },
-  } as SettingsJson)
-  if (error) throw error
-  if (url) process.env[name] = url
-  else delete process.env[name]
+  const envChanged = (process.env[name] ?? '') !== url
+  if (envChanged) {
+    // `undefined` deletes the key (updateSettingsForSource's merge rule).
+    const { error } = updateSettingsForSource('userSettings', {
+      env: { [name]: url || undefined },
+    } as SettingsJson)
+    if (error) throw error
+    if (url) process.env[name] = url
+    else delete process.env[name]
+  }
+  if (provider === 'gemini') {
+    const existing = await readGeminiAuth()
+    if (existing?.GEMINI_API_KEY) {
+      const target = url || DEFAULT_GEMINI_BASE_URL
+      if (existing.GEMINI_BASE_URL !== target) {
+        await saveGeminiAuth({ apiKey: existing.GEMINI_API_KEY, baseUrl: url || undefined })
+      }
+    }
+    clearGeminiAuthCaches()
+  }
 }
 
-function startOAuth(provider: AuthProvider): OAuthFlow {
+function startOAuth(provider: OAuthProvider): OAuthFlow {
   let gotUrls!: (urls: { url: string; manualUrl: string }) => void
   const urls = new Promise<{ url: string; manualUrl: string }>(resolve => {
     gotUrls = resolve
@@ -331,7 +424,7 @@ function startOAuth(provider: AuthProvider): OAuthFlow {
   }
 }
 
-async function useOAuth(provider: AuthProvider): Promise<void> {
+async function useOAuth(provider: OAuthProvider): Promise<void> {
   if (!savedOAuth().includes(provider)) throw new Error('No saved sign-in for this provider')
   const parked = readParked()
   if (provider === 'anthropic' && parked.claude) {
@@ -353,8 +446,11 @@ async function useOAuth(provider: AuthProvider): Promise<void> {
 }
 
 async function logout(): Promise<void> {
-  const provider: AuthProvider = getAPIProvider() === 'openai' ? 'openai' : 'anthropic'
+  const apiProvider = getAPIProvider()
+  const provider: AuthProvider =
+    apiProvider === 'gemini' ? 'gemini' : apiProvider === 'openai' ? 'openai' : 'anthropic'
   if (provider === 'openai') await rm(getOpenAIAuthPath(), { force: true })
+  else if (provider === 'gemini') await rm(getGeminiAuthPath(), { force: true })
   else {
     // Signing out drops the active sign-in only; the parked ones stay switchable.
     const parked = readParked()

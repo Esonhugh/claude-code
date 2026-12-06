@@ -15,6 +15,7 @@ describe('accountText', () => {
   it('shows plan and email for a sign-in, the provider for cloud platforms', () => {
     expect(accountText(t, { account: { email: 'a@b.c', subscriptionType: 'max' } })).toBe('max · a@b.c')
     expect(accountText(t, { account: { apiProvider: 'bedrock', apiKeySource: 'none' } })).toBe('Amazon Bedrock')
+    expect(accountText(t, { account: { apiProvider: 'gemini', apiKeySource: 'none' } })).toBe('Google Gemini')
     expect(accountText(t, { account: { apiKeySource: 'none' } })).toBeUndefined()
   })
 })
