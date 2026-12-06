@@ -12,6 +12,19 @@
 - `## 2.1.88 base` 是唯一基线条目，固定放在文件末尾，不作为 release note。
 - `bun run check:changelog` 是格式规范的可执行门禁；发布时还会校验 tag 版本与最新发布条目一致。
 
+## 2026-12-06 - Web 与桌面应用支持 Google Gemini Mode（API key 模式）
+
+### 变更内容
+
+#### 新增
+
+- 为 `claude web` 与 Electron 桌面应用补齐 Google Gemini provider 支持（API key 模式）：在账号菜单、登录门禁与 API Key 弹窗中新增 **Gemini API key** 选项与默认地址 `https://generativelanguage.googleapis.com`，后端 `src/web/account.ts` / `src/web/accountBackend.ts` 接入 `CLAUDE_CODE_USE_GEMINI`、`GEMINI_API_KEY`、`GEMINI_BASE_URL` 与 `~/.gemini/auth.json` 的读取、保存、切换、删除与登出（OAuth 接口仍仅允许 `anthropic` / `openai`）。
+- 防护配置文件写入 Gemini 时的状态识别与切换异常：`status()` 正确识别 `CLAUDE_CODE_USE_GEMINI=1` 且对损坏的 `~/.gemini/auth.json` 安全降级；切换至其他 provider 时自动清理 `userSettings.env` 中的旧 `CLAUDE_CODE_USE_GEMINI` / `CLAUDE_CODE_USE_OPENAI` 标志；修复 `web/src/App.tsx` 跨 provider 恢复会话时的模型继承判断，并在右侧 Status 面板显示 `Google Gemini`。
+
+### 测试覆盖
+
+- 扩展 `src/web/account.test.ts` 与 `web/src/components/SidePanel.test.ts`，覆盖 Gemini API key 的 `POST`/`DELETE`、OAuth 拒绝（400）、`localAccountBackend` 状态识别、损坏 `~/.gemini/auth.json` 容错、自定义/重置 Base URL、清理 `userSettings.env` 标志、登出清理与 Status 面板展示；同步验证 `bun run build:web`、`tsc --noEmit`、`eslint` 与 `bun run check:changelog`。
+
 ## 2026-12-06 - 新增 Google Gemini provider 与 API key 交互配置支持（#1712）
 
 ### 变更内容

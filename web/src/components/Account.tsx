@@ -2,6 +2,7 @@ import { type CSSProperties, type FormEvent, useCallback, useEffect, useRef, use
 import {
   type Account,
   type AuthProvider,
+  type OAuthProvider,
   cancelOAuth,
   getAccount,
   logout,
@@ -18,9 +19,14 @@ import type { T } from './ui'
 const DEFAULT_BASE: Record<AuthProvider, string> = {
   anthropic: 'https://api.anthropic.com',
   openai: 'https://api.openai.com/v1',
+  gemini: 'https://generativelanguage.googleapis.com',
 }
-const PROVIDERS = ['anthropic', 'openai'] as const
-const PROVIDER_NAME: Record<AuthProvider, string> = { anthropic: 'Anthropic', openai: 'OpenAI' }
+const PROVIDERS = ['anthropic', 'openai', 'gemini'] as const
+const PROVIDER_NAME: Record<AuthProvider, string> = {
+  anthropic: 'Anthropic',
+  openai: 'OpenAI',
+  gemini: 'Gemini',
+}
 // Wide screens open the Auth submenu as a flyout on hover; narrow ones inline.
 const WIDE = '(min-width: 761px)'
 
@@ -94,7 +100,7 @@ export function useAccount(t: T) {
      * A saved sign-in is switched to directly; otherwise the tab opens synchronously
      * (popup blockers), then is pointed at the login page.
      */
-    login: (provider: AuthProvider) => {
+    login: (provider: OAuthProvider) => {
       if (account?.oauth.includes(provider)) {
         return void run(
           () => useSavedOAuth(provider),
@@ -398,7 +404,15 @@ export function ApiKeyDialog({
             autoFocus
             value={key}
             aria-invalid={error?.field === 'key' || undefined}
-            placeholder={saved ? t('apiKeyKeep', { tail: stored?.tail ?? '' }) : provider === 'openai' ? 'sk-…' : 'sk-ant-…'}
+            placeholder={
+              saved
+                ? t('apiKeyKeep', { tail: stored?.tail ?? '' })
+                : provider === 'openai'
+                  ? 'sk-…'
+                  : provider === 'gemini'
+                    ? 'AIza…'
+                    : 'sk-ant-…'
+            }
             onChange={e => setKey(e.target.value)}
           />
         </label>
@@ -501,7 +515,7 @@ export function LoginGate({ t, api, onKeyDialog }: { t: T; api: AccountApi; onKe
         <button className="btn" type="button" onClick={() => api.login('openai')}>
           {t('signInChatgpt')}
         </button>
-        {(['anthropic', 'openai'] as const).map(p => (
+        {PROVIDERS.map(p => (
           <button className="btn" type="button" key={p} onClick={() => api.useKey(p, onKeyDialog)}>
             {t('useKey', { name: keyName(p) })}
           </button>

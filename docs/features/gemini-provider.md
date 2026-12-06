@@ -130,3 +130,4 @@ CLAUDE_CODE_USE_GEMINI=1 \
 | Auto Mode | 显式放行 Gemini 2.5+ / 3+ / 4+；针对不可完全关闭 thinking 的 Gemini Pro 模型自动预留输出 headroom 并将 thinking 压到最低合法档位（`128` / `LOW`），避免 Stage 1 分类器被 thinking token 耗尽 |
 | 多模态 | 支持用户消息与工具返回值（`functionResponse.parts`）中的 base64 图片与 PDF |
 | `/status` | 显示 `API provider: Google Gemini` 与当前生效的 `Gemini base URL` |
+| Web / Desktop | 在 `claude web` 与 Electron 桌面应用的账号菜单与登录门禁中提供 **Gemini API key** 选项，可保存/切换 `GEMINI_API_KEY` 与 `GEMINI_BASE_URL`（同步写入 `~/.gemini/auth.json`），右侧 Status 显示 `Google Gemini`，跨 provider 切换自动隔离模型选项 |

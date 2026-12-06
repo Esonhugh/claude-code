@@ -1,7 +1,8 @@
 import { z } from 'zod/v4'
 import { lazySchema } from '../utils/lazySchema.js'
 
-export type AuthProvider = 'anthropic' | 'openai'
+export type AuthProvider = 'anthropic' | 'openai' | 'gemini'
+export type OAuthProvider = 'anthropic' | 'openai'
 
 /** A key the server can use; the page only ever sees its last four characters. */
 export type KeyInfo = {
@@ -22,7 +23,7 @@ export type AccountStatus = {
   source?: string
   keys: KeyInfo[]
   /** Providers with a saved OAuth sign-in that can be switched to without a new login. */
-  oauth: AuthProvider[]
+  oauth: OAuthProvider[]
 }
 
 export const FEATURE_KEYS = [
@@ -65,9 +66,9 @@ export type AccountBackend = {
   removeApiKey: (provider: AuthProvider) => Promise<void>
   /** '' removes the override. */
   setBaseUrl: (provider: AuthProvider, url: string) => Promise<void>
-  startOAuth: (provider: AuthProvider) => OAuthFlow
+  startOAuth: (provider: OAuthProvider) => OAuthFlow
   /** Makes `provider`'s saved OAuth sign-in the auth for new sessions; throws when there is none. */
-  useOAuth: (provider: AuthProvider) => Promise<void>
+  useOAuth: (provider: OAuthProvider) => Promise<void>
   logout: () => Promise<void>
   readSettings: () => Promise<WebSettings>
   writeSettings: (
@@ -95,7 +96,8 @@ export function isValidBaseUrl(value: string): boolean {
   )
 }
 
-const providerSchema = z.enum(['anthropic', 'openai'])
+const providerSchema = z.enum(['anthropic', 'openai', 'gemini'])
+const oauthProviderSchema = z.enum(['anthropic', 'openai'])
 
 const apiKeyBodySchema = lazySchema(() =>
   z.object({
@@ -111,7 +113,8 @@ const apiKeyBodySchema = lazySchema(() =>
   }),
 )
 
-const oauthBodySchema = lazySchema(() => z.object({ provider: providerSchema }))
+const apiKeyDeleteSchema = lazySchema(() => z.object({ provider: providerSchema }))
+const oauthBodySchema = lazySchema(() => z.object({ provider: oauthProviderSchema }))
 const codeBodySchema = lazySchema(() =>
   z.object({ code: z.string().trim().min(1).max(4096) }),
 )
@@ -158,7 +161,7 @@ export function createAccountApi(
   { allowLocalNetwork }: { allowLocalNetwork: boolean },
 ): (req: Request, url: URL) => Promise<Response | undefined> {
   let pending:
-    | { provider: AuthProvider; url: string; manualUrl: string; flow: OAuthFlow }
+    | { provider: OAuthProvider; url: string; manualUrl: string; flow: OAuthFlow }
     | undefined
   let lastError: string | undefined
 
@@ -178,7 +181,7 @@ export function createAccountApi(
     pending = undefined
   }
 
-  async function startOAuth(provider: AuthProvider): Promise<Response> {
+  async function startOAuth(provider: OAuthProvider): Promise<Response> {
     cancelPending()
     lastError = undefined
     const flow = backend.startOAuth(provider)
@@ -224,7 +227,7 @@ export function createAccountApi(
       return account()
     }
     if (pathname === '/api/account/api-key' && method === 'DELETE') {
-      const parsed = oauthBodySchema().safeParse(await readJson(req))
+      const parsed = apiKeyDeleteSchema().safeParse(await readJson(req))
       if (!parsed.success) return errorResponse(400, 'Invalid provider')
       try {
         await backend.removeApiKey(parsed.data.provider)
