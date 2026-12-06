@@ -1539,6 +1539,29 @@ function getConfig<A>(
     if (errCode === 'ENOENT') {
       const backupPath = findMostRecentBackup(file)
       if (backupPath) {
+        // Another concurrent process may have initialized the config file and
+        // created its first backup between our ENOENT read and the backup scan.
+        // Re-read once so concurrent startup does not emit a false missing-file warning.
+        try {
+          const retryContent = fs.readFileSync(file, { encoding: 'utf-8' })
+          const parsedConfig = jsonParse(stripBOM(retryContent))
+          if (
+            onDiskRead &&
+            parsedConfig &&
+            typeof parsedConfig === 'object' &&
+            !Array.isArray(parsedConfig)
+          ) {
+            onDiskRead()
+          }
+          return {
+            ...createDefault(),
+            ...parsedConfig,
+          }
+        } catch (retryError) {
+          if (getErrnoCode(retryError) !== 'ENOENT') {
+            return createDefault()
+          }
+        }
         process.stderr.write(
           `\nClaude configuration file not found at: ${file}\n` +
             `A backup file exists at: ${backupPath}\n` +
