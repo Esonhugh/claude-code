@@ -137,13 +137,17 @@ test('superseded redraw during syncClients preserves previously published Client
       mount() { throw new Error('expected acquire') },
       reconcile() {},
       invalidatePlugin() {},
-      async dispose() {},
       acquire(_pane, rawNode) {
         const node = rawNode as { props: { key: string } }
         acquired++
         const isLive = node.props.key === 'counter'
-        return {
+        const handle = {
           ready: Promise.resolve(),
+          subscribe: () => () => {},
+          getSnapshot: () => ({ status: 'loading' as const }),
+          threw() {},
+          drawnAgain() {},
+          retain: () => handle,
           async update() {
             if (isLive) {
               liveUpdates++
@@ -161,6 +165,7 @@ test('superseded redraw during syncClients preserves previously published Client
             else disposedEphemeral++
           },
         }
+        return handle
       },
     },
   })
