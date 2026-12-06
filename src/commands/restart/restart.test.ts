@@ -73,6 +73,16 @@ describe('/restart', () => {
     )
   })
 
+  test.each([
+    [['--settings=/nonexistent/restart-settings.json']],
+    [['--mcp-config', '{"mcpServers":{}}', '/nonexistent/restart-settings.json']],
+  ])('refuses when a launch file in %p cannot be read', async (flags: string[]) => {
+    process.argv = [...argv.slice(0, 2), ...flags]
+    expect(await value()).toBe(
+      "Can't restart this session. It was started with /nonexistent/restart-settings.json, which can't be read now. Nothing was changed. To use the installed version, exit and start Claude Code again, then run /resume.",
+    )
+  })
+
   test('refuses while Remote Control is connected', async () => {
     expect(await value(context({ replBridgeConnected: true }))).toBe(
       "Can't restart while Remote Control is connected. To use the installed version, exit and start Claude Code again, then run /resume.",

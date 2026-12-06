@@ -15,17 +15,29 @@ import { canRestartTui, restartTui } from '../../utils/tuiRestart.js'
 const text = (value: string) => ({ type: 'text' as const, value })
 
 function unreadableLaunchFile(): string | undefined {
-  const args = process.argv.map(arg => arg.trim())
-  return args.find((arg, i) => {
-    const flag = args[i - 1]
-    if ((flag !== '--settings' && flag !== '--mcp-config') || arg === '' || arg.startsWith('{'))
-      return false
-    try {
-      return !statSync(isAbsolute(arg) ? arg : resolve(getOriginalCwd(), arg)).isFile()
-    } catch {
-      return true
-    }
+  const args = process.argv.flatMap(arg => {
+    const match = /^(--settings|--mcp-config)=(.*)$/s.exec(arg)
+    return match ? [match[1]!, match[2]!] : [arg]
   })
+  const files: string[] = []
+  args.forEach((arg, i) => {
+    if (arg === '--settings' && args[i + 1] !== undefined) files.push(args[i + 1]!)
+    if (arg === '--mcp-config')
+      for (const next of args.slice(i + 1)) {
+        if (next.startsWith('-')) break
+        files.push(next)
+      }
+  })
+  return files
+    .map(file => file.trim())
+    .find(file => {
+      if (file === '' || file.startsWith('{')) return false
+      try {
+        return !statSync(isAbsolute(file) ? file : resolve(getOriginalCwd(), file)).isFile()
+      } catch {
+        return true
+      }
+    })
 }
 
 export const call: LocalCommandCall = async (args, context) => {
