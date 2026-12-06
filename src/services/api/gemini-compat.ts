@@ -720,38 +720,12 @@ export function anthropicMessagesToGeminiContents(
   return contents
 }
 
-export type GeminiWebSearchDomains = {
-  allowedDomains?: string[]
-  blockedDomains?: string[]
-}
-
-function normalizeDomainList(raw: unknown): string[] | undefined {
-  if (!Array.isArray(raw)) return undefined
-  const domains: string[] = []
-  const seen = new Set<string>()
-  for (const item of raw) {
-    if (typeof item !== 'string') continue
-    const cleaned = item
-      .trim()
-      .toLowerCase()
-      .replace(/^https?:\/\//, '')
-      .replace(/\/.*$/, '')
-      .replace(/^\.+|\.+$/g, '')
-    if (cleaned && !seen.has(cleaned)) {
-      seen.add(cleaned)
-      domains.push(cleaned)
-    }
-  }
-  return domains.length > 0 ? domains : undefined
-}
-
 export function anthropicToolsToGeminiTools(
   tools?: BetaToolUnion[],
 ): {
   tools?: Array<Record<string, unknown>>
   hasFunctions: boolean
   hasUrlContext?: boolean
-  webSearchDomains?: GeminiWebSearchDomains
 } {
   if (!tools || tools.length === 0) {
     return { tools: undefined, hasFunctions: false }
@@ -760,8 +734,6 @@ export function anthropicToolsToGeminiTools(
   const functionDeclarations: Array<Record<string, unknown>> = []
   let hasWebSearch = false
   let hasUrlContext = false
-  let allowedDomains: string[] | undefined
-  let blockedDomains: string[] | undefined
 
   for (const rawTool of tools) {
     const tool = rawTool as unknown as Record<string, unknown>
@@ -771,10 +743,6 @@ export function anthropicToolsToGeminiTools(
       tool.type === 'web_search_20260209'
     ) {
       hasWebSearch = true
-      const allowed = normalizeDomainList(tool.allowed_domains)
-      const blocked = normalizeDomainList(tool.blocked_domains)
-      if (allowed) allowedDomains = allowed
-      if (blocked) blockedDomains = blocked
       continue
     }
     if (
@@ -809,19 +777,10 @@ export function anthropicToolsToGeminiTools(
     geminiTools.push({ urlContext: {} })
   }
 
-  const webSearchDomains =
-    allowedDomains || blockedDomains
-      ? {
-          ...(allowedDomains && { allowedDomains }),
-          ...(blockedDomains && { blockedDomains }),
-        }
-      : undefined
-
   return {
     tools: geminiTools.length > 0 ? geminiTools : undefined,
     hasFunctions: functionDeclarations.length > 0,
     ...(hasUrlContext && { hasUrlContext: true }),
-    ...(webSearchDomains && { webSearchDomains }),
   }
 }
 
@@ -914,92 +873,6 @@ export function buildGeminiResponseFormatConfig(outputConfig: unknown):
     }
   }
   return { responseMimeType: 'application/json' }
-}
-
-type GeminiSystemInstruction = { parts: Array<{ text: string }> }
-
-function appendWebSearchDomainInstructions(
-  systemInstruction: GeminiSystemInstruction | undefined,
-  webSearchDomains?: GeminiWebSearchDomains,
-): GeminiSystemInstruction | undefined {
-  if (
-    !webSearchDomains ||
-    (!webSearchDomains.allowedDomains?.length &&
-      !webSearchDomains.blockedDomains?.length)
-  ) {
-    return systemInstruction
-  }
-  const lines: string[] = []
-  if (webSearchDomains.allowedDomains?.length) {
-    const sites = webSearchDomains.allowedDomains
-      .map(d => `site:${d}`)
-      .join(' OR ')
-    lines.push(
-      `Web search domain restriction: ONLY search and cite sources from these domains (${webSearchDomains.allowedDomains.join(', ')}). Prefer queries scoped with (${sites}).`,
-    )
-  }
-  if (webSearchDomains.blockedDomains?.length) {
-    const excludes = webSearchDomains.blockedDomains
-      .map(d => `-site:${d}`)
-      .join(' ')
-    lines.push(
-      `Web search domain exclusion: Do NOT search or cite sources from these domains (${webSearchDomains.blockedDomains.join(', ')}). Exclude them with (${excludes}).`,
-    )
-  }
-  const constraintPart = { text: lines.join('\n') }
-  if (!systemInstruction) {
-    return { parts: [constraintPart] }
-  }
-  return { parts: [...systemInstruction.parts, constraintPart] }
-}
-
-function extractCitationHostname(url: string, title?: string): string | null {
-  try {
-    const host = new URL(url).hostname.toLowerCase().replace(/\.+$/, '')
-    if (
-      host &&
-      host !== 'vertexaisearch.cloud.google.com' &&
-      !host.endsWith('.vertexaisearch.cloud.google.com')
-    ) {
-      return host
-    }
-  } catch {
-    // Fall through to title check
-  }
-  if (title) {
-    const candidate = title
-      .trim()
-      .toLowerCase()
-      .replace(/^https?:\/\//, '')
-      .replace(/\/.*$/, '')
-      .replace(/\.+$/, '')
-    if (/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(candidate)) {
-      return candidate
-    }
-  }
-  return null
-}
-
-function matchesAnyDomain(hostname: string, domains: string[]): boolean {
-  return domains.some(
-    domain => hostname === domain || hostname.endsWith(`.${domain}`),
-  )
-}
-
-export function isWebSearchCitationAllowed(
-  url: string,
-  title: string | undefined,
-  domains?: GeminiWebSearchDomains,
-): boolean {
-  if (!domains) return true
-  const hostname = extractCitationHostname(url, title)
-  if (domains.blockedDomains?.length && hostname) {
-    if (matchesAnyDomain(hostname, domains.blockedDomains)) return false
-  }
-  if (domains.allowedDomains?.length && hostname) {
-    if (!matchesAnyDomain(hostname, domains.allowedDomains)) return false
-  }
-  return true
 }
 
 function isGeminiUrlRetrievalSuccess(status?: string): boolean {
@@ -1560,7 +1433,6 @@ async function connectGeminiSSE(options: {
   maxRetries: number
   controller: AbortController
   fetchImpl: typeof fetch
-  webSearchDomains?: GeminiWebSearchDomains
   onDone?: () => void
 }): Promise<GeminiSSEStream> {
   const stream = new GeminiSSEStream(
@@ -1656,21 +1528,15 @@ async function connectGeminiSSE(options: {
       if (Array.isArray(grounding.groundingChunks)) {
         for (const gChunk of grounding.groundingChunks) {
           const uri = gChunk?.web?.uri
-          const title =
-            typeof gChunk?.web?.title === 'string' && gChunk.web.title
-              ? gChunk.web.title
-              : undefined
-          if (
-            typeof uri === 'string' &&
-            uri &&
-            !seenCitationUrls.has(uri) &&
-            isWebSearchCitationAllowed(uri, title, options.webSearchDomains)
-          ) {
+          if (typeof uri === 'string' && uri && !seenCitationUrls.has(uri)) {
             seenCitationUrls.add(uri)
             webSearchCitations.push({
               type: 'web_search_result',
               url: uri,
-              title: title ?? uri,
+              title:
+                typeof gChunk.web.title === 'string' && gChunk.web.title
+                  ? gChunk.web.title
+                  : uri,
             })
           }
         }
@@ -2122,12 +1988,8 @@ export function createGeminiCompatClient(options: {
     create(params: any, requestOptions?: { signal?: AbortSignal }): any {
       const model = normalizeGeminiModelId(params.model)
       const contents = anthropicMessagesToGeminiContents(params.messages ?? [])
-      const { tools, hasFunctions, webSearchDomains } =
-        anthropicToolsToGeminiTools(params.tools)
-      const systemInstruction = appendWebSearchDomainInstructions(
-        serializeGeminiSystemInstruction(params.system),
-        webSearchDomains,
-      )
+      const systemInstruction = serializeGeminiSystemInstruction(params.system)
+      const { tools, hasFunctions } = anthropicToolsToGeminiTools(params.tools)
       const toolConfig = anthropicToolChoiceToGeminiToolConfig(
         params.tool_choice,
         hasFunctions,
@@ -2229,7 +2091,6 @@ export function createGeminiCompatClient(options: {
           maxRetries: options.maxRetries,
           controller,
           fetchImpl,
-          webSearchDomains,
           onDone: () => clearTimeout(timeout),
         })
       }

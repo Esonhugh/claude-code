@@ -125,7 +125,7 @@ CLAUDE_CODE_USE_GEMINI=1 \
 | 思考与 `/effort` | Gemini 3 / 4 使用 `thinkingLevel`（`MINIMAL`/`LOW`/`MEDIUM`/`HIGH`，其中 Pro 系列最低为 `LOW`），Gemini 2.5 使用 `thinkingBudget`（其中 2.5 Pro 最低为 `128`），二者绝不混发；Gemini 1.x / 2.0 省略 `thinkingConfig` |
 | Thought Signature | 跨轮次保留 `thought`、`tool_use`（`functionCall`）和 `text` 上的 `thoughtSignature`；`/login` 切换凭据时自动清除旧签名 |
 | Structured Outputs | 放行 `modelSupportsStructuredOutputs`，自动将 `output_config.format`（`json_schema`）映射为 `generationConfig.responseMimeType: "application/json"` 与清洗后的 `responseSchema`（支持 `--json-schema` 与 SDK 结构化输出） |
-| `WebSearch` | 自动映射为 Gemini 原生 Google Search grounding（`googleSearch: {}`），支持 `allowed_domains` / `blocked_domains` 约束与引用过滤，并将 `groundingMetadata` 还原为标准搜索结果与引用 |
+| `WebSearch` | 自动映射为 Gemini 原生 Google Search grounding（`googleSearch: {}`），并将 `groundingMetadata` 还原为标准搜索结果与引用 |
 | `WebFetch`（URL Context） | 协议层映射 `url_context` / `web_fetch_*` 到 Gemini 原生 `{ urlContext: {} }` 并解析 `urlContextMetadata`；默认在 `WebFetch` 本地抓取遇 HTTP/网络错误（非域名黑名单/出口代理拦截）时自动回退到 Gemini URL Context，也可通过 `GEMINI_USE_URL_CONTEXT=1` 优先走服务端抓取（`GEMINI_USE_URL_CONTEXT=0` 关闭回退） |
 | Auto Mode | 显式放行 Gemini 2.5+ / 3+ / 4+；针对不可完全关闭 thinking 的 Gemini Pro 模型自动预留输出 headroom 并将 thinking 压到最低合法档位（`128` / `LOW`），避免 Stage 1 分类器被 thinking token 耗尽 |
 | 多模态 | 支持用户消息与工具返回值（`functionResponse.parts`）中的 base64 图片与 PDF |

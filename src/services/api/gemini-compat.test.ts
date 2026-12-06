@@ -10,7 +10,6 @@ import {
   createGeminiCompatClient,
   geminiUsageToAnthropicUsage,
   getGeminiApiBaseURL,
-  isWebSearchCitationAllowed,
   normalizeGeminiBaseURL,
   normalizeGeminiModelId,
   sanitizeSchemaForGemini,
@@ -836,7 +835,7 @@ describe('createGeminiCompatClient streaming, grounding, caching, and error hand
   })
 })
 
-describe('Gemini Pro thinking floor, Structured Outputs, URL Context, WebSearch domains, and Auto Mode', () => {
+describe('Gemini Pro thinking floor, Structured Outputs, URL Context, and Auto Mode', () => {
   test('enforces Pro minimum thinking floor while allowing Flash to disable/minimize thinking', () => {
     expect(isGeminiAlwaysOnThinkingModel('gemini-2.5-pro')).toBe(true)
     expect(isGeminiAlwaysOnThinkingModel('models/gemini-3.1-pro-preview')).toBe(
@@ -1008,102 +1007,6 @@ describe('Gemini Pro thinking floor, Structured Outputs, URL Context, WebSearch 
       type: 'web_fetch_tool_result_error',
       error_code: 'url_not_accessible',
     })
-  })
-
-  test('injects WebSearch allowed/blocked domain instructions and filters grounding citations', async () => {
-    expect(
-      isWebSearchCitationAllowed(
-        'https://docs.python.org/3/library/json.html',
-        'JSON',
-        { allowedDomains: ['python.org'] },
-      ),
-    ).toBe(true)
-    expect(
-      isWebSearchCitationAllowed(
-        'https://vertexaisearch.cloud.google.com/grounding-api-redirect/abc',
-        'docs.python.org',
-        { allowedDomains: ['python.org'] },
-      ),
-    ).toBe(true)
-    expect(
-      isWebSearchCitationAllowed(
-        'https://spam.example.com/page',
-        'spam.example.com',
-        { blockedDomains: ['example.com'] },
-      ),
-    ).toBe(false)
-
-    let capturedBody: any
-    const fetchMock: typeof fetch = (async (_input, init) => {
-      capturedBody = init?.body ? JSON.parse(String(init.body)) : undefined
-      return makeSSEResponse([
-        {
-          candidates: [
-            {
-              content: { role: 'model', parts: [{ text: 'Results' }] },
-              groundingMetadata: {
-                webSearchQueries: ['site:python.org json'],
-                groundingChunks: [
-                  {
-                    web: {
-                      uri: 'https://docs.python.org/3/library/json.html',
-                      title: 'docs.python.org',
-                    },
-                  },
-                  {
-                    web: {
-                      uri: 'https://other.invalid/json',
-                      title: 'other.invalid',
-                    },
-                  },
-                ],
-              },
-              finishReason: 'STOP',
-            },
-          ],
-          usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 10 },
-        },
-      ])
-    }) as typeof fetch
-
-    const client = createGeminiCompatClient({
-      apiKey: 'test-key',
-      maxRetries: 0,
-      timeout: 5000,
-      fetchOverride: fetchMock,
-    })
-
-    const res = (await client.beta.messages.create({
-      model: 'gemini-3-flash-preview',
-      max_tokens: 256,
-      stream: false,
-      system: [{ type: 'text', text: 'Search helper' }],
-      messages: [{ role: 'user', content: 'python json docs' }],
-      tools: [
-        {
-          type: 'web_search_20250305',
-          name: 'web_search',
-          allowed_domains: ['https://Python.org/'],
-        },
-      ],
-    } as any)) as any
-
-    const sysTexts = capturedBody.systemInstruction.parts.map(
-      (p: any) => p.text,
-    )
-    expect(sysTexts.some((t: string) => t.includes('site:python.org'))).toBe(
-      true,
-    )
-    const searchResultBlock = res.content.find(
-      (b: any) => b.type === 'web_search_tool_result',
-    )
-    expect(searchResultBlock.content).toEqual([
-      {
-        type: 'web_search_result',
-        url: 'https://docs.python.org/3/library/json.html',
-        title: 'docs.python.org',
-      },
-    ])
   })
 
   test('enables Structured Outputs under Gemini provider', () => {
