@@ -523,40 +523,42 @@ function PluginConfigForm({ z, flash, id, done }: Pick<ExtProps, 'z' | 'flash'> 
         </div>
       </div>
       {!keys.length && <p className="note">{z('这个插件没有可设置的选项。')}</p>}
-      {keys.map(key => {
-        const field = config.schema[key]!
-        const set = config.configured.includes(key)
-        const choices = config.choices[key]
-        const input = choices ? (
-          <select name={key} value={values[key] ?? ''} onChange={e => setValues({ ...values, [key]: e.target.value })}>
-            {choices.map(c => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
-        ) : (
-          <input
-            name={key}
-            type={field.sensitive ? 'password' : field.type === 'number' ? 'number' : 'text'}
-            autoComplete="off"
-            placeholder={field.sensitive && set ? z('已设置，留空保持不变') : ''}
-            value={values[key] ?? ''}
-            onChange={e => setValues({ ...values, [key]: e.target.value })}
-          />
-        )
-        return (
-          <label className="xrow" key={key}>
-            <div>
-              <b>{field.title || key}</b>
-              {field.required && <span className="note"> {z('必填')}</span>}
-              {field.description && <small>{field.description}</small>}
-            </div>
-            <div className="acts">{input}</div>
-          </label>
-        )
-      })}
-      <div className="btns">
+      <div>
+        {keys.map(key => {
+          const field = config.schema[key]!
+          const set = config.configured.includes(key)
+          const choices = config.choices[key]
+          const input = choices ? (
+            <select name={key} value={values[key] ?? ''} onChange={e => setValues({ ...values, [key]: e.target.value })}>
+              {choices.map(c => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input
+              name={key}
+              type={field.sensitive ? 'password' : field.type === 'number' ? 'number' : 'text'}
+              autoComplete="off"
+              placeholder={field.sensitive && set ? z('已设置，留空保持不变') : ''}
+              value={values[key] ?? ''}
+              onChange={e => setValues({ ...values, [key]: e.target.value })}
+            />
+          )
+          return (
+            <label className="xrow" key={key}>
+              <div>
+                <b>{field.title || key}</b>
+                {field.required && <span className="note"> {z('必填')}</span>}
+                {field.description && <small>{field.description}</small>}
+              </div>
+              <div className="acts">{input}</div>
+            </label>
+          )
+        })}
+      </div>
+      <div className="btns form-btns">
         <button className="btn" type="button" onClick={done}>
           {z('取消')}
         </button>
@@ -626,7 +628,8 @@ export function PluginsBody({ z, flash, control, lang, openai }: ExtProps & { op
       {z('配置')}
     </button>
   )
-  let rows: ReactNode = null
+  let rows: ReactNode
+  let tabAction: ReactNode = null
   if (error) rows = <p className="note">{error}</p>
   else if (!data) rows = <p className="note">{z('加载中…')}</p>
   else if (configuring) {
@@ -777,48 +780,56 @@ export function PluginsBody({ z, flash, control, lang, openai }: ExtProps & { op
         ? failed.map(f => z(`刷新失败：${f.name}: ${f.error}`)).join('\n')
         : z('已刷新全部市场源')
     }
+    if (data.marketplaces.length > 1) {
+      tabAction = (
+        <button
+          className="settab-act"
+          type="button"
+          data-mk-refresh-all
+          disabled={!!busy}
+          onClick={() => void run('mk-all', () => ext.refreshMarketplaces(), refreshedAll)}
+        >
+          {z(busy === 'mk-all' ? '刷新中…' : '全部刷新')}
+        </button>
+      )
+    }
     rows = (
       <>
         <Problems z={z} data={{ ...data, errors: data.errors.filter(e => e.source === 'known_marketplaces.json'), notes: [] }} />
-        {data.marketplaces.map(m => (
-          <div className="xrow" key={m.name}>
-            <div>
-              <b>{m.name}</b> {m.official && <span className="badge completed">{z('官方')}</span>}
-              <small className="mono">{m.url}</small>
-            </div>
-            <div className="acts">
-              <button
-                className="btn"
-                type="button"
-                data-mk-refresh={m.name}
-                disabled={!!busy}
-                onClick={() => void run(m.name, () => ext.marketplace(m.name, 'refresh'), `已刷新 ${m.name}`)}
-              >
-                {z('刷新')}
-              </button>
-              {!m.official && (
+        <div>
+          {data.marketplaces.map(m => (
+            <div className="xrow" key={m.name}>
+              <div>
+                <b>{m.name}</b> {m.official && <span className="badge completed">{z('官方')}</span>}
+                <small className="mono">{m.url}</small>
+              </div>
+              <div className="acts">
                 <button
                   className="btn"
                   type="button"
-                  data-mk-remove={m.name}
-                  title={z('移除会同时从命令行、网页版和桌面版移除这个市场源及其插件')}
+                  data-mk-refresh={m.name}
                   disabled={!!busy}
-                  onClick={() => void run(m.name, () => ext.marketplace(m.name, 'remove'), removed(m.name))}
+                  onClick={() => void run(m.name, () => ext.marketplace(m.name, 'refresh'), `已刷新 ${m.name}`)}
                 >
-                  {z('移除')}
+                  {z('刷新')}
                 </button>
-              )}
+                {!m.official && (
+                  <button
+                    className="btn"
+                    type="button"
+                    data-mk-remove={m.name}
+                    title={z('移除会同时从命令行、网页版和桌面版移除这个市场源及其插件')}
+                    disabled={!!busy}
+                    onClick={() => void run(m.name, () => ext.marketplace(m.name, 'remove'), removed(m.name))}
+                  >
+                    {z('移除')}
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
-        ))}
-        {data.marketplaces.length > 1 && (
-          <div className="btns">
-            <button className="btn" type="button" data-mk-refresh-all disabled={!!busy} onClick={() => void run('mk-all', () => ext.refreshMarketplaces(), refreshedAll)}>
-              {z('全部刷新')}
-            </button>
-          </div>
-        )}
-        <form className="memsearch" id="mk-add" style={{ marginTop: 8 }} onSubmit={add}>
+          ))}
+        </div>
+        <form className="memsearch mk-add" id="mk-add" onSubmit={add}>
           <input
             id="mk-src"
             placeholder={z(data.localSources ? '添加市场源：owner/repo、git URL、ssh 地址或本地路径' : '添加市场源：owner/repo 或 git URL')}
@@ -851,6 +862,7 @@ export function PluginsBody({ z, flash, control, lang, openai }: ExtProps & { op
             {z(l)}
           </button>
         ))}
+        {tabAction}
       </div>
       <div>{rows}</div>
     </>
@@ -906,7 +918,7 @@ export function ModsBody({ z, flash, control }: ExtProps) {
           value={edit.source}
           onChange={e => setEdit({ mod: m, source: e.target.value })}
         />
-        <div className="btns">
+        <div className="btns form-btns">
           <button className="btn" type="button" data-mod-cancel onClick={() => setEdit(undefined)}>
             {z('取消')}
           </button>

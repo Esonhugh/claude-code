@@ -448,22 +448,30 @@ h1, h2, h3 { text-wrap: balance; margin: 0 }
 /* A long folder wraps in its own column instead of squeezing the label to one character a line. */
 .setrow .pj-cwd { max-width: min(320px, 50vw); overflow-wrap: anywhere; text-align: right }
 .setrow b { font-weight: 500 } .setrow small { display: block; color: var(--muted); font-size: 12px }
-.setrow select { font: inherit; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg) }
+.setrow select, .memsearch select, .xrow select, .arthead select, .card.elicit select, .askdock select { appearance: none; -webkit-appearance: none; font: inherit; border: 1px solid var(--line); border-radius: 8px; background: var(--bg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23888' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 10px center; color: var(--fg); cursor: pointer }
+.setrow select option, .memsearch select option, .xrow select option, .arthead select option, .card.elicit select option, .askdock select option { background: var(--surface); color: var(--fg) }
+.setrow select { padding: 5px 28px 5px 10px }
 .switch { width: 36px; height: 20px; border-radius: 10px; border: 0; background: var(--line); position: relative; padding: 0 }
 .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--surface); transition: left .15s }
 .switch[aria-checked="true"] { background: var(--accent) } .switch[aria-checked="true"]::after { left: 18px }
-.settabs { display: flex; gap: 4px; flex-wrap: wrap; position: sticky; top: -14px; z-index: 2; margin: -14px -16px 0; padding: 12px 16px 10px; background: var(--surface); border-bottom: 1px solid var(--line) }
+.settabs { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; position: sticky; top: -14px; z-index: 2; margin: -14px -16px 0; padding: 12px 16px 10px; background: var(--surface); border-bottom: 1px solid var(--line) }
 .settabs button { border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 3px 11px; font-size: 12.5px }
 .settabs button[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent) }
+.settabs button.settab-act { margin-left: auto; border-radius: 6px; padding: 3px 10px; color: var(--muted) }
+.settabs button.settab-act:hover:not(:disabled) { color: var(--fg); border-color: var(--muted) }
 .memgrid { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 12px; min-height: 0 }
 .memlist { display: flex; flex-direction: column; gap: 2px }
 .memlist button { border: 0; background: transparent; text-align: left; padding: 7px 8px; border-radius: 6px; display: grid; gap: 1px }
 .memlist button[aria-current="true"] { background: var(--sunken) }
 .memlist small { color: var(--muted); font-size: 11.5px }
-.memsearch { display: flex; gap: 8px; align-items: center; flex-wrap: wrap }
+.memsearch { display: flex; gap: 8px; align-items: stretch; flex-wrap: wrap }
 .memidx { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 12px; color: var(--muted) }
 .memlist .grp-h, .hist-hits .grp-h { padding: 8px 8px 2px } .hist-hits .sess small { white-space: normal }
 .memsearch input { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; background: var(--bg); color: var(--fg); font: inherit }
+.memsearch select { flex: none; padding: 7px 28px 7px 10px }
+.memsearch .btn { flex: none; border-radius: 8px; padding: 7px 14px }
+.memsearch .note, .memsearch .switch, .memsearch .seg { align-self: center }
+.mk-add { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line) }
 mark { background: var(--warn-soft); color: inherit; border-radius: 2px; padding: 0 1px }
 .memview { background: var(--sunken); border-radius: 8px; padding: 10px 12px; margin: 0; white-space: pre-wrap; font-size: 12px; min-width: 0; overflow: auto; max-height: 420px }
 
@@ -476,7 +484,7 @@ body.art .app { grid-template-columns: var(--left-w, 220px) minmax(0, 1fr) var(-
 .arthead .nm { display: flex; flex-direction: column; min-width: 0; flex: 1 1 200px } .arthead .nm b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: none }
 .arthead .nm small { color: var(--muted); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .arthead .grp { display: flex; gap: 4px; align-items: center; flex-wrap: wrap } .arthead .btn { padding: 3px 9px; font-size: 12.5px } .arthead .nav { color: var(--muted); font-size: 12.5px; white-space: nowrap }
-.arthead select { border: 1px solid var(--line); border-radius: 8px; padding: 3px 6px; background: var(--bg); color: var(--fg); font: inherit; font-size: 12.5px }
+.arthead select { padding: 3px 24px 3px 8px; font-size: 12.5px; background-position: right 8px center }
 .artbody { flex: 1; overflow: auto; padding: 16px; display: flex; flex-direction: column; gap: 10px; align-items: stretch; min-height: 0 }
 .artbody .imgprev svg { max-width: 100% } .artbody .imgprev.actual svg { width: 640px; max-width: none }
 .artframe { margin: 0 auto; width: 100%; flex: 1; min-height: 480px; border: 1px solid var(--line); border-radius: 8px; background: #fff; transition: width .2s }
@@ -591,6 +599,9 @@ button.chip { cursor: pointer; font: inherit; color: inherit }
 .xrow .tags { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px }
 .xrow .tag { font-size: 11px; padding: 0 7px; border-radius: 999px; background: var(--sunken); color: var(--muted) }
 .xrow .acts { display: flex; gap: 6px; align-items: center }
+.xrow input:not([type="checkbox"]) { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; background: var(--bg); color: var(--fg); font: inherit; width: 220px; max-width: 100% }
+.xrow select { padding: 6px 28px 6px 10px; width: 220px; max-width: 100% }
+.form-btns { margin-top: 12px; justify-content: flex-end }
 .grp-h { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 10px 8px 2px }
 .dialog-wide { width: min(860px, calc(100vw - 32px)) }
 .dialog > div.xl { width: min(1120px, 100%); max-height: min(860px, 100%) }
@@ -659,7 +670,7 @@ button.chip { cursor: pointer; font: inherit; color: inherit }
 .chan-badge { display: inline-block; font-size: 11px; font-weight: 600; color: var(--surface); background: var(--chan); border-radius: 4px; padding: 0 6px; margin-right: 4px }
 .approve .relay { font-size: 12px }
 .card.elicit { border-color: var(--accent); gap: 8px }
-.card.elicit select { font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); max-width: 260px }
+.card.elicit select { padding: 5px 28px 5px 10px; max-width: 260px }
 .wphase { border: 0; background: transparent; padding: 2px 4px; margin: -2px -4px; border-radius: 4px; font: inherit; display: inline-flex; gap: 6px; align-items: center; cursor: pointer; color: inherit }
 .wphase:hover, .wphase[aria-pressed="true"] { background: var(--sunken) }
 .wcard[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset }
@@ -775,7 +786,7 @@ body.hist #goal-wrap + .footwrap { margin-left: auto }
 .askdock .opt2[aria-selected="true"] { background: var(--accent-soft); border-color: var(--accent) }
 .askdock .opt2 small { margin-left: auto; color: var(--muted); font-size: 12px }
 .askdock .afoot { font-size: 11.5px; color: var(--muted); display: flex; gap: 10px; flex-wrap: wrap }
-.askdock select { font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); max-width: 280px }
+.askdock select { padding: 6px 28px 6px 10px; max-width: 280px }
 .ask-ref { display: flex; gap: 8px; align-items: center; font-size: 13px; color: var(--muted); border: 1px dashed var(--line); border-radius: 8px; padding: 7px 10px }
 
 /* ---------- fonts: IBM Plex, latin only (OFL, web/src/fonts/OFL.txt); CJK falls back to the system fonts in --f-ui ---------- */
@@ -1134,8 +1145,9 @@ body.proj .main, body.proj .side, body.proj .artview, body.proj #panel-btn { dis
 .pjform .setrow.col { grid-template-columns: minmax(0, 1fr) }
 .cfg-editor { display: grid; grid-template-columns: minmax(0, 1fr) }
 .cfg-editor .grp-h { margin-left: 0 }
-.cfg-add { display: flex; gap: 6px; padding: 8px 0 }
+.cfg-add { display: flex; gap: 8px; padding: 8px 0; align-items: stretch }
 .cfg-add input { flex: 1; min-width: 0 }
+.cfg-add .btn { flex: none; border-radius: 8px; padding: 6px 14px }
 .cfg-check { cursor: pointer }
 .cfg-check input { width: auto }
 .pv-seg { display: none }
