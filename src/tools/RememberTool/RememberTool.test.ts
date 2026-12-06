@@ -43,9 +43,12 @@ test('each action needs its own fields and rejects the other action\'s', async (
 test('a name is one file in the memory directory', async () => {
   // The file name is accepted for the name.
   expect(await validate({ action: 'forget', name: 'ci.md', reason: 'wrong' })).toEqual({ result: true })
-  for (const name of ['../ci', 'team/ci', 'MEMORY', '', '.hidden']) {
+  for (const name of ['../ci', 'team/ci', 'MEMORY', 'memory', 'Memory', 'mEmOrY', 'memory.md', 'Memory.MD', '', '.hidden']) {
     expect(await validate({ action: 'remember', name, ...fact })).toMatchObject({ result: false })
+    expect(await validate({ action: 'forget', name, reason: 'wrong' })).toMatchObject({ result: false })
   }
+  expect(await validate({ action: 'forget', name: 'ci', reason: 'wrong', replacedBy: 'memory' })).toMatchObject({ result: false })
+  expect(await validate({ action: 'forget', name: 'ci', reason: 'wrong', replacedBy: 'CI' })).toMatchObject({ result: false })
 })
 
 test('forgetting a memory this project does not have says where names come from', async () => {

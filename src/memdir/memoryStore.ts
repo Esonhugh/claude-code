@@ -13,15 +13,31 @@ import type { MemoryType } from './memoryTypes.js'
 import { getAutoMemPath, getAutoMemTrashDir, isSqliteMemoryEnabled } from './paths.js'
 
 const ENTRYPOINT_NAME = 'MEMORY.md'
+const ENTRYPOINT_STEM_LOWER = 'memory'
 
 /** How long a replaced or forgotten version stays in the trash. */
 const TRASH_RETENTION_DAYS = 30
+
+/**
+ * `MEMORY` in any letter case collides with `MEMORY.md` on case-insensitive
+ * file systems (macOS APFS default, Windows NTFS).
+ */
+export function isReservedMemoryName(name: string): boolean {
+  return name.trim().replace(/\.md$/i, '').toLowerCase() === ENTRYPOINT_STEM_LOWER
+}
+
+function assertNotReservedMemoryName(name: string): void {
+  if (isReservedMemoryName(name)) {
+    throw new Error(`"${name}" is reserved for the ${ENTRYPOINT_NAME} index.`)
+  }
+}
 
 export function memoryFilePath(name: string): string {
   return join(getAutoMemPath(), `${name}.md`)
 }
 
 export async function memoryExists(name: string): Promise<boolean> {
+  if (isReservedMemoryName(name)) return false
   return (await readIfExists(memoryFilePath(name))) !== null
 }
 
@@ -122,6 +138,7 @@ export async function rememberMemory(memory: {
   type: MemoryType
   body: string
 }): Promise<RememberResult> {
+  assertNotReservedMemoryName(memory.name)
   const path = memoryFilePath(memory.name)
   const description = yamlLine(memory.description)
   const text = [
@@ -156,6 +173,8 @@ export type ForgetResult = {
 }
 
 export async function forgetMemory(memory: { name: string; reason: string; replacedBy?: string }): Promise<ForgetResult> {
+  assertNotReservedMemoryName(memory.name)
+  if (memory.replacedBy !== undefined) assertNotReservedMemoryName(memory.replacedBy)
   const dir = getAutoMemPath()
   const path = memoryFilePath(memory.name)
   const content = await readFile(path, 'utf8')
@@ -174,11 +193,11 @@ export async function forgetMemory(memory: { name: string; reason: string; repla
   const link = `[[${memory.name}]]`
   const result: ForgetResult = { relinked: [], linking: [] }
   for (const file of await listFilesRecursive(dir)) {
-    if (!file.endsWith('.md') || file === ENTRYPOINT_NAME) continue
+    if (!file.endsWith('.md') || basename(file).toLowerCase() === ENTRYPOINT_NAME.toLowerCase()) continue
     const text = await readFile(join(dir, file), 'utf8')
     if (!text.includes(link)) continue
     // The replacement keeps its own mention: pointing it at itself says nothing.
-    if (memory.replacedBy && file !== `${memory.replacedBy}.md`) {
+    if (memory.replacedBy && file.toLowerCase() !== `${memory.replacedBy}.md`.toLowerCase()) {
       await writeAtomic(join(dir, file), text.replaceAll(link, `[[${memory.replacedBy}]]`))
       result.relinked.push(basename(file, '.md'))
     } else {

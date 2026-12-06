@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { setOriginalCwd } from '../bootstrap/state.js'
 import { parseFrontmatter } from '../utils/frontmatterParser.js'
 import { buildMemoryIndex, memoryLastUsed, resetMemoryIndexForTesting, searchMemory } from './memoryIndex.js'
-import { forgetMemory, memoryFilePath, rememberMemory } from './memoryStore.js'
+import { forgetMemory, memoryExists, memoryFilePath, rememberMemory } from './memoryStore.js'
 import { unusedDaysOnUse } from './memoryUse.js'
 import { getAutoMemPath, getAutoMemTrashDir, isSqliteMemoryEnabled } from './paths.js'
 
@@ -169,4 +169,18 @@ test('the usage record outlives an index rebuild and goes with a forgotten memor
   await forgetMemory({ name: 'dropped', reason: 'wrong' })
   await searchMemory({ query: 'fact', scopes: ['project'], limit: 5 })
   expect([...memoryLastUsed(paths).keys()]).toEqual([memoryFilePath('kept')])
+})
+
+test('store refuses MEMORY in any case so MEMORY.md is never overwritten or deleted on case-insensitive filesystems', async () => {
+  await save('release-branch', 'Releases are cut from main.')
+  const indexBefore = read('MEMORY.md')
+  for (const bad of ['MEMORY', 'memory', 'Memory', 'mEmOrY', 'memory.md']) {
+    expect(await memoryExists(bad)).toBe(false)
+    await expect(save(bad, 'Should never overwrite index.')).rejects.toThrow('reserved')
+    await expect(forgetMemory({ name: bad, reason: 'wrong' })).rejects.toThrow('reserved')
+    await expect(forgetMemory({ name: 'release-branch', reason: 'wrong', replacedBy: bad })).rejects.toThrow('reserved')
+  }
+  expect(read('MEMORY.md')).toBe(indexBefore)
+  expect(existsSync(memoryFilePath('release-branch'))).toBe(true)
+  expect(trash()).toEqual([])
 })

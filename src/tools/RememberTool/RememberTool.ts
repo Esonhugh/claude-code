@@ -6,6 +6,7 @@ import { Text } from '../../ink.js'
 import {
   forgetMemory,
   type ForgetResult,
+  isReservedMemoryName,
   memoryExists,
   rememberMemory,
   type RememberResult,
@@ -55,7 +56,7 @@ function memoryName(raw: string): string {
 }
 
 function isMemoryName(name: string): boolean {
-  return /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name) && name !== 'MEMORY'
+  return /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name) && !isReservedMemoryName(name)
 }
 
 function invalid(message: string): ValidationResult {
@@ -133,7 +134,7 @@ ${find}: correct that memory instead of saving a second one, and forget one that
     if (!input.reason?.trim()) return invalid('action "forget" needs a reason.')
     if (input.replacedBy !== undefined) {
       const replacedBy = memoryName(input.replacedBy)
-      if (!isMemoryName(replacedBy) || replacedBy === name) {
+      if (!isMemoryName(replacedBy) || replacedBy.toLowerCase() === name.toLowerCase()) {
         return invalid('replacedBy must be the name of another memory.')
       }
     }
