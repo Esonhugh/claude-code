@@ -1,7 +1,7 @@
 import type { ModelName } from './model.js'
 import type { APIProvider } from './providers.js'
 
-export type ModelConfigProvider = Exclude<APIProvider, 'openai'>
+export type ModelConfigProvider = Exclude<APIProvider, 'openai' | 'gemini'>
 export type ModelConfig = Record<ModelConfigProvider, ModelName>
 
 // @[MODEL LAUNCH]: Add a new CLAUDE_*_CONFIG constant here. Double check the correct model strings
@@ -166,6 +166,13 @@ export const OPENAI_MODEL_CONFIG = {
   opus: 'gpt-5.6-sol',
   sonnet: 'gpt-5.6-terra',
   haiku: 'gpt-5.6-luna',
+} as const
+
+export const GEMINI_MODEL_CONFIG = {
+  default: 'gemini-4-carbon',
+  opus: 'gemini-4-carbon',
+  sonnet: 'gemini-4-neon',
+  haiku: 'gemini-4-hydrogen',
 } as const
 
 // @[MODEL LAUNCH]: Register the new config here.

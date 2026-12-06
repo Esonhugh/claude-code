@@ -7,6 +7,7 @@ import {
   getAnthropicApiKey,
   getApiKeyFromApiKeyHelper,
   getClaudeAIOAuthTokens,
+  getGeminiAuthInfo,
   getOpenAIApiKey,
   isClaudeAISubscriber,
   refreshAndGetAwsCredentials,
@@ -37,6 +38,7 @@ import {
   decodeRequestBody,
   patchCchInRequestBody,
 } from './cchAttestation.js'
+import { createGeminiCompatClient } from './gemini-compat.js'
 import { createOpenAICompatClient } from './openai-compat.js'
 
 
@@ -121,10 +123,11 @@ export async function getAnthropicClient({
   const defaultHeaders: { [key: string]: string } = {
     'x-app': 'cli',
     'User-Agent': getUserAgent(isClaudeAIOAuth ? versions.ClaudeOAuthClientVersion : versions.ClaudeApiClientVersion),
-    // Anthropic SDK identity; the OpenAI-compatible client is not that SDK.
-    ...(getAPIProvider() !== 'openai' && {
-      'X-Stainless-Package-Version': versions.ClaudeSDKVersion,
-    }),
+    // Anthropic SDK identity; third-party compat clients are not that SDK.
+    ...(getAPIProvider() !== 'openai' &&
+      getAPIProvider() !== 'gemini' && {
+        'X-Stainless-Package-Version': versions.ClaudeSDKVersion,
+      }),
     'X-Claude-Code-Session-Id': getSessionId(),
     ...(isClaudeAIOAuth && {
       'X-Stainless-Lang': 'js',
@@ -204,6 +207,25 @@ export async function getAnthropicClient({
       promptCacheKey: openAITurnScope?.identity.promptCacheKey ?? getSessionId(),
       turnScope: openAITurnScope,
       enableWebSocket: true,
+    })
+  }
+  if (getAPIProvider() === 'gemini') {
+    const geminiAuth = getGeminiAuthInfo()
+    if (!geminiAuth) {
+      throw new Error(
+        'CLAUDE_CODE_USE_GEMINI=1 but no Gemini API key found. ' +
+          'Set GEMINI_API_KEY or run /login in an interactive session to configure Gemini.',
+      )
+    }
+    logForDebugging('[API:auth] Using Gemini-compatible client')
+    return createGeminiCompatClient({
+      apiKey: geminiAuth.apiKey,
+      baseUrl: geminiAuth.baseUrl,
+      maxRetries,
+      timeout: ARGS.timeout,
+      defaultHeaders,
+      fetchOverride: resolvedFetch as typeof fetch | undefined,
+      sessionKey: getSessionId(),
     })
   }
   if (isEnvTruthy(process.env.CLAUDE_CODE_USE_BEDROCK)) {

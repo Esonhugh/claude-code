@@ -294,7 +294,9 @@ export function ModelPicker({
             {headerText ??
               (getAPIProvider() === 'openai'
                 ? 'Switch between OpenAI models. Your pick becomes the default for new sessions. For other model names, specify with --model.'
-                : 'Switch between Claude models. Your pick becomes the default for new sessions. For other/previous model names, specify with --model.')}
+                : getAPIProvider() === 'gemini'
+                  ? 'Switch between Gemini models. Your pick becomes the default for new sessions. For other model names, specify with --model.'
+                  : 'Switch between Claude models. Your pick becomes the default for new sessions. For other/previous model names, specify with --model.')}
           </Text>
           {sessionModel && (
             <Text dimColor>

@@ -175,6 +175,10 @@ export function modelSupportsContextManagement(model: string): boolean {
 export function modelSupportsStructuredOutputs(model: string): boolean {
   const canonical = getCanonicalName(model)
   const provider = getAPIProvider()
+  // Gemini supports native structured JSON outputs via responseMimeType + responseSchema.
+  if (provider === 'gemini') {
+    return true
+  }
   // Structured outputs only supported on firstParty and Foundry (not Bedrock/Vertex yet)
   if (provider !== 'firstParty' && provider !== 'foundry') {
     return false
@@ -204,6 +208,10 @@ export function modelSupportsAutoMode(model: string): boolean {
     // providers also leave out the 4-6 models and Haiku.
     if (!isAnt()) {
       if (getAPIProvider() === 'openai') return isApproveForMeAvailable()
+      if (getAPIProvider() === 'gemini') {
+        const normalized = model.replace(/^models\//i, '').toLowerCase()
+        return !/^gemini-(?:1\.|2\.0)/i.test(normalized)
+      }
       const canonical = getCanonicalName(model)
       if (isModelOlderThan(canonical, 'claude-opus-4-6')) return false
       return getAPIProvider() === 'firstParty' || !(canonical === 'claude-opus-4-6' ||

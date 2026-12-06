@@ -18,6 +18,10 @@ let currentModel: string | undefined
 let discovered: unknown[] | undefined
 let discoveredCacheKey: string | undefined
 let firstPartyCacheKey: string | null = 'anthropic:first-party:test'
+let geminiCacheKey: string | null = 'gemini:test'
+let geminiOptions: Array<{ value: string; label: string; description: string }> = [
+  { value: 'gemini-4-carbon', label: 'Gemini 4 Carbon', description: 'Static Gemini default' },
+]
 let gatewayOptions: Array<{ value: string; label: string; description: string }> = []
 let servedCatalog: unknown
 const modelStrings = {
@@ -41,6 +45,11 @@ mock.module('../config.js', () => ({
     additionalModelOptionsCache: discovered,
     additionalModelOptionsCacheKey: discoveredCacheKey,
   }),
+}))
+mock.module('./geminiModelOptions.js', () => ({
+  getGeminiModelDiscoveryCacheKey: () =>
+    provider === 'gemini' ? geminiCacheKey : null,
+  getGeminiModelOptions: () => geminiOptions,
 }))
 mock.module('./openaiModelOptions.js', () => ({
   getFirstPartyModelCacheKey: () => firstPartyCacheKey,
@@ -86,6 +95,10 @@ beforeEach(() => {
   discovered = undefined
   discoveredCacheKey = undefined
   firstPartyCacheKey = 'anthropic:first-party:test'
+  geminiCacheKey = 'gemini:test'
+  geminiOptions = [
+    { value: 'gemini-4-carbon', label: 'Gemini 4 Carbon', description: 'Static Gemini default' },
+  ]
   gatewayOptions = []
   servedCatalog = undefined
 })
@@ -305,4 +318,30 @@ test('gateway models are appended to the bootstrap catalog without duplicates', 
     'Bootstrap/Extra',
     'Gateway/Model',
   ])
+})
+
+test('gemini provider uses cached discovery options when cache key matches and falls back to static catalog otherwise', () => {
+  provider = 'gemini'
+
+  // Cache miss falls back to static Gemini catalog
+  expect(getModelOptions().map(option => option.value)).toEqual(['gemini-4-carbon'])
+
+  // Empty cache also falls back to static Gemini catalog
+  discovered = []
+  discoveredCacheKey = geminiCacheKey ?? undefined
+  expect(getModelOptions().map(option => option.value)).toEqual(['gemini-4-carbon'])
+
+  // Matching non-empty discovery cache replaces static catalog
+  discovered = [
+    { value: 'gemini-4-neon', label: 'Gemini 4 Neon', description: 'Discovered' },
+    { value: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro', description: 'Discovered' },
+  ]
+  expect(getModelOptions().map(option => option.value)).toEqual([
+    'gemini-4-neon',
+    'gemini-2.5-pro',
+  ])
+
+  // Mismatched cache key falls back to static catalog
+  discoveredCacheKey = 'gemini:other-endpoint'
+  expect(getModelOptions().map(option => option.value)).toEqual(['gemini-4-carbon'])
 })
