@@ -35,7 +35,7 @@ https://github.com/user-attachments/assets/40b73be2-3828-4f96-a7bf-918c85d29ab5
 
 项目网站：<https://esonhugh.github.io/claude-code/>（功能导览、文档、基准结果与网页界面演示）。
 
-当前发布版本为 `2.1.298`；发布历史、具体变更和验收边界统一记录在 [`CHANGELOG.md`](CHANGELOG.md)。
+当前发布版本为 `2.1.299`；发布历史、具体变更和验收边界统一记录在 [`CHANGELOG.md`](CHANGELOG.md)。
 
 ## 安装与运行
 
