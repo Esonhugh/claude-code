@@ -1331,6 +1331,7 @@ export function createModUi({
             const previousInput = current
             const previousResolve = resolveEngine
             const previousClientSite = clientSites.get(owner)
+            const previousHandles = new Set([...instances.values()].map(entry => entry.handle))
             let painting = true
             let published = false
             try {
@@ -1365,16 +1366,29 @@ export function createModUi({
               await syncClients()
               controller.signal.throwIfAborted()
               await paint()
-              controller.signal.throwIfAborted()
               published = true
               if (previous !== undefined) {
                 await releaseDrawing(owner, previous)
               }
             } catch (error) {
               if (!published && drawing === next) {
-                clientSites.delete(owner)
-                await Promise.all([...instances.values()].map(entry => entry.handle.dispose()))
-                instances.clear()
+                if (previous === undefined || disposed) {
+                  clientSites.delete(owner)
+                  await Promise.all([...instances.values()].map(entry => entry.handle.dispose()))
+                  instances.clear()
+                } else {
+                  // Preserve live Client handles owned by the previously published drawing so
+                  // superseded or failed redraws do not destroy active Worker state or leave
+                  // retained terminal handles stale; dispose only newly created handles.
+                  const created: ModClientHandle[] = []
+                  for (const [key, entry] of instances) {
+                    if (!previousHandles.has(entry.handle)) {
+                      instances.delete(key)
+                      created.push(entry.handle)
+                    }
+                  }
+                  await Promise.all(created.map(handle => handle.dispose()))
+                }
                 drawing = previous
                 tree = previousTree
                 current = previousInput

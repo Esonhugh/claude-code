@@ -116,3 +116,108 @@ test('repeated invalidation aborts an in-progress redraw instead of waiting behi
     expect(f.released).toEqual([2,1])
   }finally{await site?.dispose()}
 })
+
+test('superseded redraw during syncClients preserves previously published Client handles', async()=>{
+  const updateGate = Promise.withResolvers<void>()
+  let acquired = 0
+  let disposedLive = 0
+  let disposedEphemeral = 0
+  let liveUpdates = 0
+  const draws: {drawing:number;signal:AbortSignal;finish:(tree:unknown)=>void}[] = []
+  const ui = createModUi({
+    pluginOf: () => 'owned',
+    dispatch: async (_owner, _event, e, next) => next(e),
+    draw: (_owner, _e, drawing, _next, _validate, signal) => new Promise((resolve, reject) => {
+      draws.push({ drawing, signal: signal!, finish: resolve })
+      signal!.addEventListener('abort', () => reject(signal!.reason), { once: true })
+    }),
+    releaseDrawing: async () => {},
+    invokeDrawing: async () => {},
+    clients: {
+      mount() { throw new Error('expected acquire') },
+      reconcile() {},
+      invalidatePlugin() {},
+      async dispose() {},
+      acquire(_pane, rawNode) {
+        const node = rawNode as { props: { key: string } }
+        acquired++
+        const isLive = node.props.key === 'counter'
+        return {
+          ready: Promise.resolve(),
+          async update() {
+            if (isLive) {
+              liveUpdates++
+              if (liveUpdates === 1) await updateGate.promise
+            }
+          },
+          async resize() {},
+          async pointer() {},
+          async key() {},
+          async press() {},
+          async post() {},
+          async advance() {},
+          async dispose() {
+            if (isLive) disposedLive++
+            else disposedEphemeral++
+          },
+        }
+      },
+    },
+  })
+  const clientNode = (key: string, working: boolean) => ({
+    type: 'Client',
+    group: { plugin: 'owned' },
+    props: { key, module: './counter.ts', props: { working } },
+  })
+  let site: ModRenderSite | undefined
+  let latestBindings: ReadonlyMap<string, { handle: unknown; tree?: unknown }> | undefined
+  const mounting = ui.mount(
+    { surface: 'terminal', component: 'AbovePrompt', requestId: 'above-prompt', props: { isWorking: false }, viewport: { columns: 90, rows: 24 } },
+    {
+      surface: 'terminal',
+      retainClients: true,
+      onMount(value) { site = value },
+      render(_tree, _drawing, _engine, bindings) { latestBindings = bindings },
+      unmount() {},
+    },
+  )
+  try {
+    await until(() => draws.length === 1)
+    draws[0]!.finish({ type: 'Box', children: [clientNode('counter', false)] })
+    await mounting
+    const firstHandle = latestBindings?.get('owned\0counter')?.handle
+    expect(firstHandle).toBeDefined()
+    expect(acquired).toBe(1)
+
+    // Draw #2 updates the live 'counter' client AND introduces an ephemeral 'temp' client.
+    const second = site!.update({
+      surface: 'terminal', component: 'AbovePrompt', requestId: 'above-prompt',
+      props: { isWorking: true }, viewport: { columns: 90, rows: 24 },
+    })
+    await until(() => draws.length === 2)
+    draws[1]!.finish({ type: 'Box', children: [clientNode('counter', true), clientNode('temp', true)] })
+    await until(() => liveUpdates === 1)
+
+    // Supersede draw #2 while it is still blocked inside syncClients().
+    const third = site!.update({
+      surface: 'terminal', component: 'AbovePrompt', requestId: 'above-prompt',
+      props: { isWorking: true, expanded: true }, viewport: { columns: 90, rows: 24 },
+    })
+    expect(draws[1]!.signal.aborted).toBe(true)
+    updateGate.resolve()
+
+    await until(() => draws.length === 3)
+    draws[2]!.finish({ type: 'Box', children: [clientNode('counter', true)] })
+    await Promise.all([second, third])
+
+    // The live handle from draw #1 MUST NOT have been disposed or replaced;
+    // the unpublished ephemeral client from draw #2 MUST have been cleaned up.
+    expect(disposedLive).toBe(0)
+    expect(disposedEphemeral).toBe(1)
+    expect(latestBindings?.get('owned\0counter')?.handle).toBe(firstHandle)
+  } finally {
+    await site?.dispose()
+  }
+  expect(disposedLive).toBe(1)
+})
+

@@ -12,6 +12,20 @@
 - `## 2.1.88 base` 是唯一基线条目，固定放在文件末尾，不作为 release note。
 - `bun run check:changelog` 是格式规范的可执行门禁；发布时还会校验 tag 版本与最新发布条目一致。
 
+## 2026-12-06 - 修复 Mods 重绘取消误销毁活跃 Client 与多进程并发初始化配置误报缺失告警
+
+### 变更内容
+
+#### 修复
+
+- 修复 `src/services/mods/ui.ts` 中 `site.update()` 在已发布绘制的基础上遭遇重绘取消（`ui.render: superseded`）或未发布回滚时，错误销毁并清空全部既有活跃 `Client` 实例导致 `ModsAbovePrompt` 折叠/展开竞态抛出 `Client instance is stale` 且丢失 Worker 状态的问题：回滚仅销毁本次未发布绘制新建的 Client 句柄，完整保留上一已发布绘制的活跃句柄，并在 `paint()` 成功提交后不再触发后置回滚。
+- 修复 `src/utils/config.ts` 中 `getConfig()` 在多进程并发初始化 `~/.claude.json` 时，因首次 `ENOENT` 读取与 `findMostRecentBackup()` 之间其他进程已完成首次写入与备份而误向 `stderr` 输出 `Claude configuration file not found` / `A backup file exists` 的竞态：检测到备份文件时先重读一次主配置文件，仅在主文件确实仍不存在时输出恢复提示。
+
+### 测试覆盖
+
+- 在 `src/services/mods/uiRenderLifetime292.test.ts` 新增确定性回归用例覆盖 `syncClients()` 期间被 `ui.render: superseded` 抢占时保留既有活跃 Client 并清理未发布临时 Client，并对 `src/components/ModsAbovePrompt.band289.test.tsx` 完成 15 次连续压测全部通过。
+- 新增 `src/utils/configBackupWarningRace.test.ts` 覆盖并发创建配置与真实缺失配置两条分支，并对 `src/utils/configConcurrentWrite.test.ts` 完成 10 次连续压测全部通过。
+
 ## 2026-12-06 - 修复 Google Gemini provider 交互命令、登出隔离、队友透传与 SSH 隧道对齐问题（#1712）
 
 ### 变更内容
