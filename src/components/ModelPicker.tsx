@@ -172,7 +172,10 @@ export function ModelPicker({
   )
   const visibleCount = Math.min(maxVisible, filteredOptions.length)
   const [visibleToIndex, setVisibleToIndex] = useState(visibleCount)
-  const hiddenCount = getHiddenModelCount(filteredOptions.length, visibleToIndex)
+  const hiddenCount = getHiddenModelCount(
+    filteredOptions.length,
+    Math.max(visibleToIndex, visibleCount),
+  )
 
   const effectiveFocusedValue = useMemo(
     () =>
@@ -381,6 +384,7 @@ export function ModelPicker({
             isFocused={isSearchMode}
             isTerminalFocused={isTerminalFocused}
             cursorOffset={searchCursorOffset}
+            width="100%"
           />
         </Box>
 
