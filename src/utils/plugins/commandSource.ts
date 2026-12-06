@@ -11,6 +11,7 @@ import {
   isMarketplaceCommandLockdown,
   PluginRefusalError,
 } from './archiveInstall.js'
+import { pluginCliCommand } from './pluginIdentifier.js'
 import type { CommandPluginSource } from './schemas.js'
 
 const DEFAULT_TIMEOUT_SECONDS = 60
@@ -52,6 +53,30 @@ export function isCommandPluginSource(
   )
 }
 
+export function unreviewedCommandSourceMessage(
+  pluginId: string,
+  source: CommandPluginSource | string,
+): string {
+  const key =
+    typeof source === 'string' ? source : commandSourceConsentKey(source)
+  const cmd = pluginCliCommand('install', pluginId)
+  const terminal = cmd ? `, or in a terminal: run \`${cmd}\`` : ''
+  return `${pluginId} is installed by running a command on this machine (\`${key}\`) that has not been reviewed yet, so it was not run. Review and accept it from its /plugin details pane${terminal}.`
+}
+
+export function changedCommandSourceMessage(
+  pluginId: string,
+  source: CommandPluginSource | string,
+): string {
+  const key =
+    typeof source === 'string' ? source : commandSourceConsentKey(source)
+  const cmd = pluginCliCommand('update', pluginId)
+  const action = cmd
+    ? `run \`${cmd}\` in a terminal (add \`--scope\` for a project/local install)`
+    : 'use `claude plugin update` in a terminal'
+  return `${pluginId}'s marketplace changed the command that installs it, or how its output is used (now \`${key}\`), since it was accepted, so it was not run. Review and accept the new command: ${action}.`
+}
+
 function assertConsent(
   source: CommandPluginSource,
   consent: string | undefined,
@@ -60,12 +85,14 @@ function assertConsent(
   const key = commandSourceConsentKey(source)
   if (consent === key) return
   if (consent !== undefined) {
-    throw new Error(
-      `${pluginId}'s marketplace changed the command that installs it (now \`${key}\`) since it was accepted, so it was not run. Review and accept the new command with: claude plugin update ${pluginId}`,
+    throw new PluginRefusalError(
+      changedCommandSourceMessage(pluginId, key),
+      'command_source_refused',
     )
   }
-  throw new Error(
-    `${pluginId} is installed by running a command on this machine (\`${key}\`) that has not been reviewed, so it was not run. Review and accept it from its /plugin details pane, or in a terminal: claude plugin install ${pluginId}`,
+  throw new PluginRefusalError(
+    unreviewedCommandSourceMessage(pluginId, key),
+    'command_source_refused',
   )
 }
 
@@ -216,7 +243,9 @@ export async function installFromCommand(
   },
 ): Promise<{ contentVersion: string; sourceProducerPath: string }> {
   // Official 2.1.332 Pji: the lockdown wins over any consent.
-  if (isMarketplaceCommandLockdown()) throw new PluginRefusalError(COMMAND_SOURCES_DISABLED_MESSAGE)
+  if (isMarketplaceCommandLockdown()) {
+    throw new PluginRefusalError(COMMAND_SOURCES_DISABLED_MESSAGE, 'command_source_inactive')
+  }
   assertConsent(source, options.consent, options.pluginId)
   if (source.mode === 'link' && getPlatform() === 'windows') {
     throw new Error(

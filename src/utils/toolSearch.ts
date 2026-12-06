@@ -261,6 +261,15 @@ function getUnsupportedToolReferencePatterns(): string[] {
 export function modelSupportsToolReference(model: string): boolean {
   const normalizedModel = model.toLowerCase()
 
+  // Gemini does not support Anthropic's tool_reference expansion, and keeping
+  // the tool list static across turns preserves Gemini's implicit prompt cache.
+  if (
+    process.env.ENABLE_TOOL_SEARCH === undefined &&
+    getAPIProvider() === 'gemini'
+  ) {
+    return false
+  }
+
   // Only Anthropic's API expands tool_reference into the tool's schema. A
   // gateway serving another vendor's model leaves it with "Tool loaded." and
   // no parameters, so those models get every tool inline unless the user

@@ -338,7 +338,9 @@ export function deserializeMessagesWithInterruptDetection(
         m =>
           m.type === 'assistant' &&
           m.message.id === lastOriginalMessage.message.id &&
-          m.message.content.some(block => 'openAIReasoning' in block),
+          m.message.content.some(
+            block => 'openAIReasoning' in block || 'geminiThought' in block,
+          ),
       )
     const internalState: InternalInterruptionState = deferredToolUseIds?.size
       ? { kind: 'none' }

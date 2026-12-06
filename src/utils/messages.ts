@@ -797,7 +797,8 @@ export function isNotEmptyMessage(message: Message): boolean {
   if (
     message.type === 'assistant' &&
     message.message.content[0]?.type === 'thinking' &&
-    'openAIReasoning' in message.message.content[0]
+    ('openAIReasoning' in message.message.content[0] ||
+      'geminiThought' in message.message.content[0])
   ) {
     return false
   }
@@ -2501,14 +2502,19 @@ export function normalizeMessagesForAPI(
           // like 'caller' from tool_use blocks, as these are only valid with the
           // tool search beta header
           const toolSearchEnabled = isToolSearchEnabledOptimistic()
-          const content =
-            getAPIProvider() === 'openai'
-              ? message.message.content
-              : message.message.content.filter(
-                  block =>
-                    !('openAIReasoning' in block) &&
-                    !('openAIReasoningSummary' in block),
-                )
+          const provider = getAPIProvider()
+          const content = message.message.content.filter(block => {
+            if (
+              provider !== 'openai' &&
+              ('openAIReasoning' in block || 'openAIReasoningSummary' in block)
+            ) {
+              return false
+            }
+            if (provider !== 'gemini' && 'geminiThought' in block) {
+              return false
+            }
+            return true
+          })
           if (message.message.content.length > 0 && content.length === 0) return
           const normalizedMessage: AssistantMessage = {
             ...message,
@@ -2525,9 +2531,27 @@ export function normalizeMessagesForAPI(
                       )
                     : block.input
                   const canonicalName = tool?.name ?? block.name
+                  const rawGeminiSig = (
+                    block as unknown as { geminiThoughtSignature?: unknown }
+                  ).geminiThoughtSignature
+                  const geminiSig =
+                    provider === 'gemini' && typeof rawGeminiSig === 'string'
+                      ? rawGeminiSig
+                      : undefined
 
                   // When tool search is enabled, preserve all fields including 'caller'
                   if (toolSearchEnabled) {
+                    if (provider !== 'gemini' && 'geminiThoughtSignature' in block) {
+                      const { geminiThoughtSignature: _dropped, ...rest } =
+                        block as typeof block & {
+                          geminiThoughtSignature?: unknown
+                        }
+                      return {
+                        ...rest,
+                        name: canonicalName,
+                        input: normalizedInput,
+                      }
+                    }
                     return {
                       ...block,
                       name: canonicalName,
@@ -2537,13 +2561,26 @@ export function normalizeMessagesForAPI(
 
                   // When tool search is NOT enabled, explicitly construct tool_use
                   // block with only standard API fields to avoid sending fields like
-                  // 'caller' that may be stored in sessions from tool search runs
+                  // 'caller' that may be stored in sessions from tool search runs.
+                  // Preserve Gemini thoughtSignature on tool_use blocks when running
+                  // on Gemini, as Gemini requires thoughtSignature to be round-tripped.
                   return {
                     type: 'tool_use' as const,
                     id: block.id,
                     name: canonicalName,
                     input: normalizedInput,
+                    ...(geminiSig ? { geminiThoughtSignature: geminiSig } : {}),
                   }
+                }
+                if (
+                  provider !== 'gemini' &&
+                  'geminiThoughtSignature' in block
+                ) {
+                  const { geminiThoughtSignature: _dropped, ...rest } =
+                    block as typeof block & {
+                      geminiThoughtSignature?: unknown
+                    }
+                  return rest
                 }
                 return block
               }),
@@ -5396,8 +5433,13 @@ function filterTrailingThinkingFromLastAssistant(
 
   const content = lastMessage.message.content
   const lastBlock = content.at(-1)
-  // @ts-ignore - recovered code
-  if (!lastBlock || !isThinkingBlock(lastBlock) || 'openAIReasoning' in lastBlock) {
+  if (
+    !lastBlock ||
+    // @ts-ignore - recovered code
+    !isThinkingBlock(lastBlock) ||
+    'openAIReasoning' in lastBlock ||
+    'geminiThought' in lastBlock
+  ) {
     return messages
   }
 
@@ -5405,8 +5447,13 @@ function filterTrailingThinkingFromLastAssistant(
   let lastValidIndex = content.length - 1
   while (lastValidIndex >= 0) {
     const block = content[lastValidIndex]
-    // @ts-ignore - recovered code
-    if (!block || !isThinkingBlock(block) || 'openAIReasoning' in block) {
+    if (
+      !block ||
+      // @ts-ignore - recovered code
+      !isThinkingBlock(block) ||
+      'openAIReasoning' in block ||
+      'geminiThought' in block
+    ) {
       break
     }
     lastValidIndex--
@@ -5623,7 +5670,8 @@ export function filterOrphanedThinkingOnlyMessages(
     const hasNonThinking = content.some(
       block =>
         (block.type !== 'thinking' && block.type !== 'redacted_thinking') ||
-        'openAIReasoning' in block,
+        'openAIReasoning' in block ||
+        'geminiThought' in block,
     )
     if (hasNonThinking && msg.message.id) {
       messageIdsWithNonThinkingContent.add(msg.message.id)
@@ -5687,15 +5735,26 @@ export function stripSignatureBlocks(messages: Message[]): Message[] {
     const content = msg.message.content
     if (!Array.isArray(content)) return msg
 
-    const filtered = content.filter(block => {
-      // @ts-ignore - recovered code
-      if (isThinkingBlock(block)) return false
-      if (feature('CONNECTOR_TEXT')) {
-        if (isConnectorTextBlock(block)) return false
-      }
-      return true
-    })
-    if (filtered.length === content.length) return msg
+    let blockStripped = false
+    const filtered = content
+      .filter(block => {
+        // @ts-ignore - recovered code
+        if (isThinkingBlock(block)) return false
+        if (feature('CONNECTOR_TEXT')) {
+          if (isConnectorTextBlock(block)) return false
+        }
+        return true
+      })
+      .map(block => {
+        if ('geminiThoughtSignature' in block) {
+          blockStripped = true
+          const { geminiThoughtSignature: _dropped, ...rest } =
+            block as typeof block & { geminiThoughtSignature?: unknown }
+          return rest
+        }
+        return block
+      })
+    if (filtered.length === content.length && !blockStripped) return msg
 
     // Strip to [] even for thinking-only messages. Streaming yields each
     // content block as a separate same-id AssistantMessage (claude.ts:2150),

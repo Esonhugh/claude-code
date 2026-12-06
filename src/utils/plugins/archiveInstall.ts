@@ -39,13 +39,13 @@ export class PluginRefusalError extends Error {
 
 /**
  * Official 2.1.332 OEo: managed disableCommandPluginSources (unset: follows
- * allowManagedHooksOnly) disables marketplace-declared commands.
+ * allowManagedHooksOnly or disableAllHooks) disables marketplace-declared commands.
  */
 export function isMarketplaceCommandLockdown(): boolean {
   const policy = getSettingsForSource('policySettings')
   return policy?.disableCommandPluginSources !== undefined
     ? policy.disableCommandPluginSources === true
-    : policy?.allowManagedHooksOnly === true
+    : policy?.allowManagedHooksOnly === true || policy?.disableAllHooks === true
 }
 
 // Official 2.1.332 Ln: why a command-sourced plugin was neither installed nor loaded.

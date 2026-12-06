@@ -826,6 +826,8 @@ function createEnvironment(id: number, plugin: string, isWasmOn = false): Enviro
       return module
     },
   })
+  const lifetime = { id, disposed: false }
+  const abortTimers = new Set<ReturnType<typeof setTimeout>>()
   vm.runInContext(`(${createModWebRealm.toString()})`, context)({
     URL: HostURL,
     URLSearchParams: HostURLSearchParams,
@@ -836,7 +838,15 @@ function createEnvironment(id: number, plugin: string, isWasmOn = false): Enviro
     btoa: hostBtoa,
     crypto: webcrypto,
     performance: hostPerformance,
-    schedule: (callback: () => void, milliseconds: number) => setTimeout(() => callbacks.run(true, () => stamped(id, invocations.getStore() ?? 0, callback, true)), milliseconds),
+    schedule: (callback: () => void, milliseconds: number) => {
+      if (lifetime.disposed) return
+      const handle = setTimeout(() => {
+        abortTimers.delete(handle)
+        if (lifetime.disposed) return
+        callbacks.run(true, () => stamped(id, invocations.getStore() ?? 0, callback, true))
+      }, milliseconds)
+      abortTimers.add(handle)
+    },
   })
   const timerRealm = vm.runInContext(`(${createModTimerRealm.toString()})`, context)({
     schedule: (callback: () => void, milliseconds: number, repeat: boolean) => {
@@ -905,8 +915,13 @@ function createEnvironment(id: number, plugin: string, isWasmOn = false): Enviro
     if (typeof text === 'string') reply({type:'console-error',environment:id,text})
   }, wasm) as Environment['api']
   const dispose = api.dispose
-  api.dispose = () => {timerRealm.dispose();dispose()}
-  const lifetime = { id, disposed: false }
+  api.dispose = () => {
+    lifetime.disposed = true
+    for (const handle of abortTimers) clearTimeout(handle)
+    abortTimers.clear()
+    timerRealm.dispose()
+    dispose()
+  }
   promiseRealms.set(vm.runInContext('Promise.prototype', context), lifetime)
   return { context, api, lifetime }
 }

@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import type { EffortLevel } from '../utils/effort.js'
 import {
   cycleEffortLevel,
+  filterModelOptions,
   formatEffortLevel,
   getHiddenModelCount,
   resolveInitialPickerValue,
@@ -68,4 +69,22 @@ test('a custom current model missing from the list is appended', () => {
   expect(withCurrentModelOption(options, 'custom-model', 'a').at(-1)).toEqual({
     value: 'custom-model', label: 'custom-model', description: 'Current model',
   })
+})
+
+test('filterModelOptions matches case-insensitively across label, value, and description with multi-token queries', () => {
+  const options = [
+    { value: '__NO_PREFERENCE__', label: 'Default (recommended)', description: 'Opus 5.5 · Best for complex tasks' },
+    { value: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash', description: 'High-speed agentic workhorse model.' },
+    { value: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro', description: 'Stable Gemini 2.5 pro model.' },
+    { value: 'sonnet', label: 'Sonnet', description: 'Sonnet 5.5 · Efficient for routine tasks' },
+  ]
+
+  expect(filterModelOptions(options, '')).toBe(options)
+  expect(filterModelOptions(options, '   ')).toBe(options)
+  expect(filterModelOptions(options, 'gemini flash').map(o => o.value)).toEqual(['gemini-3.8-flash'])
+  expect(filterModelOptions(options, '2.5').map(o => o.value)).toEqual(['gemini-2.5-pro'])
+  expect(filterModelOptions(options, 'routine').map(o => o.value)).toEqual(['sonnet'])
+  // Synthetic NO_PREFERENCE sentinel should not match user searches
+  expect(filterModelOptions(options, '__no_preference__')).toEqual([])
+  expect(filterModelOptions(options, 'nonexistent-model')).toEqual([])
 })

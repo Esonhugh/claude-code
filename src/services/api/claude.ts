@@ -585,7 +585,8 @@ export function configureEffortParams(
     return
   }
   if (
-    (getAPIProvider() === 'openai' && typeof effortValue !== 'string')
+    (getAPIProvider() === 'openai' || getAPIProvider() === 'gemini') &&
+    typeof effortValue !== 'string'
   ) {
     return
   }

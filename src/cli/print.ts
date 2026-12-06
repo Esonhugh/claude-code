@@ -3413,9 +3413,16 @@ function runHeadlessStreaming(
       prompt: () => remoteUiHost.prompt,
       uiSelection: () => remoteUiHost.selection(),
       uiCopy: async ({ text, surface }, plugin) => {
-        const copied = surface === 'terminal' ? undefined : await remoteUiHost.copy(text, surface, plugin)
-        logForDebugging(`[Mods:${plugin}] ui.copy: ${text.length} chars to ${surface}: ${copied ? 'copied' : 'no client there took it; nothing copied'}`)
-        return copied ? { isCopied: true } : { isCopied: false, reason: 'no-clipboard' }
+        const result = surface === 'terminal'
+          ? { isCopied: false as const, reason: 'no-clipboard' as const }
+          : await remoteUiHost.copy(text, surface, plugin)
+        const outcome = result.isCopied
+          ? 'copied'
+          : 'reason' in result && result.reason === 'unanswered'
+            ? 'asked but unanswered'
+            : 'no client there took it; nothing copied'
+        logForDebugging(`[Mods:${plugin}] ui.copy: ${text.length} chars to ${surface}: ${outcome}`)
+        return result
       },
     } : {}),
     configRows: () =>

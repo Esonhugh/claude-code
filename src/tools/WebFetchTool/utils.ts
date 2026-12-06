@@ -1,3 +1,4 @@
+import type { BetaToolUnion } from '@anthropic-ai/sdk/resources/beta/messages.js'
 import axios, { type AxiosResponse } from 'axios'
 import { LRUCache } from 'lru-cache'
 import {
@@ -12,7 +13,9 @@ import {
   isBinaryContentType,
   persistBinaryContent,
 } from '../../utils/mcpOutputStorage.js'
+import { getSmallFastModel } from '../../utils/model/model.js'
 import { getSettings_DEPRECATED } from '../../utils/settings/settings.js'
+import { sideQuery } from '../../utils/sideQuery.js'
 import { asSystemPrompt } from '../../utils/systemPromptType.js'
 import { isPreapprovedHost } from './preapproved.js'
 import { makeSecondaryModelPrompt } from './prompt.js'
@@ -487,6 +490,132 @@ export async function getURLMarkdownContent(
   // lru-cache requires positive integers; clamp to 1 for empty responses.
   URL_CACHE.set(url, entry, { size: Math.max(1, contentBytes) })
   return entry
+}
+
+export function isNonRecoverableWebFetchError(error: unknown): boolean {
+  if (
+    error instanceof AbortError ||
+    error instanceof DomainBlockedError ||
+    error instanceof DomainCheckFailedError ||
+    error instanceof EgressBlockedError
+  ) {
+    return true
+  }
+  if (error instanceof Error && error.name === 'AbortError') {
+    return true
+  }
+  return false
+}
+
+export type GeminiUrlContextResult = {
+  bytes: number
+  code: number
+  codeText: string
+  result: string
+}
+
+/**
+ * Fetches and analyzes a URL using Gemini's native server-side URL Context tool
+ * (`tools: [{ urlContext: {} }]`). Runs the same URL validation and optional
+ * domain blocklist preflight as local fetching before issuing the Gemini query.
+ * Returns null if Gemini reports URL retrieval failed or produced no text.
+ */
+export async function fetchWithGeminiUrlContext(
+  url: string,
+  prompt: string,
+  signal: AbortSignal,
+): Promise<GeminiUrlContextResult | null> {
+  if (!validateURL(url)) {
+    return null
+  }
+
+  const parsedUrl = new URL(url)
+  if (parsedUrl.protocol === 'http:') {
+    parsedUrl.protocol = 'https:'
+  }
+  const upgradedUrl = parsedUrl.toString()
+  const hostname = parsedUrl.hostname
+
+  const settings = getSettings_DEPRECATED()
+  if (settings.skipWebFetchPreflight === false) {
+    const checkResult = await checkDomainBlocklist(hostname)
+    switch (checkResult.status) {
+      case 'allowed':
+        break
+      case 'blocked':
+        throw new DomainBlockedError(hostname)
+      case 'check_failed':
+        throw new DomainCheckFailedError(hostname)
+    }
+  }
+
+  const response = await sideQuery({
+    model: getSmallFastModel(),
+    skipSystemPromptPrefix: true,
+    system:
+      'Retrieve and read the requested URL using the URL context tool, then answer the user prompt accurately and concisely based on the retrieved content.',
+    messages: [
+      {
+        role: 'user',
+        content: `URL: ${upgradedUrl}\n\nRequest:\n${prompt}`,
+      },
+    ],
+    tools: [
+      {
+        type: 'url_context',
+        name: 'url_context',
+      } as unknown as BetaToolUnion,
+    ],
+    max_tokens: 8192,
+    thinking: false,
+    signal,
+    querySource: 'web_fetch_apply',
+  })
+
+  if (signal.aborted) {
+    throw new AbortError()
+  }
+
+  const blocks = Array.isArray(response.content) ? response.content : []
+  const fetchResults = blocks.filter(
+    b =>
+      b &&
+      typeof b === 'object' &&
+      (b as { type?: string }).type === 'web_fetch_tool_result',
+  ) as Array<{ content?: { type?: string } }>
+
+  if (
+    fetchResults.length > 0 &&
+    fetchResults.every(
+      r => r.content?.type === 'web_fetch_tool_result_error',
+    )
+  ) {
+    return null
+  }
+
+  const textParts: string[] = []
+  for (const block of blocks) {
+    if (
+      block &&
+      typeof block === 'object' &&
+      (block as { type?: string }).type === 'text' &&
+      typeof (block as { text?: unknown }).text === 'string'
+    ) {
+      textParts.push((block as { text: string }).text)
+    }
+  }
+
+  const text = textParts.join('\n').trim()
+  if (!text) {
+    return null
+  }
+
+  return {
+    bytes: Buffer.byteLength(text),
+    code: 200,
+    codeText: 'OK (Gemini URL Context)',
+    result: text,
+  }
 }
 
 export async function applyPromptToMarkdown(

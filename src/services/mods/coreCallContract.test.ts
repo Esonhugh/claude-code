@@ -3,7 +3,7 @@ import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import ts from 'typescript'
-import officialDeclaration from '../../../assets/mods-2.1.303.d.ts.txt' with {type:'text'}
+import officialDeclaration from '../../../assets/mods-2.1.329.d.ts.txt' with {type:'text'}
 import { OFFICIAL_CORE_CALLS } from './coreCalls.js'
 import { loadModDeclaration } from './loader.js'
 import { createModsRuntime } from './runtime.js'
@@ -50,7 +50,7 @@ afterEach(async () => {
 function argumentsFor(op: string): string {
   if (op.startsWith('env.')) return '"CORE_CONTRACT_VALUE"'
   if (op.startsWith('state.')) return '{plugin:"example",key:"value"}'
-  if (['clock.now','session.cwd','session.root','session.model','session.turns','session.id','session.repo','session.surfaces','session.surface','session.version','ui.panes','prompt.read','command.list','config.list','agent.list','store.keys','tool.list'].includes(op)) return ''
+  if (['clock.now','session.cwd','session.root','session.model','session.turns','session.id','session.repo','session.surfaces','session.surface','session.version','session.info','session.machine','process.hookEnv','ui.panes','prompt.read','command.list','config.list','agent.limits','agent.list','store.keys','tool.list','theme.clear'].includes(op)) return ''
   return '{}'
 }
 

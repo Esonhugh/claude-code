@@ -16,7 +16,7 @@ Mod 是一种插件：你写一个 JavaScript / TypeScript 文件，**在 Claude
 
 写法是「中间件」：每个事件交给你的函数，你可以看一眼直接放行（`next(event)`），也可以改掉参数、拒绝，或者返回自己的结果。
 
-> Mod 运行在本机、拥有较高权限，只加载你信任的插件。
+> Mod 运行在本机、拥有较高权限，只加载你信任的插件。后台通知、环境块与延迟工具列表等被动上下文仍保留 `role: "user"` 内的 `<system-reminder>` 形态（有意与官方 `role: "system"` 差异保持兼容，具体原因见下文[对齐与差异](#对齐官方-21329-的加载校验与重载)）。
 
 <details lang="en"><summary>English</summary>
 
@@ -34,7 +34,7 @@ A Mod is a plugin: you write one JavaScript or TypeScript file that **hooks into
 
 Mods are written as middleware: each event is passed to your function, which can glance at it and let it through (`next(event)`), change its arguments, refuse it, or return its own result.
 
-> Mods run on your machine with broad permissions. Only load ones you trust.
+> Mods run on your machine with broad permissions. Only load ones you trust. Intentional difference (#1680): passive context such as task notifications, `# Environment`, and deferred-tool announcements continues to use `<system-reminder>` inside `role: "user"` messages rather than emitting `role: "system"` entries inside `messages[]`. Official builds gate `role: "system"` behind `anthropic-beta: per-turn-control-2026-07-01` (`opus-5-5` only, falling back to `role: "user"` on `4-5`/`4-6` or HTTP 400), whereas this fork commonly routes through Bedrock, Vertex, and third-party gateways that reject `role: "system"` inside `messages[]`, while preserving equivalent tail-append prompt-cache prefix reuse without risking session-resume cache misses.
 
 </details>
 <details lang="zh-Hant"><summary>繁體中文</summary>
@@ -53,7 +53,7 @@ Mod 是一種插件：你寫一個 JavaScript / TypeScript 檔案，**在 Claude
 
 寫法是「中介層」：每個事件交給你的函式，你可以看一眼直接放行（`next(event)`），也可以改掉參數、拒絕，或者返回自己的結果。
 
-> Mod 執行在本機、擁有較高權限，只載入你信任的插件。
+> Mod 執行在本機、擁有較高權限，只載入你信任的插件。有意差異（#1680）：背景工作通知、`# Environment` 與延遲工具清單等被動上下文維持包在 `role: "user"` 的 `<system-reminder>` 中，而不改為 `messages[]` 內的 `role: "system"`。官方僅在 `opus-5-5` 透過 `anthropic-beta: per-turn-control-2026-07-01` 啟用 `role: "system"`（`4-5`/`4-6` 或 HTTP 400 會退回 `user`），而本 fork 常經由 Bedrock、Vertex 與各類 API 閘道轉發（大多拒絕 `messages[]` 中的 `role: "system"`），且既有寫法同為對話尾端追加、不破壞前綴快取並可避免舊會話重載時反覆觸發快取未命中。
 
 </details>
 
@@ -237,9 +237,9 @@ Mods 是通过 Function Hooks 扩展运行时的可信 Plugin。以下说明针�
 
 对齐目标包括官方 Mods 的函数、参数和回执、上下文传递、加载生命周期、作者测试及 UI 行为。除用户明确指定的 Privacy Mode 等差异外，现有本地行为不能自动视为例外。下文的未实现项是待完成工作；当前结果与分批修复顺序见 [兼容性清单](../../docs/research/mods-parity.md)，实际验收记录见 [mods-test.md](../../mods-test.md)。
 
-运行时正在跟进官方 **2.1.329**（#1408，部分对齐）：工具与 Agent 生命周期、`agent.call`、`agent.report`、`session.stop`、`wasm.compile`、主题宿主，以及加载、校验和热重载的报错，见下文 [对齐官方 2.1.329 的加载、校验与重载](#对齐官方-21329-的加载校验与重载)。生成的作者声明仍是 2.1.303，2.1.329 的声明另存为 `assets/mods-2.1.329.d.ts.txt` 供比对；Shader 未实现，计划见 [Mods 2.1.329 对齐计划](../plan/mods-2.1.329.md)。
+运行时已对齐官方 **2.1.329** 公开作者契约与本地核心能力（#1408）：工具与 Agent 生命周期、`agent.call`、`agent.report`、`session.stop`、`wasm.compile`、主题宿主与 `Backdrop` 被动 `Svg`、`fs.read` 字节切片（`offset`/`length` 与可选 `as`）、`AbovePrompt` `isCollapsed`、`ui.invalidate('tool.list')`、`ui.copy` 远端 `'unanswered'`，以及加载、校验和热重载报错，见下文 [对齐官方 2.1.329 的加载、校验与重载](#对齐官方-21329-的加载校验与重载)。生成的作者声明已切换为 2.1.329（`assets/mods-2.1.329.d.ts.txt`），原 2.1.303 声明保留为 `assets/mods-2.1.303.d.ts.txt` 供历史比对；Desktop GPU `Shader` 播放、`isHosted: true` 云端 `.wasm` 校验、`.ts` 子进程 `TS7006` 类型检查与 1P `auto` 模式 `SubagentHandback` 服务端校验属非目标或 1P 专有能力，详见 [Mods 2.1.329 对齐计划](../plan/mods-2.1.329.md)。
 
-当前作者声明基线为官方 **2.1.303**：作者声明直接采用 2.1.303 原生制品内的完整声明体，不再叠加 2.1.295 Button children 投影；已提交的 Button、Pane 和内置 diff 专项保留其固定 **2.1.295** 来源，终端 OSC 7501 专项使用 **2.1.296**。这些专项不表示全部 UI 已完成迁移。声明列出但本构建未实现的调用会以点名该调用的运行时错误拒绝，不会静默成功：
+当前作者声明基线为官方 **2.1.329**：作者声明直接采用 2.1.329 原生制品内的完整声明体，不再叠加 2.1.295 Button children 投影；已提交的 Button、Pane 和内置 diff 专项保留其固定 **2.1.295** 来源，终端 OSC 7501 专项使用 **2.1.296**。这些专项不表示全部 UI 已完成迁移。声明列出但本构建未实现的调用会以点名该调用的运行时错误拒绝，不会静默成功：
 
 - `$.ui.view`、`$.prompt.media`、`$.audio.play`、`$.audio.speak`：拒绝为 `$.<call> is not available in this build`（本构建没有音频输出路径）。
 - `prompt.change` 事件：注册时加载失败并报告 `unsupported core event prompt.change`；prompt 装饰的 `virtualText` 拒绝为 `Prompt decoration virtualText is not available in this build`。
@@ -293,7 +293,7 @@ export const register: Register = on => {
 
 `plugin validate` 静态扫描 hook 模块，不执行模块的顶层代码。`hooks:` 按注册顺序列出每个事件及 matcher，重复事件的不同 matcher 分别保留；`calls:` 列出能力调用，仅在该能力没有直接调用时补充已排序的 helper 来源，例如 `$.fs.read (via alpha, zebra)`。matcher 中的正则、列表和嵌套字段保留结构；无法静态确定的值显示 `?`，诊断字符串进行转义并限制长度。这些输出已与固定官方 2.1.292 的七个真实 CLI 场景对照；gating-hook 警告及其他诊断尚未纳入本项兼容结论。回归入口为 `bun test ./src/services/mods/validateDescriptions.test.ts ./src/cli/handlers/plugins.validate.test.ts`。插件目录与 manifest 字段参考 [Anthropic plugin manifest reference](https://code.claude.com/docs/en/plugins-reference)。
 
-作者主声明采用官方 2.1.303 原生制品内的完整声明体作为基线：585 个主模块导出、52 个 testing 导出，以及完整事件、操作和全局定义，Button children 已由该声明体原生提供；资产摘要在生成前校验。生成文件头仍记录本地引擎版本，不把声明来源版本当作引擎版本。加载会生成三个基础类型根，并加入启用的直接和间接依赖插件在 manifest `types` 中声明的契约；依赖可不含 hooks。没有 `jsconfig.json` 或自定义根 `tsconfig.json` 时，还会创建插件根目录的 `tsconfig.json`，指向 `.claude-plugin/types/tsconfig.json`。已有根配置保持原样。
+作者主声明采用官方 2.1.329 原生制品内的完整声明体作为基线：686 个主模块导出、53 个 testing 导出、78 个 `claude-code/shader` 类型导出，以及完整事件、操作和全局定义，Button children 已由该声明体原生提供；资产摘要在生成前校验。生成文件头仍记录本地引擎版本，不把声明来源版本当作引擎版本。加载会生成三个基础类型根，并加入启用的直接和间接依赖插件在 manifest `types` 中声明的契约；依赖可不含 hooks。没有 `jsconfig.json` 或自定义根 `tsconfig.json` 时，还会创建插件根目录的 `tsconfig.json`，指向 `.claude-plugin/types/tsconfig.json`。已有根配置保持原样。
 
 新增的 `PromptAutocompleteInput/Result/Suggestion`、`ModelTextBlock/ModelCompleteInput` 和 `AgentSpawnInput.workflow` 定义均来自官方原文；2.1.301 起 `HookFailure` 只有 `throw`/`timeout`，`.catch` 只在 hook 自身抛错或超时时运行，hook 自身调用之下触发的事件跳过该 hook 且不询问其 `.catch`。它们的运行时生产、分发和上下文仍须按功能验收；声明增量的历史差异见[声明专项](../../docs/research/mods-declarations-292-20261007.md)，本批 prompt.autocomplete 的实际实现与有限验收见[编辑和焦点专项](../../docs/research/mods-remote-composer-292-20261008.md)，不能仅凭类型检查通过推断其他功能支持。
 
@@ -378,7 +378,7 @@ test('registers and runs the greeting', async ($, on) => {
 
 作者测试 body 中的 `$` 是事件驱动器：参数为事件输入对象，返回未解包的事件回执。例如先用 `on('session.start', (_, event) => ({ cwd: event.cwd }))` 提供桩，`await $.session.start({ cwd: '/fixture', surface: null, isInteractive: false })` 得到 `{ cwd: '/fixture' }`。生产 `register` 的 `$` 则按公开方法签名调用并解包 `{ value }`，例如 `$.http.fetch(url, init)`。测试 hook 内的 `$` 也使用生产接口签名。
 
-`testing` 按官方 2.1.303 `EventCalls` 为 tool、command、config、prompt、skill、attribution、agent、session、telemetry、turn 和 UI 的 37 个事件入口提供显式输入及原回执类型，包括 session.start/receive/append/send/compact/attach/detach/measure/end、prompt.mention 与 turn.start。例如 `$.tool.check({ tool, input, tool_use_id })` 返回 `ToolCheckResult`；`$.prompt.submit` 接受完整 `PromptSubmitInput`，`$.session.compact` 接受带 trigger 和 messages 的完整 `SessionCompactInput`。`Args<'prompt.fill'>`、`EventOf`、`ResultOf` 与 testing 的 `EngineCall` 保留事件签名；生产便利调用的默认参数和回执解包不适用于测试驱动器。builtin 工具输出按生成的 `outputSchema` 推导，MCP 输出保持 `unknown`。testing `Engine` 只从 `EventCalls` 的事件调用构造，不继承生产操作方法或任意 namespace；`$.ui.resolve`、`$.prompt.edit`、`$.ui.invalidate`、`$.ui.selection`、`$.ui.panes`、HTTP 和 session 元数据读取不是它的方便方法。生产 `$` 与 `On` 继续按各自声明使用。`ui.invalidate` 的 `Args` 为 `{ event: InvalidatableEventName }`，`ResultOf` / `OpEventResult` 是 `{ value: void }` 或 `{ deny: string }`，generic `EngineCall` 保留这份回执；生产 sugar 同步返回 `void`。当前声明保留官方完整 `OpEventOf/OpValueOf`，包括 `ui.invalidate` 和 `ui.panes`；`ui.panes` 的空输入、readonly `UiPane[]` 值和包装回执进入 generic `EngineCall`，testing `Engine` 不新增 `panes` 方便方法。其余缺失生产方法的运行时实现仍在补齐。
+`testing` 按官方 2.1.329 `EventCalls` 为 tool、command、config、prompt、skill、attribution、agent、session、telemetry、turn 和 UI 的 11 个命名空间、42 个事件入口提供显式输入及原回执类型，包括 tool.offer/judge/run、agent.report、session.start/receive/append/send/compact/attach/detach/measure/stop/end、prompt.mention 与 turn.start。例如 `$.tool.check({ tool, input, tool_use_id })` 返回 `ToolCheckResult`；`$.prompt.submit` 接受完整 `PromptSubmitInput`，`$.session.compact` 接受带 trigger 和 messages 的完整 `SessionCompactInput`。`Args<'prompt.fill'>`、`EventOf`、`ResultOf` 与 testing 的 `EngineCall` 保留事件签名；生产便利调用的默认参数和回执解包不适用于测试驱动器。builtin 工具输出按生成的 `outputSchema` 推导，MCP 输出保持 `unknown`。testing `Engine` 只从 `EventCalls` 的事件调用构造，不继承生产操作方法或任意 namespace；`$.ui.resolve`、`$.prompt.edit`、`$.ui.invalidate`、`$.ui.selection`、`$.ui.panes`、HTTP 和 session 元数据读取不是它的方便方法。生产 `$` 与 `On` 继续按各自声明使用。`ui.invalidate` 的 `Args` 为 `{ event: InvalidatableEventName }`，`ResultOf` / `OpEventResult` 是 `{ value: void }` 或 `{ deny: string }`，generic `EngineCall` 保留这份回执；生产 sugar 同步返回 `void`。当前声明保留官方完整 `OpEventOf/OpValueOf`，包括 `ui.invalidate` 和 `ui.panes`；`ui.panes` 的空输入、readonly `UiPane[]` 值和包装回执进入 generic `EngineCall`，testing `Engine` 不新增 `panes` 方便方法。其余缺失生产方法的运行时实现仍在补齐。
 
 `Frozen<T>` 按官方定义递归固定对象字段，并保留数组原声明的可变类型；这不允许修改运行时已冻结的 hook 输入。作者需要修改装饰等数组时，应创建新的数组与对象后传给 `next`。
 
@@ -546,6 +546,7 @@ if (receipt.deny === undefined && receipt.isError !== true && receipt.result.typ
 - `{"modules":[]}` 判为非法：``hooks.json must have `hooks` (the hook matchers) or `modules` (hooks modules), or both``。
 - 整个 plugin 目录或入口模块被删除时保留已加载的版本，不报 `ENOENT`，文件回来后再重载。Windows 上 plugin 根目录的监看路径比对已修正。
 - 与官方仍有的差异：官方重载时另发一条空的 `system/ui_status`，本 fork 不发；`/reload-plugins` 的汇总文案不同；TUI 里被 Mod 拒绝的工具行，官方显示 `Not run · permission denied` 和 `Reason: ...`，本 fork 显示 `Error reading file`。`hooks.json` 和 `plugin.json` 几乎同时变化时，通知里的文件名取决于 watcher 事件顺序，官方同样不固定。
+- 有意不对齐的上下文消息形态（#1680）：官方在 2.1.332 起把环境块（`# Environment ...`）、deferred tools 列表与 `<task-notification>` 等后台/被动通知拆成 `messages` 数组里独立的 `role: "system"` 消息，并在服务端配合 beta 头 `anthropic-beta: per-turn-control-2026-07-01` 控制（当前仅 `opus-5-5` 启用，`4-5`/`4-6` 或遇到 HTTP 400 时仍会回退为 `role: "user"`）。本 fork 常见部署路径经过 Bedrock、Vertex 与各类第三方 API 网关，多数网关会拒绝 `messages` 内的非首个 `system` 角色，因此有意继续保留 `role: "user"` 内的 `<system-reminder>` 封装形态；两者均在对话尾部追加而不改写历史前缀，可保持前缀缓存复用且避免恢复旧会话重序列化导致的缓存失效。
 
 **`$.store`**
 

@@ -691,6 +691,9 @@ body.hist #goal-wrap + .footwrap { margin-left: auto }
 .footmenu[hidden] { display: none }
 /* A long model list scrolls; rows keep their height and the effort row stays in view at the bottom. */
 .footmenu > *, .wl-pick > * { flex-shrink: 0 }
+.mm-search { border: 0; border-bottom: 1px solid var(--line); background: transparent; color: var(--fg); font: inherit; font-size: 13px; padding: 5px 8px 7px; outline: 0; margin-bottom: 4px; width: 100%; box-sizing: border-box }
+.mm-search:focus { border-bottom-color: var(--accent) }
+.mm-empty { color: var(--muted); font-size: 12.5px; padding: 8px; text-align: center }
 .mm-more { display: flex !important; gap: 6px; align-items: center }
 .wl-pick .seg button { display: block; padding: 4px 8px; border-radius: 0; text-align: center; color: var(--muted) }
 .wl-pick .seg button[aria-checked="true"] { background: var(--accent); color: var(--surface) }

@@ -118,7 +118,8 @@ export function isAnthropicAuthEnabled(): boolean {
     isEnvTruthy(process.env.CLAUDE_CODE_USE_BEDROCK) ||
     isEnvTruthy(process.env.CLAUDE_CODE_USE_VERTEX) ||
     isEnvTruthy(process.env.CLAUDE_CODE_USE_FOUNDRY) ||
-    isEnvTruthy(process.env.CLAUDE_CODE_USE_OPENAI)
+    isEnvTruthy(process.env.CLAUDE_CODE_USE_OPENAI) ||
+    isEnvTruthy(process.env.CLAUDE_CODE_USE_GEMINI)
 
   // Check if user has configured an external API key source
   // This allows externally-provided API keys to work (without requiring proxy configuration)
@@ -1824,7 +1825,8 @@ export function isUsing3PServices(): boolean {
     isEnvTruthy(process.env.CLAUDE_CODE_USE_BEDROCK) ||
     isEnvTruthy(process.env.CLAUDE_CODE_USE_VERTEX) ||
     isEnvTruthy(process.env.CLAUDE_CODE_USE_FOUNDRY) ||
-    isEnvTruthy(process.env.CLAUDE_CODE_USE_OPENAI)
+    isEnvTruthy(process.env.CLAUDE_CODE_USE_OPENAI) ||
+    isEnvTruthy(process.env.CLAUDE_CODE_USE_GEMINI)
   )
 }
 
@@ -2249,4 +2251,72 @@ export function getChatGPTAccountInformation() {
 
 export const getOpenAIApiKey = memoize((): string | null => {
   return getOpenAIAuthInfo()?.accessToken ?? null
+})
+
+export const DEFAULT_GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com'
+
+export type GeminiAuthInfo = {
+  apiKey: string
+  baseUrl: string
+  source: 'env' | 'file'
+  baseUrlSource: 'env' | 'file' | 'default'
+}
+
+type GeminiAuthFile = {
+  GEMINI_API_KEY?: string
+  GEMINI_BASE_URL?: string
+}
+
+function readGeminiAuthFile(): GeminiAuthFile | null {
+  try {
+    const content = readFileSync(
+      join(process.env.HOME ?? homedir(), '.gemini', 'auth.json'),
+      'utf-8',
+    )
+    const parsed = JSON.parse(content)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null
+    }
+    return parsed as GeminiAuthFile
+  } catch {
+    return null
+  }
+}
+
+function normalizeBaseUrlValue(raw?: string): string | undefined {
+  const trimmed = raw?.trim()
+  if (!trimmed) return undefined
+  return trimmed.replace(/\/+$/, '')
+}
+
+export function getGeminiBaseUrl(): string {
+  const envUrl = normalizeBaseUrlValue(process.env.GEMINI_BASE_URL)
+  if (envUrl) return envUrl
+  const fileUrl = normalizeBaseUrlValue(readGeminiAuthFile()?.GEMINI_BASE_URL)
+  if (fileUrl) return fileUrl
+  return DEFAULT_GEMINI_BASE_URL
+}
+
+export const getGeminiAuthInfo = memoize((): GeminiAuthInfo | null => {
+  const envKey = process.env.GEMINI_API_KEY?.trim()
+  const data = readGeminiAuthFile()
+  const fileKey = data?.GEMINI_API_KEY?.trim()
+  const apiKey = envKey || fileKey
+  if (!apiKey) return null
+
+  const envUrl = normalizeBaseUrlValue(process.env.GEMINI_BASE_URL)
+  const fileUrl = normalizeBaseUrlValue(data?.GEMINI_BASE_URL)
+  const baseUrl = envUrl || fileUrl || DEFAULT_GEMINI_BASE_URL
+  const baseUrlSource = envUrl ? 'env' : fileUrl ? 'file' : 'default'
+
+  return {
+    apiKey,
+    baseUrl,
+    source: envKey ? 'env' : 'file',
+    baseUrlSource,
+  }
+})
+
+export const getGeminiApiKey = memoize((): string | null => {
+  return getGeminiAuthInfo()?.apiKey ?? null
 })

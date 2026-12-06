@@ -132,6 +132,15 @@ test('auto mode model support follows official outside OpenAI mode and Approve f
   expect(modelSupportsAutoMode('claude-opus-4-7')).toBe(true)
   delete process.env.CLAUDE_CODE_USE_BEDROCK
 
+  process.env.CLAUDE_CODE_USE_GEMINI = '1'
+  expect(modelSupportsAutoMode('gemini-4-carbon')).toBe(true)
+  expect(modelSupportsAutoMode('gemini-3.1-pro-preview')).toBe(true)
+  expect(modelSupportsAutoMode('gemini-2.5-pro')).toBe(true)
+  expect(modelSupportsAutoMode('gemini-2.5-flash')).toBe(true)
+  expect(modelSupportsAutoMode('gemini-2.0-flash')).toBe(false)
+  expect(modelSupportsAutoMode('gemini-1.5-pro')).toBe(false)
+  delete process.env.CLAUDE_CODE_USE_GEMINI
+
   process.env.CLAUDE_CODE_USE_OPENAI = '1'
   useAuthFile({ OPENAI_API_KEY: 'sk-file' })
   expect(modelSupportsAutoMode('gpt-5.6-sol')).toBe(false)

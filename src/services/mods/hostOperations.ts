@@ -126,7 +126,7 @@ export type SettingsReadArgs = {
 }
 
 export type FsBytes = { base64: string }
-export type FsReadOptions = { as: 'text' | 'bytes' }
+export type FsReadOptions = { as?: 'text' | 'bytes'; offset?: number; length?: number }
 
 export type FsAncestorsRequest = {
   names: readonly string[]
@@ -236,19 +236,30 @@ function setProcessEnv(name: string, value: string | undefined) {
 const MAX_BYTES = 4 * 1024 * 1024
 const MAX_STORE_CHARACTERS = 4 * 1024 * 1024
 
-async function readBytes(path: string, signal: AbortSignal, maxBytes = MAX_BYTES): Promise<Buffer> {
+async function readBytes(
+  path: string,
+  signal: AbortSignal,
+  maxBytes = MAX_BYTES,
+  offset?: number,
+  length?: number,
+): Promise<Buffer> {
   signal.throwIfAborted()
   // A plugin can name a FIFO: opening it must not wait for a writer.
   const file = await open(path, process.platform === 'win32' ? 'r' : constants.O_RDONLY | constants.O_NONBLOCK)
   try {
+    if (length === 0) return Buffer.alloc(0)
+    const cap = length === undefined ? maxBytes : Math.min(length, maxBytes)
     const chunks: Buffer[] = []
     let size = 0
     while (true) {
       signal.throwIfAborted()
-      const chunk = Buffer.allocUnsafe(64 * 1024)
+      const want = length === undefined ? 64 * 1024 : Math.min(64 * 1024, cap - size)
+      if (want <= 0) break
+      const chunk = Buffer.allocUnsafe(want)
+      const position = offset === undefined ? null : offset + size
       let bytesRead: number
       try {
-        bytesRead = (await file.read(chunk, 0, chunk.length, null)).bytesRead
+        bytesRead = (await file.read(chunk, 0, want, position)).bytesRead
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code
         if (code === 'EAGAIN' || code === 'EWOULDBLOCK') break
@@ -257,7 +268,7 @@ async function readBytes(path: string, signal: AbortSignal, maxBytes = MAX_BYTES
       signal.throwIfAborted()
       if (bytesRead === 0) break
       size += bytesRead
-      if (size > maxBytes) throw new RangeError(`Read exceeds ${maxBytes / (1024 * 1024)} MiB`)
+      if (length === undefined && size > maxBytes) throw new RangeError(`Read exceeds ${maxBytes / (1024 * 1024)} MiB`)
       chunks.push(chunk.subarray(0, bytesRead))
     }
     return Buffer.concat(chunks)
@@ -455,20 +466,31 @@ export function createModHostOperations({
     return resolve(cwd(), path)
   }
 
-  async function read(path: string, options?: { as: 'text' }, signal?: AbortSignal): Promise<string>
-  async function read(path: string, options: { as: 'bytes' }, signal?: AbortSignal): Promise<FsBytes>
+  async function read(path: string, options?: { as?: 'text'; offset?: number; length?: number }, signal?: AbortSignal): Promise<string>
+  async function read(path: string, options: { as: 'bytes'; offset?: number; length?: number }, signal?: AbortSignal): Promise<FsBytes>
   async function read(path: string, options: FsReadOptions, signal?: AbortSignal): Promise<string | FsBytes>
   async function read(
     path: string,
-    options: FsReadOptions = { as: 'text' },
+    options: FsReadOptions = {},
     signal: AbortSignal = activationSignal,
   ): Promise<string | FsBytes> {
     signal.throwIfAborted()
-    if (!options || typeof options !== 'object' || Array.isArray(options) ||
-        (options.as !== 'text' && options.as !== 'bytes'))
+    if (!options || typeof options !== 'object' || Array.isArray(options))
+      throw new TypeError('fs.read options must be an object')
+    const as = options.as === undefined ? 'text' : options.as
+    if (as !== 'text' && as !== 'bytes')
       throw new TypeError('fs.read options.as must be text or bytes')
-    const bytes = await readBytes(resolvePath(path), signal)
-    return options.as === 'bytes' ? { base64: bytes.toString('base64') } : bytes.toString('utf8')
+    const { offset, length } = options
+    if (offset !== undefined && (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0))
+      throw new TypeError('fs.read options.offset must be a non-negative integer')
+    if (length !== undefined) {
+      if (typeof length !== 'number' || !Number.isSafeInteger(length) || length < 0)
+        throw new TypeError('fs.read options.length must be a non-negative integer')
+      if (length > MAX_BYTES)
+        throw new RangeError(`fs.read options.length exceeds ${MAX_BYTES / (1024 * 1024)} MiB`)
+    }
+    const bytes = await readBytes(resolvePath(path), signal, MAX_BYTES, offset, length)
+    return as === 'bytes' ? { base64: bytes.toString('base64') } : bytes.toString('utf8')
   }
 
   return {

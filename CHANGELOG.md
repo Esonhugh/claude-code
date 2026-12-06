@@ -12,6 +12,98 @@
 - `## 2.1.88 base` 是唯一基线条目，固定放在文件末尾，不作为 release note。
 - `bun run check:changelog` 是格式规范的可执行门禁；发布时还会校验 tag 版本与最新发布条目一致。
 
+## 2026-12-06 - 新增 Google Gemini provider 与 API key 交互配置支持（#1712）
+
+### 变更内容
+
+#### 新增
+
+- 新增 Google Gemini provider 支持（`CLAUDE_CODE_USE_GEMINI=1`）：当未配置 `GEMINI_API_KEY` 时，交互启动自动弹出 `GeminiAuthFlow` 引导配置 `GEMINI_API_KEY`（掩码输入）与 `GEMINI_BASE_URL`（默认 Google 官方接口 `https://generativelanguage.googleapis.com`，可自定义代理网关），保存至 `~/.gemini/auth.json`（权限 `0600`），并支持通过 `/login` 重新配置（#1712）。
+- 新增原生 Gemini REST/SSE 兼容客户端 `src/services/api/gemini-compat.ts`：对接 `v1beta/models/{model}:streamGenerateContent?alt=sse` 与 `:countTokens`（通过 `x-goog-api-key` 请求头鉴权），实现 JSON Schema 递归清洗、系统提示与多轮消息转换、工具调用与多模态返回、`thoughtSignature` 跨轮次保留与凭据切换清理、按代数隔离的 `thinkingLevel`（Gemini 3/4，Pro 最低 `LOW`）/ `thinkingBudget`（Gemini 2.5，Pro 最低 `128`）思考配置、Structured Outputs（`output_config.format` → `responseMimeType` + `responseSchema`）、Google Search grounding，以及原生 URL Context（`{ urlContext: {} }` 与 `urlContextMetadata` 解析，并接入 `WebFetchTool` 自动回退与 `GEMINI_USE_URL_CONTEXT=1` 优先模式）（#1712）。
+- 补齐 Gemini Auto Mode 与结构化输出门禁：在 `betas.ts` 显式启用 Gemini Structured Outputs 与 Gemini 2.5+ Auto Mode，并在 `yoloClassifier.ts` 为无法完全关闭 thinking 的 Gemini Pro 模型预留 2048 token 输出 headroom，避免 Stage 1 安全分类器因思考 token 耗尽返回空正文（#1712）。
+- 优化 Gemini 缓存与用量统计：默认在 Gemini 下关闭延迟工具搜索以保持 `tools` 前缀静态、剥离易变 `x-anthropic-billing-header`、输出 wire prefix 调试诊断日志，按非重复口径映射 `cachedContentTokenCount` 与 `thoughtsTokenCount`，并支持 Gemini 2.5/3 可选显式缓存（`CLAUDE_CODE_GEMINI_EXPLICIT_CACHE=1` + `CLAUDE_CODE_GEMINI_CACHE_TTL`）（#1712）。
+- 补齐 Gemini provider 全链路对齐：新增 `GET /models` 动态模型发现（`src/utils/model/geminiModelOptions.ts`）与内置目录回退、默认模型别名（`opus`→`gemini-4-carbon`、`sonnet`→`gemini-4-neon`、`haiku`→`gemini-4-hydrogen`）、独立设置项 `geminiModel`、1M 上下文窗口、Gemini 4/3/2.5 缓存折扣价格表，以及 `/status`、`/model`、`/effort` 与 SDK schema 支持（#1712）。
+
+#### 文档
+
+- 新增三语功能文档 `docs/features/gemini-provider.md` 并在 `docs/features/README.md` 三语索引中链接（#1712）。
+
+### 测试覆盖
+
+- 新增 `src/services/api/gemini-compat.test.ts`、`src/services/gemini-auth/storage.test.ts`、`src/utils/model/geminiModelOptions.test.ts` 并扩展 `src/utils/status.apiProvider.test.ts`，覆盖 URL 归一化、Schema 清洗、消息与工具转换、`thoughtSignature` 往返与清理、`thinkingConfig`（含 Pro 最低档位约束）、Structured Outputs、URL Context 元数据解析、Auto Mode 门禁、缓存用量与可选显式缓存、SSE 流与错误重试、凭据优先级与 `0600` 权限、模型发现、上下文窗口、价格计算与 `/status` 输出（#1712）。
+
+## 2026-12-05 - Mods 公开契约升级与运行时暗病修复（#1408）
+
+### 变更内容
+
+#### 变更
+
+- 将 Mods 作者声明生成器 `src/services/mods/declarations.ts` 切换至官方 2.1.329 声明基线（`assets/mods-2.1.329.d.ts.txt`，686 主模块导出、53 testing 导出、78 `claude-code/shader` 类型导出），并同步 `src/services/mods/coreCalls.ts` 中的 `OFFICIAL_CORE_CALLS` 至全量 94 个公开方法（#1408）。
+- 补齐 4 处 2.1.329 公开契约对应的本地运行时能力：`$.fs.read` 支持省略 `as`（默认 `'text'`）及 `offset`/`length` 字节切片；`AbovePrompt` 传入 `props.isCollapsed`；`$.ui.invalidate('tool.list')` 支持清空实时快照的 `tool.offer` 缓存；`$.ui.copy` 在远端客户端未应答时返回 `{ isCopied: false, reason: 'unanswered' }`（#1408）。
+- `Backdrop` 渲染校验（`src/services/mods/theme.ts` `validateBackdropTree`）放行被动 `Svg` 节点，继续拒绝 `isInteractive: true` 及脚本等主动内容，并在 `runtime.ts` `validateResult` 中同步校验 `Backdrop`（#1408）。
+
+#### 修复
+
+- 修复 `AbortSignal.timeout()` 在 Mod Worker 中直接创建未托管宿主机 `setTimeout` 的泄漏问题：纳入环境生命周期管理并在插件卸载/销毁时取消（#1408）。
+- 修复未显式 `ui_attach` 直接发起 `ui_render(component: 'Theme')` 时漏带 `draws: ['Theme']` 且重复调用 `attach` 的问题，同时保留已连接客户端显式设置的 `draws: []`，并修正 `Theme`/`Backdrop` 失效通知在远端绘制缓存中的键名归一化（#1408）。
+- 修复 `workerDied()` 崩溃恢复时漏调 `clients.invalidatePlugin`、漏清理 `clientOwners` 以及在 0 个插件存活时残留 `drawings` 不触发重绘的问题（#1408）。
+- 修复 `observeSpawn()` 在子任务未成功注册进 `services.tasks()` 时即使原插件已卸载仍空转轮询 10 分钟占满并发槽的问题（#1408）。
+- 修复 `ui_render` 异步渲染期间遇到 `ui_detach` 时静默吞掉响应导致调用方挂死的问题，改为返回 `ui_render: client detached` 错误回执（#1408）。
+- 为 `src/services/mods/testing/runner.integration.test.ts` 中拉起真实子进程的 3 组集成测试补齐 15000ms 用例超时，避免本地裸跑 `bun test` 误报超时（#1408）。
+
+### 测试覆盖
+
+- 更新并新增 2.1.329 声明/契约、字节切片 `fs.read`、`AbovePrompt` `isCollapsed`、`ui.invalidate('tool.list')`、`ui.copy` `unanswered`、`Backdrop` 被动 `Svg` 与 5+1 项运行时/测试暗病回归测试，全量通过 `bun run check:changed`（`eslint`、`tsc --noEmit` 与相关单测）（#1408）。
+
+## 2026-12-05 - 移除内置 anthropic-plugin-directory 并记录本 fork 有意差异（#1674）
+
+### 变更内容
+
+#### 移除
+
+- 回退 PR #1708 中引入的内置 `anthropic-plugin-directory`（`Built in (Anthropic Directory)`）逻辑，删除 `src/utils/plugins/pluginDirectory.ts`、`src/utils/plugins/pluginDirectory.test.ts` 并恢复 `src/cli/handlers/plugins.ts`、`src/services/plugins/pluginOperations.ts`、`src/utils/plugins/pluginLoader.ts`、`src/utils/plugins/marketplaceHelpers.ts`、`src/utils/plugins/schemas.ts` 在该项上的行为：未配置外部 marketplace 时 `claude plugin marketplace list` 恢复输出 `No marketplaces configured`，也不默认在列表首位展示无法访问的官方第一方在线目录（#1674）。
+
+#### 文档
+
+- 在 `docs/features/plugins-marketplace.md` 的简体中文、英文与繁体中文三语引言及「已知问题」章节记录本 fork 有意不内置官方 `anthropic-plugin-directory` 的设计决策（#1674）。
+
+### 测试覆盖
+
+- 恢复 `src/cli/handlers/plugins.list.test.ts`、`src/cli/handlers/plugins.marketplaceRef.test.ts`、`src/cli/handlers/plugins.issues.e2e.test.ts`、`src/utils/plugins/marketplaceManager.passwordedGit.test.ts` 至不含内置 `anthropic-plugin-directory` 的预期并通过相关插件单测（#1674）。
+
+## 2026-12-05 - command 插件策略锁定回退与上下文消息形态文档说明（#1668、#1680）
+
+### 变更内容
+
+#### 修复
+
+- 对齐托管策略下的 command 来源插件锁定判断与 `--json` 错误码：`isMarketplaceCommandLockdown()` 在未显式配置 `disableCommandPluginSources` 时补充回退至 `policy.disableAllHooks === true`，并在 `installFromCommand()` 拒绝时携带 `failureCode: "command_source_inactive"`，与 `updatePluginOp` 保持一致（#1668）。
+
+#### 文档
+
+- 在 `docs/features/mods.md` 的简体中文、英文与繁体中文三语章节中补充说明后台任务通知、`# Environment` 与延迟工具列表保留 `role: "user"` `<system-reminder>` 形态的原因：兼容经由 Bedrock、Vertex 与第三方 API 网关的请求路径，并避免会话恢复重序列化带来额外的 prompt cache 未命中（#1680）。
+
+### 测试覆盖
+
+- 更新 `src/services/plugins/pluginOperations.commandSource.test.ts` 与 `src/services/plugins/pluginCliCommands.json.test.ts`，覆盖 `disableAllHooks: true` 锁定、`disableCommandPluginSources: false` 解除覆盖，以及 `command_source_inactive` JSON/stderr 输出（#1668）。
+
+## 2026-12-05 - plugin CLI 退出行为与结构化 JSON 输出对齐（#1691、#1694）
+
+### 变更内容
+
+#### 新增
+
+- 为 `claude plugin uninstall`、`claude plugin enable`、`claude plugin disable`（含 `--all`）新增 `--json` 输出支持；禁止 `--json` 与 `--prune` 混用并输出 `--json cannot be used with --prune`；对齐缺失/冲突依赖（`dependency_missing`、`dependency_disabled`、`required_by_dependents` 与 `disableFirst`）、作用域不匹配（`installedScope`、`enabled_at_project_scope`）、幂等状态（`already_in_goal_state`）、名称歧义（`ambiguous_marketplace`）及 `plugin install --json` 已安装版本的 `installedVersion`/`availableVersion` 字段（#1694）。
+
+#### 修复
+
+- 对齐官方 2.1.337 的 `command` 来源安装/更新拒绝行为：在显示 `Installing plugin "..."...` 进度前先展示命令说明与确认提示，未确认/拒绝时通过 `PluginRefusalError` 直接向 stderr 输出精确拒绝文案（不再附带 `✘ Failed to install/update plugin ...:` 前缀），并在 `--json` 与测试中同步该结构化错误（#1691）。
+
+### 测试覆盖
+
+- 更新 `src/utils/plugins/commandSource.test.ts` 与 `src/services/plugins/pluginCliCommands.json.test.ts`：覆盖 `unreviewedCommandSourceMessage`、`changedCommandSourceMessage`、预确认提示顺序、`install --json` 已安装版本字段，以及 `uninstall`/`enable`/`disable`/`disable --all --json` 全量成功与失败结构化字段（#1691、#1694）。
+- 更新 `src/services/plugins/pluginOperations.dependencies.test.ts`：覆盖依赖缺失（`dependency_missing`）、依赖冲突（`required_by_dependents`、`disableFirst`）结构化字段对齐（#1694）。
+
 ## 2026-12-05 - marketplace 声明保护、密码 SSH/scp 来源过滤、@ref 显示与 command 来源记录和链接约束
 
 ### 变更内容

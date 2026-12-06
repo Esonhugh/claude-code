@@ -10,7 +10,7 @@
 
 **Marketplace（插件市场）**是插件的目录。它可以是一个 GitHub 仓库，也可以是本地文件夹。团队把常用插件放进自己的 marketplace，成员加一次就能浏览和安装。
 
-本 fork 启动时会自动登记 `Esonhugh-Marketplace`（底部提示 `✓ Esonhugh-Marketplace installed`），官方插件名称照常兼容。
+本 fork 启动时会自动登记 `Esonhugh-Marketplace`（底部提示 `✓ Esonhugh-Marketplace installed`），官方插件名称照常兼容。本仓库不连接 Anthropic 第一方在线插件目录服务，因此有意不内置官方的 `anthropic-plugin-directory`（`Built in (Anthropic Directory)`），未配置外部 marketplace 时 `claude plugin marketplace list` 直接输出 `No marketplaces configured`（#1674）。
 
 <details lang="en"><summary>English</summary>
 
@@ -22,7 +22,7 @@ A **plugin** is a packaged extension that can hold slash commands, [skills](skil
 
 A **marketplace** is a catalogue of plugins. It can be a GitHub repo or a local folder. A team puts the plugins it uses into its own marketplace, and members add it once to browse and install.
 
-At startup this fork registers `Esonhugh-Marketplace` automatically (the footer shows `✓ Esonhugh-Marketplace installed`); official plugin names work as usual.
+At startup this fork registers `Esonhugh-Marketplace` automatically (the footer shows `✓ Esonhugh-Marketplace installed`); official plugin names work as usual. Because this fork does not connect to Anthropic's first-party hosted plugin directory service, it intentionally omits the built-in `anthropic-plugin-directory` (`Built in (Anthropic Directory)`), so `claude plugin marketplace list` prints `No marketplaces configured` when no external marketplaces are configured (#1674).
 
 </details>
 <details lang="zh-Hant"><summary>繁體中文</summary>
@@ -35,7 +35,7 @@ At startup this fork registers `Esonhugh-Marketplace` automatically (the footer 
 
 **Marketplace（插件市場）**是插件的目錄。它可以是一個 GitHub 倉庫，也可以是本地資料夾。團隊把常用插件放進自己的 marketplace，成員加一次就能瀏覽和安裝。
 
-本 fork 啟動時會自動登記 `Esonhugh-Marketplace`（底部提示 `✓ Esonhugh-Marketplace installed`），官方插件名稱照常相容。
+本 fork 啟動時會自動登記 `Esonhugh-Marketplace`（底部提示 `✓ Esonhugh-Marketplace installed`），官方插件名稱照常相容。本倉庫不連接 Anthropic 第一方線上插件目錄服務，因此有意不內建官方的 `anthropic-plugin-directory`（`Built in (Anthropic Directory)`），未配置外部 marketplace 時 `claude plugin marketplace list` 直接輸出 `No marketplaces configured`（#1674）。
 
 </details>
 
@@ -247,6 +247,16 @@ claude plugin eval my-plugin@team-tools --tag fast --json   # 已安装的插件
 
 `--publish-report` 不会上传：官方发布到 claude.ai artifacts，本版本只提示 `Publishing is unavailable…` 并保留本地报告。`--scaffold` 与官方一样只输出提示，不运行任何脚本（#1563）。
 
+## 命令行自动化、archive / command 来源与安全保护
+
+- **结构化 `--json` 输出与 `--accept-command <sha256>`**：`claude plugin install`、`update`、`uninstall`、`enable`、`disable`（含 `--all`）支持 `--json`，向 stdout 输出单行结构化结果（含 `command`、`outcome`、`failureCode`、依赖冲突/缺失字段及已安装版本对比，且禁用 `--json` 与 `--prune` 混用）；设置 `CLAUDE_CODE_RESULT_NONCE` 时原样写回结果行并从子进程环境移除。遇到 `headersHelper` 或 `command` 来源需确认命令时，先输出命令说明与 `shownCommand`（含 `sha256`），非交互脚本可传入 `--accept-command <sha256>` 精确批准该条命令。
+- **`archive` 与 `command` 插件来源**：支持通过 HTTPS 归档（含 `sha256` 校验、静态 `headers` 与 `headersHelper`）或本地命令输出目录 / ZIP 缓存安装插件。`command` 来源记录 12 位 `contentVersion` 与 `sourceProducerPath`；`mode: "link"` 在链接前校验全部顶层条目，拒绝顶层指向自身、目录外或断链。托管策略 `disableCommandPluginSources`（未设置时依次回退 `allowManagedHooksOnly` 与 `disableAllHooks`）可全局锁定并禁用 `command` 来源插件。
+- **Marketplace 安全、更新与显示**：
+  - `claude plugin marketplace list`、`/plugin` 与错误提示自动隐藏 URL 中的 `user:password@`、敏感查询参数与 `#fragment`，并为带 `ref` 的 GitHub / Git 来源附加 `@<ref>`；内嵌密码的 SSH/scp git URL（如 `user:pass@host:path`、`ssh://user:pass@…`）会被直接拒绝与过滤。
+  - `claude plugin marketplace add` 拒绝将 `policySettings` / `userSettings` 已声明的远端 marketplace 改指向不同远端源；同名换源时显示原来源及撤销方法。
+  - `claude plugin marketplace update` 对 Git 来源先用 `git ls-remote` 检测变化，有更新或损坏时重新克隆到暂存目录再原子替换，失败时保留旧克隆。
+- **缓存 `.in_use` 在用保护**：会话加载版本缓存插件时会写入 `<版本目录>/.in_use/<pid>` 标记并在退出时删除，14 天过期缓存回收会跳过仍有存活进程占用的版本，避免运行中会话失效。
+
 ## 临时试用，不安装
 
 ```bash
@@ -263,7 +273,7 @@ claude --plugin-url https://example.com/my-plugin.zip   # 下载 zip，只对本
 | `/plugin` | 打开插件管理界面 |
 | `/plugin marketplace add <路径或 owner/repo>` | 添加 marketplace |
 | `/reload-plugins` | 不重启，应用安装 / 更新 / 启停（关闭 `/plugin` 菜单时有改动会自动执行） |
-| `claude plugin install <名字>@<市场>` | 命令行安装，连同 `dependencies` 一起装（另有 `list` `enable` `disable` `update` `uninstall` `validate` `marketplace` 子命令） |
+| `claude plugin install <名字>@<市场> [--marketplace <源>] [--json] [--accept-command <sha256>]` | 命令行安装，连同 `dependencies` 一起装（另有 `list` `enable` `disable` `update` `uninstall` `validate` `marketplace` 子命令，均支持或按需支持 `--json`） |
 | `claude plugin validate <路径>` | 检查插件或 marketplace 清单写得对不对 |
 | `claude plugin eval [路径或插件] [--runs N] [-j N] [--case <glob>] [--tag <标签>] [--json [文件]]` | 运行插件的评测用例并生成报告；`eval init` 引导编写用例，`--bare <名字>` 生成空白用例 |
 | `claude plugin details <名字>` | 列出插件里的 skill、agent、hook、MCP / LSP server，估算 token 占用 |
@@ -282,6 +292,7 @@ claude --plugin-url https://example.com/my-plugin.zip   # 下载 zip，只对本
 | `favoritePlugins`（用户设置） | 插件 ID 数组 | 收藏，由界面维护 |
 | `defaultEnabled`（插件或 marketplace 清单） | `true` / `false` | 安装时默认是否启用 |
 | `disableSideloadFlags`（托管设置） | `true` | 禁止 `--plugin-dir` / `--plugin-url` |
+| `disableCommandPluginSources`（托管设置） | `true` / `false` | 锁定/放行 `command` 来源插件（未设时回退 `allowManagedHooksOnly` 与 `disableAllHooks`） |
 
 来源为 npm 包的插件安装时带 `--ignore-scripts`，不会运行包里的 `preinstall` / `postinstall` 等生命周期脚本。
 
@@ -291,6 +302,7 @@ claude --plugin-url https://example.com/my-plugin.zip   # 下载 zip，只对本
 - 在 `/plugin` 里安装插件后，要关闭菜单才生效，安装结果只显示 `✓ Installed <name>.`；官方 2.1.329 在菜单里就地启用并显示 `Plugin is now active.`。
 - `claude plugin eval` 和官方 2.1.332 的差异：`tracePath` 指向结果目录 `traces/` 中保留的 trace（官方指向运行后即删除的临时文件）；子进程的参数不同（插件和 MCP server 通过 `--mcp-config` 传入），靠独立配置目录隔离，没有系统级沙箱；没有 mock 的 server 不启动替身进程；没有写出 `Glob` / `Grep` 时子进程不提供这两个工具（官方总是提供）；agent mock 回放文件名的哈希与官方不同；认证失败时不保留临时目录；`-j` 大于 1 时各 run 的输出顺序不固定。
 - `claude plugin details` 显示的是插件加载器实际加载的内容。和官方 2.1.329 不同：manifest 写了 `skills` 时只加载写出的路径，不再加载默认的 `skills/` 目录；插件根目录下的 `SKILL.md` 不算作 skill。
+- 本 fork 有意不内置官方 2.1.332 的 `anthropic-plugin-directory`（`Built in (Anthropic Directory)`）：本仓库不连接官方第一方在线插件目录后端，未配置外部 marketplace 时 `claude plugin marketplace list` 直接输出 `No marketplaces configured`，不在列表中默认展示无法访问的内置官方目录（#1674）。
 
 ## 说明
 

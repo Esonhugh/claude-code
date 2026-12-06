@@ -16,7 +16,7 @@ import {
   is1mContextDisabled,
   modelSupports1M,
 } from '../context.js'
-import { OPENAI_MODEL_CONFIG } from './configs.js'
+import { GEMINI_MODEL_CONFIG, OPENAI_MODEL_CONFIG } from './configs.js'
 import { getModelStrings, resolveOverriddenModel } from './modelStrings.js'
 import { formatModelPricing, getOpusCostTier } from '../modelCost.js'
 import { getSettings_DEPRECATED } from '../settings/settings.js'
@@ -96,10 +96,13 @@ export function getUserSpecifiedModelSetting(): ModelSetting | undefined {
     specifiedModel = modelOverride
   } else {
     const settings = getSettings_DEPRECATED() || {}
+    const provider = getAPIProvider()
     const savedModel =
-      getAPIProvider() === 'openai'
+      provider === 'openai'
         ? settings.openaiModel || settings.model
-        : settings.model
+        : provider === 'gemini'
+          ? settings.geminiModel || settings.model
+          : settings.model
     specifiedModel = process.env.ANTHROPIC_MODEL || savedModel || undefined
   }
 
@@ -153,6 +156,9 @@ export function getDefaultOpusModel(): ModelName {
   if (provider === 'openai') {
     return getOpenAIServedDefaultModel() ?? OPENAI_MODEL_CONFIG.opus
   }
+  if (provider === 'gemini') {
+    return GEMINI_MODEL_CONFIG.opus
+  }
   // Keep established SDK/endpoint defaults for third-party providers.
   return provider === 'firstParty'
     ? getModelStrings().opus55
@@ -166,6 +172,7 @@ export function getDefaultSonnetModel(): ModelName {
   }
   const provider = getAPIProvider()
   if (provider === 'openai') return OPENAI_MODEL_CONFIG.sonnet
+  if (provider === 'gemini') return GEMINI_MODEL_CONFIG.sonnet
   return provider === 'firstParty'
     ? getModelStrings().sonnet55
     : getModelStrings().sonnet45
@@ -179,6 +186,7 @@ export function getDefaultHaikuModel(): ModelName {
 
   const provider = getAPIProvider()
   if (provider === 'openai') return OPENAI_MODEL_CONFIG.haiku
+  if (provider === 'gemini') return GEMINI_MODEL_CONFIG.haiku
   return provider === 'firstParty'
     ? getModelStrings().haiku55
     : getModelStrings().haiku45

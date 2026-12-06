@@ -1650,9 +1650,13 @@ export async function pluginUninstallHandler(
     keepData?: boolean
     prune?: boolean
     yes?: boolean
+    json?: boolean
   },
 ): Promise<void> {
   if (options.cowork) setUseCoworkPlugins(true)
+  if (options.json && options.prune) {
+    cliError('--json cannot be used with --prune')
+  }
   const scope = options.scope || 'user'
   if (options.cowork && scope !== 'user') {
     cliError('--cowork can only be used with user scope')
@@ -1663,7 +1667,7 @@ export async function pluginUninstallHandler(
     )
   ) {
     cliError(
-      `Invalid scope: ${scope}. Must be one of: ${VALID_INSTALLABLE_SCOPES.join(', ')}.`,
+      `Unknown scope "${scope}". Use one of: ${VALID_INSTALLABLE_SCOPES.join(', ')}.`,
     )
   }
   const { name, marketplace } = parsePluginIdentifier(plugin)
@@ -1682,6 +1686,7 @@ export async function pluginUninstallHandler(
     options.keepData,
     options.prune,
     options.yes,
+    options.json,
   )
 }
 
@@ -1711,7 +1716,7 @@ export async function pluginPruneHandler(options: {
 // plugin enable (lines 5783–5818)
 export async function pluginEnableHandler(
   plugin: string,
-  options: { scope?: string; cowork?: boolean },
+  options: { scope?: string; cowork?: boolean; json?: boolean },
 ): Promise<void> {
   if (options.cowork) setUseCoworkPlugins(true)
   let scope: (typeof VALID_INSTALLABLE_SCOPES)[number] | undefined
@@ -1747,13 +1752,13 @@ export async function pluginEnableHandler(
       'auto') as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
   })
 
-  await enablePlugin(plugin, scope)
+  await enablePlugin(plugin, scope, { json: options.json })
 }
 
 // plugin disable (lines 5833–5902)
 export async function pluginDisableHandler(
   plugin: string | undefined,
-  options: { scope?: string; cowork?: boolean; all?: boolean },
+  options: { scope?: string; cowork?: boolean; all?: boolean; json?: boolean },
 ): Promise<void> {
   if (options.all && plugin) {
     cliError('Cannot use --all with a specific plugin')
@@ -1774,7 +1779,7 @@ export async function pluginDisableHandler(
     // Distinguishable from the specific-plugin branch by plugin_name IS NULL.
     logEvent('tengu_plugin_disable_command', {})
 
-    await disableAllPlugins()
+    await disableAllPlugins({ json: options.json })
     return
   }
 
@@ -1811,7 +1816,7 @@ export async function pluginDisableHandler(
       'auto') as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
   })
 
-  await disablePlugin(plugin!, scope)
+  await disablePlugin(plugin!, scope, { json: options.json })
 }
 
 // plugin update (lines 5918–5948)

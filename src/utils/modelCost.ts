@@ -223,6 +223,101 @@ export const MODEL_COSTS: Record<ModelShortName, ModelCosts> = {
     promptCacheReadTokens: 0.02,
     webSearchRequests: 0.01,
   },
+  // Google Gemini models: no separate cache-write surcharge (implicit caching).
+  // Gemini 4 offers a 95% cached input discount; Gemini 3 / 2.5 offer 90%.
+  'gemini-4-carbon': {
+    inputTokens: 4,
+    outputTokens: 20,
+    promptCacheWriteTokens: 4,
+    promptCacheReadTokens: 0.2,
+    webSearchRequests: 0.035,
+  },
+  'gemini-4-argon': {
+    inputTokens: 4,
+    outputTokens: 20,
+    promptCacheWriteTokens: 4,
+    promptCacheReadTokens: 0.2,
+    webSearchRequests: 0.035,
+  },
+  'gemini-4-neon': {
+    inputTokens: 3,
+    outputTokens: 15,
+    promptCacheWriteTokens: 3,
+    promptCacheReadTokens: 0.15,
+    webSearchRequests: 0.035,
+  },
+  'gemini-4-hydrogen': {
+    inputTokens: 1.5,
+    outputTokens: 7.5,
+    promptCacheWriteTokens: 1.5,
+    promptCacheReadTokens: 0.075,
+    webSearchRequests: 0.035,
+  },
+  'gemini-3.8-flash': {
+    inputTokens: 0.75,
+    outputTokens: 3.75,
+    promptCacheWriteTokens: 0.75,
+    promptCacheReadTokens: 0.075,
+    webSearchRequests: 0.035,
+  },
+  'gemini-3.7-flash': {
+    inputTokens: 0.5,
+    outputTokens: 3,
+    promptCacheWriteTokens: 0.5,
+    promptCacheReadTokens: 0.05,
+    webSearchRequests: 0.035,
+  },
+  'gemini-3.1-pro': {
+    inputTokens: 2,
+    outputTokens: 12,
+    promptCacheWriteTokens: 2,
+    promptCacheReadTokens: 0.2,
+    webSearchRequests: 0.035,
+    longPrompt: {
+      abovePromptTokens: 200_000,
+      inputTokens: 4,
+      outputTokens: 18,
+      promptCacheWriteTokens: 4,
+      promptCacheReadTokens: 0.4,
+      webSearchRequests: 0.035,
+    },
+  },
+  'gemini-3.1-flash-lite': {
+    inputTokens: 0.25,
+    outputTokens: 1.5,
+    promptCacheWriteTokens: 0.25,
+    promptCacheReadTokens: 0.025,
+    webSearchRequests: 0.035,
+  },
+  'gemini-2.5-pro': {
+    inputTokens: 1.25,
+    outputTokens: 10,
+    promptCacheWriteTokens: 1.25,
+    promptCacheReadTokens: 0.125,
+    webSearchRequests: 0.035,
+    longPrompt: {
+      abovePromptTokens: 200_000,
+      inputTokens: 2.5,
+      outputTokens: 15,
+      promptCacheWriteTokens: 2.5,
+      promptCacheReadTokens: 0.25,
+      webSearchRequests: 0.035,
+    },
+  },
+  'gemini-2.5-flash': {
+    inputTokens: 0.3,
+    outputTokens: 2.5,
+    promptCacheWriteTokens: 0.3,
+    promptCacheReadTokens: 0.03,
+    webSearchRequests: 0.035,
+  },
+  'gemini-2.5-flash-lite': {
+    inputTokens: 0.1,
+    outputTokens: 0.4,
+    promptCacheWriteTokens: 0.1,
+    promptCacheReadTokens: 0.01,
+    webSearchRequests: 0.035,
+  },
   [firstPartyNameToCanonical(CLAUDE_3_5_HAIKU_CONFIG.firstParty)]:
     COST_HAIKU_35,
   [firstPartyNameToCanonical(CLAUDE_HAIKU_4_5_CONFIG.firstParty)]:
@@ -287,6 +382,28 @@ function tokensToUSDCost(costs: ModelCosts, usage: Usage): number {
   )
 }
 
+function lookupModelCosts(shortName: string): ModelCosts | undefined {
+  const exact = MODEL_COSTS[shortName]
+  if (exact) return exact
+  const normalized = shortName.replace(/^models\//i, '').toLowerCase()
+  if (MODEL_COSTS[normalized]) return MODEL_COSTS[normalized]
+  if (normalized.startsWith('gemini-')) {
+    // Match versioned/preview Gemini IDs (e.g. gemini-2.5-pro-preview-06-05) by longest prefix.
+    let bestKey: string | undefined
+    for (const key of Object.keys(MODEL_COSTS)) {
+      if (
+        key.startsWith('gemini-') &&
+        normalized.startsWith(`${key}-`) &&
+        (!bestKey || key.length > bestKey.length)
+      ) {
+        bestKey = key
+      }
+    }
+    if (bestKey) return MODEL_COSTS[bestKey]
+  }
+  return undefined
+}
+
 export function getModelCosts(model: string, usage: Usage): ModelCosts {
   const shortName = getCanonicalName(normalizeModelStringForAPI(model))
 
@@ -307,7 +424,7 @@ export function getModelCosts(model: string, usage: Usage): ModelCosts {
     }
   }
 
-  const costs = MODEL_COSTS[shortName]
+  const costs = lookupModelCosts(shortName)
   if (!costs) {
     trackUnknownModelCost(model, shortName)
     return (
@@ -390,7 +507,7 @@ export function formatModelPricing(costs: ModelCosts): string {
  */
 export function getModelPricingString(model: string): string | undefined {
   const shortName = getCanonicalName(normalizeModelStringForAPI(model))
-  const costs = MODEL_COSTS[shortName]
+  const costs = lookupModelCosts(shortName)
   if (!costs) return undefined
   return formatModelPricing(costs)
 }

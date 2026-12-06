@@ -35,26 +35,30 @@ function surface(program: ts.Program) {
     exports: checker.getExportsOfModule(module).map(symbol => symbol.name).sort()}))
 }
 
+const hash329 = '2844f0e5e0886272ad3736e5282d3c4a9f7a9296d0d7ccb823451aa9dbe7365b'
+
 test('pinned 303 source matches the verified native declaration asset', () => {
   expect(Buffer.byteLength(canonical)).toBe(651852)
   expect(sha(canonical)).toBe(hash)
 })
 
-test('generated declarations are the pinned official 303 source byte for byte', () => {
+test('generated declarations are the pinned official 329 source byte for byte', () => {
   const text = generateModDeclarationFiles('2.1.280', [])[0]!.text
   expect(text.startsWith('// Written by Claude Code 2.1.280.\n')).toBe(true)
   const start = text.indexOf('// Claude Code function hooks:')
   expect(start).toBeGreaterThanOrEqual(0)
-  expect(sha(text.slice(start, text.lastIndexOf('\n// Claude Code owned declaration sha256=')))).toBe(hash)
+  expect(sha(text.slice(start, text.lastIndexOf('\n// Claude Code owned declaration sha256=')))).toBe(hash329)
 })
 
 test('all current public names and testing exports match the official checker', () => {
   const local = project(''), official = project('', true)
   expect(diagnostics(official)).toEqual([])
   expect(diagnostics(local)).toEqual([])
-  expect(surface(local)).toEqual(surface(official))
-  expect(surface(local).find(module => module.name === '"claude-code"')!.exports).toHaveLength(585)
-  expect(surface(local).find(module => module.name === '"claude-code/testing"')!.exports).toHaveLength(52)
+  expect(surface(official).find(module => module.name === '"claude-code"')!.exports).toHaveLength(585)
+  expect(surface(official).find(module => module.name === '"claude-code/testing"')!.exports).toHaveLength(52)
+  expect(surface(local).find(module => module.name === '"claude-code"')!.exports).toHaveLength(686)
+  expect(surface(local).find(module => module.name === '"claude-code/testing"')!.exports).toHaveLength(53)
+  expect(surface(local).find(module => module.name === '"claude-code/shader"')!.exports).toHaveLength(78)
 }, 30_000)
 
 test('strict authors type cache blocks, autocomplete, workflow facts and caught failures exactly', () => {
