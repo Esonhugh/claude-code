@@ -31,6 +31,7 @@ import { isEnvTruthy } from '../../utils/envUtils.js'
 import { HttpResponseError } from '../../utils/errors.js'
 import { normalizeModelStringForAPI } from '../../utils/model/model.js'
 import { getProxyFetchOptions } from '../../utils/proxy.js'
+import { isGeminiAlwaysOnThinkingModel } from '../../utils/thinking.js'
 import { isAnt } from '../../utils/userType.js'
 import { getCustomHeaders } from './client.js'
 
@@ -719,11 +720,38 @@ export function anthropicMessagesToGeminiContents(
   return contents
 }
 
+export type GeminiWebSearchDomains = {
+  allowedDomains?: string[]
+  blockedDomains?: string[]
+}
+
+function normalizeDomainList(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const domains: string[] = []
+  const seen = new Set<string>()
+  for (const item of raw) {
+    if (typeof item !== 'string') continue
+    const cleaned = item
+      .trim()
+      .toLowerCase()
+      .replace(/^https?:\/\//, '')
+      .replace(/\/.*$/, '')
+      .replace(/^\.+|\.+$/g, '')
+    if (cleaned && !seen.has(cleaned)) {
+      seen.add(cleaned)
+      domains.push(cleaned)
+    }
+  }
+  return domains.length > 0 ? domains : undefined
+}
+
 export function anthropicToolsToGeminiTools(
   tools?: BetaToolUnion[],
 ): {
   tools?: Array<Record<string, unknown>>
   hasFunctions: boolean
+  hasUrlContext?: boolean
+  webSearchDomains?: GeminiWebSearchDomains
 } {
   if (!tools || tools.length === 0) {
     return { tools: undefined, hasFunctions: false }
@@ -731,6 +759,9 @@ export function anthropicToolsToGeminiTools(
 
   const functionDeclarations: Array<Record<string, unknown>> = []
   let hasWebSearch = false
+  let hasUrlContext = false
+  let allowedDomains: string[] | undefined
+  let blockedDomains: string[] | undefined
 
   for (const rawTool of tools) {
     const tool = rawTool as unknown as Record<string, unknown>
@@ -740,6 +771,19 @@ export function anthropicToolsToGeminiTools(
       tool.type === 'web_search_20260209'
     ) {
       hasWebSearch = true
+      const allowed = normalizeDomainList(tool.allowed_domains)
+      const blocked = normalizeDomainList(tool.blocked_domains)
+      if (allowed) allowedDomains = allowed
+      if (blocked) blockedDomains = blocked
+      continue
+    }
+    if (
+      tool.type === 'web_fetch_20250910' ||
+      tool.type === 'web_fetch_20260209' ||
+      tool.type === 'url_context' ||
+      tool.type === 'gemini_url_context'
+    ) {
+      hasUrlContext = true
       continue
     }
     if (tool.type === 'server_tool_use' || typeof tool.name !== 'string') {
@@ -761,10 +805,23 @@ export function anthropicToolsToGeminiTools(
   if (hasWebSearch) {
     geminiTools.push({ googleSearch: {} })
   }
+  if (hasUrlContext) {
+    geminiTools.push({ urlContext: {} })
+  }
+
+  const webSearchDomains =
+    allowedDomains || blockedDomains
+      ? {
+          ...(allowedDomains && { allowedDomains }),
+          ...(blockedDomains && { blockedDomains }),
+        }
+      : undefined
 
   return {
     tools: geminiTools.length > 0 ? geminiTools : undefined,
     hasFunctions: functionDeclarations.length > 0,
+    ...(hasUrlContext && { hasUrlContext: true }),
+    ...(webSearchDomains && { webSearchDomains }),
   }
 }
 
@@ -786,7 +843,13 @@ export function anthropicToolChoiceToGeminiToolConfig(
     return { functionCallingConfig: { mode: 'ANY' } }
   }
   if (tc.type === 'tool' && typeof tc.name === 'string' && tc.name) {
-    if (tc.name === 'web_search') return undefined
+    if (
+      tc.name === 'web_search' ||
+      tc.name === 'web_fetch' ||
+      tc.name === 'url_context'
+    ) {
+      return undefined
+    }
     return {
       functionCallingConfig: {
         mode: 'ANY',
@@ -795,6 +858,168 @@ export function anthropicToolChoiceToGeminiToolConfig(
     }
   }
   return undefined
+}
+
+function hasEmptyObjectProperties(schema: unknown): boolean {
+  if (!schema || typeof schema !== 'object') return false
+  const s = schema as Record<string, unknown>
+  if (s.type === 'object') {
+    if (
+      !s.properties ||
+      typeof s.properties !== 'object' ||
+      Object.keys(s.properties as Record<string, unknown>).length === 0
+    ) {
+      return true
+    }
+    for (const prop of Object.values(s.properties as Record<string, unknown>)) {
+      if (hasEmptyObjectProperties(prop)) return true
+    }
+  }
+  if (s.items && hasEmptyObjectProperties(s.items)) {
+    return true
+  }
+  if (Array.isArray(s.anyOf)) {
+    for (const branch of s.anyOf) {
+      if (hasEmptyObjectProperties(branch)) return true
+    }
+  }
+  return false
+}
+
+/**
+ * Maps Anthropic `output_config.format` (`{ type: 'json_schema', schema }`) to
+ * Gemini `generationConfig` structured output fields (`responseMimeType` +
+ * `responseSchema`). Omits `responseSchema` when the sanitized schema contains
+ * an empty-property object (which Gemini's OpenAPI schema validator rejects).
+ */
+export function buildGeminiResponseFormatConfig(outputConfig: unknown):
+  | {
+      responseMimeType: string
+      responseSchema?: Record<string, unknown>
+    }
+  | undefined {
+  if (!outputConfig || typeof outputConfig !== 'object') return undefined
+  const format = (outputConfig as { format?: unknown }).format
+  if (!format || typeof format !== 'object') return undefined
+  const fmt = format as { type?: unknown; schema?: unknown }
+  if (fmt.type !== 'json_schema') return undefined
+
+  if (fmt.schema && typeof fmt.schema === 'object') {
+    const sanitized = sanitizeSchemaForGemini(fmt.schema)
+    if (!hasEmptyObjectProperties(sanitized)) {
+      return {
+        responseMimeType: 'application/json',
+        responseSchema: sanitized,
+      }
+    }
+  }
+  return { responseMimeType: 'application/json' }
+}
+
+type GeminiSystemInstruction = { parts: Array<{ text: string }> }
+
+function appendWebSearchDomainInstructions(
+  systemInstruction: GeminiSystemInstruction | undefined,
+  webSearchDomains?: GeminiWebSearchDomains,
+): GeminiSystemInstruction | undefined {
+  if (
+    !webSearchDomains ||
+    (!webSearchDomains.allowedDomains?.length &&
+      !webSearchDomains.blockedDomains?.length)
+  ) {
+    return systemInstruction
+  }
+  const lines: string[] = []
+  if (webSearchDomains.allowedDomains?.length) {
+    const sites = webSearchDomains.allowedDomains
+      .map(d => `site:${d}`)
+      .join(' OR ')
+    lines.push(
+      `Web search domain restriction: ONLY search and cite sources from these domains (${webSearchDomains.allowedDomains.join(', ')}). Prefer queries scoped with (${sites}).`,
+    )
+  }
+  if (webSearchDomains.blockedDomains?.length) {
+    const excludes = webSearchDomains.blockedDomains
+      .map(d => `-site:${d}`)
+      .join(' ')
+    lines.push(
+      `Web search domain exclusion: Do NOT search or cite sources from these domains (${webSearchDomains.blockedDomains.join(', ')}). Exclude them with (${excludes}).`,
+    )
+  }
+  const constraintPart = { text: lines.join('\n') }
+  if (!systemInstruction) {
+    return { parts: [constraintPart] }
+  }
+  return { parts: [...systemInstruction.parts, constraintPart] }
+}
+
+function extractCitationHostname(url: string, title?: string): string | null {
+  try {
+    const host = new URL(url).hostname.toLowerCase().replace(/\.+$/, '')
+    if (
+      host &&
+      host !== 'vertexaisearch.cloud.google.com' &&
+      !host.endsWith('.vertexaisearch.cloud.google.com')
+    ) {
+      return host
+    }
+  } catch {
+    // Fall through to title check
+  }
+  if (title) {
+    const candidate = title
+      .trim()
+      .toLowerCase()
+      .replace(/^https?:\/\//, '')
+      .replace(/\/.*$/, '')
+      .replace(/\.+$/, '')
+    if (/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(candidate)) {
+      return candidate
+    }
+  }
+  return null
+}
+
+function matchesAnyDomain(hostname: string, domains: string[]): boolean {
+  return domains.some(
+    domain => hostname === domain || hostname.endsWith(`.${domain}`),
+  )
+}
+
+export function isWebSearchCitationAllowed(
+  url: string,
+  title: string | undefined,
+  domains?: GeminiWebSearchDomains,
+): boolean {
+  if (!domains) return true
+  const hostname = extractCitationHostname(url, title)
+  if (domains.blockedDomains?.length && hostname) {
+    if (matchesAnyDomain(hostname, domains.blockedDomains)) return false
+  }
+  if (domains.allowedDomains?.length && hostname) {
+    if (!matchesAnyDomain(hostname, domains.allowedDomains)) return false
+  }
+  return true
+}
+
+function isGeminiUrlRetrievalSuccess(status?: string): boolean {
+  return (
+    !status ||
+    status === 'URL_RETRIEVAL_STATUS_SUCCESS' ||
+    status === 'URL_RETRIEVAL_STATUS_UNSPECIFIED'
+  )
+}
+
+function mapGeminiUrlRetrievalErrorCode(status?: string): string {
+  switch (status) {
+    case 'URL_RETRIEVAL_STATUS_UNSAFE':
+      return 'url_not_allowed'
+    case 'URL_RETRIEVAL_STATUS_PAYWALL':
+      return 'url_not_accessible'
+    case 'URL_RETRIEVAL_STATUS_ERROR':
+    default:
+      return 'unavailable'
+  }
 }
 
 // --- Thinking Configuration (Gemini 2.5 thinkingBudget vs Gemini 3/4 thinkingLevel) ---
@@ -857,10 +1082,13 @@ export function buildGeminiThinkingConfig(
       ? (thinking as { type?: string; budget_tokens?: number })
       : undefined
   const isDisabled = thinkingObj?.type === 'disabled' || effort === 'none'
+  const alwaysOnPro = isGeminiAlwaysOnThinkingModel(model)
 
   if (isGemini25Model(model)) {
+    // Gemini 2.5 Pro rejects thinkingBudget: 0 with HTTP 400 (minimum is 128).
+    const minBudget = alwaysOnPro ? 128 : 0
     if (isDisabled) {
-      return { thinkingBudget: 0 }
+      return { thinkingBudget: minBudget }
     }
     if (
       thinkingObj?.type === 'enabled' &&
@@ -868,14 +1096,14 @@ export function buildGeminiThinkingConfig(
     ) {
       return {
         includeThoughts: true,
-        thinkingBudget: thinkingObj.budget_tokens,
+        thinkingBudget: Math.max(minBudget, thinkingObj.budget_tokens),
       }
     }
     const effortBudget = effortToGemini25ThinkingBudget(effort)
     if (effortBudget !== undefined) {
       return {
         includeThoughts: true,
-        thinkingBudget: effortBudget,
+        thinkingBudget: Math.max(minBudget, effortBudget),
       }
     }
     if (thinkingObj?.type === 'adaptive' || thinkingObj?.type === 'enabled') {
@@ -885,14 +1113,18 @@ export function buildGeminiThinkingConfig(
   }
 
   // Gemini 3 / Gemini 4+: use thinkingLevel (mutually exclusive with thinkingBudget).
+  // Gemini 3+/4+ Pro models require at least 'LOW' ('MINIMAL' is Flash-only).
+  const minLevel = alwaysOnPro ? 'LOW' : 'MINIMAL'
   if (isDisabled) {
-    return { thinkingLevel: 'MINIMAL' }
+    return { thinkingLevel: minLevel }
   }
   const level = effortToGeminiThinkingLevel(effort)
   if (level) {
+    const effectiveLevel =
+      alwaysOnPro && level === 'MINIMAL' ? 'LOW' : level
     return {
       includeThoughts: true,
-      thinkingLevel: level,
+      thinkingLevel: effectiveLevel,
     }
   }
   if (
@@ -927,6 +1159,7 @@ export function geminiUsageToAnthropicUsage(
     totalTokenCount?: number
   },
   webSearchRequests = 0,
+  webFetchRequests = 0,
 ) {
   const cachedTokens = usage?.cachedContentTokenCount ?? 0
   const totalPromptTokens = usage?.promptTokenCount ?? 0
@@ -944,7 +1177,7 @@ export function geminiUsageToAnthropicUsage(
     cache_read_input_tokens: cachedTokens,
     server_tool_use: {
       web_search_requests: webSearchRequests,
-      web_fetch_requests: 0,
+      web_fetch_requests: webFetchRequests,
     },
     service_tier: 'standard',
     cache_creation: {
@@ -1327,6 +1560,7 @@ async function connectGeminiSSE(options: {
   maxRetries: number
   controller: AbortController
   fetchImpl: typeof fetch
+  webSearchDomains?: GeminiWebSearchDomains
   onDone?: () => void
 }): Promise<GeminiSSEStream> {
   const stream = new GeminiSSEStream(
@@ -1357,6 +1591,10 @@ async function connectGeminiSSE(options: {
   }> = []
   const seenCitationUrls = new Set<string>()
   const seenSearchQueries = new Set<string>()
+  const urlContextEntries = new Map<
+    string,
+    { retrievedUrl: string; status?: string }
+  >()
 
   const closeCurrentBlock = () => {
     if (openBlockType === null) return
@@ -1418,16 +1656,42 @@ async function connectGeminiSSE(options: {
       if (Array.isArray(grounding.groundingChunks)) {
         for (const gChunk of grounding.groundingChunks) {
           const uri = gChunk?.web?.uri
-          if (typeof uri === 'string' && uri && !seenCitationUrls.has(uri)) {
+          const title =
+            typeof gChunk?.web?.title === 'string' && gChunk.web.title
+              ? gChunk.web.title
+              : undefined
+          if (
+            typeof uri === 'string' &&
+            uri &&
+            !seenCitationUrls.has(uri) &&
+            isWebSearchCitationAllowed(uri, title, options.webSearchDomains)
+          ) {
             seenCitationUrls.add(uri)
             webSearchCitations.push({
               type: 'web_search_result',
               url: uri,
-              title:
-                typeof gChunk.web.title === 'string' && gChunk.web.title
-                  ? gChunk.web.title
-                  : uri,
+              title: title ?? uri,
             })
+          }
+        }
+      }
+    }
+
+    // Extract Gemini URL Context metadata if present
+    const urlContextMeta = candidate.urlContextMetadata
+    if (urlContextMeta && typeof urlContextMeta === 'object') {
+      const entries = urlContextMeta.urlMetadata
+      if (Array.isArray(entries)) {
+        for (const entry of entries) {
+          const retrievedUrl = entry?.retrievedUrl
+          if (typeof retrievedUrl !== 'string' || !retrievedUrl) continue
+          const status =
+            typeof entry?.urlRetrievalStatus === 'string'
+              ? entry.urlRetrievalStatus
+              : undefined
+          const existing = urlContextEntries.get(retrievedUrl)
+          if (!existing || (status && status !== 'URL_RETRIEVAL_STATUS_UNSPECIFIED')) {
+            urlContextEntries.set(retrievedUrl, { retrievedUrl, status })
           }
         }
       }
@@ -1684,9 +1948,70 @@ async function connectGeminiSSE(options: {
           blockIndex++
         }
 
+        // Emit Gemini URL Context blocks when server-side URL retrieval occurred.
+        const urlContextList = [...urlContextEntries.values()]
+        let successfulUrlFetches = 0
+        for (let i = 0; i < urlContextList.length; i++) {
+          const entry = urlContextList[i]!
+          const fetchToolId = `srvtoolu_gemini_fetch_${Date.now()}_${i}`
+          const ok = isGeminiUrlRetrievalSuccess(entry.status)
+          if (ok) successfulUrlFetches++
+
+          stream.push({
+            type: 'content_block_start',
+            index: blockIndex,
+            content_block: {
+              type: 'server_tool_use',
+              id: fetchToolId,
+              name: 'web_fetch',
+              input: '',
+            },
+          } as any)
+          stream.push({
+            type: 'content_block_delta',
+            index: blockIndex,
+            delta: {
+              type: 'input_json_delta',
+              partial_json: JSON.stringify({ url: entry.retrievedUrl }),
+            },
+          } as any)
+          stream.push({ type: 'content_block_stop', index: blockIndex } as any)
+          blockIndex++
+
+          stream.push({
+            type: 'content_block_start',
+            index: blockIndex,
+            content_block: {
+              type: 'web_fetch_tool_result',
+              tool_use_id: fetchToolId,
+              content: ok
+                ? {
+                    type: 'web_fetch_result',
+                    url: entry.retrievedUrl,
+                    retrieved_at: null,
+                    content: {
+                      type: 'document',
+                      source: {
+                        type: 'text',
+                        media_type: 'text/plain',
+                        data: '',
+                      },
+                    },
+                  }
+                : {
+                    type: 'web_fetch_tool_result_error',
+                    error_code: mapGeminiUrlRetrievalErrorCode(entry.status),
+                  },
+            },
+          } as any)
+          stream.push({ type: 'content_block_stop', index: blockIndex } as any)
+          blockIndex++
+        }
+
         const usage = geminiUsageToAnthropicUsage(
           latestUsageMetadata,
           webSearchQueries.length > 0 ? webSearchQueries.length : 0,
+          successfulUrlFetches,
         )
         const stopReason = mapGeminiFinishReason(lastFinishReason, sawToolUse)
         stream.push({
@@ -1797,8 +2122,12 @@ export function createGeminiCompatClient(options: {
     create(params: any, requestOptions?: { signal?: AbortSignal }): any {
       const model = normalizeGeminiModelId(params.model)
       const contents = anthropicMessagesToGeminiContents(params.messages ?? [])
-      const systemInstruction = serializeGeminiSystemInstruction(params.system)
-      const { tools, hasFunctions } = anthropicToolsToGeminiTools(params.tools)
+      const { tools, hasFunctions, webSearchDomains } =
+        anthropicToolsToGeminiTools(params.tools)
+      const systemInstruction = appendWebSearchDomainInstructions(
+        serializeGeminiSystemInstruction(params.system),
+        webSearchDomains,
+      )
       const toolConfig = anthropicToolChoiceToGeminiToolConfig(
         params.tool_choice,
         hasFunctions,
@@ -1807,6 +2136,9 @@ export function createGeminiCompatClient(options: {
         model,
         params.thinking,
         params.output_config?.effort,
+      )
+      const responseFormat = buildGeminiResponseFormatConfig(
+        params.output_config,
       )
 
       const generationConfig: Record<string, unknown> = {}
@@ -1824,6 +2156,12 @@ export function createGeminiCompatClient(options: {
       }
       if (thinkingConfig) {
         generationConfig.thinkingConfig = thinkingConfig
+      }
+      if (responseFormat) {
+        generationConfig.responseMimeType = responseFormat.responseMimeType
+        if (responseFormat.responseSchema) {
+          generationConfig.responseSchema = responseFormat.responseSchema
+        }
       }
 
       const controller = new AbortController()
@@ -1891,6 +2229,7 @@ export function createGeminiCompatClient(options: {
           maxRetries: options.maxRetries,
           controller,
           fetchImpl,
+          webSearchDomains,
           onDone: () => clearTimeout(timeout),
         })
       }

@@ -37,7 +37,10 @@ import {
 import { isModelAllowed } from '../model/modelAllowlist.js'
 import { getModelStrings } from '../model/modelStrings.js'
 import { getAPIProvider } from '../model/providers.js'
-import { requiresAlwaysOnAdaptiveThinking } from '../thinking.js'
+import {
+  isGeminiAlwaysOnThinkingModel,
+  requiresAlwaysOnAdaptiveThinking,
+} from '../thinking.js'
 import { getAutoModeConfig } from '../settings/settings.js'
 import { sideQuery } from '../sideQuery.js'
 import { jsonStringify } from '../slowOperations.js'
@@ -924,6 +927,12 @@ function getClassifierThinkingConfig(
     requiresAlwaysOnAdaptiveThinking(model)
   ) {
     return [undefined, 2048]
+  }
+  // Gemini Pro models (2.5 Pro / 3+ Pro) cannot disable thinking completely: keep
+  // `thinking: false` so gemini-compat selects the lowest allowed tier (128 / LOW),
+  // and reserve 2048 tokens of headroom so thought tokens never starve <block>.
+  if (isGeminiAlwaysOnThinkingModel(model)) {
+    return [false, 2048]
   }
   return [false, 0]
 }

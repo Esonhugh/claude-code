@@ -4,21 +4,26 @@ import {
   anthropicMessagesToGeminiContents,
   anthropicToolChoiceToGeminiToolConfig,
   anthropicToolsToGeminiTools,
+  buildGeminiResponseFormatConfig,
   buildGeminiThinkingConfig,
   clearGeminiExplicitCacheForTesting,
   createGeminiCompatClient,
   geminiUsageToAnthropicUsage,
   getGeminiApiBaseURL,
+  isWebSearchCitationAllowed,
   normalizeGeminiBaseURL,
   normalizeGeminiModelId,
   sanitizeSchemaForGemini,
   serializeGeminiSystemInstruction,
 } from './gemini-compat.js'
 import { DEFERRED_TOOL_PLACEHOLDER_NAME } from '../../tools/ToolSearchTool/constants.js'
+import { modelSupportsStructuredOutputs } from '../../utils/betas.js'
 import { HttpResponseError } from '../../utils/errors.js'
 import { stripSignatureBlocks } from '../../utils/messages.js'
+import { isGeminiAlwaysOnThinkingModel } from '../../utils/thinking.js'
 
 const savedEnv = {
+  CLAUDE_CODE_USE_GEMINI: process.env.CLAUDE_CODE_USE_GEMINI,
   CLAUDE_CODE_GEMINI_EXPLICIT_CACHE:
     process.env.CLAUDE_CODE_GEMINI_EXPLICIT_CACHE,
   CLAUDE_CODE_GEMINI_CACHE_TTL: process.env.CLAUDE_CODE_GEMINI_CACHE_TTL,
@@ -828,5 +833,282 @@ describe('createGeminiCompatClient streaming, grounding, caching, and error hand
         text: 'Done',
       },
     ])
+  })
+})
+
+describe('Gemini Pro thinking floor, Structured Outputs, URL Context, WebSearch domains, and Auto Mode', () => {
+  test('enforces Pro minimum thinking floor while allowing Flash to disable/minimize thinking', () => {
+    expect(isGeminiAlwaysOnThinkingModel('gemini-2.5-pro')).toBe(true)
+    expect(isGeminiAlwaysOnThinkingModel('models/gemini-3.1-pro-preview')).toBe(
+      true,
+    )
+    expect(isGeminiAlwaysOnThinkingModel('gemini-2.5-flash')).toBe(false)
+    expect(isGeminiAlwaysOnThinkingModel('gemini-3-flash-preview')).toBe(false)
+    expect(isGeminiAlwaysOnThinkingModel('gemini-1.5-pro')).toBe(false)
+
+    // Gemini 2.5 Pro cannot disable thinking (min budget 128); Flash can (0)
+    expect(
+      buildGeminiThinkingConfig('gemini-2.5-pro', { type: 'disabled' }, undefined),
+    ).toEqual({ thinkingBudget: 128 })
+    expect(
+      buildGeminiThinkingConfig(
+        'gemini-2.5-pro',
+        { type: 'enabled', budget_tokens: 32 },
+        undefined,
+      ),
+    ).toEqual({ includeThoughts: true, thinkingBudget: 128 })
+    expect(
+      buildGeminiThinkingConfig('gemini-2.5-flash', { type: 'disabled' }, undefined),
+    ).toEqual({ thinkingBudget: 0 })
+
+    // Gemini 3/4 Pro requires at least LOW; Flash supports MINIMAL
+    expect(
+      buildGeminiThinkingConfig(
+        'gemini-3.1-pro-preview',
+        { type: 'disabled' },
+        undefined,
+      ),
+    ).toEqual({ thinkingLevel: 'LOW' })
+    expect(
+      buildGeminiThinkingConfig(
+        'gemini-3-pro-preview',
+        { type: 'adaptive' },
+        'minimal',
+      ),
+    ).toEqual({ includeThoughts: true, thinkingLevel: 'LOW' })
+    expect(
+      buildGeminiThinkingConfig(
+        'gemini-3-flash-preview',
+        { type: 'disabled' },
+        undefined,
+      ),
+    ).toEqual({ thinkingLevel: 'MINIMAL' })
+  })
+
+  test('maps output_config.format json_schema to responseMimeType and sanitized responseSchema', () => {
+    const config = buildGeminiResponseFormatConfig({
+      format: {
+        type: 'json_schema',
+        schema: {
+          $schema: 'https://json-schema.org/draft/2020-12/schema',
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            title: { type: 'string' },
+            tags: { type: 'array', items: { type: 'string' } },
+          },
+          required: ['title'],
+        },
+      },
+    })
+    expect(config).toEqual({
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: 'object',
+        properties: {
+          title: { type: 'string' },
+          tags: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['title'],
+      },
+    })
+
+    // Empty object schemas omit responseSchema so Gemini does not reject with 400
+    expect(
+      buildGeminiResponseFormatConfig({
+        format: { type: 'json_schema', schema: { type: 'object' } },
+      }),
+    ).toEqual({ responseMimeType: 'application/json' })
+
+    expect(buildGeminiResponseFormatConfig({ effort: 'high' })).toBeUndefined()
+  })
+
+  test('sends structured output config, URL Context tool, and parses urlContextMetadata in SSE', async () => {
+    let capturedBody: any
+    const fetchMock: typeof fetch = (async (_input, init) => {
+      capturedBody = init?.body ? JSON.parse(String(init.body)) : undefined
+      return makeSSEResponse([
+        {
+          candidates: [
+            {
+              content: {
+                role: 'model',
+                parts: [{ text: '{"summary":"Gemini URL Context works"}' }],
+              },
+              urlContextMetadata: {
+                urlMetadata: [
+                  {
+                    retrievedUrl: 'https://example.com/docs',
+                    urlRetrievalStatus: 'URL_RETRIEVAL_STATUS_SUCCESS',
+                  },
+                  {
+                    retrievedUrl: 'https://paywall.example.com/article',
+                    urlRetrievalStatus: 'URL_RETRIEVAL_STATUS_PAYWALL',
+                  },
+                ],
+              },
+              finishReason: 'STOP',
+            },
+          ],
+          usageMetadata: {
+            promptTokenCount: 300,
+            candidatesTokenCount: 25,
+          },
+        },
+      ])
+    }) as typeof fetch
+
+    const client = createGeminiCompatClient({
+      apiKey: 'test-key',
+      maxRetries: 0,
+      timeout: 5000,
+      fetchOverride: fetchMock,
+    })
+
+    const result = (await client.beta.messages.create({
+      model: 'gemini-3-flash-preview',
+      max_tokens: 512,
+      stream: false,
+      messages: [{ role: 'user', content: 'Summarize https://example.com/docs' }],
+      tools: [{ type: 'url_context', name: 'url_context' }],
+      tool_choice: { type: 'tool', name: 'url_context' },
+      output_config: {
+        format: {
+          type: 'json_schema',
+          schema: {
+            type: 'object',
+            properties: { summary: { type: 'string' } },
+            required: ['summary'],
+          },
+        },
+      },
+    } as any)) as any
+
+    expect(capturedBody.tools).toEqual([{ urlContext: {} }])
+    expect(capturedBody.toolConfig).toBeUndefined()
+    expect(capturedBody.generationConfig.responseMimeType).toBe(
+      'application/json',
+    )
+    expect(capturedBody.generationConfig.responseSchema).toEqual({
+      type: 'object',
+      properties: { summary: { type: 'string' } },
+      required: ['summary'],
+    })
+
+    expect(result.usage.server_tool_use.web_fetch_requests).toBe(1)
+    const fetchResults = result.content.filter(
+      (b: any) => b.type === 'web_fetch_tool_result',
+    )
+    expect(fetchResults).toHaveLength(2)
+    expect(fetchResults[0].content).toMatchObject({
+      type: 'web_fetch_result',
+      url: 'https://example.com/docs',
+    })
+    expect(fetchResults[1].content).toEqual({
+      type: 'web_fetch_tool_result_error',
+      error_code: 'url_not_accessible',
+    })
+  })
+
+  test('injects WebSearch allowed/blocked domain instructions and filters grounding citations', async () => {
+    expect(
+      isWebSearchCitationAllowed(
+        'https://docs.python.org/3/library/json.html',
+        'JSON',
+        { allowedDomains: ['python.org'] },
+      ),
+    ).toBe(true)
+    expect(
+      isWebSearchCitationAllowed(
+        'https://vertexaisearch.cloud.google.com/grounding-api-redirect/abc',
+        'docs.python.org',
+        { allowedDomains: ['python.org'] },
+      ),
+    ).toBe(true)
+    expect(
+      isWebSearchCitationAllowed(
+        'https://spam.example.com/page',
+        'spam.example.com',
+        { blockedDomains: ['example.com'] },
+      ),
+    ).toBe(false)
+
+    let capturedBody: any
+    const fetchMock: typeof fetch = (async (_input, init) => {
+      capturedBody = init?.body ? JSON.parse(String(init.body)) : undefined
+      return makeSSEResponse([
+        {
+          candidates: [
+            {
+              content: { role: 'model', parts: [{ text: 'Results' }] },
+              groundingMetadata: {
+                webSearchQueries: ['site:python.org json'],
+                groundingChunks: [
+                  {
+                    web: {
+                      uri: 'https://docs.python.org/3/library/json.html',
+                      title: 'docs.python.org',
+                    },
+                  },
+                  {
+                    web: {
+                      uri: 'https://other.invalid/json',
+                      title: 'other.invalid',
+                    },
+                  },
+                ],
+              },
+              finishReason: 'STOP',
+            },
+          ],
+          usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 10 },
+        },
+      ])
+    }) as typeof fetch
+
+    const client = createGeminiCompatClient({
+      apiKey: 'test-key',
+      maxRetries: 0,
+      timeout: 5000,
+      fetchOverride: fetchMock,
+    })
+
+    const res = (await client.beta.messages.create({
+      model: 'gemini-3-flash-preview',
+      max_tokens: 256,
+      stream: false,
+      system: [{ type: 'text', text: 'Search helper' }],
+      messages: [{ role: 'user', content: 'python json docs' }],
+      tools: [
+        {
+          type: 'web_search_20250305',
+          name: 'web_search',
+          allowed_domains: ['https://Python.org/'],
+        },
+      ],
+    } as any)) as any
+
+    const sysTexts = capturedBody.systemInstruction.parts.map(
+      (p: any) => p.text,
+    )
+    expect(sysTexts.some((t: string) => t.includes('site:python.org'))).toBe(
+      true,
+    )
+    const searchResultBlock = res.content.find(
+      (b: any) => b.type === 'web_search_tool_result',
+    )
+    expect(searchResultBlock.content).toEqual([
+      {
+        type: 'web_search_result',
+        url: 'https://docs.python.org/3/library/json.html',
+        title: 'docs.python.org',
+      },
+    ])
+  })
+
+  test('enables Structured Outputs under Gemini provider', () => {
+    process.env.CLAUDE_CODE_USE_GEMINI = '1'
+    expect(modelSupportsStructuredOutputs('gemini-3.1-pro-preview')).toBe(true)
+    expect(modelSupportsStructuredOutputs('gemini-2.5-flash')).toBe(true)
   })
 })
