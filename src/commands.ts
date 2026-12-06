@@ -72,7 +72,6 @@ import terminalSetup from './commands/terminalSetup/index.js'
 import usage from './commands/usage/index.js'
 import theme from './commands/theme/index.js'
 import tui from './commands/tui.js'
-import restart from './commands/restart/index.js'
 import { feature } from 'bun:bundle'
 // Dead code elimination: conditional imports
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -357,7 +356,6 @@ const COMMANDS = memoize((): Command[] => [
   tag,
   theme,
   tui,
-  restart,
   ultrareview,
   rewind,
   securityReview,
