@@ -88,11 +88,10 @@ function WorkerModelMenu({
   onEffort: (level: string | null) => void
   close: () => void
 }) {
-  const [moreModels, setMoreModels] = useState(false)
   const [query, setQuery] = useState('')
   const [customModel, setCustomModel] = useState(workerModel ?? '')
   const trimmedQuery = query.trim()
-  const menu = taskDefaultMenu(models, workerModel, workerEffort, inheritModel, moreModels, trimmedQuery)
+  const menu = taskDefaultMenu(models, workerModel, workerEffort, inheritModel, true, trimmedQuery)
   const canQuickUseCustom =
     Boolean(trimmedQuery) &&
     isValidCustomModel(trimmedQuery) &&
@@ -154,11 +153,6 @@ function WorkerModelMenu({
             onClick={() => applyCustom(trimmedQuery)}
           >
             <span className="mm-name">{t('useCustomModel', { model: trimmedQuery })}</span>
-          </button>
-        )}
-        {menu.hidden > 0 && (
-          <button type="button" className="mm-more" onClick={() => setMoreModels(true)}>
-            {t('moreModels', { n: String(menu.hidden) })} <span aria-hidden="true">›</span>
           </button>
         )}
       </div>

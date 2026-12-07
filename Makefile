@@ -42,7 +42,9 @@ desktop-stage:
 	@test -x "$(DESKTOP_SIDECAR)" || { echo "No binary at $(DESKTOP_SIDECAR); run make build first" >&2; exit 1; }
 	cd desktop && bun ./stage-sidecar.mjs "$(abspath $(DESKTOP_SIDECAR))"
 
-desktop-start: desktop-stage desktop-install
+desktop-start:
+	$(MAKE) build
+	$(MAKE) desktop-stage desktop-install
 	cd desktop && bun run start
 
 desktop-test: desktop-install

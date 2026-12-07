@@ -206,19 +206,29 @@ async function run() {
   log('ok   MCP App frame runs the app at an opaque origin')
 
   const seenGatewayHeaders = []
+  const gatewayModels = [
+    { id: 'deepseek-v4', display_name: 'DeepSeek-V4' },
+    { id: 'glm-5.4', display_name: 'GLM-5.4' },
+    { id: 'grok-4.6', display_name: 'Grok-4.6' },
+    { id: 'gemini-4-neon', display_name: 'Gemini 4 Neon' },
+    { id: 'gpt-6.1-sol', display_name: 'gpt-6.1-sol-满血版' },
+    { id: 'qwen-3.5', display_name: 'Qwen 3.5' },
+    { id: 'kimi-k3', display_name: 'Kimi K3' },
+    { id: 'opus-5.5-gw', display_name: 'Opus 5.5 GW' },
+  ]
   const gateway = createServer((req, res) => {
     if (req.url?.startsWith('/v1/models')) {
       seenGatewayHeaders.push(req.headers)
       if (!req.headers.authorization) {
-        res.statusCode = 401
+        res.statusCode = 200
         res.setHeader('content-type', 'application/json')
-        res.end('{"error":"Bearer required"}')
+        res.end('{"success":false,"message":"Bearer required"}')
         return
       }
       if (req.headers.authorization === 'Bearer sk-ant-desktop-e2e-gateway-key') {
         res.statusCode = 200
         res.setHeader('content-type', 'application/json')
-        res.end('{"data":[{"id":"kimi-k3","display_name":"Kimi K3"}]}')
+        res.end(JSON.stringify({ data: gatewayModels }))
         return
       }
     }
@@ -249,31 +259,38 @@ async function run() {
     })()`)
     await until('API key dialog to save and close', () => page(`!document.getElementById('apikey-form')`))
     await page(`document.querySelector('.wl-bar-right .footbtn .ml')?.closest('button')?.click()`)
-    await until('gateway model list and custom model input in picker', () =>
+    await until('gateway model list and custom model input in picker without More models', () =>
       page(`(() => {
         const menu = document.querySelector('.wl-models');
-        if (!menu) return false;
-        const more = menu.querySelector('.mm-more');
-        if (more) more.click();
-        return Boolean(menu.textContent?.includes('Kimi K3') && menu.querySelector('.mm-custom-input'));
+        return Boolean(menu && menu.textContent?.includes('Kimi K3') && !menu.querySelector('.mm-more') && menu.querySelector('.mm-custom-input'));
       })()`),
     )
     const pickerMetrics = await page(`(() => {
       const menu = document.querySelector('.wl-models');
       const row = menu?.querySelector('.mm-list button');
+      const custom = menu?.querySelector('.mm-custom-input')?.getBoundingClientRect();
+      const effort = menu?.querySelector('.mm-effort')?.getBoundingClientRect();
       return {
         menuHeight: menu?.getBoundingClientRect().height ?? 999,
         rowHeight: row?.getBoundingClientRect().height ?? 999,
+        customHeight: custom?.height ?? 0,
+        customBottom: custom?.bottom ?? 9999,
+        effortTop: effort?.top ?? 9999,
       };
     })()`)
-    if (pickerMetrics.menuHeight > 310 || pickerMetrics.rowHeight > 30) {
-      throw new Error(`model picker too tall: ${JSON.stringify(pickerMetrics)}`)
+    if (
+      pickerMetrics.menuHeight > 310 ||
+      pickerMetrics.rowHeight > 30 ||
+      pickerMetrics.customHeight < 20 ||
+      pickerMetrics.customBottom > pickerMetrics.effortTop + 1
+    ) {
+      throw new Error(`model picker layout invalid: ${JSON.stringify(pickerMetrics)}`)
     }
     if (seenGatewayHeaders.length < 2 || seenGatewayHeaders[0]['x-api-key'] !== 'sk-ant-desktop-e2e-gateway-key' || seenGatewayHeaders[1].authorization !== 'Bearer sk-ant-desktop-e2e-gateway-key') {
       throw new Error(`gateway headers mismatch: ${JSON.stringify(seenGatewayHeaders)}`)
     }
     await page(`document.querySelector('.wl-bar-right .footbtn .ml')?.closest('button')?.click()`)
-    log('ok   desktop gateway model discovery (401 Bearer fallback) and custom model input')
+    log('ok   desktop gateway model discovery (200 Bearer fallback), direct model list, and non-overlapping custom model input')
   } finally {
     gateway.close()
     await page(`(async () => {

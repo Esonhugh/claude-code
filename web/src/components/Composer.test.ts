@@ -213,6 +213,25 @@ describe('effectiveEffort and ModelMenu highlighting', () => {
     )
     expect(html).toContain('aria-checked="true"><span class="mm-name">custom-gateway-model</span><small>Custom model</small>')
     expect(html).toContain('value="custom-gateway-model"')
+
+    const manyModels = [
+      ...models,
+      { value: 'kimi-k3', displayName: 'Kimi K3' },
+      { value: 'deepseek-v4', displayName: 'DeepSeek-V4' },
+    ]
+    const allShownHtml = renderToStaticMarkup(
+      react.createElement(ModelMenu, {
+        t,
+        model: 'default',
+        effort: undefined,
+        models: manyModels,
+        onModel: () => {},
+        close: () => {},
+      }),
+    )
+    expect(allShownHtml).toContain('Kimi K3')
+    expect(allShownHtml).toContain('DeepSeek-V4')
+    expect(allShownHtml).not.toContain('mm-more')
   })
 })
 

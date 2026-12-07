@@ -183,6 +183,12 @@ function useTurnStart(busy: boolean | undefined, view: string | null): number | 
   return since
 }
 
+function mergeModelLists(primary: ModelOption[], extra: ModelOption[]): ModelOption[] {
+  if (!extra.length) return primary
+  const seen = new Set(primary.map(m => m.value))
+  return [...primary, ...extra.filter(m => !seen.has(m.value))]
+}
+
 export function App() {
   const [state, dispatch] = useReducer(appReducer, initialAppState)
   const [lang, setLangState] = useState<Lang>(initialLang)
@@ -388,11 +394,9 @@ export function App() {
     () => (info.version && !shownEnv.version ? { ...shownEnv, version: info.version } : shownEnv),
     [shownEnv, info.version],
   )
-  const models = chat?.models.length
-    ? chat.models
-    : !knownModels.provider || knownModels.provider === account.account?.provider
-      ? knownModels.models
-      : []
+  const sameProviderKnown =
+    !knownModels.provider || knownModels.provider === account.account?.provider ? knownModels.models : []
+  const models = chat?.models.length ? mergeModelLists(chat.models, sameProviderKnown) : sameProviderKnown
   const uiName = (webSettings ? webSettings.uiName : env.uiName) || DEFAULT_UI_NAME
   // /daybreak's access program applies to the ChatGPT (Codex) sign-in only, not an OpenAI API key.
   const daybreak =
@@ -781,9 +785,12 @@ export function App() {
   }, [accountSignature, onStartPage, provider])
   useEffect(() => {
     if (chat?.models.length) {
-      const known = { provider: account.account?.provider, models: chat.models }
-      setKnownModels(known)
-      writeStored(MODELS_KEY, known)
+      setKnownModels(prev => {
+        const extra = !prev.provider || prev.provider === account.account?.provider ? prev.models : []
+        const known = { provider: account.account?.provider, models: mergeModelLists(chat.models, extra) }
+        writeStored(MODELS_KEY, known)
+        return known
+      })
     }
   }, [chat?.models, account.account?.provider])
   useEffect(() => {

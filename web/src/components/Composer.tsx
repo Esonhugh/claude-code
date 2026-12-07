@@ -180,16 +180,26 @@ export function ModelMenu({
       : null
   const levels = effortChoices(model, models, effort)
   const selectedEffort = effectiveEffort(effort, levels, defaultEffort)
-  const [expanded, setExpanded] = useState(false)
+  const listRef = useRef<HTMLDivElement>(null)
   const [query, setQuery] = useState('')
   const [customModel, setCustomModel] = useState(activeCustom ?? '')
   useEffect(() => {
     if (activeCustom !== undefined) setCustomModel(activeCustom)
   }, [activeCustom])
+  useLayoutEffect(() => {
+    const list = listRef.current
+    const active = list?.querySelector<HTMLElement>('[aria-checked="true"]')
+    if (!list || !active) return
+    const top = active.offsetTop
+    const bottom = top + active.offsetHeight
+    if (bottom > list.scrollTop + list.clientHeight) {
+      list.scrollTop = bottom - list.clientHeight
+    } else if (top < list.scrollTop) {
+      list.scrollTop = top
+    }
+  }, [])
   const trimmedQuery = query.trim()
-  const shown = trimmedQuery
-    ? filterWebModels(models, trimmedQuery)
-    : shownModels(models, current?.value, expanded)
+  const shown = filterWebModels(models, trimmedQuery)
   const showActiveCustom =
     Boolean(activeCustom) && (!trimmedQuery || activeCustom!.toLowerCase().includes(trimmedQuery.toLowerCase()))
   const canQuickUseCustom =
@@ -230,7 +240,7 @@ export function ModelMenu({
           }}
         />
       )}
-      <div className="mm-list">
+      <div className="mm-list" ref={listRef}>
         {shown.length === 0 && !showActiveCustom && trimmedQuery ? (
           <div className="mm-empty">{t('noModelsMatch', { q: trimmedQuery })}</div>
         ) : (
@@ -277,11 +287,6 @@ export function ModelMenu({
           >
             <span className="mm-name">{t('useCustomModel', { model: trimmedQuery })}</span>
             <small>{t('customModel')}</small>
-          </button>
-        )}
-        {!trimmedQuery && shown.length < models.length && (
-          <button type="button" className="mm-more" aria-expanded={false} onClick={() => setExpanded(true)}>
-            {t('moreModels', { n: String(models.length - shown.length) })} <span aria-hidden="true">›</span>
           </button>
         )}
       </div>
@@ -1323,11 +1328,9 @@ export function ChatComposer({
         <>
           <ModeButton t={box.t} mode={mode.mode} plan={mode.plan} onMode={mode.onMode} />
           {extra}
-          {model.models.length > 0 && (
-            <FootMenu right label={box.t('model')} button={<span className="ml">{modelButtonLabel(model.model, model.effort, model.models, box.t)}</span>}>
-              {close => <ModelMenu t={box.t} {...model} close={close} />}
-            </FootMenu>
-          )}
+          <FootMenu right label={box.t('model')} button={<span className="ml">{modelButtonLabel(model.model, model.effort, model.models, box.t)}</span>}>
+            {close => <ModelMenu t={box.t} {...model} close={close} />}
+          </FootMenu>
         </>
       }
     />

@@ -744,7 +744,7 @@ body.hist #goal-wrap + .footwrap { margin-left: auto }
 .footmenu:has(.mm-list) { width: min(336px, calc(100vw - 32px)); padding: 4px 5px; gap: 1px }
 .mm-search, .wl-pick .mm-search { border: 0; border-bottom: 1px solid var(--line); background: transparent; color: var(--fg); font: inherit; font-size: 12.5px; padding: 3px 8px 5px; outline: 0; margin-bottom: 2px; width: 100%; box-sizing: border-box }
 .mm-search:focus { border-bottom-color: var(--accent) }
-.mm-list { display: flex; flex-direction: column; gap: 1px; max-height: 136px; min-height: 52px; flex: 1 1 auto !important; overflow-y: auto; overscroll-behavior: contain }
+.mm-list { display: flex; flex-direction: column; gap: 1px; max-height: 140px; min-height: 48px; flex: 1 1 auto !important; overflow-y: auto; overscroll-behavior: contain }
 .pop[data-short] .mm-list { max-height: none; flex: none !important; overflow-y: visible }
 .mm-list > button, .welcome .wl-models .mm-list > button { border: 0; background: transparent; text-align: left; padding: 3px 8px; border-radius: 5px; font: inherit; font-size: 12.5px; line-height: 1.35; color: var(--fg); display: flex; gap: 8px; align-items: center; cursor: pointer; white-space: nowrap; width: 100% }
 .mm-list > button:hover, .mm-list > button[aria-checked="true"], .welcome .wl-models .mm-list > button:hover, .welcome .wl-models .mm-list > button[aria-checked="true"] { background: var(--sunken) }
@@ -764,11 +764,12 @@ body.hist #goal-wrap + .footwrap { margin-left: auto }
 .wl-pick .mh { font-size: 11px; color: var(--muted); padding: 4px 8px 2px; text-transform: uppercase; letter-spacing: .06em }
 .mm-effort .seg { display: flex; flex-wrap: nowrap; margin: 1px 6px 2px; overflow-x: auto; scrollbar-width: none }
 .mm-effort .seg button, .wl-pick .mm-effort .seg button { display: block; flex: 1 1 auto; min-width: 0; padding: 2px 4px; font-size: 11px; line-height: 1.25; text-align: center; white-space: nowrap; border-top: 0; margin-top: 0 }
-/* Keep the model picker compact on desktop without hiding the scrollable list or effort footer. */
+/* Keep the model picker compact on desktop without hiding the scrollable list or custom input. */
+.pop:has(.mm-list):not([data-short]) { overflow-y: hidden }
 .pop:has(.mm-effort, .mm-list) { max-height: min(310px, calc(100vh - 120px)) }
 .mm-effort { position: sticky; bottom: -4px; margin: 0 -5px -4px; padding: 2px 5px 4px; background: var(--surface); border-top: 1px solid var(--line) }
 .mm-effort .mh, .wl-pick .mm-effort .mh { padding: 2px 6px 1px; font-size: 10.5px; line-height: 1.2 }
-.pop[data-short] .mm-effort { position: static }
+.pop:has(.mm-list):not([data-short]) .mm-effort, .pop[data-short] .mm-effort { position: static }
 .footmenu > button { border: 0; background: transparent; text-align: left; padding: 6px 8px; border-radius: 6px; font: inherit; font-size: 13px; color: var(--fg); display: flex; gap: 8px; align-items: center; cursor: pointer }
 .footmenu > button:hover, .footmenu > button[aria-checked="true"] { background: var(--sunken) }
 .footmenu .mh { font-size: 11px; color: var(--muted); padding: 4px 8px 2px; text-transform: uppercase; letter-spacing: .06em }

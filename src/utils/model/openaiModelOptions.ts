@@ -247,11 +247,7 @@ function getGatewayCredential(): GatewayCredential | null {
 
   // `claude web` runs non-interactively=false where an unapproved ANTHROPIC_API_KEY
   // env var from settings.json is ignored by getAnthropicApiKeyWithSource() unless approved.
-  if (
-    !isBareMode() &&
-    !isClaudeAISubscriber() &&
-    process.env.ANTHROPIC_API_KEY?.trim()
-  ) {
+  if (!isBareMode() && process.env.ANTHROPIC_API_KEY?.trim()) {
     return { credential: process.env.ANTHROPIC_API_KEY.trim(), kind: 'api-key' }
   }
 
@@ -456,42 +452,61 @@ export async function fetchGatewayModels(): Promise<void> {
     timeout:
       Number.isSafeInteger(timeoutMs) && timeoutMs > 0 ? timeoutMs : 3000,
   }
+  const extractGatewayModelItems = (payload: unknown): OpenAIModel[] | null => {
+    if (!payload || typeof payload !== 'object') return null
+    const record = payload as { data?: unknown; models?: unknown }
+    if (Array.isArray(record.data)) return record.data as OpenAIModel[]
+    if (Array.isArray(record.models)) return record.models as OpenAIModel[]
+    return null
+  }
+  const hasAuthHeader = Object.keys(headers).some(
+    k => k.toLowerCase() === 'authorization',
+  )
+  const canRetryWithBearer = credential.kind === 'api-key' && !hasAuthHeader
+  const fetchWithBearer = () =>
+    axios.get<OpenAIModelsResponse>(getModelsEndpoint(baseUrl), {
+      ...requestOptions,
+      headers: {
+        ...headers,
+        Authorization: `Bearer ${credential.credential}`,
+      },
+    })
+
   try {
-    let response: Awaited<ReturnType<typeof axios.get<OpenAIModelsResponse>>>
+    let items: OpenAIModel[] | null = null
     try {
-      response = await axios.get<OpenAIModelsResponse>(
+      const response = await axios.get<OpenAIModelsResponse>(
         getModelsEndpoint(baseUrl),
         requestOptions,
       )
+      items = extractGatewayModelItems(response.data)
+      // Some gateways (e.g. OneAPI/NewAPI) return HTTP 200 `{ success: false }` or `{ data: [] }`
+      // when `/v1/models` requires `Authorization: Bearer` instead of `x-api-key`.
+      if (canRetryWithBearer && (!items || items.length === 0)) {
+        try {
+          const retryResponse = await fetchWithBearer()
+          const retryItems = extractGatewayModelItems(retryResponse.data)
+          if (retryItems && (retryItems.length > 0 || items === null)) {
+            items = retryItems
+          }
+        } catch {
+          // Keep initial response outcome if Bearer retry fails.
+        }
+      }
     } catch (error) {
       const status = axios.isAxiosError(error) ? error.response?.status : undefined
-      const hasAuthHeader = Object.keys(headers).some(
-        k => k.toLowerCase() === 'authorization',
-      )
-      if (
-        credential.kind === 'api-key' &&
-        !hasAuthHeader &&
-        (status === 401 || status === 403)
-      ) {
-        response = await axios.get<OpenAIModelsResponse>(
-          getModelsEndpoint(baseUrl),
-          {
-            ...requestOptions,
-            headers: {
-              ...headers,
-              Authorization: `Bearer ${credential.credential}`,
-            },
-          },
-        )
+      if (canRetryWithBearer && (status === 401 || status === 403)) {
+        const retryResponse = await fetchWithBearer()
+        items = extractGatewayModelItems(retryResponse.data)
       } else {
         throw error
       }
     }
-    if (!Array.isArray(response.data?.data)) {
+    if (!items) {
       logForDebugging('[Gateway discovery] Fetch failed: invalid response')
       return
     }
-    const models: GatewayModel[] = response.data.data
+    const models: GatewayModel[] = items
       .filter(model => typeof model.id === 'string' && model.id.length > 0)
       .filter(model => model.supported_in_api !== false)
       .map(model => {

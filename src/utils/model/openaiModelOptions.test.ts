@@ -638,6 +638,28 @@ try {
       assert.deepEqual(openAIModelOptions.getGatewayModelOptions(), [
         { value: 'kimi-k3', label: 'Kimi K3', description: 'From gateway' },
       ])
+
+      // Also retry with Bearer when a gateway returns HTTP 200 with a JSON error instead of HTTP 401.
+      process.env.ANTHROPIC_BASE_URL = 'https://newapi-200-gateway.example'
+      assert.equal(openAIModelOptions.hasCurrentGatewayModelCache(), false)
+      seenHeaders.length = 0
+      axios.get = (async (_url: string, config?: { headers?: Record<string, unknown> }) => {
+        seenHeaders.push(config?.headers)
+        if (!config?.headers?.['Authorization']) {
+          return { data: { success: false, message: 'token required' } }
+        }
+        return {
+          data: { data: [{ id: 'gpt-6.1-sol-full', display_name: 'gpt-6.1-sol-满血版' }] },
+        }
+      }) as typeof axios.get
+      await openAIModelOptions.fetchGatewayModels()
+      assert.equal(seenHeaders.length, 2)
+      assert.equal(seenHeaders[0]?.['x-api-key'], 'sk-ant-managed-gateway-key')
+      assert.equal(seenHeaders[1]?.['Authorization'], 'Bearer sk-ant-managed-gateway-key')
+      assert.equal(openAIModelOptions.hasCurrentGatewayModelCache(), true)
+      assert.deepEqual(openAIModelOptions.getGatewayModelOptions(), [
+        { value: 'gpt-6.1-sol-full', label: 'gpt-6.1-sol-满血版', description: 'From gateway' },
+      ])
     } finally {
       axios.get = savedAxiosGet
       await authModule.removeApiKey()

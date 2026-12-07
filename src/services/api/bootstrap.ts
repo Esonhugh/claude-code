@@ -224,7 +224,7 @@ export async function ensureWebModelDiscovery(options: {
   timeoutMs?: number
   startIfCold?: boolean
 } = {}): Promise<void> {
-  const { timeoutMs = 3500, startIfCold = false } = options
+  const { timeoutMs = 6500, startIfCold = false } = options
   if (
     startIfCold &&
     !bootstrapFetchPromise &&

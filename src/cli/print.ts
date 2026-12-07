@@ -397,6 +397,7 @@ import {
   parseUserSpecifiedModel,
 } from 'src/utils/model/model.js'
 import { getModelInfos } from 'src/utils/model/modelInfos.js'
+import { ensureWebModelDiscovery } from 'src/services/api/bootstrap.js'
 import { getModHttpServices } from '../services/mods/hostOperations.js'
 import {
   getEffortForModel,
@@ -1599,7 +1600,6 @@ function runHeadlessStreaming(
     })
   }
 
-  const modelInfos = getModelInfos()
   let activeUserSpecifiedModel = options.userSpecifiedModel
   // set_max_thinking_tokens: null resets to the spawn-time config; the
   // session display mode starts from --thinking-display (or its default).
@@ -3805,6 +3805,7 @@ function runHeadlessStreaming(
             }
           }
 
+          await ensureWebModelDiscovery({ timeoutMs: 2500 })
           await handleInitializeRequest(
             // @ts-ignore - recovered code
             message.request,
@@ -3812,7 +3813,7 @@ function runHeadlessStreaming(
             initialized,
             output,
             commands,
-            modelInfos,
+            getModelInfos(),
             structuredIO,
             !!options.enableAuthStatus,
             options,
@@ -5430,7 +5431,7 @@ function runHeadlessStreaming(
             unavailable_reason: 'Feedback is not available in this build',
           })
         } else if (message.request.subtype === 'list_models') {
-          sendControlResponseSuccess(message, { models: modelInfos })
+          sendControlResponseSuccess(message, { models: getModelInfos() })
         } else if (message.request.subtype === 'set_prompt_suggestions_paused') {
           promptSuggestionsPaused =
             (message.request as { paused?: unknown }).paused === true
