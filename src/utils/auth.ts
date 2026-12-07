@@ -1105,15 +1105,19 @@ export const getApiKeyFromConfigOrMacOSKeychain = memoize(
   },
 )
 
-function isValidApiKey(apiKey: string): boolean {
-  // Only allow alphanumeric characters, dashes, and underscores
-  return /^[a-zA-Z0-9-_]+$/.test(apiKey)
+export function isValidApiKey(apiKey: string): boolean {
+  // Allow alphanumeric characters and RFC 7235 token68 symbols used by third-party gateways
+  return (
+    apiKey.length > 0 &&
+    apiKey.length <= 512 &&
+    /^[a-zA-Z0-9._~:+/=-]+$/.test(apiKey)
+  )
 }
 
 export async function saveApiKey(apiKey: string): Promise<void> {
   if (!isValidApiKey(apiKey)) {
     throw new Error(
-      'Invalid API key format. API key must contain only alphanumeric characters, dashes, and underscores.',
+      'Invalid API key format. API key must contain only alphanumeric characters and ._~:+/=-.',
     )
   }
 
@@ -2287,6 +2291,41 @@ function normalizeBaseUrlValue(raw?: string): string | undefined {
   const trimmed = raw?.trim()
   if (!trimmed) return undefined
   return trimmed.replace(/\/+$/, '')
+}
+
+export function validateHttpBaseUrl(
+  raw: string,
+  envName: string,
+): { ok: true; value: string } | { ok: false; error: string } {
+  const trimmed = raw.trim().replace(/\/+$/, '')
+  if (!trimmed) return { ok: true, value: '' }
+  if (trimmed.length > 2048 || /\s/.test(trimmed)) {
+    return {
+      ok: false,
+      error: `Invalid ${envName}: enter a valid http:// or https:// URL`,
+    }
+  }
+  try {
+    const parsed = new URL(trimmed)
+    if (
+      (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+      parsed.username ||
+      parsed.password ||
+      parsed.search ||
+      parsed.hash
+    ) {
+      return {
+        ok: false,
+        error: `${envName} must start with http:// or https:// without credentials, query, or fragment`,
+      }
+    }
+    return { ok: true, value: trimmed }
+  } catch {
+    return {
+      ok: false,
+      error: `Invalid ${envName}: enter a valid http:// or https:// URL`,
+    }
+  }
 }
 
 export function getGeminiBaseUrl(): string {

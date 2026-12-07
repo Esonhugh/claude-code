@@ -419,6 +419,7 @@
   "signedInChatgpt": "已用 ChatGPT 账号登录，正在运行的会话需重启才会生效",
   "switchedTo": "已改用 {name}，正在运行的会话需重启才会生效",
   "apiKeyRequired": "请填写 API key",
+  "apiKeyInvalid": "API key 包含不支持的字符",
   "apiKeyKeep": "已保存 ····{tail}，留空沿用",
   "baseUrlInvalid": "Base URL 只支持 http:// 或 https://",
   "cancel": "取消",

@@ -49,6 +49,11 @@ export function isValidBaseUrl(value: string): boolean {
   }
 }
 
+/** Same charset as the server: empty (keeps saved key), or up to 512 token68 characters. */
+export function isValidApiKeyInput(value: string): boolean {
+  return value === '' || (value.length <= 512 && /^[A-Za-z0-9._~:+/=-]+$/.test(value))
+}
+
 /** `api.anthropic.com`, or the custom base URL without its scheme. */
 export function baseHost(provider: AuthProvider, baseUrl: string): string {
   return (baseUrl || DEFAULT_BASE[provider]).replace(/^https?:\/\//, '').replace(/\/+$/, '')
@@ -379,10 +384,12 @@ export function ApiKeyDialog({
   }
   const submit = (e: FormEvent) => {
     e.preventDefault()
+    const trimmedKey = key.trim()
     const base = baseUrl.trim().replace(/\/+$/, '')
-    if (!key.trim() && !saved) return setError({ field: 'key', text: t('apiKeyRequired') })
+    if (!trimmedKey && !saved) return setError({ field: 'key', text: t('apiKeyRequired') })
+    if (!isValidApiKeyInput(trimmedKey)) return setError({ field: 'key', text: t('apiKeyInvalid') })
     if (!isValidBaseUrl(base)) return setError({ field: 'base', text: t('baseUrlInvalid') })
-    void act(() => api.saveKey(provider, key.trim(), base))
+    void act(() => api.saveKey(provider, trimmedKey, base))
   }
   return (
     <Dialog t={t} title="API key" onClose={onClose}>

@@ -353,6 +353,7 @@ async function fetchGeminiModelOptions(): Promise<void> {
       additionalModelOptionsCache: discovery.options,
       additionalModelOptionsCacheKey,
     }))
+    openAIModelOptionsRefreshed.emit()
   } catch (error) {
     logError(error)
   }

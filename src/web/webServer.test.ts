@@ -2009,6 +2009,69 @@ describe('model discovery and transcript-backed workspace files', () => {
       const relToolRead = await c.request('GET', `/api/files/${sid2}?path=${encodeURIComponent('note.txt')}`)
       expect(relToolRead.status).toBe(200)
       expect(relToolRead.body).toBe('relative tool file\n')
+
+      // Cross-directory + compacted transcript: cold /tree works, /messages returns latest cwd (dirB),
+      // resuming with either transcript dir (dirA or dirB) keeps /tree 200 (while forged dirC stays 404),
+      // and session restart keeps /tree available during child replacement while stopping returns 404.
+      const dirA = join(c.r.workspace, 'cross-a')
+      const dirB = join(c.r.workspace, 'cross-b')
+      const dirC = join(c.r.workspace, 'cross-unreferenced')
+      mkdirSync(dirA, { recursive: true })
+      mkdirSync(dirB, { recursive: true })
+      mkdirSync(dirC, { recursive: true })
+      writeFileSync(join(dirA, 'a.txt'), 'from A\n')
+      writeFileSync(join(dirB, 'b.txt'), 'from B\n')
+      trusted.add(dirA)
+      trusted.add(dirB)
+      trusted.add(dirC)
+      const sidCross = '44444444-5555-4666-8777-888888888888'
+      const crossProjDir = join(c.r.configDir, 'projects', dirA.replace(/[^a-zA-Z0-9]/g, '-'))
+      mkdirSync(crossProjDir, { recursive: true })
+      const c1 = 'c1000000-0000-4000-8000-000000000001'
+      const c2 = 'c1000000-0000-4000-8000-000000000002'
+      const c3 = 'c1000000-0000-4000-8000-000000000003'
+      writeFileSync(
+        join(crossProjDir, `${sidCross}.jsonl`),
+        [
+          JSON.stringify({ type: 'user', sessionId: sidCross, cwd: dirA, uuid: c1, parentUuid: null, timestamp: ts, message: { role: 'user', content: 'start in A' } }),
+          JSON.stringify({ type: 'system', subtype: 'compact_boundary', sessionId: sidCross, cwd: dirA, uuid: c2, parentUuid: c1, logicalParentUuid: c1, timestamp: ts }),
+          JSON.stringify({ type: 'user', sessionId: sidCross, cwd: dirB, uuid: c3, parentUuid: c2, timestamp: ts, message: { role: 'user', content: 'continue in B' } }),
+        ].join('\n') + '\n',
+      )
+
+      const histPage = await c.request('GET', `/api/history/${sidCross}/messages?limit=50`)
+      expect(histPage.status).toBe(200)
+      expect((JSON.parse(histPage.body) as { cwd?: string }).cwd).toBe(dirB)
+
+      const coldCrossTree = await c.request('GET', `/api/sessions/${sidCross}/tree`)
+      expect(coldCrossTree.status).toBe(200)
+      expect(JSON.parse(coldCrossTree.body)).toEqual({ entries: [{ name: 'b.txt', type: 'file' }], truncated: false })
+
+      const resumedCross = await c.request('POST', '/api/sessions', {
+        headers: [['origin', c.origin]],
+        body: JSON.stringify({ resume: sidCross, cwd: dirA }),
+      })
+      expect(resumedCross.status).toBe(200)
+      const resumedTreeA = await c.request('GET', `/api/sessions/${sidCross}/tree`)
+      expect(resumedTreeA.status).toBe(200)
+      expect(JSON.parse(resumedTreeA.body)).toEqual({ entries: [{ name: 'a.txt', type: 'file' }], truncated: false })
+
+      // Simulate restart child replacement window (killed = true, queued = []) vs stopping.
+      const activeCrossSession = c.r.manager.get(sidCross) as { process: { killed: boolean }; queued?: string[] }
+      activeCrossSession.process.killed = true
+      activeCrossSession.queued = []
+      expect((await c.request('GET', `/api/sessions/${sidCross}/tree`)).status).toBe(200)
+      activeCrossSession.process.killed = false
+      activeCrossSession.queued = undefined
+      expect((await c.request('DELETE', `/api/sessions/${sidCross}`, { headers: [['origin', c.origin]] })).status).toBe(204)
+
+      // Resuming with unreferenced dirC must still reject /tree.
+      const forged = await c.request('POST', '/api/sessions', {
+        headers: [['origin', c.origin]],
+        body: JSON.stringify({ resume: sidCross, cwd: dirC }),
+      })
+      expect(forged.status).toBe(200)
+      expect((await c.request('GET', `/api/sessions/${sidCross}/tree`)).status).toBe(404)
     } finally {
       if (priorConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR
       else process.env.CLAUDE_CONFIG_DIR = priorConfigDir

@@ -203,11 +203,21 @@ describe('account endpoints', () => {
     expect(isValidBaseUrl('')).toBe(true)
   })
 
-  it('rejects keys with characters the store does not accept', async () => {
+  it('accepts gateway token68 API keys across providers while rejecting injection chars', async () => {
     const { call, state } = await start()
-    const res = await call('/api/account/api-key', 'POST', { provider: 'anthropic', key: 'sk-ant-"; rm -rf /' })
-    expect(res.status).toBe(400)
-    expect(state.stored.anthropic).toBeUndefined()
+    for (const [provider, key] of [
+      ['anthropic', 'gateway.id_part:secret+tok/v1=abc~9'],
+      ['openai', 'sk-or-v1.abc:def+123/xyz='],
+      ['gemini', 'AIza.test+token/123=456_789-0'],
+    ] as const) {
+      const ok = await call('/api/account/api-key', 'POST', { provider, key })
+      expect(ok.status).toBe(200)
+      expect(state.stored[provider]).toBe(key)
+    }
+    const bad = await call('/api/account/api-key', 'POST', { provider: 'anthropic', key: 'sk-ant-"; rm -rf /' })
+    expect(bad.status).toBe(400)
+    expect((await call('/api/account/api-key', 'POST', { provider: 'openai', key: 'sk bad space' })).status).toBe(400)
+    expect(state.stored.anthropic).toBe('gateway.id_part:secret+tok/v1=abc~9')
   })
 
   it('serves the shared, read-only usage snapshot with optional ChatGPT fields', async () => {

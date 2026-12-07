@@ -129,12 +129,19 @@ export async function readTranscript(
   const visible = toStreamJson(chain, false)
   const end = Math.min(before ?? visible.length, visible.length)
   const start = Math.max(0, end - limit)
-  const first = chain[0] as { cwd?: string } | undefined
+  let chainCwd: string | undefined
+  for (let i = chain.length - 1; i >= 0; i--) {
+    const candidate = (chain[i] as { cwd?: unknown } | undefined)?.cwd
+    if (typeof candidate === 'string' && candidate) {
+      chainCwd = candidate
+      break
+    }
+  }
   return {
     messages: visible.slice(start, end),
     start,
     total: visible.length,
-    cwd: first?.cwd ?? found.projectPath,
+    cwd: chainCwd ?? found.projectPath,
     title: log.customTitles.get(leaf.sessionId as UUID) ?? log.summaries.get(leaf.uuid),
     ...(before === undefined && { rewindPoints: await resumedRewindPoints(found.filePath, leaf.uuid) }),
   }

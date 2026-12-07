@@ -107,7 +107,7 @@ const apiKeyBodySchema = lazySchema(() =>
       .string()
       .trim()
       .max(512)
-      .regex(/^[A-Za-z0-9_-]*$/)
+      .regex(/^[A-Za-z0-9._~:+/=-]*$/)
       .optional(),
     base_url: z.string().trim().refine(isValidBaseUrl).optional(),
   }),
@@ -236,6 +236,8 @@ export function createAccountApi(
       if (!parsed.success) return errorResponse(400, 'Invalid provider')
       try {
         await backend.removeApiKey(parsed.data.provider)
+        lastError = undefined
+        onAuthChanged?.()
       } catch (err) {
         return errorResponse(500, messageOf(err))
       }
@@ -285,6 +287,7 @@ export function createAccountApi(
         return errorResponse(500, messageOf(err))
       }
       lastError = undefined
+      onAuthChanged?.()
       return account()
     }
     if (pathname === '/api/settings' && method === 'GET') {

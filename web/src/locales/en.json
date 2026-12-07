@@ -419,6 +419,7 @@
   "signedInChatgpt": "Signed in with ChatGPT. Restart running sessions to use it",
   "switchedTo": "Switched to {name}. Restart running sessions to use it",
   "apiKeyRequired": "Enter an API key",
+  "apiKeyInvalid": "API key contains unsupported characters",
   "apiKeyKeep": "Saved ····{tail}; leave empty to keep it",
   "baseUrlInvalid": "Base URL must start with http:// or https://",
   "cancel": "Cancel",

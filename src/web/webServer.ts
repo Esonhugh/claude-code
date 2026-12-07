@@ -1027,14 +1027,16 @@ export function startWebServer(
     expectedCwd?: string,
   ): Promise<TreeRoot | undefined> {
     const scope = await transcriptFileScope(sessionId)
-    if (!scope.cwd) return undefined
-    const realCwd = realOr(scope.cwd)
+    const candidates = scope.cwds?.length ? scope.cwds : scope.cwd ? [scope.cwd] : []
+    if (!candidates.length) return undefined
+    const realCandidates = [...new Set(candidates.map(realOr))]
     const realTemp = realOr(tempRoot)
-    if (!isDirectory(realCwd)) return undefined
-    if (realCwd === realTemp || realCwd.startsWith(realTemp + sep)) return undefined
-    if (expectedCwd && realOr(expectedCwd) !== realCwd) return undefined
-    if (!treeRootTrusted(realCwd)) return undefined
-    return identifyTreeRoot(realCwd)
+    const target = expectedCwd ? realOr(expectedCwd) : scope.cwd ? realOr(scope.cwd) : realCandidates.at(-1)!
+    if (expectedCwd && !realCandidates.includes(target)) return undefined
+    if (!isDirectory(target)) return undefined
+    if (target === realTemp || target.startsWith(realTemp + sep)) return undefined
+    if (!treeRootTrusted(target)) return undefined
+    return identifyTreeRoot(target)
   }
 
   async function handleWorkspaceTree(req: Request, url: URL, id: string, local: boolean, scope: 'project' | 'session'): Promise<Response> {
@@ -1076,8 +1078,9 @@ export function startWebServer(
           return Boolean(
             binding &&
               sessionManager.get(id) === session &&
+              session.status !== 'stopping' &&
               session.process &&
-              !session.process.killed &&
+              (!session.process.killed || Array.isArray((session as { queued?: unknown }).queued)) &&
               (session.status === 'running' || session.status === 'detached'),
           )
         }
@@ -1369,8 +1372,8 @@ export function startWebServer(
         if (refused) return refused
         treeRoot = identifyTreeRoot(workDir)
       } else {
-        workDir = cwd
         treeRoot = await confirmedTranscriptTreeRoot(resume, cwd)
+        workDir = treeRoot ? treeRoot.path : cwd
       }
     } else {
       mkdirSync(workDir, { recursive: true })
