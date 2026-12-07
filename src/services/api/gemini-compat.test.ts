@@ -122,6 +122,21 @@ describe('Gemini JSON Schema sanitization', () => {
       items: { type: 'string' },
     })
   })
+
+  test('strips empty strings from enum and const to satisfy Gemini OpenAPI schema validation', () => {
+    const sanitized = sanitizeSchemaForGemini({
+      type: 'object',
+      properties: {
+        isolation: { type: 'string', enum: ['', 'worktree', 'worktree'] },
+        onlyEmpty: { type: 'string', enum: [''] },
+        emptyConst: { const: '' },
+      },
+    })
+    const props = sanitized.properties as Record<string, Record<string, unknown>>
+    expect(props.isolation).toEqual({ type: 'string', enum: ['worktree'] })
+    expect(props.onlyEmpty).toEqual({ type: 'string' })
+    expect(props.emptyConst).toEqual({ type: 'string' })
+  })
 })
 
 describe('Gemini system instruction, messages, tools, and thought signatures', () => {
