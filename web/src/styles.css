@@ -552,7 +552,7 @@ body.nosess .col-drag.right, body.art .col-drag.right, body:not(.art) .col-drag.
 @media (max-width: 760px) {
   body.art .artview { position: fixed; z-index: 24; inset: 0 0 0 0; border: 0 }
   .app { grid-template-columns: minmax(0, 1fr); height: 100dvh; min-height: 0 }
-  .meta { padding: 6px 16px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none } .meta .chip.mono { display: none }
+  .meta { padding: 6px 16px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none } .meta .chip.mono, .meta .session-cfg-btn .cfg-lbl { display: none }
   /* The bar scrolls sideways and would clip its menu; the menu hangs from the viewport instead. */
   .meta .export .footmenu { position: fixed; top: 52px; right: 16px }
   .teambar { padding: 6px 16px; flex-wrap: nowrap; overflow-x: auto } .teambar .note { display: none }
@@ -845,6 +845,13 @@ body { margin: 0 }
 .meta > .chip.mono, .pv-head .chip.mono { display: block; flex: 0 100 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .meta > .chip.cwd:hover, .meta > .session-cfg-btn:hover { border-color: var(--accent); color: var(--fg) }
 .meta .menu-btn, .meta .panel-btn { padding: 2px 9px }
+@media (max-width: 760px) {
+  .meta { gap: 4px; padding-left: 10px; padding-right: 10px }
+  .meta .chip { padding: 2px 6px; gap: 4px }
+  .meta .menu-btn, .meta .panel-btn { padding: 2px 7px }
+  .meta .export .footbtn { padding: 2px 5px }
+  .meta .session-cfg-btn .cfg-lbl { display: none }
+}
 .welcome .menu-btn { position: absolute; top: 12px; left: 16px }
 .welcome .panel-btn { left: auto; right: 16px }
 .notice { max-width: var(--col); margin: 0 auto 8px; font-size: 12.5px; padding: 6px 10px; border-radius: 8px; background: var(--warn-soft); color: var(--warn) }
