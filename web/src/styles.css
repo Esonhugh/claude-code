@@ -234,16 +234,19 @@ h1, h2, h3 { text-wrap: balance; margin: 0 }
 .sess .t, .sess small { grid-column: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .sess .act { grid-column: 2; grid-row: 1 / span 2; font-size: 11px; color: var(--accent); border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 1px 8px; display: none }
 .sess:hover .act, .sess:focus-visible .act { display: inline-block }
+.file-icon { flex: none; display: inline-block; vertical-align: middle }
 .workspace-files { min-width: 0; font-size: 12.5px }
 .workspace-files ul { list-style: none; margin: 0; padding: 0 0 0 12px }
 .workspace-files > ul { padding-left: 0 }
-.workspace-directory { display: block; width: 100%; border: 0; background: transparent; color: var(--fg); font: inherit; text-align: start; padding: 3px 4px; border-radius: 4px; overflow-wrap: anywhere }
+.workspace-directory { display: flex; align-items: center; gap: 5px; width: 100%; border: 0; background: transparent; color: var(--fg); font: inherit; text-align: start; padding: 3px 4px; border-radius: 4px; overflow-wrap: anywhere }
 .workspace-directory:hover { background: var(--sunken) }
-.workspace-directory span, .workspace-files-note { color: var(--muted) }
-.workspace-file { color: var(--fg); padding: 3px 4px 3px 17px; overflow-wrap: anywhere }
-.workspace-file:has(> .workspace-file-btn) { padding: 0 }
-.workspace-file-btn { display: block; width: 100%; border: 0; background: transparent; color: var(--fg); font: inherit; text-align: start; padding: 3px 4px 3px 17px; border-radius: 4px; overflow-wrap: anywhere; cursor: pointer }
+.workspace-chevron { flex: none; width: 10px; text-align: center; color: var(--muted) }
+.workspace-files-note { color: var(--muted) }
+.workspace-file { display: flex; align-items: center; gap: 5px; color: var(--fg); padding: 3px 4px 3px 19px; overflow-wrap: anywhere }
+.workspace-file:has(> .workspace-file-btn) { display: block; padding: 0 }
+.workspace-file-btn { display: flex; align-items: center; gap: 5px; width: 100%; border: 0; background: transparent; color: var(--fg); font: inherit; text-align: start; padding: 3px 4px 3px 19px; border-radius: 4px; overflow-wrap: anywhere; cursor: pointer }
 .workspace-file-btn:hover { background: var(--sunken) }
+.workspace-directory bdi, .workspace-file bdi { min-width: 0 }
 .workspace-files-note { margin: 3px 0 3px 12px }
 .foot { border-top: 1px solid var(--line); padding: 6px 10px 8px 12px; display: flex; align-items: center; gap: 4px }
 .foot .foot-main { flex: 1; min-width: 0 }
@@ -681,8 +684,9 @@ button.chip { cursor: pointer; font: inherit; color: inherit }
 .kv .sid-val button { flex: none; border: 0; background: transparent; color: var(--muted); padding: 0 2px; cursor: pointer } .kv .sid-val button:hover { color: var(--fg) }
 .kv .peers { display: grid; gap: 6px } .kv .peers small { color: var(--muted) }
 .filelist { display: flex; flex-direction: column; gap: 2px; max-height: 300px; overflow: auto; flex: none }
-.filerow { border: 0; background: transparent; text-align: left; padding: 7px 8px; border-radius: 6px; display: grid; grid-template-columns: 38px minmax(0, 1fr) auto; gap: 10px; align-items: center }
+.filerow { border: 0; background: transparent; text-align: left; padding: 7px 8px; border-radius: 6px; display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 8px; align-items: center }
 .filerow:hover { background: var(--sunken) } .filerow[aria-current="true"] { background: var(--sunken) }
+.filerow .ficon { display: flex; align-items: center; justify-content: center }
 .filerow .kind { font-size: 10.5px; text-align: center; border: 1px solid var(--line); border-radius: 4px; padding: 2px 0; color: var(--muted); background: var(--surface) }
 .filerow .fn { min-width: 0; display: grid } .filerow .fn b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .filerow .fn small { color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }

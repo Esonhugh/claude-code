@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { ApiError, listWorkspaceTree, type FileTreeScope, type ProjectTree } from '../api'
+import { FileIcon, FolderIcon } from './FileIcon'
 import type { T } from './ui'
 
 type TreeProps = {
@@ -52,12 +53,18 @@ export function Branch({ scope: { kind, id }, cache, t, cwd, onOpenFile, dir }: 
               return (
                 <li className="workspace-file" key={entry.name}>
                   <button type="button" className="workspace-file-btn" title={relPath} onClick={() => onOpenFile(target)}>
+                    <FileIcon name={entry.name} />
                     <bdi>{entry.name}</bdi>
                   </button>
                 </li>
               )
             }
-            return <li className="workspace-file" key={entry.name}><bdi>{entry.name}</bdi></li>
+            return (
+              <li className="workspace-file" key={entry.name}>
+                <FileIcon name={entry.name} />
+                <bdi>{entry.name}</bdi>
+              </li>
+            )
           })}
         </ul>
       )}
@@ -73,7 +80,9 @@ function Directory({ name, dir, ...tree }: TreeProps & { name: string; dir: stri
   return (
     <li>
       <button type="button" className="workspace-directory" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <span aria-hidden="true">{open ? '▾' : '▸'}</span> <bdi>{name}</bdi>
+        <span className="workspace-chevron" aria-hidden="true">{open ? '▾' : '▸'}</span>
+        <FolderIcon name={name} open={open} />
+        <bdi>{name}</bdi>
       </button>
       {open && <Branch {...tree} dir={dir} />}
     </li>

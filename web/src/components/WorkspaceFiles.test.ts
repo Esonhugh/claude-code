@@ -67,6 +67,8 @@ it('renders clickable file buttons when cwd and onOpenFile are provided, and pla
         entries: [
           { name: 'src', type: 'directory' as const },
           { name: 'README.md', type: 'file' as const },
+          { name: 'app.test.ts', type: 'file' as const },
+          { name: 'app.ts', type: 'file' as const },
         ],
         truncated: false,
       },
@@ -82,7 +84,10 @@ it('renders clickable file buttons when cwd and onOpenFile are provided, and pla
       t: (key => key) as T,
     }),
   )
-  expect(clickable).toContain('<button type="button" class="workspace-file-btn" title="README.md"><bdi>README.md</bdi></button>')
+  expect(clickable).toMatch(/<button type="button" class="workspace-file-btn" title="README\.md"><svg[^>]*data-icon="markdown"[^>]*>.*<\/svg><bdi>README\.md<\/bdi><\/button>/)
+  expect(clickable).toContain('data-icon="folder"')
+  expect(clickable).toContain('data-icon="ts-test"')
+  expect(clickable).toContain('data-icon="ts"')
 
   const plain = renderToStaticMarkup(
     react.createElement(Branch, {
@@ -93,6 +98,6 @@ it('renders clickable file buttons when cwd and onOpenFile are provided, and pla
       t: (key => key) as T,
     }),
   )
-  expect(plain).toContain('<li class="workspace-file"><bdi>README.md</bdi></li>')
+  expect(plain).toMatch(/<li class="workspace-file"><svg[^>]*data-icon="markdown"[^>]*>.*<\/svg><bdi>README\.md<\/bdi><\/li>/)
   expect(plain).not.toContain('workspace-file-btn')
 })

@@ -342,13 +342,24 @@ describe('Gemini thinking config and caching usage accounting', () => {
 
     expect(
       buildGeminiThinkingConfig(
-        'gemini-3.8-flash',
+        'gemini-3-flash-preview',
         { type: 'enabled', budget_tokens: 2048 },
         'minimal',
       ),
     ).toEqual({
       includeThoughts: true,
       thinkingLevel: 'MINIMAL',
+    })
+
+    expect(
+      buildGeminiThinkingConfig(
+        'gemini-3.8-flash',
+        { type: 'enabled', budget_tokens: 2048 },
+        'minimal',
+      ),
+    ).toEqual({
+      includeThoughts: true,
+      thinkingLevel: 'LOW',
     })
 
     expect(
@@ -856,8 +867,13 @@ describe('Gemini Pro thinking floor, Structured Outputs, URL Context, and Auto M
     expect(isGeminiAlwaysOnThinkingModel('models/gemini-3.1-pro-preview')).toBe(
       true,
     )
+    expect(isGeminiAlwaysOnThinkingModel('gemini-3.8-flash')).toBe(true)
+    expect(isGeminiAlwaysOnThinkingModel('gemini-4-carbon')).toBe(true)
+    expect(isGeminiAlwaysOnThinkingModel('gemini-4-neon')).toBe(true)
+    expect(isGeminiAlwaysOnThinkingModel('gemini-4-hydrogen')).toBe(true)
     expect(isGeminiAlwaysOnThinkingModel('gemini-2.5-flash')).toBe(false)
     expect(isGeminiAlwaysOnThinkingModel('gemini-3-flash-preview')).toBe(false)
+    expect(isGeminiAlwaysOnThinkingModel('gemini-3.1-flash-lite')).toBe(false)
     expect(isGeminiAlwaysOnThinkingModel('gemini-1.5-pro')).toBe(false)
 
     // Gemini 2.5 Pro cannot disable thinking (min budget 128); Flash can (0)
@@ -875,7 +891,7 @@ describe('Gemini Pro thinking floor, Structured Outputs, URL Context, and Auto M
       buildGeminiThinkingConfig('gemini-2.5-flash', { type: 'disabled' }, undefined),
     ).toEqual({ thinkingBudget: 0 })
 
-    // Gemini 3/4 Pro requires at least LOW; Flash supports MINIMAL
+    // Gemini 3+ Pro, 3.8+, and 4+ require at least LOW; Gemini 3.0/3.1 Flash supports MINIMAL
     expect(
       buildGeminiThinkingConfig(
         'gemini-3.1-pro-preview',
@@ -883,6 +899,20 @@ describe('Gemini Pro thinking floor, Structured Outputs, URL Context, and Auto M
         undefined,
       ),
     ).toEqual({ thinkingLevel: 'LOW' })
+    expect(
+      buildGeminiThinkingConfig(
+        'gemini-4-hydrogen',
+        { type: 'disabled' },
+        undefined,
+      ),
+    ).toEqual({ thinkingLevel: 'LOW' })
+    expect(
+      buildGeminiThinkingConfig(
+        'gemini-3.8-flash',
+        { type: 'adaptive' },
+        'minimal',
+      ),
+    ).toEqual({ includeThoughts: true, thinkingLevel: 'LOW' })
     expect(
       buildGeminiThinkingConfig(
         'gemini-3-pro-preview',
@@ -893,6 +923,13 @@ describe('Gemini Pro thinking floor, Structured Outputs, URL Context, and Auto M
     expect(
       buildGeminiThinkingConfig(
         'gemini-3-flash-preview',
+        { type: 'disabled' },
+        undefined,
+      ),
+    ).toEqual({ thinkingLevel: 'MINIMAL' })
+    expect(
+      buildGeminiThinkingConfig(
+        'gemini-3.1-flash-lite',
         { type: 'disabled' },
         undefined,
       ),

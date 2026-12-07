@@ -988,7 +988,7 @@ export function buildGeminiThinkingConfig(
   }
 
   // Gemini 3 / Gemini 4+: use thinkingLevel (mutually exclusive with thinkingBudget).
-  // Gemini 3+/4+ Pro models require at least 'LOW' ('MINIMAL' is Flash-only).
+  // Only Gemini 3.0/3.1 Flash accepts 'MINIMAL'; Pro, 3.8+, and 4+ require at least 'LOW'.
   const minLevel = alwaysOnPro ? 'LOW' : 'MINIMAL'
   if (isDisabled) {
     return { thinkingLevel: minLevel }
