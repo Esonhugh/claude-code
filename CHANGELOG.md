@@ -9,15 +9,15 @@
 - `变更内容` 按 `#### 新功能` / `#### 变更与对齐` / `#### 修复` / `#### 文档与工具` 分组，每条 release note 独立成行并以 `- ` 开头。
 - `## 2.1.88 base` 固定放在文件末尾作为基线；`bun run check:changelog` 为格式与版本一致性的可执行门禁。
 
-## 2026-12-06 - v2.1.299 - Google Gemini 全栈支持、Electron 桌面端、Web 扩展与会话配置、插件与 Mods 全面升级
+## 2026-12-07 - v2.1.299 - Google Gemini 全栈支持、Electron 桌面端、Web 扩展与会话配置、插件与 Mods 全面升级
 
 ### 版本状态
 
-- 发布候选：`dev` 合并到 `master` 后打 tag `v2.1.299`。汇总 `v2.1.298` 之后至 PR #1725 与三端体验优化（#1726）的全部变更；`Makefile`、`README.md` 与构建文档同步至 `2.1.299`，`package.json` 保持 `0.0.0-dev`。
+- 发布候选：`dev` 合并到 `master` 后打 tag `v2.1.299`。汇总 `v2.1.298` 之后至 PR #1725、三端体验优化（#1726）及后续修复（#1727–#1731）的全部变更；`Makefile`、`README.md` 与构建文档同步至 `2.1.299`，`package.json` 保持 `0.0.0-dev`。
 
 ### 关联提交
 
-- 核心 PR / Issue（`v2.1.298..dev`）：#1713/#1718/#1719 Google Gemini provider（CLI/Web/Desktop 全链路）；#1716 模型选择器搜索；#1714/#1720 Mods 2.1.329 契约与竞态修复；#1698 Web 单会话配置与配置方案；#1665 Recall+Remember 记忆工具；#1658 `claude plugin eval`；#1663/#1660/#1657/#1695/#1708–#1710 插件/Marketplace 与内置插件体系；#1707 v2.1.299 Remotion 宣传视频；#1711/#1715 官方差异基线与 Site/Wiki 更新；#1725 Electron nativeTheme CDP QA 技能；#1726 三端视觉与交互体验集中优化；Electron 桌面端、`/fork`、`claude reset-identity`、Hooks/SDK/Code Mode 对齐。
+- 核心 PR / Issue（`v2.1.298..dev`）：#1713/#1718/#1719 Google Gemini provider（CLI/Web/Desktop 全链路）；#1716 模型选择器搜索；#1714/#1720 Mods 2.1.329 契约与竞态修复；#1698 Web 单会话配置与配置方案；#1665 Recall+Remember 记忆工具；#1658 `claude plugin eval`；#1663/#1660/#1657/#1695/#1708–#1710 插件/Marketplace 与内置插件体系；#1707 v2.1.299 Remotion 宣传视频；#1711/#1715 官方差异基线与 Site/Wiki 更新；#1725 Electron nativeTheme CDP QA 技能；#1726 三端视觉与交互体验集中优化；#1727–#1731 网关模型发现与认证加固、跨目录工作区文件、Web/Desktop 跨项目记忆搜索、Gemini thinking 层级修复与 Web 文件图标；Electron 桌面端、`/fork`、`claude reset-identity`、Hooks/SDK/Code Mode 对齐。
 
 ### 变更内容
 
@@ -50,6 +50,7 @@
 - **Desktop / Web 模型发现、自定义模型与工作区文件读入修复**：打通 `/login`/Web UI 托管密钥及未审批 profile 环境变量的网关模型发现，支持 `/v1/models` 在网关拒绝 `x-api-key` 返回 `401`/`403` 或 HTTP `200` 错误载荷时自动回退 `Authorization: Bearer`，服务端 `GET /api/models` 等待冷启动发现并在鉴权/Base URL 变更及持久化 `CLAUDE_CODE_USE_OPENAI`/`CLAUDE_CODE_USE_GEMINI` 切换时自动刷新；在开始页/会话 `ModelMenu` 与项目 `WorkerModelMenu` 增加自定义模型名输入；支持隔离配置目录继承 TUI `~/.claude.json` 目录信任、历史/恢复 verified transcript 会话的工作区文件浏览与点击预览，以及相对路径 `@file` 引用和工具 `file_path` 解析。
 - **跨目录/压缩会话工作区与三端交互式凭据配置加固**：修复跨目录或经过 `/compact` 压缩的历史会话在恢复及会话配置重启替换子进程窗口中右侧「工作区文件」报错 404 的问题（`readTranscript` 与 `transcriptFileScope` 统一采集完整会话目录并在 `createSession` 保持规范化路径绑定）；统一放宽并校验 RFC 7235 `token68` 网关密钥字符集，修复 `localAccountBackend` 对 `ANTHROPIC_AUTH_TOKEN` 识别、切/删/登出时残留 `settings.json`/`env` 清理及 `DELETE`/`logout` 模型缓存通知；补全 TUI `/login` Anthropic 与 OpenAI 自定义 Base URL 步骤、`Esc` 回退、原地空输入校验，以及 `claude auth login/status` 对 OpenAI 与 Gemini 的多端支持，并更新网关模型发现文档说明。
 - **Web / Desktop 记忆搜索跨项目与弹窗状态修复**：支持 `claude web` 与桌面应用在默认工作区启动时跨项目检索全部项目自动记忆（`~/.claude/projects/*/memory/`）与历史会话 transcript（过滤 `isSidechain` 并展示可读会话标题），并按当前打开的项目/会话目录上下文加载和索引对应的 `CLAUDE.md` 与 `.claude/rules/*.md`；将 `memoryIndex` 查询路径列表改为 `json_each(?)` 消除 SQLite 变量数上限风险；修复 `MemoryDialog` 无匹配文件或等待检索时右侧残留空白预览框、防抖期间误闪无结果以及点击未加载老会话无响应的问题。
+- **Gemini 思考层级、Schema 校验与 Web 文件图标优化（#1731）**：Web / Desktop 工作区文件树与会话文件列表新增 VSCode/Seti 风格内联 SVG 文件及目录图标（区分源码与测试文件），Status 面板补充展示 `Gemini base URL`；将 Gemini `thinkingLevel: 'MINIMAL'` 收敛至 `gemini-3`/`3.1-flash*`（修复 3.8+/4+ 与 `3.1-pro` 报 HTTP 400），并递归清理工具 JSON Schema `enum`/`const` 中的空字符串。
 
 #### 文档与工具
 

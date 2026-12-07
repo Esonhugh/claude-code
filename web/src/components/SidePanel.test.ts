@@ -47,6 +47,7 @@ describe('connectionRows', () => {
           rows: [
             { label: 'Version', value: '2.1.296' },
             { label: 'Anthropic base URL', value: 'https://gw.example.com' },
+            { label: 'Gemini base URL', value: 'https://generativelanguage.googleapis.com' },
             { label: 'Proxy', value: 'http://127.0.0.1:8080' },
           ],
         },
@@ -56,6 +57,7 @@ describe('connectionRows', () => {
     }
     expect(connectionRows(status)).toEqual([
       ['Anthropic base URL', 'https://gw.example.com'],
+      ['Gemini base URL', 'https://generativelanguage.googleapis.com'],
       ['Proxy', 'http://127.0.0.1:8080'],
     ])
   })

@@ -13,6 +13,7 @@ import { DetailTabs, useCompactDetailPanel } from './DetailTabs'
 import { ModPaneTab, ModsTab } from './Mods'
 import { modelName } from './Message'
 import { compactHint, formatElapsed, modeOf, type T } from './ui'
+import { FileIcon } from './FileIcon'
 import { WorkspaceFiles } from './WorkspaceFiles'
 
 export type SideTab = 'status' | 'files' | 'workspace' | 'agents' | 'workflow' | 'terminals' | 'monitor' | 'bg' | 'mods' | `mod:${string}`
@@ -62,6 +63,7 @@ type StatusData = { usage?: Json; memory?: Json; sandbox?: Json; status?: Json }
 const CONNECTION_LABELS = new Set([
   'Anthropic base URL',
   'OpenAI base URL',
+  'Gemini base URL',
   'Bedrock base URL',
   'Vertex base URL',
   'Microsoft Foundry base URL',
@@ -470,10 +472,6 @@ function StatusPane({
 
 const baseName = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path
 const dirName = (path: string) => path.slice(0, Math.max(0, path.length - baseName(path).length - 1))
-const kindOf = (path: string) => {
-  const ext = baseName(path).split('.').at(-1) ?? ''
-  return ext && ext !== baseName(path) ? ext.toUpperCase().slice(0, 4) : '—'
-}
 
 function FilesPane({
   t,
@@ -500,7 +498,9 @@ function FilesPane({
           title={f.path}
           onClick={() => onOpen(f.path)}
         >
-          <span className="kind mono">{kindOf(f.path)}</span>
+          <span className="ficon">
+            <FileIcon name={baseName(f.path)} size={18} />
+          </span>
           <span className="fn">
             <b>{baseName(f.path)}</b>
             <small className="mono">{dirName(f.path)}</small>

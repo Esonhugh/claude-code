@@ -203,9 +203,12 @@ export function rejectsDisabledThinking(model: string): boolean {
 }
 
 /**
- * Gemini 2.5 Pro and Gemini 3+/4+ Pro models cannot disable thinking entirely:
+ * Gemini 2.5 Pro, Gemini 3+ Pro, Gemini 3.8+, and Gemini 4+ models cannot
+ * disable thinking entirely:
  * - Gemini 2.5 Pro requires thinkingBudget >= 128 (0 returns HTTP 400).
- * - Gemini 3+/4+ Pro requires thinkingLevel >= 'LOW' ('MINIMAL' is Flash-only).
+ * - Only Gemini 3.0/3.1 Flash (`gemini-3-flash*`, `gemini-3.0-flash*`,
+ *   `gemini-3.1-flash*`) accept thinkingLevel: 'MINIMAL'; all other Gemini 3+/4+
+ *   models (Pro, Gemini 3.8+, and all Gemini 4 models) require thinkingLevel >= 'LOW'.
  * Because Gemini counts thought tokens against maxOutputTokens, short-output
  * callers (such as the Auto Mode XML classifier) need output headroom.
  */
@@ -213,7 +216,13 @@ export function isGeminiAlwaysOnThinkingModel(model: string): boolean {
   const normalized = model.replace(/^models\//i, '').toLowerCase()
   if (!normalized.startsWith('gemini-')) return false
   if (/^gemini-(?:1\.|2\.0)/i.test(normalized)) return false
-  return normalized.includes('-pro')
+  if (/^gemini-2\.5/i.test(normalized)) {
+    return normalized.includes('-pro')
+  }
+  if (/^gemini-3(?:\.[01])?-flash/i.test(normalized)) {
+    return false
+  }
+  return true
 }
 
 // @[MODEL LAUNCH]: Add the new model to the allowlist if it supports adaptive thinking.

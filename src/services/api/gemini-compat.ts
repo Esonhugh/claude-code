@@ -297,7 +297,7 @@ export function sanitizeSchemaForGemini(
   if ('const' in src && src.const !== undefined) {
     const inferred = inferPrimitiveType(src.const)
     if (!out.type && inferred) out.type = inferred
-    if (typeof src.const === 'string') {
+    if (typeof src.const === 'string' && src.const.length > 0) {
       out.enum = [src.const]
     }
   }
@@ -324,8 +324,10 @@ export function sanitizeSchemaForGemini(
     }
     if (nonNullEnum.every(v => typeof v === 'string')) {
       if (!out.type) out.type = 'string'
-      if (out.type === 'string') {
-        out.enum = nonNullEnum
+      // Gemini's OpenAPI schema validator rejects empty strings inside enum arrays.
+      const nonEmptyEnum = [...new Set(nonNullEnum.filter(v => v.length > 0))]
+      if (out.type === 'string' && nonEmptyEnum.length > 0) {
+        out.enum = nonEmptyEnum
       }
     } else if (!out.type && nonNullEnum.length > 0) {
       const inferred = inferPrimitiveType(nonNullEnum[0])
@@ -986,7 +988,7 @@ export function buildGeminiThinkingConfig(
   }
 
   // Gemini 3 / Gemini 4+: use thinkingLevel (mutually exclusive with thinkingBudget).
-  // Gemini 3+/4+ Pro models require at least 'LOW' ('MINIMAL' is Flash-only).
+  // Only Gemini 3.0/3.1 Flash accepts 'MINIMAL'; Pro, 3.8+, and 4+ require at least 'LOW'.
   const minLevel = alwaysOnPro ? 'LOW' : 'MINIMAL'
   if (isDisabled) {
     return { thinkingLevel: minLevel }
