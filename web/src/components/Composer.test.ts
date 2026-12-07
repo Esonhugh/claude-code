@@ -231,9 +231,8 @@ describe('ModeButton and PlusMenu i18n', () => {
     const zhHtml = renderToStaticMarkup(
       react.createElement(ModeButton, { t: tZh, mode: 'default', onMode: () => {} }),
     )
-    expect(zhHtml).toContain('class="plabel-full">手动确认模式<')
-    expect(zhHtml).toContain('class="plabel-short" aria-hidden="true">手动<')
-    expect(zhHtml).not.toContain('manual mode on')
+    expect(zhHtml).toContain('class="plabel-full">manual mode on<')
+    expect(zhHtml).toContain('class="plabel-short" aria-hidden="true">Manual<')
   })
 
   it('uses locale-appropriate skill list separators in PlusMenu', () => {

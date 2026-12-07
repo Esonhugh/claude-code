@@ -36,13 +36,12 @@ export async function call(
   onDone: LocalJSXCommandOnDone,
   context: LocalJSXCommandContext,
 ): Promise<React.ReactNode> {
-  const wasGeminiProvider = isEnvTruthy(process.env.CLAUDE_CODE_USE_GEMINI)
+  const isOpenAIProvider = isEnvTruthy(process.env.CLAUDE_CODE_USE_OPENAI)
+  const isGeminiProvider = isEnvTruthy(process.env.CLAUDE_CODE_USE_GEMINI)
 
   return (
     <Login
       onDone={async success => {
-        const isOpenAIProvider = isEnvTruthy(process.env.CLAUDE_CODE_USE_OPENAI)
-        const isGeminiProvider = isEnvTruthy(process.env.CLAUDE_CODE_USE_GEMINI)
         if (shouldRunLoginSuccessSideEffects(success)) {
           context.onChangeAPIKey()
           // Signature-bearing blocks (thinking, connector_text) are bound to the API key —
@@ -94,12 +93,7 @@ export async function call(
             }
           }
         }
-        const message = !success
-          ? 'Login interrupted'
-          : isGeminiProvider && !wasGeminiProvider
-            ? 'Gemini API key saved to ~/.gemini/auth.json and activated for this session (set CLAUDE_CODE_USE_GEMINI=1 for future sessions)'
-            : 'Login successful'
-        onDone(message)
+        onDone(success ? 'Login successful' : 'Login interrupted')
       }}
     />
   )

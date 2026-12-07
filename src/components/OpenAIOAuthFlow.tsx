@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { useTerminalSize } from '../hooks/useTerminalSize.js'
 import { Box, Text, useInput } from '../ink.js'
 import { copyOpenAIAuthUrlToClipboard } from '../services/openai-oauth/clipboard.js'
 import {
@@ -236,6 +237,9 @@ export function OpenAIOAuthFlow(props: {
     }
   }, [])
 
+  const { columns: terminalColumns } = useTerminalSize()
+  const inputColumns = Math.max(20, Math.min(76, terminalColumns - 10))
+
   return (
     <Box flexDirection="column" gap={1}>
       {status.state === 'choose' ? (
@@ -245,30 +249,55 @@ export function OpenAIOAuthFlow(props: {
           <Select<LoginMethod>
             options={[
               {
-                label: 'Use API key',
+                label: (
+                  <Text>
+                    Use API key ·{' '}
+                    <Text dimColor>
+                      Paste an OpenAI API key and save it to ~/.codex/auth.json
+                    </Text>
+                    {'\n'}
+                  </Text>
+                ),
                 value: 'api_key',
-                description: 'Paste an OpenAI API key and save it to ~/.codex/auth.json',
               },
               {
-                label: 'Sign in with OAuth',
+                label: (
+                  <Text>
+                    Sign in with OAuth ·{' '}
+                    <Text dimColor>
+                      Open the browser and complete ChatGPT login
+                    </Text>
+                    {'\n'}
+                  </Text>
+                ),
                 value: 'oauth',
-                description: 'Open the browser and complete ChatGPT login',
               },
               {
-                label: 'Sign in with device code',
+                label: (
+                  <Text>
+                    Sign in with device code ·{' '}
+                    <Text dimColor>
+                      Open a verification URL anywhere and enter a one-time code
+                    </Text>
+                    {'\n'}
+                  </Text>
+                ),
                 value: 'device_code',
-                description: 'Open a verification URL anywhere and enter a one-time code',
               },
               {
-                label: 'Exit',
+                label: (
+                  <Text>
+                    Exit · <Text dimColor>Cancel OpenAI login</Text>
+                    {'\n'}
+                  </Text>
+                ),
                 value: 'exit',
-                description: 'Cancel OpenAI login',
               },
             ]}
             onChange={handleMethod}
             onCancel={handleExit}
           />
-          <Text dimColor>Enter to confirm · Esc to cancel</Text>
+          <Text dimColor>↑/↓ to select · Enter to confirm · Esc to cancel</Text>
         </>
       ) : null}
 
@@ -276,31 +305,40 @@ export function OpenAIOAuthFlow(props: {
         <>
           <Text color="permission">Enter OpenAI API key</Text>
           <Text dimColor>The key will be saved to ~/.codex/auth.json and will not be printed.</Text>
-          <Box>
-            <Text>API key: </Text>
-            <TextInput
-              value={status.value}
-              onChange={value =>
-                setStatus(current =>
-                  current.state === 'api_key'
-                    ? { ...current, value }
-                    : current,
-                )
-              }
-              onSubmit={saveApiKey}
-              cursorOffset={status.cursorOffset}
-              onChangeCursorOffset={cursorOffset =>
-                setStatus(current =>
-                  current.state === 'api_key'
-                    ? { ...current, cursorOffset }
-                    : current,
-                )
-              }
-              columns={80}
-              mask="*"
-              disableEscapeDoublePress
-              onExit={handleExit}
-            />
+          <Box flexDirection="column">
+            <Text bold>OPENAI_API_KEY:</Text>
+            <Box
+              borderStyle="round"
+              borderColor="permission"
+              paddingX={1}
+              marginTop={0}
+            >
+              <TextInput
+                showCursor
+                placeholder="Paste your OpenAI API key (sk-…)…"
+                value={status.value}
+                onChange={value =>
+                  setStatus(current =>
+                    current.state === 'api_key'
+                      ? { ...current, value }
+                      : current,
+                  )
+                }
+                onSubmit={saveApiKey}
+                cursorOffset={status.cursorOffset}
+                onChangeCursorOffset={cursorOffset =>
+                  setStatus(current =>
+                    current.state === 'api_key'
+                      ? { ...current, cursorOffset }
+                      : current,
+                  )
+                }
+                columns={inputColumns}
+                mask="*"
+                disableEscapeDoublePress
+                onExit={handleBackToChoose}
+              />
+            </Box>
           </Box>
           <Text dimColor>Enter to save · Esc to go back · Ctrl+C to cancel</Text>
         </>

@@ -61,13 +61,26 @@ test('GeminiAuthFlow shows API key entry without OAuth UI and supports Esc back-
     }
   }
   try {
-    await waitUntil(() => stripAnsi(output).includes('Configure Google Gemini API Key'))
+    // Starts at dedicated method chooser (like OpenAIOAuthFlow), hiding OAuth while ENABLE_GEMINI_OAUTH is false
+    await waitUntil(() => stripAnsi(output).includes('Sign in to use Google Gemini'))
     const initial = stripAnsi(output)
-    expect(initial).toContain('Configure Google Gemini API Key')
-    expect(initial).toContain('GEMINI_API_KEY:')
+    expect(initial).toContain('Sign in to use Google Gemini')
+    expect(initial).toContain('Use API key')
+    expect(initial).toContain('Exit')
     expect(initial).not.toContain('Google OAuth')
 
+    // Select 1. Use API key -> opens bordered GEMINI_API_KEY input with placeholder
+    output = ''
+    stdin.write('\r')
+    await waitUntil(() => stripAnsi(output).includes('Configure Google Gemini API Key'))
+    const apiKeyScreen = stripAnsi(output)
+    expect(apiKeyScreen).toContain('GEMINI_API_KEY:')
+    expect(apiKeyScreen).toContain('Paste your Gemini API key')
+    expect(apiKeyScreen).toContain('Esc to go back')
+    expect(exited).toBe(0)
+
     // Enter API key -> advances to Base URL step
+    output = ''
     stdin.write('AIzaTestKey123\r')
     await waitUntil(() => stripAnsi(output).includes('Configure Gemini Base URL'))
     expect(stripAnsi(output)).toContain('Configure Gemini Base URL')
@@ -80,7 +93,13 @@ test('GeminiAuthFlow shows API key entry without OAuth UI and supports Esc back-
     await waitUntil(() => stripAnsi(output).includes('GEMINI_API_KEY:'))
     expect(exited).toBe(0)
 
-    // Esc from API key step exits
+    // Esc from API key returns to method chooser without exiting
+    output = ''
+    stdin.write('\x1b')
+    await waitUntil(() => stripAnsi(output).includes('Sign in to use Google Gemini'))
+    expect(exited).toBe(0)
+
+    // Esc from method chooser exits cleanly
     stdin.write('\x1b')
     await waitUntil(() => exited === 1)
     expect(exited).toBe(1)
