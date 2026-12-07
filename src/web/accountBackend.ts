@@ -52,7 +52,7 @@ const BASE_URL_ENV: Record<AuthProvider, string> = {
 // Env credentials outrank stored ones, so a switch made from the page drops
 // them from this process; sessions started afterwards inherit the result.
 const ENV_CREDENTIALS: Record<AuthProvider, string[]> = {
-  anthropic: ['ANTHROPIC_API_KEY'],
+  anthropic: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'],
   openai: ['OPENAI_API_KEY', 'OPENAI_AUTH_TOKEN'],
   gemini: ['GEMINI_API_KEY'],
 }
@@ -77,11 +77,18 @@ function clearAuthCaches(): void {
   clearGeminiAuthCaches()
 }
 
-function clearSettingsProviderFlag(name: 'CLAUDE_CODE_USE_OPENAI' | 'CLAUDE_CODE_USE_GEMINI'): void {
+function setSettingsProviderFlags(
+  patch: Partial<Record<'CLAUDE_CODE_USE_OPENAI' | 'CLAUDE_CODE_USE_GEMINI', '1' | undefined>>,
+): void {
   try {
     resetSettingsCache()
-    if (getInitialSettings().env?.[name] !== undefined) {
-      updateSettingsForSource('userSettings', { env: { [name]: undefined } } as SettingsJson)
+    const env = getInitialSettings().env
+    const dirty = (Object.entries(patch) as [
+      'CLAUDE_CODE_USE_OPENAI' | 'CLAUDE_CODE_USE_GEMINI',
+      '1' | undefined,
+    ][]).some(([key, value]) => env?.[key] !== value)
+    if (dirty) {
+      updateSettingsForSource('userSettings', { env: patch } as SettingsJson)
     }
   } catch {
     // Best-effort: process.env already reflects the switched provider.
@@ -92,25 +99,60 @@ function useProvider(provider: AuthProvider): void {
   if (provider === 'openai') {
     process.env.CLAUDE_CODE_USE_OPENAI = '1'
     delete process.env.CLAUDE_CODE_USE_GEMINI
-    clearSettingsProviderFlag('CLAUDE_CODE_USE_GEMINI')
+    setSettingsProviderFlags({
+      CLAUDE_CODE_USE_OPENAI: '1',
+      CLAUDE_CODE_USE_GEMINI: undefined,
+    })
   } else if (provider === 'gemini') {
     process.env.CLAUDE_CODE_USE_GEMINI = '1'
     delete process.env.CLAUDE_CODE_USE_OPENAI
-    clearSettingsProviderFlag('CLAUDE_CODE_USE_OPENAI')
+    setSettingsProviderFlags({
+      CLAUDE_CODE_USE_OPENAI: undefined,
+      CLAUDE_CODE_USE_GEMINI: '1',
+    })
   } else {
     delete process.env.CLAUDE_CODE_USE_OPENAI
     delete process.env.CLAUDE_CODE_USE_GEMINI
-    clearSettingsProviderFlag('CLAUDE_CODE_USE_OPENAI')
-    clearSettingsProviderFlag('CLAUDE_CODE_USE_GEMINI')
+    setSettingsProviderFlags({
+      CLAUDE_CODE_USE_OPENAI: undefined,
+      CLAUDE_CODE_USE_GEMINI: undefined,
+    })
   }
 }
 
 function dropEnvCredentials(provider: AuthProvider): void {
-  for (const name of ENV_CREDENTIALS[provider]) delete process.env[name]
+  const names = ENV_CREDENTIALS[provider]
+  for (const name of names) delete process.env[name]
+  try {
+    resetSettingsCache()
+    const userEnv = getInitialSettings().env
+    if (userEnv && names.some(name => name in userEnv)) {
+      const patch = Object.fromEntries(names.map(name => [name, undefined])) as Record<string, undefined>
+      updateSettingsForSource('userSettings', { env: patch } as unknown as SettingsJson)
+    }
+  } catch {
+    // Best-effort cleanup of persisted settings.env credentials.
+  }
+  try {
+    const globalEnv = getGlobalConfig().env
+    if (globalEnv && names.some(name => name in globalEnv)) {
+      saveGlobalConfig(current => {
+        if (!current.env) return current
+        const nextEnv = { ...current.env }
+        for (const name of names) delete nextEnv[name]
+        return { ...current, env: Object.keys(nextEnv).length ? nextEnv : undefined }
+      })
+    }
+  } catch {
+    // Best-effort cleanup of legacy global config env credentials.
+  }
 }
 
-/** The key `claude -p` would send: the env key first, then the `/login` one. */
+/** The key `claude -p` would send: the env token/key first, then the `/login` one. */
 function anthropicKey(): { key: string | null; source: string } | undefined {
+  if (process.env.ANTHROPIC_AUTH_TOKEN) {
+    return { key: process.env.ANTHROPIC_AUTH_TOKEN, source: 'ANTHROPIC_AUTH_TOKEN' }
+  }
   if (process.env.ANTHROPIC_API_KEY) {
     return { key: process.env.ANTHROPIC_API_KEY, source: 'ANTHROPIC_API_KEY' }
   }

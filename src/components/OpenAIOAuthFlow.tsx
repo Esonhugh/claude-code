@@ -7,9 +7,20 @@ import {
   loginOpenAIWithOAuth,
 } from '../services/openai-oauth/index.js'
 import { saveOpenAIApiKey } from '../services/openai-oauth/storage.js'
+import {
+  getChatGPTOAuthInfo,
+  getOpenAIApiKey,
+  getOpenAIAuthInfo,
+  isValidApiKey,
+  validateHttpBaseUrl,
+} from '../utils/auth.js'
 import { errorMessage } from '../utils/errors.js'
+import { updateSettingsForSource } from '../utils/settings/settings.js'
+import type { SettingsJson } from '../utils/settings/types.js'
 import { Select } from './CustomSelect/select.js'
 import TextInput from './TextInput.js'
+
+const DEFAULT_OPENAI_BASE_URL = 'https://api.openai.com/v1'
 
 type LoginMethod = 'api_key' | 'oauth' | 'device_code' | 'exit'
 
@@ -28,7 +39,19 @@ export function createOpenAIAuthFlowCancellation(): {
 
 type OpenAIAuthStatus =
   | { state: 'choose' }
-  | { state: 'api_key'; value: string; cursorOffset: number }
+  | {
+      state: 'api_key'
+      value: string
+      cursorOffset: number
+      validationError?: string
+    }
+  | {
+      state: 'base_url'
+      apiKey: string
+      value: string
+      cursorOffset: number
+      validationError?: string
+    }
   | { state: 'saving_api_key' }
   | {
       state: 'waiting'
@@ -42,6 +65,14 @@ type OpenAIAuthStatus =
     }
   | { state: 'done'; message: string }
   | { state: 'error'; message: string }
+
+function clearOpenAIProcessEnvCredentials(): void {
+  delete process.env.OPENAI_API_KEY
+  delete process.env.OPENAI_AUTH_TOKEN
+  getOpenAIAuthInfo.cache.clear?.()
+  getChatGPTOAuthInfo.cache.clear?.()
+  getOpenAIApiKey.cache.clear?.()
+}
 
 export function OpenAIOAuthFlow(props: {
   onDone: () => void
@@ -96,10 +127,17 @@ export function OpenAIOAuthFlow(props: {
       return
     }
     if (key.escape) {
-      if (
+      if (status.state === 'base_url') {
+        setStatus({
+          state: 'api_key',
+          value: status.apiKey,
+          cursorOffset: status.apiKey.length,
+        })
+      } else if (
         status.state === 'api_key' ||
         status.state === 'waiting' ||
-        status.state === 'device_code_waiting'
+        status.state === 'device_code_waiting' ||
+        status.state === 'error'
       ) {
         handleBackToChoose()
       } else {
@@ -149,6 +187,7 @@ export function OpenAIOAuthFlow(props: {
     })
       .then(authPath => {
         if (cancellation.isCancelled()) return
+        clearOpenAIProcessEnvCredentials()
         setStatus({ state: 'done', message: `OpenAI login saved to ${authPath}` })
         onDoneRef.current()
       })
@@ -186,6 +225,7 @@ export function OpenAIOAuthFlow(props: {
       .then(authPath => {
         if (abortController.signal.aborted) return
         currentDeviceCodeAbortRef.current = null
+        clearOpenAIProcessEnvCredentials()
         setStatus({ state: 'done', message: `OpenAI login saved to ${authPath}` })
         onDoneRef.current()
       })
@@ -218,24 +258,78 @@ export function OpenAIOAuthFlow(props: {
     [handleExit, startDeviceCode, startOAuth],
   )
 
-  const saveApiKey = React.useCallback(async (value: string) => {
+  const handleApiKeySubmit = React.useCallback((value: string) => {
     const apiKey = value.trim()
     if (!apiKey) {
-      setStatus({ state: 'error', message: 'OpenAI API key cannot be empty' })
+      setStatus({
+        state: 'api_key',
+        value: '',
+        cursorOffset: 0,
+        validationError: 'OpenAI API key cannot be empty',
+      })
       return
     }
-
-    setStatus({ state: 'saving_api_key' })
-    try {
-      const authPath = await saveOpenAIApiKey(apiKey)
-      setStatus({ state: 'done', message: `OpenAI API key saved to ${authPath}` })
-      onDoneRef.current()
-    } catch (error) {
-      const err = error instanceof Error ? error : new Error(errorMessage(error))
-      setStatus({ state: 'error', message: errorMessage(err) })
-      onErrorRef.current?.(err)
+    if (!isValidApiKey(apiKey)) {
+      setStatus({
+        state: 'api_key',
+        value,
+        cursorOffset: value.length,
+        validationError:
+          'Invalid API key format. API key must contain only alphanumeric characters and ._~:+/=-.',
+      })
+      return
     }
+    const defaultUrl = (process.env.OPENAI_BASE_URL ?? '').trim()
+    setStatus({
+      state: 'base_url',
+      apiKey,
+      value: defaultUrl,
+      cursorOffset: defaultUrl.length,
+    })
   }, [])
+
+  const handleBaseUrlSubmit = React.useCallback(
+    async (value: string) => {
+      if (status.state !== 'base_url') return
+      const apiKey = status.apiKey
+      const validated = validateHttpBaseUrl(value, 'OPENAI_BASE_URL')
+      if ('error' in validated) {
+        setStatus({
+          state: 'base_url',
+          apiKey,
+          value,
+          cursorOffset: value.length,
+          validationError: validated.error,
+        })
+        return
+      }
+
+      setStatus({ state: 'saving_api_key' })
+      try {
+        const authPath = await saveOpenAIApiKey(apiKey)
+        clearOpenAIProcessEnvCredentials()
+        if (validated.value) {
+          process.env.OPENAI_BASE_URL = validated.value
+        } else {
+          delete process.env.OPENAI_BASE_URL
+        }
+        try {
+          updateSettingsForSource('userSettings', {
+            env: { OPENAI_BASE_URL: validated.value || undefined },
+          } as unknown as SettingsJson)
+        } catch {
+          // Best-effort settings persistence; process.env already updated.
+        }
+        setStatus({ state: 'done', message: `OpenAI API key saved to ${authPath}` })
+        onDoneRef.current()
+      } catch (error) {
+        const err = error instanceof Error ? error : new Error(errorMessage(error))
+        setStatus({ state: 'error', message: errorMessage(err) })
+        onErrorRef.current?.(err)
+      }
+    },
+    [status],
+  )
 
   const { columns: terminalColumns } = useTerminalSize()
   const inputColumns = Math.max(20, Math.min(76, terminalColumns - 10))
@@ -305,6 +399,9 @@ export function OpenAIOAuthFlow(props: {
         <>
           <Text color="permission">Enter OpenAI API key</Text>
           <Text dimColor>The key will be saved to ~/.codex/auth.json and will not be printed.</Text>
+          {status.validationError ? (
+            <Text color="error">{status.validationError}</Text>
+          ) : null}
           <Box flexDirection="column">
             <Text bold>OPENAI_API_KEY:</Text>
             <Box
@@ -320,11 +417,11 @@ export function OpenAIOAuthFlow(props: {
                 onChange={value =>
                   setStatus(current =>
                     current.state === 'api_key'
-                      ? { ...current, value }
+                      ? { ...current, value, validationError: undefined }
                       : current,
                   )
                 }
-                onSubmit={saveApiKey}
+                onSubmit={handleApiKeySubmit}
                 cursorOffset={status.cursorOffset}
                 onChangeCursorOffset={cursorOffset =>
                   setStatus(current =>
@@ -335,6 +432,53 @@ export function OpenAIOAuthFlow(props: {
                 }
                 columns={inputColumns}
                 mask="*"
+                disableEscapeDoublePress
+                onExit={handleBackToChoose}
+              />
+            </Box>
+          </Box>
+          <Text dimColor>Enter to continue · Esc to go back · Ctrl+C to cancel</Text>
+        </>
+      ) : null}
+
+      {status.state === 'base_url' ? (
+        <>
+          <Text color="permission">Configure OpenAI Base URL</Text>
+          <Text dimColor>
+            Press Enter to use the default OpenAI API ({DEFAULT_OPENAI_BASE_URL}), or enter a custom OPENAI_BASE_URL.
+          </Text>
+          {status.validationError ? (
+            <Text color="error">{status.validationError}</Text>
+          ) : null}
+          <Box flexDirection="column">
+            <Text bold>OPENAI_BASE_URL:</Text>
+            <Box
+              borderStyle="round"
+              borderColor="permission"
+              paddingX={1}
+              marginTop={0}
+            >
+              <TextInput
+                showCursor
+                placeholder={DEFAULT_OPENAI_BASE_URL}
+                value={status.value}
+                onChange={value =>
+                  setStatus(current =>
+                    current.state === 'base_url'
+                      ? { ...current, value, validationError: undefined }
+                      : current,
+                  )
+                }
+                onSubmit={handleBaseUrlSubmit}
+                cursorOffset={status.cursorOffset}
+                onChangeCursorOffset={cursorOffset =>
+                  setStatus(current =>
+                    current.state === 'base_url'
+                      ? { ...current, cursorOffset }
+                      : current,
+                  )
+                }
+                columns={inputColumns}
                 disableEscapeDoublePress
                 onExit={handleBackToChoose}
               />
@@ -387,7 +531,7 @@ export function OpenAIOAuthFlow(props: {
       {status.state === 'error' ? (
         <>
           <Text color="error">{status.message}</Text>
-          <Text dimColor>Press Esc or Ctrl+C to exit, or run /login again.</Text>
+          <Text dimColor>Esc to go back · Ctrl+C to cancel</Text>
         </>
       ) : null}
     </Box>

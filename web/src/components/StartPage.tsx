@@ -374,29 +374,27 @@ export function StartPage({
                 </FootMenu>
               )
             })()}
-            {models.length > 0 && (
-              <FootMenu
-                menuClass="pop wl-pick wl-models"
-                fixed
-                label={t('model')}
-                right
-                button={<span className="ml">{modelButtonLabel(options.model ?? 'default', options.effort, models, t, defaultModel)}</span>}
-              >
-                {close => (
-                  <ModelMenu
-                    t={t}
-                    model={options.model ?? 'default'}
-                    effort={options.effort}
-                    models={models}
-                    onModel={model => setOptions({ model })}
-                    onEffort={effort => setOptions({ effort })}
-                    contextWindow={{ value: options.contextWindow, onChange: contextWindow => setOptions({ contextWindow }) }}
-                    daybreak={daybreak}
-                    close={close}
-                  />
-                )}
-              </FootMenu>
-            )}
+            <FootMenu
+              menuClass="pop wl-pick wl-models"
+              fixed
+              label={t('model')}
+              right
+              button={<span className="ml">{modelButtonLabel(options.model ?? 'default', options.effort, models, t, defaultModel)}</span>}
+            >
+              {close => (
+                <ModelMenu
+                  t={t}
+                  model={options.model ?? 'default'}
+                  effort={options.effort}
+                  models={models}
+                  onModel={model => setOptions({ model })}
+                  onEffort={effort => setOptions({ effort })}
+                  contextWindow={{ value: options.contextWindow, onChange: contextWindow => setOptions({ contextWindow }) }}
+                  daybreak={daybreak}
+                  close={close}
+                />
+              )}
+            </FootMenu>
           </span>
         </div>
         <div className="wl-recent">

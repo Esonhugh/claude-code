@@ -2,9 +2,15 @@ import { useEffect, useState } from 'react'
 import { ApiError, listWorkspaceTree, type FileTreeScope, type ProjectTree } from '../api'
 import type { T } from './ui'
 
-type TreeProps = { scope: FileTreeScope; cache: Map<string, ProjectTree>; t: T }
+type TreeProps = {
+  scope: FileTreeScope
+  cache: Map<string, ProjectTree>
+  t: T
+  cwd?: string
+  onOpenFile?: (path: string) => void
+}
 
-function Branch({ scope: { kind, id }, cache, t, dir }: TreeProps & { dir: string }) {
+export function Branch({ scope: { kind, id }, cache, t, cwd, onOpenFile, dir }: TreeProps & { dir: string }) {
   const [page, setPage] = useState(() => cache.get(dir))
   const [error, setError] = useState<'workspaceFilesUnavailable' | 'workspaceFilesError'>()
   const [attempt, setAttempt] = useState(0)
@@ -36,11 +42,23 @@ function Branch({ scope: { kind, id }, cache, t, dir }: TreeProps & { dir: strin
     <>
       {page.entries.length > 0 && (
         <ul>
-          {page.entries.map(entry => (
-            entry.type === 'directory'
-              ? <Directory key={entry.name} scope={{ kind, id }} cache={cache} t={t} dir={dir ? `${dir}/${entry.name}` : entry.name} name={entry.name} />
-              : <li className="workspace-file" key={entry.name}><bdi>{entry.name}</bdi></li>
-          ))}
+          {page.entries.map(entry => {
+            const relPath = dir ? `${dir}/${entry.name}` : entry.name
+            if (entry.type === 'directory') {
+              return <Directory key={entry.name} scope={{ kind, id }} cache={cache} t={t} cwd={cwd} onOpenFile={onOpenFile} dir={relPath} name={entry.name} />
+            }
+            if (onOpenFile && cwd) {
+              const target = `${cwd.replace(/[\\/]+$/, '')}/${relPath}`
+              return (
+                <li className="workspace-file" key={entry.name}>
+                  <button type="button" className="workspace-file-btn" title={relPath} onClick={() => onOpenFile(target)}>
+                    <bdi>{entry.name}</bdi>
+                  </button>
+                </li>
+              )
+            }
+            return <li className="workspace-file" key={entry.name}><bdi>{entry.name}</bdi></li>
+          })}
         </ul>
       )}
       {page.truncated
@@ -63,19 +81,45 @@ function Directory({ name, dir, ...tree }: TreeProps & { name: string; dir: stri
 }
 
 /** Remount on scope or session lifecycle changes, discarding names and pending requests. */
-export function WorkspaceFiles({ scope, active, sessionMode, t }: { scope?: FileTreeScope; active: boolean; sessionMode?: string; t: T }) {
+export function WorkspaceFiles({
+  scope,
+  active,
+  sessionMode,
+  cwd,
+  onOpenFile,
+  t,
+}: {
+  scope?: FileTreeScope
+  active: boolean
+  sessionMode?: string
+  cwd?: string
+  onOpenFile?: (path: string) => void
+  t: T
+}) {
   if (!scope) return null
   const lifecycle = scope.kind === 'session' ? `:${sessionMode ?? ''}` : ''
-  return <ScopedFiles key={`${scope.kind}:${scope.id}${lifecycle}`} scope={scope} active={active} t={t} />
+  return <ScopedFiles key={`${scope.kind}:${scope.id}${lifecycle}`} scope={scope} active={active} cwd={cwd} onOpenFile={onOpenFile} t={t} />
 }
 
-function ScopedFiles({ scope, active, t }: { scope: FileTreeScope; active: boolean; t: T }) {
+function ScopedFiles({
+  scope,
+  active,
+  cwd,
+  onOpenFile,
+  t,
+}: {
+  scope: FileTreeScope
+  active: boolean
+  cwd?: string
+  onOpenFile?: (path: string) => void
+  t: T
+}) {
   const [cache] = useState(() => new Map<string, ProjectTree>())
   if (!active) return null
   return (
     <div className="workspace-files">
       {scope.kind === 'session' && <p className="workspace-files-note">{t('workspaceTreeStartupCwd')}</p>}
-      <Branch scope={scope} cache={cache} t={t} dir="" />
+      <Branch scope={scope} cache={cache} t={t} cwd={cwd} onOpenFile={onOpenFile} dir="" />
     </div>
   )
 }

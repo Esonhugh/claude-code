@@ -77,4 +77,28 @@ describe('transcriptFileScope', () => {
     writeFileSync(join(dir, `${ID}.jsonl`), lines.join('\n') + '\n')
     expect((await transcriptFileScope(ID)).files).toEqual(['/outside/ran.txt'])
   })
+
+  it('collects all distinct cwds and returns the latest cwd across compactions', async () => {
+    const dirA = join(root, 'dir-a')
+    const dirB = join(root, 'dir-b')
+    mkdirSync(dirA)
+    mkdirSync(dirB)
+    const projectDir = join(root, 'home', '.claude', 'projects', sanitizePath(dirA))
+    mkdirSync(projectDir, { recursive: true })
+    const sid = '33333333-4444-4555-8666-777777777777'
+    const u1 = 'c0000000-0000-4000-8000-000000000001'
+    const u2 = 'c0000000-0000-4000-8000-000000000002'
+    const u3 = 'c0000000-0000-4000-8000-000000000003'
+    writeFileSync(
+      join(projectDir, `${sid}.jsonl`),
+      [
+        JSON.stringify({ type: 'user', sessionId: sid, cwd: dirA, uuid: u1, parentUuid: null, timestamp: '2026-12-07T00:00:00.000Z', message: { role: 'user', content: 'start in A' } }),
+        JSON.stringify({ type: 'system', subtype: 'compact_boundary', sessionId: sid, cwd: dirA, uuid: u2, parentUuid: u1, logicalParentUuid: u1, timestamp: '2026-12-07T00:01:00.000Z' }),
+        JSON.stringify({ type: 'user', sessionId: sid, cwd: dirB, uuid: u3, parentUuid: u2, timestamp: '2026-12-07T00:02:00.000Z', message: { role: 'user', content: 'continue in B' } }),
+      ].join('\n') + '\n',
+    )
+    const scope = await transcriptFileScope(sid)
+    expect(scope.cwd).toBe(dirB)
+    expect(scope.cwds).toEqual([dirA, dirB])
+  })
 })

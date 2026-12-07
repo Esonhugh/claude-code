@@ -11,11 +11,12 @@ import {
   getApiKeyFromApiKeyHelperCached,
   getConfiguredApiKeyHelper,
   getOpenAIAuthInfo,
+  isClaudeAISubscriber,
 } from '../auth.js'
 import { CACHE_PATHS } from '../cachePaths.js'
 import { checkHasTrustDialogAccepted, getGlobalConfig } from '../config.js'
 import { logForDebugging } from '../debug.js'
-import { isEnvDefinedFalsy, isEnvTruthy } from '../envUtils.js'
+import { isBareMode, isEnvDefinedFalsy, isEnvTruthy } from '../envUtils.js'
 import { isEssentialTrafficOnly } from '../privacyLevel.js'
 import { getClaudeCodeUserAgent } from '../userAgent.js'
 import type { EffortLevel } from '../effort.js'
@@ -229,11 +230,25 @@ function getGatewayCredential(): GatewayCredential | null {
   const authToken = process.env.ANTHROPIC_AUTH_TOKEN?.trim()
   if (authToken) return { credential: authToken, kind: 'auth-token' }
 
-  const { key: apiKey, source } = getAnthropicApiKeyWithSource({
-    skipRetrievingKeyFromApiKeyHelper: true,
-  })
-  if (source === 'ANTHROPIC_API_KEY' && apiKey?.trim()) {
-    return { credential: apiKey.trim(), kind: 'api-key' }
+  try {
+    const { key: apiKey, source } = getAnthropicApiKeyWithSource({
+      skipRetrievingKeyFromApiKeyHelper: true,
+    })
+    if (
+      (source === 'ANTHROPIC_API_KEY' ||
+        (source === '/login managed key' && !isClaudeAISubscriber())) &&
+      apiKey?.trim()
+    ) {
+      return { credential: apiKey.trim(), kind: 'api-key' }
+    }
+  } catch {
+    // getAnthropicApiKeyWithSource throws under NODE_ENV=test when no env credential is set.
+  }
+
+  // `claude web` runs non-interactively=false where an unapproved ANTHROPIC_API_KEY
+  // env var from settings.json is ignored by getAnthropicApiKeyWithSource() unless approved.
+  if (!isBareMode() && process.env.ANTHROPIC_API_KEY?.trim()) {
+    return { credential: process.env.ANTHROPIC_API_KEY.trim(), kind: 'api-key' }
   }
 
   if (getConfiguredApiKeyHelper()) {
@@ -349,6 +364,20 @@ function readCurrentGatewayModels(): GatewayModel[] {
   }
 }
 
+/** Whether the on-disk gateway cache already matches the current gateway and credential. */
+export function hasCurrentGatewayModelCache(): boolean {
+  if (!isGatewayModelDiscoveryEnabled()) return true
+  try {
+    const credential = getGatewayCredential()
+    if (!credential) return true
+    const cacheKey = getGatewayModelCacheKey(credential)
+    if (!cacheKey) return true
+    return readGatewayModelCache()?.cacheKey === cacheKey
+  } catch {
+    return true
+  }
+}
+
 // Read once per process (context sizing runs on every turn); a new fetch resets it.
 let gatewayWindows: Map<string, number> | undefined
 
@@ -416,22 +445,68 @@ export async function fetchGatewayModels(): Promise<void> {
   const timeoutMs = Number(
     process.env.CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY_TIMEOUT_MS,
   )
-  try {
-    const response = await axios.get<OpenAIModelsResponse>(
-      getModelsEndpoint(baseUrl),
-      {
-        headers,
-        // A gateway lists every model it proxies, so page past the default 20.
-        params: { limit: 1000 },
-        timeout:
-          Number.isSafeInteger(timeoutMs) && timeoutMs > 0 ? timeoutMs : 3000,
+  const requestOptions = {
+    headers,
+    // A gateway lists every model it proxies, so page past the default 20.
+    params: { limit: 1000 },
+    timeout:
+      Number.isSafeInteger(timeoutMs) && timeoutMs > 0 ? timeoutMs : 3000,
+  }
+  const extractGatewayModelItems = (payload: unknown): OpenAIModel[] | null => {
+    if (!payload || typeof payload !== 'object') return null
+    const record = payload as { data?: unknown; models?: unknown }
+    if (Array.isArray(record.data)) return record.data as OpenAIModel[]
+    if (Array.isArray(record.models)) return record.models as OpenAIModel[]
+    return null
+  }
+  const hasAuthHeader = Object.keys(headers).some(
+    k => k.toLowerCase() === 'authorization',
+  )
+  const canRetryWithBearer = credential.kind === 'api-key' && !hasAuthHeader
+  const fetchWithBearer = () =>
+    axios.get<OpenAIModelsResponse>(getModelsEndpoint(baseUrl), {
+      ...requestOptions,
+      headers: {
+        ...headers,
+        Authorization: `Bearer ${credential.credential}`,
       },
-    )
-    if (!Array.isArray(response.data?.data)) {
+    })
+
+  try {
+    let items: OpenAIModel[] | null = null
+    try {
+      const response = await axios.get<OpenAIModelsResponse>(
+        getModelsEndpoint(baseUrl),
+        requestOptions,
+      )
+      items = extractGatewayModelItems(response.data)
+      // Some gateways (e.g. OneAPI/NewAPI) return HTTP 200 `{ success: false }` or `{ data: [] }`
+      // when `/v1/models` requires `Authorization: Bearer` instead of `x-api-key`.
+      if (canRetryWithBearer && (!items || items.length === 0)) {
+        try {
+          const retryResponse = await fetchWithBearer()
+          const retryItems = extractGatewayModelItems(retryResponse.data)
+          if (retryItems && (retryItems.length > 0 || items === null)) {
+            items = retryItems
+          }
+        } catch {
+          // Keep initial response outcome if Bearer retry fails.
+        }
+      }
+    } catch (error) {
+      const status = axios.isAxiosError(error) ? error.response?.status : undefined
+      if (canRetryWithBearer && (status === 401 || status === 403)) {
+        const retryResponse = await fetchWithBearer()
+        items = extractGatewayModelItems(retryResponse.data)
+      } else {
+        throw error
+      }
+    }
+    if (!items) {
       logForDebugging('[Gateway discovery] Fetch failed: invalid response')
       return
     }
-    const models: GatewayModel[] = response.data.data
+    const models: GatewayModel[] = items
       .filter(model => typeof model.id === 'string' && model.id.length > 0)
       .filter(model => model.supported_in_api !== false)
       .map(model => {

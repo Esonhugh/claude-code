@@ -205,6 +205,154 @@ async function run() {
   if (shown.text !== 'hello' || shown.origin !== 'null') throw new Error(`MCP App frame: ${JSON.stringify(shown)}`)
   log('ok   MCP App frame runs the app at an opaque origin')
 
+  const seenGatewayHeaders = []
+  const gatewayModels = [
+    { id: 'deepseek-v4', display_name: 'DeepSeek-V4' },
+    { id: 'glm-5.4', display_name: 'GLM-5.4' },
+    { id: 'grok-4.6', display_name: 'Grok-4.6' },
+    { id: 'gemini-4-neon', display_name: 'Gemini 4 Neon' },
+    { id: 'gpt-6.1-sol', display_name: 'gpt-6.1-sol-满血版' },
+    { id: 'qwen-3.5', display_name: 'Qwen 3.5' },
+    { id: 'kimi-k3', display_name: 'Kimi K3' },
+    { id: 'opus-5.5-gw', display_name: 'Opus 5.5 GW' },
+  ]
+  const gateway = createServer((req, res) => {
+    if (req.url?.startsWith('/v1/models')) {
+      seenGatewayHeaders.push(req.headers)
+      if (!req.headers.authorization) {
+        res.statusCode = 200
+        res.setHeader('content-type', 'application/json')
+        res.end('{"success":false,"message":"Bearer required"}')
+        return
+      }
+      if (req.headers.authorization === 'Bearer sk-ant.gw:e2e+v1=key') {
+        res.statusCode = 200
+        res.setHeader('content-type', 'application/json')
+        res.end(JSON.stringify({ data: gatewayModels }))
+        return
+      }
+    }
+    res.statusCode = 404
+    res.end()
+  })
+  await new Promise(resolve => gateway.listen(0, '127.0.0.1', resolve))
+  try {
+    const baseUrl = `http://127.0.0.1:${gateway.address().port}`
+    const updatedBaseUrl = `${baseUrl}/gw`
+    await until('sign-in gate Anthropic key button', () =>
+      page(`(() => {
+        const btn = Array.from(document.querySelectorAll('#gate .gopts button')).find(b => /Anthropic/i.test(b.textContent || ''));
+        if (!btn) return false;
+        btn.click();
+        return true;
+      })()`),
+    )
+    await until('API key dialog', () => page(`Boolean(document.getElementById('apikey-form'))`))
+    await page(`(() => {
+      const set = (el, val) => {
+        const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+        desc.set.call(el, val);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      set(document.getElementById('ak-key'), 'sk-ant.gw:e2e+v1=key');
+      set(document.getElementById('ak-base'), ${JSON.stringify(baseUrl)});
+      document.querySelector('#apikey-form button[type="submit"]').click();
+    })()`)
+    await until('API key dialog to save and close', () => page(`!document.getElementById('apikey-form')`))
+    await page(`document.querySelector('.wl-bar-right .footbtn .ml')?.closest('button')?.click()`)
+    await until('gateway model list and custom model input in picker without More models', () =>
+      page(`(() => {
+        const menu = document.querySelector('.wl-models');
+        return Boolean(menu && menu.textContent?.includes('Kimi K3') && !menu.querySelector('.mm-more') && menu.querySelector('.mm-custom-input'));
+      })()`),
+    )
+    const pickerMetrics = await page(`(() => {
+      const menu = document.querySelector('.wl-models');
+      const row = menu?.querySelector('.mm-list button');
+      const custom = menu?.querySelector('.mm-custom-input')?.getBoundingClientRect();
+      const effort = menu?.querySelector('.mm-effort')?.getBoundingClientRect();
+      return {
+        menuHeight: menu?.getBoundingClientRect().height ?? 999,
+        rowHeight: row?.getBoundingClientRect().height ?? 999,
+        customHeight: custom?.height ?? 0,
+        customBottom: custom?.bottom ?? 9999,
+        effortTop: effort?.top ?? 9999,
+      };
+    })()`)
+    if (
+      pickerMetrics.menuHeight > 310 ||
+      pickerMetrics.rowHeight > 30 ||
+      pickerMetrics.customHeight < 20 ||
+      pickerMetrics.customBottom > pickerMetrics.effortTop + 1
+    ) {
+      throw new Error(`model picker layout invalid: ${JSON.stringify(pickerMetrics)}`)
+    }
+    if (seenGatewayHeaders.length < 2 || seenGatewayHeaders[0]['x-api-key'] !== 'sk-ant.gw:e2e+v1=key' || seenGatewayHeaders[1].authorization !== 'Bearer sk-ant.gw:e2e+v1=key') {
+      throw new Error(`gateway headers mismatch: ${JSON.stringify(seenGatewayHeaders)}`)
+    }
+    await page(`document.querySelector('.wl-bar-right .footbtn .ml')?.closest('button')?.click()`)
+
+    // Open AccountCard -> Auth -> Edit Anthropic key -> update Base URL with empty key -> switch to Gemini -> switch back to saved Anthropic -> logout
+    await page(`document.getElementById('acct-btn')?.click()`)
+    await until('account menu', () => page(`Boolean(document.getElementById('acct-menu'))`))
+    await page(`Array.from(document.querySelectorAll('#acct-menu button[role="menuitem"]')).find(b => /Auth/i.test(b.textContent || ''))?.click()`)
+    await until('auth submenu', () => page(`Boolean(document.getElementById('auth-menu'))`))
+    await page(`document.querySelector('#auth-menu button[aria-label*="Anthropic API key"]')?.click()`)
+    await until('API key edit dialog', () => page(`Boolean(document.getElementById('apikey-form'))`))
+    await page(`(() => {
+      const set = (el, val) => {
+        const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+        desc.set.call(el, val);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      set(document.getElementById('ak-base'), ${JSON.stringify(updatedBaseUrl)});
+      document.querySelector('#apikey-form button[type="submit"]').click();
+    })()`)
+    await until('edited dialog close', () => page(`!document.getElementById('apikey-form')`))
+
+    // Switch via ApiKeyDialog radio to Gemini and save a Gemini key
+    await page(`document.getElementById('acct-btn')?.click()`)
+    await until('account menu for gemini', () => page(`Boolean(document.getElementById('acct-menu'))`))
+    await page(`Array.from(document.querySelectorAll('#acct-menu button[role="menuitem"]')).find(b => /Auth/i.test(b.textContent || ''))?.click()`)
+    await until('auth submenu for gemini', () => page(`Boolean(document.getElementById('auth-menu'))`))
+    await page(`document.querySelector('#auth-menu button[aria-label*="Gemini API key"]')?.click()`)
+    await until('Gemini API key dialog', () => page(`Boolean(document.getElementById('apikey-form'))`))
+    await page(`(() => {
+      const set = (el, val) => {
+        const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+        desc.set.call(el, val);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      set(document.getElementById('ak-key'), 'AIzaSyDesktopE2EGeminiKey01');
+      document.querySelector('#apikey-form button[type="submit"]').click();
+    })()`)
+    await until('Gemini dialog close', () => page(`!document.getElementById('apikey-form')`))
+    await until('Gemini active in account status', () =>
+      page(`fetch('/api/account').then(r => r.json()).then(a => a.kind === 'apikey' && a.provider === 'gemini')`),
+    )
+
+    // One-click switch back to saved Anthropic key in Auth submenu, keeping updated Base URL
+    await page(`document.getElementById('acct-btn')?.click()`)
+    await until('account menu for switch back', () => page(`Boolean(document.getElementById('acct-menu'))`))
+    await page(`Array.from(document.querySelectorAll('#acct-menu button[role="menuitem"]')).find(b => /Auth/i.test(b.textContent || ''))?.click()`)
+    await until('auth submenu for switch back', () => page(`Boolean(document.getElementById('auth-menu'))`))
+    await page(`Array.from(document.querySelectorAll('#auth-menu button[role="menuitemradio"]')).find(b => /Anthropic API key/i.test(b.textContent || ''))?.click()`)
+    await until('Anthropic active with preserved Base URL', () =>
+      page(`fetch('/api/account').then(r => r.json()).then(a => a.kind === 'apikey' && a.provider === 'anthropic' && a.keys.find(k => k.provider === 'anthropic')?.base_url === ${JSON.stringify(updatedBaseUrl)})`),
+    )
+    log('ok   desktop gateway model discovery (200 Bearer fallback), token68 key, empty-key Base URL edit, and interactive provider switching')
+  } finally {
+    gateway.close()
+    await page(`(async () => {
+      await fetch('/api/account/api-key', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"provider":"anthropic","base_url":""}' });
+      await fetch('/api/account/api-key', { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: '{"provider":"anthropic"}' });
+      await fetch('/api/account/api-key', { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: '{"provider":"gemini"}' });
+      await fetch('/api/account/logout', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    })()`).catch(() => {})
+    win.webContents.reload()
+    await until('page reload after cleaning gateway key', () => page('Boolean(document.querySelector("#gate .gopts"))'))
+  }
+
   if (consoleErrors.length) throw new Error(`console errors:\n${consoleErrors.join('\n')}`)
   log('ok   no console errors')
 

@@ -16,14 +16,21 @@ import { OAuthService } from '../services/oauth/index.js'
 import {
   clearOAuthTokenCache,
   getOauthAccountInfo,
+  isValidApiKey,
   saveApiKey,
   validateForceLoginOrg,
+  validateHttpBaseUrl,
 } from '../utils/auth.js'
 import { saveGlobalConfig } from '../utils/config.js'
+import { isRunningOnHomespace } from '../utils/envUtils.js'
 import { errorMessage } from '../utils/errors.js'
 import { logError } from '../utils/log.js'
 import { getSecureStorage } from '../utils/secureStorage/index.js'
-import { getSettings_DEPRECATED } from '../utils/settings/settings.js'
+import {
+  getSettings_DEPRECATED,
+  updateSettingsForSource,
+} from '../utils/settings/settings.js'
+import type { SettingsJson } from '../utils/settings/types.js'
 import { Select } from './CustomSelect/select.js'
 import { KeyboardShortcutHint } from './design-system/KeyboardShortcutHint.js'
 import { Spinner } from './Spinner.js'
@@ -43,6 +50,13 @@ type OAuthStatus =
   | { state: 'idle' } // Initial state, waiting to select login method
   | {
       state: 'anthropic_api_key'
+      value: string
+      cursorOffset: number
+      validationError?: string
+    }
+  | {
+      state: 'anthropic_base_url'
+      apiKey: string
       value: string
       cursorOffset: number
       validationError?: string
@@ -203,15 +217,48 @@ export function ConsoleOAuthFlow({
     [pastedCode, oauthStatus, showPastePrompt, triggerCopyUrl],
   )
 
-  const handleAnthropicApiKeySubmit = useCallback(
+  const handleAnthropicApiKeySubmit = useCallback((value: string) => {
+    const apiKey = value.trim()
+    if (!apiKey) {
+      setOAuthStatus({
+        state: 'anthropic_api_key',
+        value: '',
+        cursorOffset: 0,
+        validationError: 'Anthropic API key cannot be empty',
+      })
+      return
+    }
+    if (!isValidApiKey(apiKey)) {
+      setOAuthStatus({
+        state: 'anthropic_api_key',
+        value,
+        cursorOffset: value.length,
+        validationError:
+          'Invalid API key format. API key must contain only alphanumeric characters and ._~:+/=-.',
+      })
+      return
+    }
+    const defaultUrl = (process.env.ANTHROPIC_BASE_URL ?? '').trim()
+    setOAuthStatus({
+      state: 'anthropic_base_url',
+      apiKey,
+      value: defaultUrl,
+      cursorOffset: defaultUrl.length,
+    })
+  }, [])
+
+  const handleAnthropicBaseUrlSubmit = useCallback(
     async (value: string) => {
-      const apiKey = value.trim()
-      if (!apiKey) {
+      if (oauthStatus.state !== 'anthropic_base_url') return
+      const apiKey = oauthStatus.apiKey
+      const validated = validateHttpBaseUrl(value, 'ANTHROPIC_BASE_URL')
+      if ('error' in validated) {
         setOAuthStatus({
-          state: 'anthropic_api_key',
-          value: '',
-          cursorOffset: 0,
-          validationError: 'Anthropic API key cannot be empty',
+          state: 'anthropic_base_url',
+          apiKey,
+          value,
+          cursorOffset: value.length,
+          validationError: validated.error,
         })
         return
       }
@@ -232,19 +279,35 @@ export function ConsoleOAuthFlow({
           saveGlobalConfig(current => ({ ...current, oauthAccount: undefined }))
           clearOAuthTokenCache()
         }
+        delete process.env.ANTHROPIC_AUTH_TOKEN
+        if (!isRunningOnHomespace()) {
+          delete process.env.ANTHROPIC_API_KEY
+        }
+        if (validated.value) {
+          process.env.ANTHROPIC_BASE_URL = validated.value
+        } else {
+          delete process.env.ANTHROPIC_BASE_URL
+        }
+        try {
+          updateSettingsForSource('userSettings', {
+            env: { ANTHROPIC_BASE_URL: validated.value || undefined },
+          } as unknown as SettingsJson)
+        } catch {
+          // Best-effort settings persistence; process.env already updated.
+        }
         delete process.env.CLAUDE_CODE_USE_GEMINI
         delete process.env.CLAUDE_CODE_USE_OPENAI
         onDone()
       } catch (err) {
         setOAuthStatus({
           state: 'anthropic_api_key',
-          value,
-          cursorOffset: value.length,
+          value: apiKey,
+          cursorOffset: apiKey.length,
           validationError: errorMessage(err),
         })
       }
     },
-    [onDone],
+    [oauthStatus, onDone],
   )
 
   // Handle Enter to continue on success state
@@ -288,6 +351,24 @@ export function ConsoleOAuthFlow({
     {
       context: 'Confirmation',
       isActive: oauthStatus.state === 'error' && !!oauthStatus.toRetry,
+    },
+  )
+
+  // Handle Esc from Base URL back to Anthropic API key (preserving key input)
+  useKeybinding(
+    'confirm:no',
+    () => {
+      if (oauthStatus.state === 'anthropic_base_url') {
+        setOAuthStatus({
+          state: 'anthropic_api_key',
+          value: oauthStatus.apiKey,
+          cursorOffset: oauthStatus.apiKey.length,
+        })
+      }
+    },
+    {
+      context: 'Confirmation',
+      isActive: oauthStatus.state === 'anthropic_base_url',
     },
   )
 
@@ -563,6 +644,7 @@ export function ConsoleOAuthFlow({
           textInputColumns={textInputColumns}
           handleSubmitCode={handleSubmitCode}
           handleAnthropicApiKeySubmit={handleAnthropicApiKeySubmit}
+          handleAnthropicBaseUrlSubmit={handleAnthropicBaseUrlSubmit}
           handleGoBackOrCancel={handleGoBackOrCancel}
           setOAuthStatus={setOAuthStatus}
           setLoginWithClaudeAi={setLoginWithClaudeAi}
@@ -588,6 +670,7 @@ type OAuthStatusMessageProps = {
   textInputColumns: number
   handleSubmitCode: (value: string, url: string) => void
   handleAnthropicApiKeySubmit: (value: string) => void
+  handleAnthropicBaseUrlSubmit: (value: string) => void
   handleGoBackOrCancel: () => void
   setOAuthStatus: React.Dispatch<React.SetStateAction<OAuthStatus>>
   setLoginWithClaudeAi: (value: boolean) => void
@@ -609,6 +692,7 @@ function OAuthStatusMessage({
   textInputColumns,
   handleSubmitCode,
   handleAnthropicApiKeySubmit,
+  handleAnthropicBaseUrlSubmit,
   handleGoBackOrCancel,
   setOAuthStatus,
   setLoginWithClaudeAi,
@@ -758,7 +842,56 @@ function OAuthStatusMessage({
               />
             </Box>
           </Box>
-          <Text dimColor>Enter to save · {escActionLabel}</Text>
+          <Text dimColor>Enter to continue · {escActionLabel}</Text>
+        </Box>
+      )
+
+    case 'anthropic_base_url':
+      return (
+        <Box flexDirection="column" gap={1} marginTop={1}>
+          <Text color="permission">Configure Anthropic Base URL</Text>
+          <Text dimColor>
+            Press Enter to use the default Anthropic API (
+            https://api.anthropic.com), or enter a custom ANTHROPIC_BASE_URL.
+          </Text>
+          {oauthStatus.validationError ? (
+            <Text color="error">{oauthStatus.validationError}</Text>
+          ) : null}
+          <Box flexDirection="column">
+            <Text bold>ANTHROPIC_BASE_URL:</Text>
+            <Box
+              borderStyle="round"
+              borderColor="permission"
+              paddingX={1}
+              marginTop={0}
+            >
+              <TextInput
+                showCursor
+                placeholder="https://api.anthropic.com"
+                value={oauthStatus.value}
+                onChange={value =>
+                  setOAuthStatus(current =>
+                    current.state === 'anthropic_base_url'
+                      ? { ...current, value, validationError: undefined }
+                      : current,
+                  )
+                }
+                onSubmit={handleAnthropicBaseUrlSubmit}
+                cursorOffset={oauthStatus.cursorOffset}
+                onChangeCursorOffset={cursorOffset =>
+                  setOAuthStatus(current =>
+                    current.state === 'anthropic_base_url'
+                      ? { ...current, cursorOffset }
+                      : current,
+                  )
+                }
+                columns={Math.max(20, Math.min(76, textInputColumns))}
+                disableEscapeDoublePress
+                onExit={handleGoBackOrCancel}
+              />
+            </Box>
+          </Box>
+          <Text dimColor>Enter to save · Esc to go back</Text>
         </Box>
       )
 

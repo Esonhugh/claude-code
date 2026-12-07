@@ -1,11 +1,12 @@
 import * as React from 'react'
 import { useTerminalSize } from '../hooks/useTerminalSize.js'
 import { Box, Text, useInput } from '../ink.js'
-import { saveGeminiAuth } from '../services/gemini-auth/storage.js'
+import { clearGeminiAuthCaches, saveGeminiAuth } from '../services/gemini-auth/storage.js'
 import {
   DEFAULT_GEMINI_BASE_URL,
   getGeminiAuthInfo,
   getGeminiBaseUrl,
+  validateHttpBaseUrl,
 } from '../utils/auth.js'
 import { errorMessage } from '../utils/errors.js'
 import { Select } from './CustomSelect/select.js'
@@ -49,23 +50,9 @@ export function getEnabledGeminiAuthMethods(): GeminiAuthMethodOption[] {
 export function validateGeminiBaseUrl(raw: string):
   | { ok: true; value: string }
   | { ok: false; error: string } {
-  const trimmed = raw.trim()
-  const candidate = trimmed || DEFAULT_GEMINI_BASE_URL
-  try {
-    const parsed = new URL(candidate)
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      return {
-        ok: false,
-        error: 'GEMINI_BASE_URL must start with http:// or https://',
-      }
-    }
-    return { ok: true, value: candidate.replace(/\/+$/, '') }
-  } catch {
-    return {
-      ok: false,
-      error: 'Invalid GEMINI_BASE_URL: enter a valid http:// or https:// URL',
-    }
-  }
+  const checked = validateHttpBaseUrl(raw, 'GEMINI_BASE_URL')
+  if ('error' in checked) return checked
+  return { ok: true, value: checked.value || DEFAULT_GEMINI_BASE_URL }
 }
 
 type GeminiMethodChoice = GeminiAuthMethod | 'exit'
@@ -133,7 +120,11 @@ export function GeminiAuthFlow(props: {
       })
       return
     }
-    if (status.state === 'api_key' || status.state === 'oauth_waiting') {
+    if (
+      status.state === 'api_key' ||
+      status.state === 'oauth_waiting' ||
+      status.state === 'error'
+    ) {
       setStatus({ state: 'choose' })
       return
     }
@@ -213,6 +204,9 @@ export function GeminiAuthFlow(props: {
           apiKey,
           baseUrl: validated.value,
         })
+        delete process.env.GEMINI_API_KEY
+        delete process.env.GEMINI_BASE_URL
+        clearGeminiAuthCaches()
         setStatus({
           state: 'done',
           message: `Gemini configuration saved to ${authPath} (${validated.value})`,

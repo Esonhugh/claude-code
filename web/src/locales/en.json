@@ -419,6 +419,7 @@
   "signedInChatgpt": "Signed in with ChatGPT. Restart running sessions to use it",
   "switchedTo": "Switched to {name}. Restart running sessions to use it",
   "apiKeyRequired": "Enter an API key",
+  "apiKeyInvalid": "API key contains unsupported characters",
   "apiKeyKeep": "Saved ····{tail}; leave empty to keep it",
   "baseUrlInvalid": "Base URL must start with http:// or https://",
   "cancel": "Cancel",
@@ -702,5 +703,9 @@
   "appearanceHintDesktop": "Follow the system, or always light or dark; until picked here, as the CLI's /theme. Stored only in this desktop app",
   "motionHintDesktop": "Follow the system, or reduce animations; stored only in this desktop app",
   "desktopDataDir": "Desktop config",
-  "desktopDataDirHint": "The desktop app stores its preferences in ~/.claude/desktop/, separate from browsers"
+  "desktopDataDirHint": "The desktop app stores its preferences in ~/.claude/desktop/, separate from browsers",
+  "customModel": "Custom model",
+  "customModelPlaceholder": "Enter custom model name…",
+  "customModelUse": "Use",
+  "useCustomModel": "Use custom model \"{model}\""
 }

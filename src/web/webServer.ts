@@ -1,11 +1,12 @@
 import type { Database } from 'bun:sqlite'
 import { spawn } from 'child_process'
-import { mkdirSync, mkdtempSync, realpathSync, statSync } from 'fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync } from 'fs'
 import { rm } from 'fs/promises'
 import { homedir } from 'os'
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path'
 import { z } from 'zod/v4'
 import { addToHistory, getTimestampedHistory } from '../history.js'
+import { ensureWebModelDiscovery, fetchBootstrapData } from '../services/api/bootstrap.js'
 import { PERMISSION_MODES } from '../types/permissions.js'
 import { getAPIProvider } from '../utils/model/providers.js'
 import { lazySchema } from '../utils/lazySchema.js'
@@ -25,8 +26,11 @@ import {
 } from '../server/sessionManager.js'
 import { getFlagSettingsPath } from '../bootstrap/state.js'
 import { getGlobalConfig, isPathTrusted, savePathTrusted } from '../utils/config.js'
+import { getSharedGlobalClaudeFile } from '../utils/env.js'
 import { getClaudeConfigHomeDir } from '../utils/envUtils.js'
+import { normalizePathForConfigKey } from '../utils/path.js'
 import { formatPeerAddress } from '../utils/peerProtocol.js'
+import { SETTINGS_PROFILE_ENV } from '../utils/settingsProfile.js'
 import { listAllLiveSessions } from '../utils/udsClient.js'
 import { resolveSessionFilePath } from '../utils/sessionStoragePortable.js'
 import { defaultTreeWorkspace, identifyTreeRoot, listProjectTree, projectTreePath, projectTreeSupported, type TreeRoot } from './projectTree.js'
@@ -123,6 +127,8 @@ export type WebServerConfig = {
   openLocal?: (path: string) => Promise<string | undefined>
   /** Serve over these streams (see `serveStdio`) instead of a port; no sign-in cookie is needed. */
   stdio?: { input: NodeJS.ReadableStream; output: NodeJS.WritableStream }
+  /** Automatically discover and await remote provider/gateway models in `/api/models`. Defaults to `!account`. */
+  discoverModels?: boolean
 }
 
 type SocketData = { sessionId: string }
@@ -646,26 +652,64 @@ export function startWebServer(
     }
     return res
   }
+  const discoverModels = config.discoverModels ?? !config.account
   const uploadLimits = config.uploadLimits ?? DEFAULT_UPLOAD_LIMITS
   let accountApi: ReturnType<typeof createAccountApi> | undefined
   const handleAccount = async (req: Request, url: URL) => {
     accountApi ??= createAccountApi(
       config.account ?? (await import('./accountBackend.js')).localAccountBackend(),
-      { allowLocalNetwork: config.allowLocalNetwork === true },
+      {
+        allowLocalNetwork: config.allowLocalNetwork === true,
+        ...(discoverModels && {
+          onAuthChanged: () => {
+            void fetchBootstrapData()
+          },
+        }),
+      },
     )
     return accountApi(req, url)
   }
+
+  function isSharedCliPathTrusted(dir: string): boolean {
+    if (!process.env[SETTINGS_PROFILE_ENV] || (config.configDir && config.configDir !== getClaudeConfigHomeDir())) {
+      return false
+    }
+    const sharedFile = getSharedGlobalClaudeFile()
+    if (!existsSync(sharedFile)) return false
+    try {
+      const parsed = JSON.parse(readFileSync(sharedFile, 'utf8')) as {
+        projects?: Record<string, { hasTrustDialogAccepted?: unknown }>
+      }
+      if (!parsed?.projects || typeof parsed.projects !== 'object') return false
+      let currentPath = normalizePathForConfigKey(resolve(dir))
+      while (true) {
+        if (parsed.projects[currentPath]?.hasTrustDialogAccepted) return true
+        const parentPath = normalizePathForConfigKey(resolve(currentPath, '..'))
+        if (parentPath === currentPath) return false
+        currentPath = parentPath
+      }
+    } catch {
+      return false
+    }
+  }
+  const defaultFolderTrust = {
+    isTrusted: (dir: string) => isPathTrusted(dir) || isSharedCliPathTrusted(dir),
+    save: savePathTrusted,
+  }
+  const resolvedFolderTrust = () => config.folderTrust ?? defaultFolderTrust
 
   async function sessionCwd(id: string): Promise<string | undefined> {
     return sessionManager.get(id)?.workDir ?? (await transcriptFileScope(id)).cwd
   }
 
   async function sessionFile(id: string, path: string): Promise<string | undefined> {
-    if (!isAbsolute(path)) return undefined
+    if (!path) return undefined
     const running = sessionManager.get(id)
     const transcript = await transcriptFileScope(id)
     const cwd = running?.workDir ?? transcript.cwd
-    return resolveAllowedFile(path, {
+    const candidate = isAbsolute(path) ? path : cwd ? resolve(cwd, path) : undefined
+    if (!candidate) return undefined
+    return resolveAllowedFile(candidate, {
       roots: [join(config.uploadsDir, id), ...(cwd ? [cwd] : [])],
       files: transcript.files,
       configDir: config.configDir ?? getClaudeConfigHomeDir(),
@@ -728,7 +772,7 @@ export function startWebServer(
 
   /** A 409 asking the page to confirm trust in `directory`, unless it is trusted (or now accepted). */
   function checkTrust(directory: string, accepted: boolean | undefined): Response | undefined {
-    const folderTrust = config.folderTrust ?? { isTrusted: isPathTrusted, save: savePathTrusted }
+    const folderTrust = resolvedFolderTrust()
     if (directory === realOr(config.workspace) || folderTrust.isTrusted(directory)) return undefined
     if (!accepted) return Response.json({ error: 'Folder not trusted', needs_trust: directory }, { status: 409 })
     folderTrust.save(directory)
@@ -975,7 +1019,24 @@ export function startWebServer(
 
   let activeProjectTrees = 0
   function treeRootTrusted(path: string): boolean {
-    return path === realOr(config.workspace) || (config.folderTrust?.isTrusted ?? isPathTrusted)(path)
+    return path === realOr(config.workspace) || resolvedFolderTrust().isTrusted(path)
+  }
+
+  async function confirmedTranscriptTreeRoot(
+    sessionId: string,
+    expectedCwd?: string,
+  ): Promise<TreeRoot | undefined> {
+    const scope = await transcriptFileScope(sessionId)
+    const candidates = scope.cwds?.length ? scope.cwds : scope.cwd ? [scope.cwd] : []
+    if (!candidates.length) return undefined
+    const realCandidates = [...new Set(candidates.map(realOr))]
+    const realTemp = realOr(tempRoot)
+    const target = expectedCwd ? realOr(expectedCwd) : scope.cwd ? realOr(scope.cwd) : realCandidates.at(-1)!
+    if (expectedCwd && !realCandidates.includes(target)) return undefined
+    if (!isDirectory(target)) return undefined
+    if (target === realTemp || target.startsWith(realTemp + sep)) return undefined
+    if (!treeRootTrusted(target)) return undefined
+    return identifyTreeRoot(target)
   }
 
   async function handleWorkspaceTree(req: Request, url: URL, id: string, local: boolean, scope: 'project' | 'session'): Promise<Response> {
@@ -997,15 +1058,33 @@ export function startWebServer(
     try {
       const session = scope === 'session' ? sessionManager.get(id) : undefined
       const binding = session && sessionTreeRoots.get(session)
-      const sessionRoot = binding?.root
+      const coldRoot = scope === 'session' && !session ? await confirmedTranscriptTreeRoot(id) : undefined
+      const sessionRoot = binding?.root ?? coldRoot
       const path = scope === 'project' ? projects().get(id)?.cwd : sessionRoot?.path
       const authorized = () => {
         if (scope === 'project') return projects().get(id)?.archived_at === null
-        if (!session || !binding || sessionManager.get(id) !== session ||
-          !session.process || session.process.killed || (session.status !== 'running' && session.status !== 'detached')) return false
-        if (binding.projectId && projects().get(binding.projectId)?.archived_at !== null) return false
-        const mark = db().query('SELECT archived_at FROM session_meta WHERE session_id = ?').get(id) as { archived_at: number | null } | null
-        return !mark || mark.archived_at === null
+        const mark = db().query('SELECT archived_at, project_id FROM session_meta WHERE session_id = ?').get(id) as {
+          archived_at: number | null
+          project_id: string | null
+        } | null
+        if (mark && mark.archived_at !== null) return false
+        const projectId = binding?.projectId ?? mark?.project_id ?? undefined
+        if (projectId && projects().get(projectId)?.archived_at !== null) return false
+        const coordProject = db().query('SELECT archived_at FROM projects WHERE coordinator_session_id = ?').get(id) as {
+          archived_at: number | null
+        } | null
+        if (coordProject && coordProject.archived_at !== null) return false
+        if (session) {
+          return Boolean(
+            binding &&
+              sessionManager.get(id) === session &&
+              session.status !== 'stopping' &&
+              session.process &&
+              (!session.process.killed || Array.isArray((session as { queued?: unknown }).queued)) &&
+              (session.status === 'running' || session.status === 'detached'),
+          )
+        }
+        return Boolean(coldRoot && !sessionManager.get(id))
       }
       if (!path || !authorized() || !treeRootTrusted(path)) return unavailable()
       const tree = await listProjectTree(path, parts, { configDir, uploadsDir: config.uploadsDir, defaultWorkspace, sessionRoot }, req.signal)
@@ -1162,7 +1241,11 @@ export function startWebServer(
     const resume =
       previous && (sessionManager.get(previous) || (await resolveSessionFilePath(previous))) ? previous : undefined
     try {
-      const root = !resume && treeRootTrusted(project.cwd) ? identifyTreeRoot(project.cwd) : undefined
+      const root = treeRootTrusted(project.cwd)
+        ? !resume
+          ? identifyTreeRoot(project.cwd)
+          : await confirmedTranscriptTreeRoot(resume, project.cwd)
+        : undefined
       let fresh = false
       const session = sessionManager.create({
         cwd: project.cwd,
@@ -1288,12 +1371,17 @@ export function startWebServer(
         const refused = checkTrust(workDir, trust)
         if (refused) return refused
         treeRoot = identifyTreeRoot(workDir)
-      } else workDir = cwd
+      } else {
+        treeRoot = await confirmedTranscriptTreeRoot(resume, cwd)
+        workDir = treeRoot ? treeRoot.path : cwd
+      }
     } else {
       mkdirSync(workDir, { recursive: true })
       if (!resume) {
         workDir = realpathSync(workDir)
         treeRoot = identifyTreeRoot(workDir)
+      } else {
+        treeRoot = await confirmedTranscriptTreeRoot(resume)
       }
     }
     try {
@@ -1372,13 +1460,17 @@ export function startWebServer(
       // `model`: what a session started without a pick runs (the saved model, else the default),
       // read fresh because a session or the TUI may have saved another model since.
       resetSettingsCache()
-      return Response.json({ models: getModelInfos(), model: getMainLoopModel() })
+      await ensureWebModelDiscovery({ startIfCold: discoverModels })
+      return Response.json(
+        { models: getModelInfos(), model: getMainLoopModel() },
+        { headers: { 'Cache-Control': 'no-store' } },
+      )
     }
     if (pathname === '/api/folder-files' && req.method === 'GET') {
       // The start page's `@` search, before a session exists: only folders a session may already use.
       const cwd = url.searchParams.get('cwd') ?? ''
       if (!isAbsolute(cwd) || !isDirectory(cwd)) return errorResponse(400, 'Not a directory')
-      const folderTrust = config.folderTrust ?? { isTrusted: isPathTrusted, save: savePathTrusted }
+      const folderTrust = resolvedFolderTrust()
       const dir = realpathSync(cwd)
       if (dir !== realOr(config.workspace) && !folderTrust.isTrusted(dir)) return Response.json({ files: [] })
       const files = await listWorkspaceFiles(dir, (url.searchParams.get('q') ?? '').slice(0, 200), {

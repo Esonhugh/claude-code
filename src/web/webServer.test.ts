@@ -1875,3 +1875,206 @@ describe('session config and profiles (#796)', () => {
     expect((await call('GET', '/api/projects')).json[0].coordinator_profile_id).toBeNull()
   })
 })
+
+describe('model discovery and transcript-backed workspace files', () => {
+  it('awaits in-flight gateway model discovery on GET /api/models', async () => {
+    const gatewayDir = realpathSync(mkdtempSync(join(tmpdir(), 'web-models-')))
+    const cacheFile = join(gatewayDir, 'gateway-models.json')
+    const gateway = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch(req) {
+        if (new URL(req.url).pathname === '/v1/models') {
+          return Response.json({
+            data: [{ id: 'kimi-k3', display_name: 'Kimi K3', max_input_tokens: 256_000 }],
+          })
+        }
+        return new Response('Not found', { status: 404 })
+      },
+    })
+    const keys = [
+      'ANTHROPIC_BASE_URL',
+      'ANTHROPIC_API_KEY',
+      'ANTHROPIC_AUTH_TOKEN',
+      'CLAUDE_CODE_USE_OPENAI',
+      'CLAUDE_CODE_USE_GEMINI',
+      'CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY',
+      'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC',
+    ] as const
+    const saved = Object.fromEntries(keys.map(k => [k, process.env[k]]))
+    const { CACHE_PATHS } = await import('../utils/cachePaths.js')
+    const cacheSpy = spyOn(CACHE_PATHS, 'gatewayModels').mockReturnValue(cacheFile)
+    const { fetchBootstrapData } = await import('../services/api/bootstrap.js')
+    try {
+      for (const k of keys) delete process.env[k]
+      process.env.ANTHROPIC_BASE_URL = gateway.url.origin
+      process.env.ANTHROPIC_API_KEY = 'sk-ant-web-gateway-test'
+      process.env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY = '1'
+      const c = stdioClient({ discoverModels: true })
+      // Fire-and-forget startup bootstrap race, just like `claude web --stdio` in webCommand.ts.
+      void fetchBootstrapData()
+      const res = await c.request('GET', '/api/models')
+      expect(res.status).toBe(200)
+      const body = JSON.parse(res.body) as { models: { value: string; displayName: string }[] }
+      expect(body.models.some(m => m.value === 'kimi-k3' && m.displayName === 'Kimi K3')).toBe(true)
+    } finally {
+      cacheSpy.mockRestore()
+      gateway.stop(true)
+      for (const k of keys) {
+        if (saved[k] === undefined) delete process.env[k]
+        else process.env[k] = saved[k]
+      }
+      rmSync(gatewayDir, { recursive: true, force: true })
+    }
+  })
+
+  it('serves workspace tree and relative file reads for cold historical and resumed sessions with verified transcripts', async () => {
+    const trusted = new Set<string>()
+    const c = stdioClient({
+      projectsDb: ':memory:',
+      folderTrust: { isTrusted: dir => trusted.has(dir), save: dir => trusted.add(dir) },
+    })
+    const priorConfigDir = process.env.CLAUDE_CONFIG_DIR
+    process.env.CLAUDE_CONFIG_DIR = c.r.configDir
+    try {
+      const repo = join(c.r.workspace, 'repo')
+      mkdirSync(join(repo, 'src'), { recursive: true })
+      writeFileSync(join(repo, 'README.md'), 'hello workspace\n')
+      writeFileSync(join(repo, 'src', 'app.ts'), 'export const x = 1\n')
+      trusted.add(repo)
+
+      const sid = '11111111-2222-4333-8444-555555555555'
+      const projectDir = join(c.r.configDir, 'projects', repo.replace(/[^a-zA-Z0-9]/g, '-'))
+      mkdirSync(projectDir, { recursive: true })
+      writeFileSync(
+        join(projectDir, `${sid}.jsonl`),
+        JSON.stringify({
+          type: 'user',
+          sessionId: sid,
+          cwd: repo,
+          uuid: 'a0000000-0000-4000-8000-000000000001',
+          message: { role: 'user', content: 'read @README.md' },
+        }) + '\n',
+      )
+
+      // Cold historical session (no running child in SessionManager)
+      const coldTree = await c.request('GET', `/api/sessions/${sid}/tree`)
+      expect(coldTree.status).toBe(200)
+      expect(JSON.parse(coldTree.body)).toEqual({
+        entries: [
+          { name: 'src', type: 'directory' },
+          { name: 'README.md', type: 'file' },
+        ],
+        truncated: false,
+      })
+
+      // Relative path resolution on GET /api/files/:id?path=
+      const relFile = await c.request('GET', `/api/files/${sid}?path=${encodeURIComponent('README.md')}`)
+      expect(relFile.status).toBe(200)
+      expect(relFile.body).toBe('hello workspace\n')
+      const traversal = await c.request('GET', `/api/files/${sid}?path=${encodeURIComponent('../outside.txt')}`)
+      expect(traversal.status).toBe(404)
+
+      // Resumed live session keeps workspace tree access
+      const resumed = await c.request('POST', '/api/sessions', {
+        headers: [['origin', c.origin]],
+        body: JSON.stringify({ resume: sid, cwd: repo }),
+      })
+      expect(resumed.status).toBe(200)
+      const liveTree = await c.request('GET', `/api/sessions/${sid}/tree`)
+      expect(liveTree.status).toBe(200)
+      expect(JSON.parse(liveTree.body)).toEqual(JSON.parse(coldTree.body))
+
+      // Chained transcript on an untrusted directory still denies workspace tree,
+      // while allowing GET /api/files/:id?path= for relative tool_use file_path entries.
+      const untrustedDir = join(c.r.workspace, 'untrusted-notes')
+      mkdirSync(untrustedDir, { recursive: true })
+      writeFileSync(join(untrustedDir, 'note.txt'), 'relative tool file\n')
+      const sid2 = '22222222-3333-4444-8555-666666666666'
+      const untrustedProjectDir = join(c.r.configDir, 'projects', untrustedDir.replace(/[^a-zA-Z0-9]/g, '-'))
+      mkdirSync(untrustedProjectDir, { recursive: true })
+      const ts = new Date().toISOString()
+      const u1 = 'b0000000-0000-4000-8000-000000000001'
+      const u2 = 'b0000000-0000-4000-8000-000000000002'
+      const u3 = 'b0000000-0000-4000-8000-000000000003'
+      writeFileSync(
+        join(untrustedProjectDir, `${sid2}.jsonl`),
+        [
+          JSON.stringify({ type: 'user', sessionId: sid2, cwd: untrustedDir, uuid: u1, parentUuid: null, timestamp: ts, message: { role: 'user', content: 'read @note.txt' } }),
+          JSON.stringify({ type: 'assistant', sessionId: sid2, cwd: untrustedDir, uuid: u2, parentUuid: u1, timestamp: ts, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tu1', name: 'Read', input: { file_path: 'note.txt' } }] } }),
+          JSON.stringify({ type: 'user', sessionId: sid2, cwd: untrustedDir, uuid: u3, parentUuid: u2, timestamp: ts, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu1', content: 'relative tool file\n' }] } }),
+        ].join('\n') + '\n',
+      )
+      expect((await c.request('GET', `/api/sessions/${sid2}/tree`)).status).toBe(404)
+      const relToolRead = await c.request('GET', `/api/files/${sid2}?path=${encodeURIComponent('note.txt')}`)
+      expect(relToolRead.status).toBe(200)
+      expect(relToolRead.body).toBe('relative tool file\n')
+
+      // Cross-directory + compacted transcript: cold /tree works, /messages returns latest cwd (dirB),
+      // resuming with either transcript dir (dirA or dirB) keeps /tree 200 (while forged dirC stays 404),
+      // and session restart keeps /tree available during child replacement while stopping returns 404.
+      const dirA = join(c.r.workspace, 'cross-a')
+      const dirB = join(c.r.workspace, 'cross-b')
+      const dirC = join(c.r.workspace, 'cross-unreferenced')
+      mkdirSync(dirA, { recursive: true })
+      mkdirSync(dirB, { recursive: true })
+      mkdirSync(dirC, { recursive: true })
+      writeFileSync(join(dirA, 'a.txt'), 'from A\n')
+      writeFileSync(join(dirB, 'b.txt'), 'from B\n')
+      trusted.add(dirA)
+      trusted.add(dirB)
+      trusted.add(dirC)
+      const sidCross = '44444444-5555-4666-8777-888888888888'
+      const crossProjDir = join(c.r.configDir, 'projects', dirA.replace(/[^a-zA-Z0-9]/g, '-'))
+      mkdirSync(crossProjDir, { recursive: true })
+      const c1 = 'c1000000-0000-4000-8000-000000000001'
+      const c2 = 'c1000000-0000-4000-8000-000000000002'
+      const c3 = 'c1000000-0000-4000-8000-000000000003'
+      writeFileSync(
+        join(crossProjDir, `${sidCross}.jsonl`),
+        [
+          JSON.stringify({ type: 'user', sessionId: sidCross, cwd: dirA, uuid: c1, parentUuid: null, timestamp: ts, message: { role: 'user', content: 'start in A' } }),
+          JSON.stringify({ type: 'system', subtype: 'compact_boundary', sessionId: sidCross, cwd: dirA, uuid: c2, parentUuid: c1, logicalParentUuid: c1, timestamp: ts }),
+          JSON.stringify({ type: 'user', sessionId: sidCross, cwd: dirB, uuid: c3, parentUuid: c2, timestamp: ts, message: { role: 'user', content: 'continue in B' } }),
+        ].join('\n') + '\n',
+      )
+
+      const histPage = await c.request('GET', `/api/history/${sidCross}/messages?limit=50`)
+      expect(histPage.status).toBe(200)
+      expect((JSON.parse(histPage.body) as { cwd?: string }).cwd).toBe(dirB)
+
+      const coldCrossTree = await c.request('GET', `/api/sessions/${sidCross}/tree`)
+      expect(coldCrossTree.status).toBe(200)
+      expect(JSON.parse(coldCrossTree.body)).toEqual({ entries: [{ name: 'b.txt', type: 'file' }], truncated: false })
+
+      const resumedCross = await c.request('POST', '/api/sessions', {
+        headers: [['origin', c.origin]],
+        body: JSON.stringify({ resume: sidCross, cwd: dirA }),
+      })
+      expect(resumedCross.status).toBe(200)
+      const resumedTreeA = await c.request('GET', `/api/sessions/${sidCross}/tree`)
+      expect(resumedTreeA.status).toBe(200)
+      expect(JSON.parse(resumedTreeA.body)).toEqual({ entries: [{ name: 'a.txt', type: 'file' }], truncated: false })
+
+      // Simulate restart child replacement window (killed = true, queued = []) vs stopping.
+      const activeCrossSession = c.r.manager.get(sidCross) as { process: { killed: boolean }; queued?: string[] }
+      activeCrossSession.process.killed = true
+      activeCrossSession.queued = []
+      expect((await c.request('GET', `/api/sessions/${sidCross}/tree`)).status).toBe(200)
+      activeCrossSession.process.killed = false
+      activeCrossSession.queued = undefined
+      expect((await c.request('DELETE', `/api/sessions/${sidCross}`, { headers: [['origin', c.origin]] })).status).toBe(204)
+
+      // Resuming with unreferenced dirC must still reject /tree.
+      const forged = await c.request('POST', '/api/sessions', {
+        headers: [['origin', c.origin]],
+        body: JSON.stringify({ resume: sidCross, cwd: dirC }),
+      })
+      expect(forged.status).toBe(200)
+      expect((await c.request('GET', `/api/sessions/${sidCross}/tree`)).status).toBe(404)
+    } finally {
+      if (priorConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR
+      else process.env.CLAUDE_CONFIG_DIR = priorConfigDir
+    }
+  })
+})

@@ -93,8 +93,7 @@ h1, h2, h3 { text-wrap: balance; margin: 0 }
 .wl-box { position: relative }
 .welcome #wl-slash { top: calc(100% + 6px); bottom: auto; z-index: 8 }
 .welcome .wl-plus { top: calc(100% + 4px); bottom: auto; left: 0; right: auto }
-.welcome .wl-models { left: auto; right: 0; width: min(352px, calc(100vw - 32px)) }
-.welcome .wl-models > button { grid-template-columns: minmax(0, 1fr) } .welcome .wl-models > button > small { grid-column: 1 }
+.welcome .wl-models { left: auto; right: 0; width: min(336px, calc(100vw - 32px)); padding: 4px 5px; gap: 1px }
 .welcome .wl-modes { left: auto; right: 0; width: 300px; max-height: none } .welcome .wl-modes > button { grid-template-columns: 16px minmax(0, 1fr) } .welcome .wl-modes > button > small { grid-column: 2 }
 .welcome .wl-profiles { left: auto; right: 0; width: 280px }
 .wl-recent { margin-top: 18px; display: flex; flex-direction: column; gap: 8px }
@@ -242,6 +241,9 @@ h1, h2, h3 { text-wrap: balance; margin: 0 }
 .workspace-directory:hover { background: var(--sunken) }
 .workspace-directory span, .workspace-files-note { color: var(--muted) }
 .workspace-file { color: var(--fg); padding: 3px 4px 3px 17px; overflow-wrap: anywhere }
+.workspace-file:has(> .workspace-file-btn) { padding: 0 }
+.workspace-file-btn { display: block; width: 100%; border: 0; background: transparent; color: var(--fg); font: inherit; text-align: start; padding: 3px 4px 3px 17px; border-radius: 4px; overflow-wrap: anywhere; cursor: pointer }
+.workspace-file-btn:hover { background: var(--sunken) }
 .workspace-files-note { margin: 3px 0 3px 12px }
 .foot { border-top: 1px solid var(--line); padding: 6px 10px 8px 12px; display: flex; align-items: center; gap: 4px }
 .foot .foot-main { flex: 1; min-width: 0 }
@@ -739,19 +741,35 @@ body.hist #goal-wrap + .footwrap { margin-left: auto }
 .footmenu[hidden] { display: none }
 /* A long model list scrolls; rows keep their height and the effort row stays in view at the bottom. */
 .footmenu > *, .wl-pick > * { flex-shrink: 0 }
-.mm-search { border: 0; border-bottom: 1px solid var(--line); background: transparent; color: var(--fg); font: inherit; font-size: 13px; padding: 5px 8px 7px; outline: 0; margin-bottom: 4px; width: 100%; box-sizing: border-box }
+.footmenu:has(.mm-list) { width: min(336px, calc(100vw - 32px)); padding: 4px 5px; gap: 1px }
+.mm-search, .wl-pick .mm-search { border: 0; border-bottom: 1px solid var(--line); background: transparent; color: var(--fg); font: inherit; font-size: 12.5px; padding: 3px 8px 5px; outline: 0; margin-bottom: 2px; width: 100%; box-sizing: border-box }
 .mm-search:focus { border-bottom-color: var(--accent) }
-.mm-empty { color: var(--muted); font-size: 12.5px; padding: 8px; text-align: center }
+.mm-list { display: flex; flex-direction: column; gap: 1px; max-height: 140px; min-height: 48px; flex: 1 1 auto !important; overflow-y: auto; overscroll-behavior: contain }
+.pop[data-short] .mm-list { max-height: none; flex: none !important; overflow-y: visible }
+.mm-list > button, .welcome .wl-models .mm-list > button { border: 0; background: transparent; text-align: left; padding: 3px 8px; border-radius: 5px; font: inherit; font-size: 12.5px; line-height: 1.35; color: var(--fg); display: flex; gap: 8px; align-items: center; cursor: pointer; white-space: nowrap; width: 100% }
+.mm-list > button:hover, .mm-list > button[aria-checked="true"], .welcome .wl-models .mm-list > button:hover, .welcome .wl-models .mm-list > button[aria-checked="true"] { background: var(--sunken) }
+.mm-list > button:disabled { opacity: .45; cursor: not-allowed }
+.mm-list > button > .mm-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.mm-list > button > small, .welcome .wl-models .mm-list > button > small { display: inline; flex: 0 100 auto; color: var(--muted); margin-left: auto; font-size: 11px; text-align: right; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.mm-empty { color: var(--muted); font-size: 12px; padding: 6px; text-align: center }
 .mm-more { display: flex !important; gap: 6px; align-items: center }
+.mm-custom { display: flex; gap: 5px; align-items: center; padding: 3px 6px 2px; border-top: 1px solid var(--line); margin-top: 1px }
+.mm-custom .mm-custom-input { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); color: var(--fg); font: inherit; font-size: 12px; padding: 2px 7px; height: 24px; box-sizing: border-box; margin-bottom: 0; outline: 0 }
+.mm-custom .mm-custom-input:focus { border-color: var(--accent) }
+.mm-custom .mm-custom-btn, .wl-pick .mm-custom .mm-custom-btn { flex: none; display: inline-flex; grid-template-columns: none; gap: 0; align-items: center; justify-content: center; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); color: var(--fg); font: inherit; font-size: 11.5px; padding: 2px 8px; height: 24px; box-sizing: border-box; cursor: pointer; white-space: nowrap }
+.mm-custom .mm-custom-btn:hover:not(:disabled) { background: var(--sunken); border-color: var(--accent) }
+.mm-custom .mm-custom-btn:disabled { opacity: .45; cursor: default }
 .wl-pick .seg button { display: block; padding: 4px 8px; border-radius: 0; text-align: center; color: var(--muted) }
 .wl-pick .seg button[aria-checked="true"] { background: var(--accent); color: var(--surface) }
 .wl-pick .mh { font-size: 11px; color: var(--muted); padding: 4px 8px 2px; text-transform: uppercase; letter-spacing: .06em }
-.mm-effort .seg { display: flex; flex-wrap: nowrap; margin: 2px 8px 4px; overflow-x: auto; scrollbar-width: none }
-.mm-effort .seg button, .wl-pick .mm-effort .seg button { display: block; flex: 1 1 auto; min-width: 0; padding: 4px 5px; font-size: 11.5px; text-align: center; white-space: nowrap; border-top: 0; margin-top: 0 }
-/* Room for four models, More models and the effort row before the list scrolls. */
-.pop:has(.mm-effort) { max-height: min(440px, calc(100vh - 120px)) }
-.mm-effort { position: sticky; bottom: -6px; margin: 0 -6px -6px; padding: 2px 6px 6px; background: var(--surface); border-top: 1px solid var(--line) }
-.pop[data-short] .mm-effort { position: static }
+.mm-effort .seg { display: flex; flex-wrap: nowrap; margin: 1px 6px 2px; overflow-x: auto; scrollbar-width: none }
+.mm-effort .seg button, .wl-pick .mm-effort .seg button { display: block; flex: 1 1 auto; min-width: 0; padding: 2px 4px; font-size: 11px; line-height: 1.25; text-align: center; white-space: nowrap; border-top: 0; margin-top: 0 }
+/* Keep the model picker compact on desktop without hiding the scrollable list or custom input. */
+.pop:has(.mm-list):not([data-short]) { overflow-y: hidden }
+.pop:has(.mm-effort, .mm-list) { max-height: min(310px, calc(100vh - 120px)) }
+.mm-effort { position: sticky; bottom: -4px; margin: 0 -5px -4px; padding: 2px 5px 4px; background: var(--surface); border-top: 1px solid var(--line) }
+.mm-effort .mh, .wl-pick .mm-effort .mh { padding: 2px 6px 1px; font-size: 10.5px; line-height: 1.2 }
+.pop:has(.mm-list):not([data-short]) .mm-effort, .pop[data-short] .mm-effort { position: static }
 .footmenu > button { border: 0; background: transparent; text-align: left; padding: 6px 8px; border-radius: 6px; font: inherit; font-size: 13px; color: var(--fg); display: flex; gap: 8px; align-items: center; cursor: pointer }
 .footmenu > button:hover, .footmenu > button[aria-checked="true"] { background: var(--sunken) }
 .footmenu .mh { font-size: 11px; color: var(--muted); padding: 4px 8px 2px; text-transform: uppercase; letter-spacing: .06em }

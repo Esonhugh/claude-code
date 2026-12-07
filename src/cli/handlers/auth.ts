@@ -27,7 +27,9 @@ import {
   getAnthropicApiKeyWithSource,
   getAuthTokenSource,
   getChatGPTAccountInformation,
+  getGeminiAuthInfo,
   getOauthAccountInfo,
+  getOpenAIAuthInfo,
   getSubscriptionType,
   isAnthropicAuthEnabled,
   isUsing3PServices,
@@ -115,6 +117,10 @@ export async function installOAuthTokens(tokens: OAuthTokens): Promise<void> {
     }
   }
 
+  delete process.env.ANTHROPIC_AUTH_TOKEN
+  if (!isRunningOnHomespace()) {
+    delete process.env.ANTHROPIC_API_KEY
+  }
   await clearAuthRelatedCaches()
 }
 
@@ -129,6 +135,96 @@ export async function authLogin({
   console?: boolean
   claudeai?: boolean
 }): Promise<void> {
+  const activeProvider = getAPIProvider()
+  if (activeProvider === 'gemini') {
+    if (!process.stdin.isTTY) {
+      process.stderr.write(
+        'Interactive terminal required to configure Gemini credentials, or set GEMINI_API_KEY.\n',
+      )
+      process.exit(1)
+    }
+    const React = await import('react')
+    const { createRoot } = await import('../../ink.js')
+    const { KeybindingSetup } = await import(
+      '../../keybindings/KeybindingProviderSetup.js'
+    )
+    const { AppStateProvider } = await import('../../state/AppState.js')
+    const { GeminiAuthFlow } = await import('../../components/GeminiAuthFlow.js')
+    const { getBaseRenderOptions } = await import('../../utils/renderOptions.js')
+    const root = await createRoot(getBaseRenderOptions(false))
+    const ok = await new Promise<boolean>(resolve => {
+      root.render(
+        React.createElement(
+          AppStateProvider,
+          null,
+          React.createElement(
+            KeybindingSetup,
+            null,
+            React.createElement(GeminiAuthFlow, {
+              onDone: () => resolve(true),
+              onExit: () => resolve(false),
+            }),
+          ),
+        ),
+      )
+    })
+    root.unmount()
+    process.exit(ok ? 0 : 1)
+  }
+
+  if (activeProvider === 'openai') {
+    if (!process.stdin.isTTY) {
+      try {
+        const { loginOpenAIWithOAuth } = await import(
+          '../../services/openai-oauth/client.js'
+        )
+        await loginOpenAIWithOAuth({
+          openBrowser: async url => {
+            process.stdout.write(`Open this URL to sign in: ${url}\n`)
+          },
+          onAuthUrl: url => {
+            process.stdout.write(`Open this URL to sign in: ${url}\n`)
+          },
+        })
+        process.stdout.write('Login successful.\n')
+        process.exit(0)
+      } catch (err) {
+        logError(err)
+        process.stderr.write(`Login failed: ${errorMessage(err)}\n`)
+        process.exit(1)
+      }
+    }
+    const React = await import('react')
+    const { createRoot } = await import('../../ink.js')
+    const { KeybindingSetup } = await import(
+      '../../keybindings/KeybindingProviderSetup.js'
+    )
+    const { AppStateProvider } = await import('../../state/AppState.js')
+    const { OpenAIOAuthFlow } = await import(
+      '../../components/OpenAIOAuthFlow.js'
+    )
+    const { getBaseRenderOptions } = await import('../../utils/renderOptions.js')
+    const root = await createRoot(getBaseRenderOptions(false))
+    const ok = await new Promise<boolean>(resolve => {
+      root.render(
+        React.createElement(
+          AppStateProvider,
+          null,
+          React.createElement(
+            KeybindingSetup,
+            null,
+            React.createElement(OpenAIOAuthFlow, {
+              onDone: () => resolve(true),
+              onExit: () => resolve(false),
+            }),
+          ),
+        ),
+      )
+    })
+    root.unmount()
+    process.exit(ok ? 0 : 1)
+  }
+
   if (useConsole && claudeai) {
     process.stderr.write(
       'Error: --console and --claudeai cannot be used together.\n',
@@ -251,6 +347,10 @@ export async function authStatus(opts: {
   json?: boolean
   text?: boolean
 }): Promise<void> {
+  const apiProvider = getAPIProvider()
+  const openAIAuth = apiProvider === 'openai' ? getOpenAIAuthInfo() : null
+  const geminiAuth = apiProvider === 'gemini' ? getGeminiAuthInfo() : null
+
   const { source: tokenSource, hasToken } = getAuthTokenSource()
   const { source: apiKeySource } = getAnthropicApiKeyWithSource()
   const hasApiKeyEnvVar =
@@ -267,11 +367,23 @@ export async function authStatus(opts: {
   const using3P = isUsing3PServices()
   const chatGPTAccount = getChatGPTAccountInformation()
   const loggedIn =
-    hasToken || apiKeySource !== 'none' || hasApiKeyEnvVar || using3P
+    apiProvider === 'openai'
+      ? Boolean(openAIAuth)
+      : apiProvider === 'gemini'
+        ? Boolean(geminiAuth)
+        : hasToken || apiKeySource !== 'none' || hasApiKeyEnvVar || using3P
 
   // Determine auth method
   let authMethod: string = 'none'
-  if (using3P) {
+  if (apiProvider === 'openai') {
+    authMethod = !openAIAuth
+      ? 'none'
+      : openAIAuth.isChatGPT
+        ? 'chatgpt'
+        : 'api_key'
+  } else if (apiProvider === 'gemini') {
+    authMethod = geminiAuth ? 'api_key' : 'none'
+  } else if (using3P) {
     authMethod = 'third_party'
   } else if (authTokenSource === 'claude.ai') {
     authMethod = 'claude.ai'
@@ -308,7 +420,7 @@ export async function authStatus(opts: {
         process.stdout.write(`${value}\n`)
       }
     }
-    if (!hasAuthProperty && hasApiKeyEnvVar) {
+    if (!hasAuthProperty && hasApiKeyEnvVar && apiProvider === 'firstParty') {
       process.stdout.write('API key: ANTHROPIC_API_KEY\n')
     }
     if (!loggedIn) {
@@ -328,13 +440,26 @@ export async function authStatus(opts: {
     }
     process.stdout.write(jsonStringify(output, null, 2) + '\n')
   } else {
-    const apiProvider = getAPIProvider()
     const resolvedApiKeySource =
-      apiKeySource !== 'none'
-        ? apiKeySource
-        : hasApiKeyEnvVar
-          ? 'ANTHROPIC_API_KEY'
-          : null
+      apiProvider === 'openai'
+        ? !openAIAuth || openAIAuth.isChatGPT
+          ? null
+          : process.env.OPENAI_AUTH_TOKEN
+            ? 'OPENAI_AUTH_TOKEN'
+            : process.env.OPENAI_API_KEY
+              ? 'OPENAI_API_KEY'
+              : '~/.codex/auth.json'
+        : apiProvider === 'gemini'
+          ? !geminiAuth
+            ? null
+            : geminiAuth.source === 'env'
+              ? 'GEMINI_API_KEY'
+              : '~/.gemini/auth.json'
+          : apiKeySource !== 'none'
+            ? apiKeySource
+            : hasApiKeyEnvVar
+              ? 'ANTHROPIC_API_KEY'
+              : null
     const output: Record<string, string | boolean | null> = {
       loggedIn,
       authMethod,

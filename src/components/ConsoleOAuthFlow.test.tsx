@@ -150,3 +150,122 @@ test('ConsoleOAuthFlow OAuth waiting screen shows c-to-copy feedback and Esc goe
     cleanupSpy.mockRestore()
   }
 })
+
+test('ConsoleOAuthFlow configures gateway key and Base URL, validates URLs, preserves key on Esc, and clears stale env credentials', async () => {
+  const { mkdtempSync, readFileSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { enableConfigs, getGlobalConfig } = await import('../utils/config.js')
+  const { getAnthropicApiKeyWithSource, removeApiKey } = await import('../utils/auth.js')
+  const { resetSettingsCache } = await import('../utils/settings/settingsCache.js')
+
+  const root = mkdtempSync(join(tmpdir(), 'console-oauth-test-'))
+  const configDir = join(root, 'config')
+  const prior = {
+    HOME: process.env.HOME,
+    CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR,
+    ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
+    ANTHROPIC_AUTH_TOKEN: process.env.ANTHROPIC_AUTH_TOKEN,
+    ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL,
+  }
+  process.env.HOME = root
+  process.env.CLAUDE_CONFIG_DIR = configDir
+  process.env.ANTHROPIC_API_KEY = 'sk-ant-stale-env'
+  process.env.ANTHROPIC_AUTH_TOKEN = 'stale-auth-token'
+  delete process.env.ANTHROPIC_BASE_URL
+  enableConfigs()
+  resetSettingsCache()
+
+  let doneCount = 0
+  let canceled = 0
+  const stdout = Object.assign(new PassThrough(), { columns: 120, rows: 40, isTTY: false })
+  let output = ''
+  stdout.on('data', chunk => {
+    output += chunk.toString()
+  })
+  stdout.resume()
+  const stdin = Object.assign(new PassThrough(), {
+    isTTY: true,
+    setRawMode() {},
+    ref() {},
+    unref() {},
+  })
+  const instance = await render(
+    <AppStateProvider>
+      <KeybindingSetup>
+        <ConsoleOAuthFlow
+          onDone={() => {
+            doneCount += 1
+          }}
+          onCancel={() => {
+            canceled += 1
+          }}
+        />
+      </KeybindingSetup>
+    </AppStateProvider>,
+    {
+      stdout: stdout as unknown as NodeJS.WriteStream,
+      stdin: stdin as unknown as NodeJS.ReadStream,
+      patchConsole: false,
+      exitOnCtrlC: false,
+    },
+  )
+  const waitFor = (expected: string) => waitForText(() => stripAnsi(output), expected)
+
+  try {
+    await waitFor('Select login method:')
+    // Move down to Anthropic API key (index 2) and select
+    output = ''
+    stdin.write('\x1b[B\x1b[B\r')
+    await waitFor('ANTHROPIC_API_KEY:')
+
+    // Empty Enter shows inline validation error without exiting
+    output = ''
+    stdin.write('\r')
+    expect(await waitFor('Anthropic API key cannot be empty')).toContain('Anthropic API key cannot be empty')
+    expect(doneCount).toBe(0)
+    expect(canceled).toBe(0)
+
+    // Enter gateway token68 API key -> advances to Base URL step
+    output = ''
+    stdin.write('gw.key_01:sec+v1/ab=\r')
+    expect(await waitFor('Configure Anthropic Base URL')).toContain('Configure Anthropic Base URL')
+
+    // Esc back to API key step preserves entered key so user can directly Enter again
+    output = ''
+    stdin.write('\x1b')
+    expect(await waitFor('ANTHROPIC_API_KEY:')).toContain('ANTHROPIC_API_KEY:')
+    output = ''
+    stdin.write('\r')
+    expect(await waitFor('Configure Anthropic Base URL')).toContain('Configure Anthropic Base URL')
+
+    // Invalid Base URL shows inline error
+    output = ''
+    stdin.write('ftp://invalid-gw.example\r')
+    expect(await waitFor('ANTHROPIC_BASE_URL must start with http:// or https://')).toContain('http:// or https://')
+    expect(doneCount).toBe(0)
+
+    // Clear line with Ctrl+U and submit valid Base URL -> saves key + Base URL and clears stale env tokens
+    output = ''
+    stdin.write('\x15http://127.0.0.1:8787/\r')
+    await waitForText(() => (doneCount > 0 ? 'DONE' : ''), 'DONE')
+    expect(doneCount).toBe(1)
+    expect(process.env.ANTHROPIC_API_KEY).toBeUndefined()
+    expect(process.env.ANTHROPIC_AUTH_TOKEN).toBeUndefined()
+    expect(process.env.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:8787')
+    const settings = JSON.parse(readFileSync(join(configDir, 'settings.json'), 'utf8')) as {
+      env?: Record<string, string>
+    }
+    expect(settings.env?.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:8787')
+    expect(getGlobalConfig().primaryApiKey || getAnthropicApiKeyWithSource().key).toBeTruthy()
+  } finally {
+    instance.unmount()
+    await removeApiKey().catch(() => {})
+    for (const [k, v] of Object.entries(prior)) {
+      if (v === undefined) delete process.env[k]
+      else process.env[k] = v
+    }
+    resetSettingsCache()
+    rmSync(root, { recursive: true, force: true })
+  }
+})

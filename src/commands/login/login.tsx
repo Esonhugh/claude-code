@@ -58,10 +58,8 @@ export async function call(
             authVersion: prev.authVersion + 1,
           }))
 
-          if (isGeminiProvider) {
-            // Refresh Gemini model discovery with the newly configured key/base URL
-            void fetchBootstrapData()
-          }
+          // Refresh model discovery / bootstrap caches across all providers after login
+          void fetchBootstrapData()
 
           if (!isOpenAIProvider && !isGeminiProvider) {
             // Refresh remotely managed settings after login (non-blocking)

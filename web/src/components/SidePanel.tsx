@@ -486,7 +486,8 @@ function FilesPane({
   current?: string
   onOpen: (path: string) => void
 }) {
-  const files = useMemo(() => sessionFiles(chat.items), [chat.items])
+  const cwd = chat.cwd ?? chat.workDir
+  const files = useMemo(() => sessionFiles(chat.items, cwd), [chat.items, cwd])
   if (!files.length) return <p className="note">{t('noFiles')}</p>
   return (
     <div className="filelist" style={{ maxHeight: 'none' }}>
@@ -629,7 +630,8 @@ export function SidePanel({
   const baseTab =
     (requestedTab === 'workspace' && !workspaceTreeSupported) || (requestedTab.startsWith('mod:') && !modPane) ? 'status' : requestedTab
   const tab = tmux ? 'tmux' : baseTab
-  const files = useMemo(() => sessionFiles(chat.items).length, [chat.items])
+  const chatCwd = chat.cwd ?? chat.workDir
+  const files = useMemo(() => sessionFiles(chat.items, chatCwd).length, [chat.items, chatCwd])
   const agents = Object.keys(agentTasks(chat.tasks)).length
   const bg = useBackground(sessionId, chat.tasks, ['terminals', 'monitor', 'bg'].includes(tab), onRequest)
   const { terminals, monitors, background } = bg.groups
@@ -700,6 +702,8 @@ export function SidePanel({
           <WorkspaceFiles
             scope={{ kind: 'session', id: sessionId }}
             sessionMode={chat.mode}
+            cwd={chatCwd}
+            onOpenFile={onOpenFile}
             active={tab === 'workspace' && (compact ? open : desktopOpen)}
             t={t}
           />

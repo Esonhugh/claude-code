@@ -23,7 +23,9 @@ import {
   fetchModelDiscoveryResult,
   getFirstPartyModelCacheKey,
   getModelDiscoveryCacheKey,
+  hasCurrentGatewayModelCache,
 } from '../../utils/model/openaiModelOptions.js'
+import { isEnvTruthy } from '../../utils/envUtils.js'
 import {
   getAPIProvider,
   isFirstPartyAnthropicBaseUrl,
@@ -150,10 +152,21 @@ async function fetchBootstrapAPI(): Promise<BootstrapResult | null> {
   }
 }
 
+let bootstrapFetchPromise: Promise<void> | undefined
+
 /**
  * Fetch bootstrap data from the API and persist to disk cache.
  */
 export async function fetchBootstrapData(): Promise<void> {
+  const run = fetchBootstrapDataInner()
+  const tracked = run.finally(() => {
+    if (bootstrapFetchPromise === tracked) bootstrapFetchPromise = undefined
+  })
+  bootstrapFetchPromise = tracked
+  await tracked
+}
+
+async function fetchBootstrapDataInner(): Promise<void> {
   if (getAPIProvider() === 'openai') {
     openAIModelOptionsFetch = fetchOpenAIModelOptions()
     await openAIModelOptionsFetch
@@ -171,6 +184,70 @@ export async function fetchBootstrapData(): Promise<void> {
     fetchBootstrapCaches(),
     waitForServedCatalogStartup(servedCatalogRefresh),
   ])
+}
+
+/**
+ * Whether model discovery already has a cached result for the active provider,
+ * endpoint, and credentials.
+ */
+export function isModelDiscoveryCacheWarm(): boolean {
+  try {
+    const provider = getAPIProvider()
+    const config = getGlobalConfig()
+    if (provider === 'openai') {
+      const key = getModelDiscoveryCacheKey()
+      return !key || config.additionalModelOptionsCacheKey === key
+    }
+    if (provider === 'gemini') {
+      const key = getGeminiModelDiscoveryCacheKey()
+      return !key || config.additionalModelOptionsCacheKey === key
+    }
+    if (
+      provider === 'firstParty' &&
+      !isFirstPartyAnthropicBaseUrl() &&
+      Boolean(process.env.ANTHROPIC_BASE_URL)
+    ) {
+      return hasCurrentGatewayModelCache()
+    }
+  } catch {
+    return true
+  }
+  return true
+}
+
+/**
+ * Awaits an in-flight bootstrap/model discovery fetch (and starts one if the
+ * current provider/endpoint cache is cold when `startIfCold` is enabled),
+ * bounded by `timeoutMs` so offline or slow endpoints cannot hang `/api/models`.
+ */
+export async function ensureWebModelDiscovery(options: {
+  timeoutMs?: number
+  startIfCold?: boolean
+} = {}): Promise<void> {
+  const { timeoutMs = 6500, startIfCold = false } = options
+  if (
+    startIfCold &&
+    !bootstrapFetchPromise &&
+    !isModelDiscoveryCacheWarm() &&
+    (!isEssentialTrafficOnly() ||
+      isEnvTruthy(process.env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY))
+  ) {
+    void fetchBootstrapData()
+  }
+  const pending = bootstrapFetchPromise
+  if (!pending) return
+  let timeout: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([
+      pending,
+      new Promise<void>(resolve => {
+        timeout = setTimeout(resolve, timeoutMs)
+        timeout.unref?.()
+      }),
+    ])
+  } finally {
+    if (timeout !== undefined) clearTimeout(timeout)
+  }
 }
 
 async function waitForServedCatalogStartup(refresh: Promise<unknown>): Promise<void> {
@@ -276,6 +353,7 @@ async function fetchGeminiModelOptions(): Promise<void> {
       additionalModelOptionsCache: discovery.options,
       additionalModelOptionsCacheKey,
     }))
+    openAIModelOptionsRefreshed.emit()
   } catch (error) {
     logError(error)
   }

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import * as react from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { translate } from '../i18n'
-import { contextWindowChoices, decoratedRuns, effectiveEffort, effortChoices, filterWebModels, formatWindow, InputBox, matchApps, matchTargets, ModeButton, modelButtonLabel, ModelMenu, pinText, PlusMenu, shownModels } from './Composer'
+import { contextWindowChoices, decoratedRuns, effectiveEffort, effortChoices, filterWebModels, formatWindow, InputBox, isValidCustomModel, matchApps, matchTargets, ModeButton, modelButtonLabel, ModelMenu, pinText, PlusMenu, shownModels } from './Composer'
 import { nextMode, offeredModes, type T } from './ui'
 
 ;(globalThis as { React?: unknown }).React ??= react
@@ -175,6 +175,63 @@ describe('effectiveEffort and ModelMenu highlighting', () => {
       }),
     )
     expect(html).toMatch(/role="radio"[^>]*aria-checked="true"[^>]*>medium</)
+    expect(html).toContain('class="mm-list"')
+    expect(html).toContain('class="mm-custom"')
+    expect(html).toContain('class="mm-custom-input"')
+    expect(html).not.toContain('<div class="mh">Model</div>')
+
+    const headed = renderToStaticMarkup(
+      react.createElement(ModelMenu, {
+        t,
+        heading: 'Custom heading',
+        model: 'default',
+        effort: undefined,
+        models,
+        onModel: () => {},
+        close: () => {},
+      }),
+    )
+    expect(headed).toContain('<div class="mh">Custom heading</div>')
+  })
+
+  it('validates custom model names and marks an unlisted custom model active', () => {
+    expect(isValidCustomModel('kimi-k3')).toBe(true)
+    expect(isValidCustomModel('gpt-6.1-sol-满血版')).toBe(true)
+    expect(isValidCustomModel('')).toBe(false)
+    expect(isValidCustomModel('default')).toBe(false)
+    expect(isValidCustomModel('-bad-flag')).toBe(false)
+
+    const html = renderToStaticMarkup(
+      react.createElement(ModelMenu, {
+        t,
+        model: 'custom-gateway-model',
+        effort: undefined,
+        models,
+        onModel: () => {},
+        close: () => {},
+      }),
+    )
+    expect(html).toContain('aria-checked="true"><span class="mm-name">custom-gateway-model</span><small>Custom model</small>')
+    expect(html).toContain('value="custom-gateway-model"')
+
+    const manyModels = [
+      ...models,
+      { value: 'kimi-k3', displayName: 'Kimi K3' },
+      { value: 'deepseek-v4', displayName: 'DeepSeek-V4' },
+    ]
+    const allShownHtml = renderToStaticMarkup(
+      react.createElement(ModelMenu, {
+        t,
+        model: 'default',
+        effort: undefined,
+        models: manyModels,
+        onModel: () => {},
+        close: () => {},
+      }),
+    )
+    expect(allShownHtml).toContain('Kimi K3')
+    expect(allShownHtml).toContain('DeepSeek-V4')
+    expect(allShownHtml).not.toContain('mm-more')
   })
 })
 

@@ -1,7 +1,7 @@
 import { createHash } from 'crypto'
-import { mkdir, readdir, realpath, stat, writeFile } from 'fs/promises'
+import { mkdir, readdir, readFile, realpath, stat, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
-import { basename, extname, join, sep } from 'path'
+import { basename, extname, isAbsolute, join, resolve, sep } from 'path'
 import { execFileNoThrowWithCwd } from '../utils/execFileNoThrow.js'
 import { loadTranscriptFromFile } from '../utils/sessionStorage.js'
 import { resolveSessionFilePath } from '../utils/sessionStoragePortable.js'
@@ -92,20 +92,48 @@ async function real(path: string): Promise<string | undefined> {
   }
 }
 
+async function readTranscriptCwds(filePath: string): Promise<string[]> {
+  const raw = await readFile(filePath, 'utf8').catch(() => '')
+  const cwds: string[] = []
+  const seen = new Set<string>()
+  for (const line of raw.split('\n')) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    try {
+      const parsed = JSON.parse(trimmed) as { cwd?: unknown }
+      if (typeof parsed.cwd === 'string' && parsed.cwd && !seen.has(parsed.cwd)) {
+        seen.add(parsed.cwd)
+        cwds.push(parsed.cwd)
+      }
+    } catch {
+      // Ignore malformed or partial JSONL lines
+    }
+  }
+  return cwds
+}
+
 /** Working directory and the files its tools read or wrote, from the transcript. */
 export async function transcriptFileScope(
   sessionId: string,
-): Promise<{ cwd?: string; files: string[] }> {
+): Promise<{ cwd?: string; cwds?: string[]; files: string[] }> {
   const found = await resolveSessionFilePath(sessionId)
   if (!found) return { files: [] }
+  const rawCwds = await readTranscriptCwds(found.filePath)
   const log = await loadTranscriptFromFile(found.filePath).catch((err: unknown) => {
     // A new session's transcript can hold metadata before its first message is flushed.
     if (err instanceof Error && /^No (messages|valid conversation chain) found/.test(err.message)) return undefined
     throw err
   })
-  if (!log) return { cwd: found.projectPath, files: [] }
+  if (!log) {
+    const cwds = [...new Set([...(found.projectPath ? [found.projectPath] : []), ...rawCwds])]
+    const fallbackCwd = found.projectPath ?? rawCwds.at(-1) ?? rawCwds[0]
+    return { cwd: fallbackCwd, cwds, files: [] }
+  }
   const files = new Set<string>()
   let cwd: string | undefined
+  let lastCwd: string | undefined
+  const msgCwds: string[] = []
+  const seenMsgCwds = new Set<string>()
   type Block = { type?: string; id?: string; tool_use_id?: string; is_error?: boolean; input?: Record<string, unknown> }
   const contentOf = (m: Record<string, unknown>) => {
     const content = (m.message as { content?: unknown } | undefined)?.content
@@ -117,17 +145,29 @@ export async function transcriptFileScope(
     messages.flatMap(m => contentOf(m).filter(b => b.type === 'tool_result' && b.is_error !== true).map(b => b.tool_use_id)),
   )
   for (const m of messages) {
-    cwd ??= typeof m.cwd === 'string' ? m.cwd : undefined
+    if (typeof m.cwd === 'string' && m.cwd) {
+      cwd ??= m.cwd
+      lastCwd = m.cwd
+      if (!seenMsgCwds.has(m.cwd)) {
+        seenMsgCwds.add(m.cwd)
+        msgCwds.push(m.cwd)
+      }
+    }
     if (m.type !== 'assistant') continue
     for (const block of contentOf(m)) {
       if (block.type !== 'tool_use' || !block.input || !ran.has(block.id)) continue
       for (const key of ['file_path', 'notebook_path']) {
         const value = block.input[key]
-        if (typeof value === 'string') files.add(value)
+        if (typeof value === 'string' && value) files.add(value)
       }
     }
   }
-  return { cwd: cwd ?? found.projectPath, files: [...files] }
+  const cwds = [...new Set([...(found.projectPath ? [found.projectPath] : []), ...rawCwds, ...msgCwds])]
+  const sessionCwd = lastCwd ?? cwd ?? found.projectPath ?? rawCwds.at(-1)
+  const resolvedFiles = [...files].map(file =>
+    isAbsolute(file) || !sessionCwd ? file : resolve(sessionCwd, file),
+  )
+  return { cwd: sessionCwd, cwds, files: resolvedFiles }
 }
 
 /**

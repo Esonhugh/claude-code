@@ -419,6 +419,7 @@
   "signedInChatgpt": "已用 ChatGPT 账号登录，正在运行的会话需重启才会生效",
   "switchedTo": "已改用 {name}，正在运行的会话需重启才会生效",
   "apiKeyRequired": "请填写 API key",
+  "apiKeyInvalid": "API key 包含不支持的字符",
   "apiKeyKeep": "已保存 ····{tail}，留空沿用",
   "baseUrlInvalid": "Base URL 只支持 http:// 或 https://",
   "cancel": "取消",
@@ -702,5 +703,9 @@
   "appearanceHintDesktop": "跟随系统，或固定浅色、深色；没选过时沿用 CLI 的 /theme；仅保存在当前桌面应用",
   "motionHintDesktop": "跟随系统，或减少动画；仅保存在当前桌面应用",
   "desktopDataDir": "桌面配置目录",
-  "desktopDataDirHint": "桌面应用使用独立配置目录 ~/.claude/desktop/，与浏览器配置互不影响"
+  "desktopDataDirHint": "桌面应用使用独立配置目录 ~/.claude/desktop/，与浏览器配置互不影响",
+  "customModel": "自定义模型",
+  "customModelPlaceholder": "输入自定义模型名称…",
+  "customModelUse": "使用",
+  "useCustomModel": "使用自定义模型“{model}”"
 }
