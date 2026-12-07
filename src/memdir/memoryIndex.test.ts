@@ -374,4 +374,62 @@ describe('searchMemory', () => {
       resetMemoryIndexForTesting(':memory:')
     }
   })
+
+  test('allSessions searches transcripts across all projects while keeping default search project-scoped', async () => {
+    const otherSessionPath = join(otherDir, 'other-sess-1.jsonl')
+    writeFileSync(
+      otherSessionPath,
+      line('user', 'investigate vcam-hijack memory leak in play.mp4') +
+        line('assistant', 'Checked NativeMemory allocation'),
+    )
+    try {
+      expect(await search('vcam-hijack', { scopes: ['session'] })).toEqual([])
+      const allHits = await search('vcam-hijack', { scopes: ['session'], allSessions: true })
+      expect(allHits.map(h => h.path)).toEqual([otherSessionPath])
+    } finally {
+      rmSync(otherSessionPath, { force: true })
+    }
+  })
+
+  test('extraMemoryFiles indexes CLAUDE.md across Chinese scripts without pruning its dir', async () => {
+    const claudeMd = join(root, 'proj-ctx', 'CLAUDE.md')
+    const siblingMd = join(root, 'proj-ctx', 'sibling.md')
+    mkdirSync(join(root, 'proj-ctx'), { recursive: true })
+    writeFileSync(claudeMd, '# 規範\n使用統一檢索接口。\n')
+    writeFileSync(siblingMd, 'unrelated sibling note\n')
+    try {
+      const hits = await searchMemory({
+        query: '检索接口',
+        scopes: ['project', 'user'],
+        limit: 10,
+        onePerFile: true,
+        extraMemoryFiles: [claudeMd],
+      })
+      expect(hits.map(h => h.path)).toEqual([claudeMd])
+      expect(hits[0]?.snippet).toContain('檢索')
+    } finally {
+      rmSync(join(root, 'proj-ctx'), { recursive: true, force: true })
+    }
+  })
+
+  test('handles more than 1200 paths via json_each without hitting SQLite variable limits', async () => {
+    const manyDir = join(memDir, 'many-json-each')
+    mkdirSync(manyDir, { recursive: true })
+    const files: string[] = []
+    for (let i = 0; i < 1250; i++) {
+      const f = join(manyDir, `m-${i}.md`)
+      writeFileSync(f, i === 1249 ? 'needle-twelve-forty-nine' : `filler-${i}`)
+      files.push(f)
+    }
+    try {
+      const hits = await search('needle-twelve-forty-nine')
+      expect(hits.map(h => h.path)).toEqual([join(manyDir, 'm-1249.md')])
+      const { recordMemoryUse, memoryLastUsed } = await import('./memoryIndex.js')
+      recordMemoryUse([join(manyDir, 'm-1249.md')])
+      const lastUsed = memoryLastUsed(files)
+      expect(lastUsed.has(join(manyDir, 'm-1249.md'))).toBe(true)
+    } finally {
+      rmSync(manyDir, { recursive: true, force: true })
+    }
+  })
 })

@@ -20,6 +20,97 @@ const showing = async (wait: Promise<unknown>, what: { textContent: () => Promis
 }
 const windowsHome = (home: string) =>
   process.platform === 'win32' ? { USERPROFILE: home, SystemRoot: process.env.SystemRoot ?? 'C:\\Windows' } : {}
+
+function drainStream(stream: ReadableStream<Uint8Array> | undefined, onChunk?: (text: string) => void): Promise<void> {
+  if (!stream) return Promise.resolve()
+  const reader = stream.getReader()
+  const decoder = new TextDecoder()
+  return (async () => {
+    try {
+      while (true) {
+        const { value, done } = await reader.read()
+        if (done) break
+        if (value && onChunk) onChunk(decoder.decode(value, { stream: true }))
+      }
+      const tail = decoder.decode()
+      if (tail && onChunk) onChunk(tail)
+    } catch {
+      // Process exited or stream closed during teardown.
+    } finally {
+      reader.releaseLock()
+    }
+  })()
+}
+
+async function readWebSignInUrl(proc: ReturnType<typeof Bun.spawn>): Promise<string> {
+  let stderrTail = ''
+  const stderrDone = drainStream(proc.stderr as ReadableStream<Uint8Array> | undefined, chunk => {
+    stderrTail = (stderrTail + chunk).slice(-4000)
+  })
+  const stdout = proc.stdout as ReadableStream<Uint8Array> | undefined
+  if (!stdout) throw new Error('claude web started without piped stdout')
+  const reader = stdout.getReader()
+  const decoder = new TextDecoder()
+  let banner = ''
+  try {
+    while (!/token=\S+/.test(banner)) {
+      const { value, done } = await reader.read()
+      if (done) {
+        await Promise.race([stderrDone, Bun.sleep(500)])
+        throw new Error(`claude web exited early: ${banner}${stderrTail ? `\nstderr:\n${stderrTail}` : ''}`)
+      }
+      banner += decoder.decode(value, { stream: true })
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  void drainStream(stdout)
+  const match = /http:\/\/127\.0\.0\.1:\d+\/\?token=\S+/.exec(banner)
+  if (!match) throw new Error(`Missing sign-in URL in banner: ${banner}`)
+  return match[0]
+}
+
+async function stopWebProcess(proc: ReturnType<typeof Bun.spawn> | undefined, url: string): Promise<void> {
+  if (!proc) return
+  if (proc.exitCode === null && url) {
+    try {
+      const signIn = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(3_000) })
+      const cookie = (signIn.headers.get('set-cookie') ?? '').split(';')[0]
+      if (cookie) {
+        const origin = new URL(url).origin
+        const headers = { cookie, origin }
+        const listRes = await fetch(`${origin}/api/sessions`, { headers, signal: AbortSignal.timeout(3_000) })
+        if (listRes.ok) {
+          const sessions = (await listRes.json()) as { id: string }[]
+          await Promise.all(
+            sessions.map(s =>
+              fetch(`${origin}/api/sessions/${s.id}`, {
+                method: 'DELETE',
+                headers,
+                signal: AbortSignal.timeout(5_000),
+              }).catch(() => {}),
+            ),
+          )
+        }
+      }
+    } catch {
+      // Best effort: server may already be closed or unresponsive.
+    }
+  }
+  if (process.platform === 'win32' && proc.pid && proc.exitCode === null) {
+    try {
+      Bun.spawnSync(['taskkill', '/F', '/T', '/PID', String(proc.pid)], { stdout: 'ignore', stderr: 'ignore' })
+    } catch {
+      // Ignore taskkill errors if the process already exited.
+    }
+  }
+  try {
+    proc.kill('SIGKILL')
+  } catch {
+    // Ignore if already exited.
+  }
+  await Promise.race([proc.exited.catch(() => {}), Bun.sleep(5_000)])
+}
 // The coordinator's system prompt (src/coordinator/coordinatorMode.ts).
 const COORDINATOR_MARK = 'You are a **coordinator**'
 // Unique per run, so a shell left over from another run never matches.
@@ -215,15 +306,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
         stderr: 'pipe',
       },
     )
-    const reader = (web.stdout as ReadableStream<Uint8Array>).getReader()
-    let banner = ''
-    while (!/token=\S+/.test(banner)) {
-      const { value, done } = await reader.read()
-      if (done) throw new Error(`claude web exited early: ${banner}`)
-      banner += new TextDecoder().decode(value)
-    }
-    reader.releaseLock()
-    signInUrl = /http:\/\/127\.0\.0\.1:\d+\/\?token=\S+/.exec(banner)![0]
+    signInUrl = await readWebSignInUrl(web)
   }
 
   beforeAll(async () => {
@@ -581,12 +664,13 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
     await startWeb()
   }, 90_000)
 
-  afterAll(() => {
+  afterAll(async () => {
     releaseWorkers()
     for (const release of Object.values(longGates)) release()
-    web?.kill('SIGKILL')
+    await Bun.sleep(200)
+    await stopWebProcess(web, signInUrl)
     api?.stop(true)
-  })
+  }, 60_000)
 
   it('writes the lock and refuses the page without the token', async () => {
     expect(existsSync(join(home, '.claude', 'web.lock'))).toBe(true)
@@ -3628,21 +3712,13 @@ describe.skipIf(!binary || process.platform === 'darwin')('claude web account (b
       stdout: 'pipe',
       stderr: 'pipe',
     })
-    const reader = (web.stdout as ReadableStream<Uint8Array>).getReader()
-    let banner = ''
-    while (!/token=\S+/.test(banner)) {
-      const { value, done } = await reader.read()
-      if (done) throw new Error(`claude web exited early: ${banner}`)
-      banner += new TextDecoder().decode(value)
-    }
-    reader.releaseLock()
-    signInUrl = /http:\/\/127\.0\.0\.1:\d+\/\?token=\S+/.exec(banner)![0]
-  }, 30_000)
+    signInUrl = await readWebSignInUrl(web)
+  }, 90_000)
 
-  afterAll(() => {
-    web?.kill('SIGKILL')
+  afterAll(async () => {
+    await stopWebProcess(web, signInUrl)
     api?.stop(true)
-  })
+  }, 30_000)
 
   const globalConfig = () =>
     JSON.parse(readFileSync(join(home, '.claude', 'web', '.claude.json'), 'utf8')) as { primaryApiKey?: string }

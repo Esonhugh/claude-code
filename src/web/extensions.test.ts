@@ -232,6 +232,69 @@ describe('memory', () => {
       getAutoMemPath.cache.clear?.()
     }
   })
+
+  it('finds cross-project auto memories, session titles, and active project CLAUDE.md when running from default web workspace', async () => {
+    const prevOverride = process.env.CLAUDE_COWORK_MEMORY_PATH_OVERRIDE
+    const prevDisable = process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY
+    delete process.env.CLAUDE_COWORK_MEMORY_PATH_OVERRIDE
+    process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '0'
+    const { getAutoMemPath } = await import('../memdir/paths.js')
+    const { getProjectDir } = await import('../utils/sessionStorage.js')
+    getAutoMemPath.cache.clear?.()
+
+    const realProj = join(root, 'real-project')
+    mkdirSync(join(realProj, '.claude', 'rules'), { recursive: true })
+    writeFileSync(join(realProj, 'CLAUDE.md'), '# 真实项目\n此仓库使用 搜索 关键词检验。\n')
+    writeFileSync(join(realProj, '.claude', 'rules', 'search.md'), '规则目录也要参与 搜索 检索。\n')
+
+    const realProjectDir = getProjectDir(realProj)
+    mkdirSync(join(realProjectDir, 'memory'), { recursive: true })
+    writeFileSync(join(realProjectDir, 'memory', 'vcam-note.md'), '---\nname: vcam\n---\n关于 搜索 与 記憶 检索的笔记。\n')
+    writeFileSync(
+      join(realProjectDir, '11111111-2222-4333-8444-555555555555.jsonl'),
+      JSON.stringify({ type: 'user', message: { role: 'user', content: '排查 搜索 功能返回 0 条结果' } }) +
+        '\n' +
+        JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: '检查 memoryIndex 的 cwd 范围。' } }) +
+        '\n',
+    )
+    writeFileSync(
+      join(realProjectDir, 'agent-sidechain.jsonl'),
+      JSON.stringify({ type: 'user', isSidechain: true, message: { role: 'user', content: 'sidechain 搜索 transcript' } }) + '\n',
+    )
+
+    ext.setMemoryToggle('sqlite', true)
+    resetSettingsCache()
+    try {
+      // Without contextCwd, cross-project auto-memories and cross-project sessions are still discoverable.
+      const defaultListed = await ext.listMemory()
+      expect(defaultListed.files.map(f => f.title)).toContain('vcam-note')
+      const foundDefault = await ext.searchMemoryIndex('搜索', 'all')
+      expect(foundDefault.memory.length).toBeGreaterThanOrEqual(1)
+      expect(foundDefault.sessions.map(s => s.session)).toEqual(['11111111-2222-4333-8444-555555555555'])
+      expect(foundDefault.sessions[0]?.title).toContain('排查 搜索')
+
+      // With contextCwd, the active project's CLAUDE.md & .claude/rules/*.md appear and match FTS search too.
+      const ctxListed = await ext.listMemory(realProj)
+      expect(ctxListed.files.find(f => f.kind === 'project')?.body).toContain('真实项目')
+      expect(ctxListed.files.map(f => f.title)).toContain('search.md')
+      const foundCtx = await ext.searchMemoryIndex('搜索', 'all', realProj)
+      const hitIds = new Set(foundCtx.memory.map(m => m.id))
+      const projClaude = ctxListed.files.find(f => f.kind === 'project')
+      const ruleFile = ctxListed.files.find(f => f.title === 'search.md')
+      const autoNote = ctxListed.files.find(f => f.title === 'vcam-note')
+      expect(hitIds.has(projClaude!.id)).toBe(true)
+      expect(hitIds.has(ruleFile!.id)).toBe(true)
+      expect(hitIds.has(autoNote!.id)).toBe(true)
+    } finally {
+      ext.setMemoryToggle('sqlite', false)
+      resetSettingsCache()
+      if (prevOverride === undefined) delete process.env.CLAUDE_COWORK_MEMORY_PATH_OVERRIDE
+      else process.env.CLAUDE_COWORK_MEMORY_PATH_OVERRIDE = prevOverride
+      if (prevDisable === undefined) delete process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY
+      else process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = prevDisable
+      getAutoMemPath.cache.clear?.()
+    }
+  })
 })
 
 describe('channels', () => {
@@ -351,6 +414,57 @@ describe('/api/ext endpoints', () => {
       expect(stats.hours).toHaveLength(24)
     } finally {
       stop()
+    }
+  })
+
+  it('resolves project context for GET /api/ext/memory and /api/ext/memory/search', async () => {
+    const trustedProj = join(root, 'http-mem-proj')
+    mkdirSync(trustedProj, { recursive: true })
+    writeFileSync(join(trustedProj, 'CLAUDE.md'), '# HTTP 项目\nHTTP 上下文索引关键词。\n')
+    const manager = new SessionManager({
+      spawn: () => spawn(process.execPath, ['-e', ''], { stdio: ['pipe', 'pipe', 'pipe'] }),
+    })
+    const server = startWebServer(
+      {
+        host: '127.0.0.1',
+        port: 0,
+        token: TOKEN,
+        cookieKey: Buffer.alloc(32, 3),
+        workspace,
+        uploadsDir: join(configDir, 'web', 'uploads'),
+        configDir,
+        projectsDb: ':memory:',
+        folderTrust: { isTrusted: dir => dir === trustedProj, save: () => {} },
+      },
+      manager,
+      new Map(),
+      createServerLogger({ write: () => {} }),
+    )
+    const base = `http://127.0.0.1:${server.port}`
+    try {
+      const signIn = await fetch(`${base}/?token=${TOKEN}`, { redirect: 'manual' })
+      const cookie = (signIn.headers.get('set-cookie') ?? '').split(';')[0]!
+      const req = (method: string, path: string, body?: unknown) =>
+        fetch(`${base}${path}`, {
+          method,
+          headers: { cookie, origin: base, 'content-type': 'application/json' },
+          ...(body !== undefined && { body: JSON.stringify(body) }),
+        })
+      const created = (await (await req('POST', '/api/projects', { name: 'HTTP Mem', cwd: trustedProj })).json()) as { id: string }
+      await req('PUT', '/api/ext/memory', { key: 'sqlite', on: true })
+      const listed = (await (await req('GET', `/api/ext/memory?project=${encodeURIComponent(created.id)}`)).json()) as {
+        files: { id: string; kind: string; body: string }[]
+      }
+      const projMd = listed.files.find(f => f.kind === 'project')
+      expect(projMd?.body).toContain('HTTP 上下文索引关键词')
+      const searched = (await (
+        await req('GET', `/api/ext/memory/search?q=${encodeURIComponent('关键词')}&scope=all&project=${encodeURIComponent(created.id)}`)
+      ).json()) as { memory: { id: string }[] }
+      expect(searched.memory.map(m => m.id)).toContain(projMd!.id)
+    } finally {
+      ext.setMemoryToggle('sqlite', false)
+      resetSettingsCache()
+      server.stop(true)
     }
   })
 })

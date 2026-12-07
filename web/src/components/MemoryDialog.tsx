@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useState } from 'react'
-import { ext, type MemoryFile, type MemoryList, type MemorySnippet } from '../extApi'
+import { ext, type MemoryContext, type MemoryFile, type MemoryList, type MemorySessionHit, type MemorySnippet } from '../extApi'
 import { errorText, type ExtProps, Switch } from './extShared'
 
 const TITLES: Partial<Record<MemoryFile['kind'], string>> = {
@@ -71,35 +71,144 @@ function ago(z: ExtProps['z'], ms: number): string {
   return z(`${Math.round(min / 1440)} 天前更新`)
 }
 
+export function MemoryResults({
+  z,
+  q,
+  eff,
+  hits,
+  tHits,
+  m,
+  searching,
+  searchError,
+  title,
+  snippet,
+  previewQuery,
+  sessionTitle,
+  onSelect,
+  onOpenSession,
+}: {
+  z: ExtProps['z']
+  q: string
+  eff: 'all' | 'memory' | 'session'
+  hits: MemoryFile[]
+  tHits: MemorySessionHit[]
+  m: MemoryFile | undefined
+  searching: boolean
+  searchError?: string
+  title: (m: MemoryFile) => string
+  snippet: (m: MemoryFile) => ReactNode
+  previewQuery: string
+  sessionTitle?: (id: string) => string | undefined
+  onSelect: (id: string) => void
+  onOpenSession?: (id: string) => void
+}) {
+  return (
+    <div className="memgrid" style={m ? undefined : { gridTemplateColumns: 'minmax(0, 1fr)' }}>
+      <div className="memlist" id="memlist">
+        {hits.map(x => (
+          <button type="button" key={x.id} data-mem={x.id} aria-current={x.id === m?.id} onClick={() => onSelect(x.id)}>
+            {highlight(title(x), q)}
+            <small>{snippet(x)}</small>
+          </button>
+        ))}
+        {tHits.length > 0 && <div className="grp-h">{z('历史会话')}</div>}
+        {tHits.map((h, i) => {
+          const label = sessionTitle?.(h.session) || h.title || h.session
+          return (
+            <button type="button" key={`${h.session}-${i}`} data-memhit={h.session} onClick={() => onOpenSession?.(h.session)}>
+              {highlight(label, q)}
+              <small>{snippetNode(h)}</small>
+            </button>
+          )
+        })}
+        {!hits.length && !tHits.length && (
+          <p className="note" style={{ padding: '6px 8px' }}>
+            {searchError ??
+              (searching
+                ? z('加载中…')
+                : z(eff === 'session' && q.length < 2 ? '输入至少 2 个字搜索历史会话。' : '没有匹配的结果。'))}
+          </p>
+        )}
+      </div>
+      {m && (
+        <pre className="memview">
+          {emptyPreview(m) ? <span className="note">{z(emptyPreview(m)!)}</span> : highlight(m.body, previewQuery)}
+        </pre>
+      )}
+    </div>
+  )
+}
+
 /** Memory: CLAUDE.md files and auto memories, full-text search, auto memory and FTS switches. */
-export function MemoryBody({ z, lang, flash, onOpenSession }: ExtProps & { onOpenSession?: (id: string) => void }) {
+export function MemoryBody({
+  z,
+  lang,
+  flash,
+  sessionId,
+  sessionTitle,
+  projectId,
+  onOpenSession,
+}: ExtProps & { projectId?: string; onOpenSession?: (id: string) => void }) {
   const [data, setData] = useState<MemoryList>()
   const [error, setError] = useState<string>()
   const [query, setQuery] = useState('')
   const [scope, setScope] = useState<'all' | 'memory' | 'session'>('all')
   const [open, setOpen] = useState<string>()
-  const [fts, setFts] = useState<{ q: string; memory: (MemorySnippet & { id: string })[]; sessions: (MemorySnippet & { session: string })[] }>()
-  const load = () => ext.memory().then(setData, e => setError(errorText(e)))
+  const [fts, setFts] = useState<{
+    q: string
+    scope: 'all' | 'memory' | 'session'
+    memory: (MemorySnippet & { id: string })[]
+    sessions: MemorySessionHit[]
+  }>()
+  const [searchError, setSearchError] = useState<string>()
+  const ctx: MemoryContext | undefined = sessionId || projectId ? { sessionId, projectId } : undefined
+  const load = () => ext.memory(ctx).then(setData, e => setError(errorText(e)))
   useEffect(() => {
-    void load()
-  }, [])
+    let cancelled = false
+    setError(undefined)
+    ext.memory(sessionId || projectId ? { sessionId, projectId } : undefined).then(
+      next => {
+        if (!cancelled) setData(next)
+      },
+      e => {
+        if (!cancelled) setError(errorText(e))
+      },
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [sessionId, projectId])
   const q = query.trim()
   const sq = !!data?.sqlite
   const eff = sq ? scope : 'memory'
   useEffect(() => {
+    setSearchError(undefined)
     if (!sq || q.length < 2) return
+    let cancelled = false
+    const memCtx = sessionId || projectId ? { sessionId, projectId } : undefined
     const timer = setTimeout(() => {
-      ext.searchMemory(q, scope).then(
+      ext.searchMemory(q, scope, memCtx).then(
         r => {
-          setFts({ q, memory: r.memory, sessions: r.sessions })
+          if (cancelled) return
+          setFts({ q, scope, memory: r.memory, sessions: r.sessions })
+          setSearchError(undefined)
           // A search refreshes the index; show its new size and time.
-          void load()
+          void ext.memory(memCtx).then(next => {
+            if (!cancelled) setData(next)
+          }, () => {})
         },
-        () => setFts(undefined),
+        e => {
+          if (cancelled) return
+          setFts(undefined)
+          setSearchError(errorText(e))
+        },
       )
     }, 250)
-    return () => clearTimeout(timer)
-  }, [q, scope, sq])
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [q, scope, sq, sessionId, projectId])
   if (error) return <p className="note">{error}</p>
   if (!data) return <p className="note">{z('加载中…')}</p>
 
@@ -113,7 +222,8 @@ export function MemoryBody({ z, lang, flash, onOpenSession }: ExtProps & { onOpe
         : `${dt.getMonth() + 1}月${dt.getDate()}日`
     return `${z('自动记忆')} · ${date}`
   }
-  const ftsNow = fts && fts.q === q ? fts : undefined
+  const ftsNow = fts && fts.q === q && fts.scope === scope ? fts : undefined
+  const searching = sq && q.length >= 2 && !ftsNow && !searchError
   const words = queryWords(q)
   // Index hits first in rank order, then files that contain every word.
   const rank = (x: MemoryFile) => ftsNow?.memory.findIndex(h => h.id === x.id) ?? -1
@@ -147,6 +257,8 @@ export function MemoryBody({ z, lang, flash, onOpenSession }: ExtProps & { onOpe
     }
   }
   const index = data.index
+  const ftsHit = m ? ftsNow?.memory.find(h => h.id === m.id) : undefined
+  const previewQuery = m && ftsHit && !matchRanges(m.body, q).length ? snippetParts(ftsHit)[1] || q : q
   return (
     <>
       <div className="memsearch">
@@ -196,31 +308,22 @@ export function MemoryBody({ z, lang, flash, onOpenSession }: ExtProps & { onOpe
           <span>{z('关闭时只搜记忆文件；打开后也能搜历史会话内容（memory.sqlite.enabled）')}</span>
         )}
       </div>
-      <div className="memgrid">
-        <div className="memlist" id="memlist">
-          {hits.map(x => (
-            <button type="button" key={x.id} data-mem={x.id} aria-current={x.id === m?.id} onClick={() => setOpen(x.id)}>
-              {highlight(title(x), q)}
-              <small>{snippet(x)}</small>
-            </button>
-          ))}
-          {tHits.length > 0 && <div className="grp-h">{z('历史会话')}</div>}
-          {tHits.map((h, i) => (
-            <button type="button" key={`${h.session}-${i}`} data-memhit={h.session} onClick={() => onOpenSession?.(h.session)}>
-              {h.session}
-              <small>{snippetNode(h)}</small>
-            </button>
-          ))}
-          {!hits.length && !tHits.length && (
-            <p className="note" style={{ padding: '6px 8px' }}>
-              {z(eff === 'session' && q.length < 2 ? '输入至少 2 个字搜索历史会话。' : '没有匹配的结果。')}
-            </p>
-          )}
-        </div>
-        <pre className="memview">
-          {m && emptyPreview(m) ? <span className="note">{z(emptyPreview(m)!)}</span> : m ? highlight(m.body, q) : ''}
-        </pre>
-      </div>
+      <MemoryResults
+        z={z}
+        q={q}
+        eff={eff}
+        hits={hits}
+        tHits={tHits}
+        m={m}
+        searching={searching}
+        searchError={searchError}
+        title={title}
+        snippet={snippet}
+        previewQuery={previewQuery}
+        sessionTitle={sessionTitle}
+        onSelect={setOpen}
+        onOpenSession={onOpenSession}
+      />
     </>
   )
 }

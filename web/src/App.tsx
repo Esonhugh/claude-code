@@ -2688,6 +2688,7 @@ export function App() {
           lang={lang}
           control={control}
           sessionId={state.view ?? undefined}
+          projectId={project?.id}
           sessionTitle={id => state.history.find(h => h.id === id)?.title}
           onClose={() => {
             setDialog(undefined)
@@ -2695,8 +2696,7 @@ export function App() {
           }}
           onUseSkill={useSkill}
           onOpenSession={id => {
-            const entry = state.history.find(h => h.id === id)
-            if (!entry) return
+            const entry = state.history.find(h => h.id === id) ?? { id, title: id, lastModified: Date.now() }
             setDialog(undefined)
             void openSession(entry)
           }}

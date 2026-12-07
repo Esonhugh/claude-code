@@ -97,6 +97,7 @@ export function AppDialog({
   lang,
   control,
   sessionId,
+  projectId,
   sessionTitle,
   onClose,
   onUseSkill,
@@ -109,6 +110,7 @@ export function AppDialog({
   /** Control requests to the session on screen, when it is running. */
   control?: Control
   sessionId?: string
+  projectId?: string
   sessionTitle?: (id: string) => string | undefined
   onClose: () => void
   onUseSkill: (name: string) => void
@@ -143,7 +145,7 @@ export function AppDialog({
         )}
         {kind === 'skills' && <SkillsBody {...props} onUse={onUseSkill} />}
         {kind === 'plugins' && <PluginsBody {...props} openai={settings.account?.provider === 'openai'} />}
-        {kind === 'memory' && <MemoryBody {...props} onOpenSession={onOpenSession} />}
+        {kind === 'memory' && <MemoryBody {...props} projectId={projectId} onOpenSession={onOpenSession} />}
         {kind === 'hooks' && (
           <Tabbed
             tabs={[
