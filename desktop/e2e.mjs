@@ -258,6 +258,17 @@ async function run() {
         return Boolean(menu.textContent?.includes('Kimi K3') && menu.querySelector('.mm-custom-input'));
       })()`),
     )
+    const pickerMetrics = await page(`(() => {
+      const menu = document.querySelector('.wl-models');
+      const row = menu?.querySelector('.mm-list button');
+      return {
+        menuHeight: menu?.getBoundingClientRect().height ?? 999,
+        rowHeight: row?.getBoundingClientRect().height ?? 999,
+      };
+    })()`)
+    if (pickerMetrics.menuHeight > 310 || pickerMetrics.rowHeight > 30) {
+      throw new Error(`model picker too tall: ${JSON.stringify(pickerMetrics)}`)
+    }
     if (seenGatewayHeaders.length < 2 || seenGatewayHeaders[0]['x-api-key'] !== 'sk-ant-desktop-e2e-gateway-key' || seenGatewayHeaders[1].authorization !== 'Bearer sk-ant-desktop-e2e-gateway-key') {
       throw new Error(`gateway headers mismatch: ${JSON.stringify(seenGatewayHeaders)}`)
     }

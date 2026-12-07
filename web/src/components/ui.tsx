@@ -147,15 +147,16 @@ export function FootMenu({
       const above = r.top - 8
       const below = window.innerHeight - r.bottom - 8
       const up = above >= below
+      const isModelMenu = Boolean(menuRef.current?.querySelector('.mm-effort, .mm-list'))
       setPlace({
         position: 'fixed',
         ...(right ? { left: 'auto', right: window.innerWidth - r.right } : { left: r.left }),
         ...(up ? { top: 'auto', bottom: window.innerHeight - r.top + 6 } : { bottom: 'auto', top: r.bottom + 6 }),
-        maxHeight: Math.min(440, Math.max(0, (up ? above : below) - 6)),
+        maxHeight: Math.min(isModelMenu ? 310 : 440, Math.max(0, (up ? above : below) - 6)),
       })
     }
     const onScroll = (e: Event) => {
-      if (e.target !== menuRef.current) update()
+      if (!menuRef.current?.contains(e.target as Node)) update()
     }
     update()
     window.addEventListener('resize', update)

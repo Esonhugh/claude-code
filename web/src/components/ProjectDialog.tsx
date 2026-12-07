@@ -126,40 +126,42 @@ function WorkerModelMenu({
           }
         }}
       />
-      {menu.shown.length === 0 && trimmedQuery ? (
-        <div className="mm-empty">{t('noModelsMatch', { q: trimmedQuery })}</div>
-      ) : (
-        menu.shown.map(m => (
+      <div className="mm-list">
+        {menu.shown.length === 0 && trimmedQuery ? (
+          <div className="mm-empty">{t('noModelsMatch', { q: trimmedQuery })}</div>
+        ) : (
+          menu.shown.map(m => (
+            <button
+              type="button"
+              role="menuitemradio"
+              key={m.value ?? ''}
+              aria-checked={workerModel === m.value}
+              onClick={() => {
+                onModel(m.value)
+                close()
+              }}
+            >
+              <span className="mm-name">{m.label || t('inheritModel')}</span>
+            </button>
+          ))
+        )}
+        {canQuickUseCustom && (
           <button
             type="button"
             role="menuitemradio"
-            key={m.value ?? ''}
-            aria-checked={workerModel === m.value}
-            onClick={() => {
-              onModel(m.value)
-              close()
-            }}
+            className="mm-custom-pick"
+            aria-checked="false"
+            onClick={() => applyCustom(trimmedQuery)}
           >
-            {m.label || t('inheritModel')}
+            <span className="mm-name">{t('useCustomModel', { model: trimmedQuery })}</span>
           </button>
-        ))
-      )}
-      {canQuickUseCustom && (
-        <button
-          type="button"
-          role="menuitemradio"
-          className="mm-custom-pick"
-          aria-checked="false"
-          onClick={() => applyCustom(trimmedQuery)}
-        >
-          {t('useCustomModel', { model: trimmedQuery })}
-        </button>
-      )}
-      {menu.hidden > 0 && (
-        <button type="button" className="mm-more" onClick={() => setMoreModels(true)}>
-          {t('moreModels', { n: String(menu.hidden) })} <span aria-hidden="true">›</span>
-        </button>
-      )}
+        )}
+        {menu.hidden > 0 && (
+          <button type="button" className="mm-more" onClick={() => setMoreModels(true)}>
+            {t('moreModels', { n: String(menu.hidden) })} <span aria-hidden="true">›</span>
+          </button>
+        )}
+      </div>
       <div className="mm-custom">
         <input
           className="mm-custom-input"

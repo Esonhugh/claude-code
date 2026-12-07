@@ -175,8 +175,23 @@ describe('effectiveEffort and ModelMenu highlighting', () => {
       }),
     )
     expect(html).toMatch(/role="radio"[^>]*aria-checked="true"[^>]*>medium</)
+    expect(html).toContain('class="mm-list"')
     expect(html).toContain('class="mm-custom"')
     expect(html).toContain('class="mm-custom-input"')
+    expect(html).not.toContain('<div class="mh">Model</div>')
+
+    const headed = renderToStaticMarkup(
+      react.createElement(ModelMenu, {
+        t,
+        heading: 'Custom heading',
+        model: 'default',
+        effort: undefined,
+        models,
+        onModel: () => {},
+        close: () => {},
+      }),
+    )
+    expect(headed).toContain('<div class="mh">Custom heading</div>')
   })
 
   it('validates custom model names and marks an unlisted custom model active', () => {
@@ -196,7 +211,7 @@ describe('effectiveEffort and ModelMenu highlighting', () => {
         close: () => {},
       }),
     )
-    expect(html).toContain('aria-checked="true">custom-gateway-model<small>Custom model</small>')
+    expect(html).toContain('aria-checked="true"><span class="mm-name">custom-gateway-model</span><small>Custom model</small>')
     expect(html).toContain('value="custom-gateway-model"')
   })
 })

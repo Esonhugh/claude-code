@@ -206,7 +206,7 @@ export function ModelMenu({
   }
   return (
     <>
-      <div className="mh">{heading ?? t('modelGroup')}</div>
+      {(heading || locked || models.length === 0) && <div className="mh">{heading ?? t('modelGroup')}</div>}
       {!locked && models.length > 0 && (
         <input
           className="mm-search"
@@ -230,59 +230,61 @@ export function ModelMenu({
           }}
         />
       )}
-      {shown.length === 0 && !showActiveCustom && trimmedQuery ? (
-        <div className="mm-empty">{t('noModelsMatch', { q: trimmedQuery })}</div>
-      ) : (
-        shown.map(m => (
+      <div className="mm-list">
+        {shown.length === 0 && !showActiveCustom && trimmedQuery ? (
+          <div className="mm-empty">{t('noModelsMatch', { q: trimmedQuery })}</div>
+        ) : (
+          shown.map(m => (
+            <button
+              type="button"
+              role="menuitemradio"
+              key={m.value}
+              disabled={locked}
+              aria-checked={current?.value === m.value}
+              onClick={() => {
+                onModel(m.value)
+                close()
+              }}
+            >
+              <span className="mm-name">{modelName(m.value, models) ?? m.displayName}</span>
+              {modelHint(m) && <small title={modelHint(m)}>{modelHint(m)}</small>}
+            </button>
+          ))
+        )}
+        {showActiveCustom && (
           <button
             type="button"
             role="menuitemradio"
-            key={m.value}
+            key={`custom:${activeCustom}`}
             disabled={locked}
-            aria-checked={current?.value === m.value}
+            aria-checked="true"
             onClick={() => {
-              onModel(m.value)
+              onModel(activeCustom!)
               close()
             }}
           >
-            {modelName(m.value, models) ?? m.displayName}
-            {modelHint(m) && <small title={modelHint(m)}>{modelHint(m)}</small>}
+            <span className="mm-name">{activeCustom}</span>
+            <small>{t('customModel')}</small>
           </button>
-        ))
-      )}
-      {showActiveCustom && (
-        <button
-          type="button"
-          role="menuitemradio"
-          key={`custom:${activeCustom}`}
-          disabled={locked}
-          aria-checked="true"
-          onClick={() => {
-            onModel(activeCustom!)
-            close()
-          }}
-        >
-          {activeCustom}
-          <small>{t('customModel')}</small>
-        </button>
-      )}
-      {canQuickUseCustom && (
-        <button
-          type="button"
-          role="menuitemradio"
-          className="mm-custom-pick"
-          aria-checked="false"
-          onClick={() => applyCustom(trimmedQuery)}
-        >
-          {t('useCustomModel', { model: trimmedQuery })}
-          <small>{t('customModel')}</small>
-        </button>
-      )}
-      {!trimmedQuery && shown.length < models.length && (
-        <button type="button" className="mm-more" aria-expanded={false} onClick={() => setExpanded(true)}>
-          {t('moreModels', { n: String(models.length - shown.length) })} <span aria-hidden="true">›</span>
-        </button>
-      )}
+        )}
+        {canQuickUseCustom && (
+          <button
+            type="button"
+            role="menuitemradio"
+            className="mm-custom-pick"
+            aria-checked="false"
+            onClick={() => applyCustom(trimmedQuery)}
+          >
+            <span className="mm-name">{t('useCustomModel', { model: trimmedQuery })}</span>
+            <small>{t('customModel')}</small>
+          </button>
+        )}
+        {!trimmedQuery && shown.length < models.length && (
+          <button type="button" className="mm-more" aria-expanded={false} onClick={() => setExpanded(true)}>
+            {t('moreModels', { n: String(models.length - shown.length) })} <span aria-hidden="true">›</span>
+          </button>
+        )}
+      </div>
       {!locked && (
         <div className="mm-custom">
           <input
