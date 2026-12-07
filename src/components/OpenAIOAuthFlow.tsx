@@ -81,9 +81,47 @@ export function OpenAIOAuthFlow(props: {
     }
   }, [])
 
+  const handleBackToChoose = React.useCallback(() => {
+    currentOAuthCancellationRef.current?.cancel()
+    currentOAuthCancellationRef.current = null
+    currentDeviceCodeAbortRef.current?.abort()
+    currentDeviceCodeAbortRef.current = null
+    setStatus({ state: 'choose' })
+  }, [])
+
   useInput((input, key) => {
-    if ((key.ctrl && input === 'c') || key.escape) {
+    if (key.ctrl && input === 'c') {
       handleExit()
+      return
+    }
+    if (key.escape) {
+      if (
+        status.state === 'api_key' ||
+        status.state === 'waiting' ||
+        status.state === 'device_code_waiting'
+      ) {
+        handleBackToChoose()
+      } else {
+        handleExit()
+      }
+      return
+    }
+    if (
+      status.state === 'waiting' &&
+      status.authUrl &&
+      !key.ctrl &&
+      !key.meta &&
+      input.toLowerCase() === 'c'
+    ) {
+      const url = status.authUrl
+      setStatus({ state: 'waiting', authUrl: url, clipboard: 'pending' })
+      void copyOpenAIAuthUrlToClipboard(url).then(copied => {
+        setStatus(current =>
+          current.state === 'waiting' && current.authUrl === url
+            ? { ...current, clipboard: copied ? 'copied' : 'failed' }
+            : current,
+        )
+      })
     }
   })
 
@@ -230,6 +268,7 @@ export function OpenAIOAuthFlow(props: {
             onChange={handleMethod}
             onCancel={handleExit}
           />
+          <Text dimColor>Enter to confirm · Esc to cancel</Text>
         </>
       ) : null}
 
@@ -259,9 +298,11 @@ export function OpenAIOAuthFlow(props: {
               }
               columns={80}
               mask="*"
+              disableEscapeDoublePress
               onExit={handleExit}
             />
           </Box>
+          <Text dimColor>Enter to save · Esc to go back · Ctrl+C to cancel</Text>
         </>
       ) : null}
 
@@ -279,11 +320,14 @@ export function OpenAIOAuthFlow(props: {
             <Text dimColor>Copying login URL to clipboard...</Text>
           ) : null}
           {status.clipboard === 'copied' ? (
-            <Text color="success">Login URL copied to clipboard.</Text>
+            <Text color="success">✓ Copied URL to clipboard.</Text>
           ) : null}
           {status.clipboard === 'failed' ? (
             <Text dimColor>Could not copy URL to clipboard. Copy the URL above manually.</Text>
           ) : null}
+          <Text dimColor>
+            {status.authUrl ? 'c to copy URL · ' : ''}Esc to go back · Ctrl+C to cancel
+          </Text>
         </>
       ) : null}
 
@@ -296,6 +340,7 @@ export function OpenAIOAuthFlow(props: {
           <Text>Enter this one-time code:</Text>
           {status.userCode ? <Text color="permission">{status.userCode}</Text> : null}
           <Text dimColor>Never share this code. It expires after 15 minutes.</Text>
+          <Text dimColor>Esc to go back · Ctrl+C to cancel</Text>
         </>
       ) : null}
 

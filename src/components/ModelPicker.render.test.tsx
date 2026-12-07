@@ -148,3 +148,68 @@ test('/model search shows empty state on no matches and Esc clears filter before
     instance.unmount()
   }
 })
+
+test('/model does not drop characters on fast /haiku input and closes on 1 Esc when empty or 2 Esc when non-empty', async () => {
+  const stdout = Object.assign(new PassThrough(), { columns: 140, rows: 40, isTTY: false })
+  let output = ''
+  stdout.on('data', chunk => { output += chunk.toString() })
+  stdout.resume()
+  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode() {}, ref() {}, unref() {} })
+  const picks: string[] = []
+  let cancelled = 0
+  const instance = await render(
+    <AppStateProvider>
+      <KeybindingSetup>
+        <ModelPicker
+          initial={null}
+          onSelect={model => picks.push(`default:${model}`)}
+          onSelectForSession={model => picks.push(`session:${model}`)}
+          onCancel={() => { cancelled += 1 }}
+          isStandaloneCommand
+        />
+      </KeybindingSetup>
+    </AppStateProvider>,
+    { stdout: stdout as unknown as NodeJS.WriteStream, stdin: stdin as unknown as NodeJS.ReadStream, patchConsole: false, exitOnCtrlC: false },
+  )
+  const settle = () => new Promise(resolve => setTimeout(resolve, 60))
+  try {
+    await settle()
+
+    // Empty search box: '/' then single Esc immediately closes picker
+    stdin.write('/')
+    await settle()
+    expect(stripAnsi(output)).toContain('Esc to cancel')
+    stdin.write('\x1b')
+    await settle()
+    expect(cancelled).toBe(1)
+
+    // Fast batched '/haiku' input must preserve all characters and not drop 'h'
+    stdin.write('/haiku')
+    await settle()
+    expect(stripAnsi(output)).toContain('haiku')
+    expect(picks).toEqual([])
+
+    // Non-empty search box: 1st Esc clears query, 2nd Esc immediately closes (not 3)
+    stdin.write('\x1b')
+    await settle()
+    expect(cancelled).toBe(1)
+    stdin.write('\x1b')
+    await settle()
+    expect(cancelled).toBe(2)
+
+    // Rapid sequential '/' + 's' + 'onnet' without waiting between '/' and 's'
+    // must enter search mode and must not trigger session-only pick
+    stdin.write('/')
+    stdin.write('s')
+    stdin.write('onnet')
+    await settle()
+    expect(picks).toEqual([])
+    stdin.write('\r')
+    await settle()
+    stdin.write('\r')
+    await settle()
+    expect(picks).toEqual(['default:sonnet'])
+  } finally {
+    instance.unmount()
+  }
+})

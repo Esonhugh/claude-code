@@ -92,6 +92,11 @@ if (process.env[childFlag] === undefined) {
     else expect(text).not.toContain('Trusting this folder loads')
   })
 
+  test('shows arrow-key selection hint alongside Enter and Esc', async () => {
+    const text = await dialog()
+    expect(text).toContain('↑/↓ to select · Enter to confirm · Esc to cancel')
+  })
+
   test('a bare Enter exits and says the folder is not trusted', async () => {
     shutdowns.length = 0
     await dialog('\r')

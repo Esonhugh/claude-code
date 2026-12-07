@@ -14,7 +14,7 @@ import { tilde } from '../files'
 import type { Lang } from '../i18n'
 import type { SessionEnv } from '../protocol'
 import { groupSidebar, type HistoryEntry } from '../store'
-import { Clawd, readStored, type T, writeStored } from './ui'
+import { Clawd, isDesktop, readStored, type T, writeStored } from './ui'
 
 const COLLAPSED_KEY = 'claude-web-collapsed'
 // Folders after the first few start collapsed until the user opens them.
@@ -242,12 +242,18 @@ export function Sidebar({
     card.style.top = `${Math.min(tip.top, innerHeight - card.offsetHeight - 8)}px`
   }, [tip, peerAddress])
 
-  // ---- right-click menu ----
+  // ---- right-click / actions menu ----
   const closeMenu = () => setMenu(null)
-  const openMenu = (e: ReactMouseEvent, target: Pick<Menu, 'kind'> & Partial<Menu>) => {
+  const openMenu = (
+    e: ReactMouseEvent,
+    target: Pick<Menu, 'kind'> & Partial<Menu>,
+    anchor?: { x: number; y: number },
+  ) => {
     e.preventDefault()
     hideTip(0)
-    setMenu({ ...target, x: e.clientX, y: e.clientY, step: 'main' } as Menu)
+    const x = anchor?.x ?? e.clientX
+    const y = anchor?.y ?? e.clientY
+    setMenu({ ...target, x, y, step: 'main' } as Menu)
   }
   useLayoutEffect(() => {
     const el = menuRef.current
@@ -418,18 +424,37 @@ export function Sidebar({
             </span>
           </button>
         )}
-        <button
-          type="button"
-          className="pin-b"
-          aria-label={pinLabel}
-          title={pinLabel}
-          onClick={() => {
-            const next = !entry.pinnedAt
-            patch(entry, { pinned: next }, { pinnedAt: next ? Date.now() : undefined }).catch(fail)
-          }}
-        >
-          {pinned ? '✕' : '⇡'}
-        </button>
+        {renaming !== entry.id && (
+          <>
+            <button
+              type="button"
+              className="pin-b"
+              aria-label={pinLabel}
+              title={pinLabel}
+              onClick={() => {
+                const next = !entry.pinnedAt
+                patch(entry, { pinned: next }, { pinnedAt: next ? Date.now() : undefined }).catch(fail)
+              }}
+            >
+              {pinned ? '✕' : '⇡'}
+            </button>
+            <button
+              type="button"
+              className="more"
+              aria-label={t('sessionActions')}
+              title={t('sessionActions')}
+              aria-haspopup="menu"
+              onClick={e => {
+                // The menu's own outside-click listener must not see this click.
+                e.stopPropagation()
+                const r = e.currentTarget.getBoundingClientRect()
+                openMenu(e, { kind: 'sess', entry }, { x: r.right, y: r.bottom + 2 })
+              }}
+            >
+              ⋯
+            </button>
+          </>
+        )}
       </div>
     )
   }
@@ -664,6 +689,8 @@ export function Sidebar({
     )
   }
 
+  const appLabel = isDesktop() ? 'claude desktop' : 'claude web'
+
   return (
     <aside ref={asideRef} className={`sessions sidebar${open ? ' open' : ''}`} id="sessions" aria-label={t('sessionGroup')}>
       <div className="head">
@@ -672,7 +699,7 @@ export function Sidebar({
         ) : <Clawd />}
         <div className="wordmark">
           <b>{uiName}</b>
-          <small>{env.version ? `v${env.version} · claude web` : 'claude web'}</small>
+          <small>{env.version ? `v${env.version} · ${appLabel}` : appLabel}</small>
         </div>
       </div>
       <div className="tools">
@@ -733,7 +760,18 @@ export function Sidebar({
           </button>
         )}
       </div>
-      <div className="foot">{account}</div>
+      <div className="foot">
+        <div className="foot-main">{account}</div>
+        <button
+          type="button"
+          className="foot-settings"
+          aria-label={t('settings')}
+          title={t('settings')}
+          onClick={() => onDialog('settings')}
+        >
+          ⚙
+        </button>
+      </div>
       {tip &&
         createPortal(
           <div

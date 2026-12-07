@@ -55,6 +55,7 @@ export type Props = {
   commands: Command[]
   verbose: boolean
   inProgressToolUseIDs: Set<string>
+  pendingPermissionToolUseIDs?: ReadonlySet<string>
   progressMessagesForMessage: ProgressMessage[]
   shouldAnimate: boolean
   shouldShowDot: boolean
@@ -80,6 +81,7 @@ function MessageImpl({
   commands,
   verbose,
   inProgressToolUseIDs,
+  pendingPermissionToolUseIDs,
   progressMessagesForMessage,
   shouldAnimate,
   shouldShowDot,
@@ -114,6 +116,7 @@ function MessageImpl({
               commands={commands}
               verbose={verbose}
               inProgressToolUseIDs={inProgressToolUseIDs}
+              pendingPermissionToolUseIDs={pendingPermissionToolUseIDs}
               progressMessagesForMessage={progressMessagesForMessage}
               shouldAnimate={shouldAnimate}
               shouldShowDot={shouldShowDot}
@@ -349,6 +352,7 @@ function AssistantMessageBlock({
   commands,
   verbose,
   inProgressToolUseIDs,
+  pendingPermissionToolUseIDs,
   progressMessagesForMessage,
   shouldAnimate,
   shouldShowDot,
@@ -377,6 +381,7 @@ function AssistantMessageBlock({
   commands: Command[]
   verbose: boolean
   inProgressToolUseIDs: Set<string>
+  pendingPermissionToolUseIDs?: ReadonlySet<string>
   progressMessagesForMessage: ProgressMessage[]
   shouldAnimate: boolean
   shouldShowDot: boolean
@@ -418,6 +423,7 @@ function AssistantMessageBlock({
           commands={commands}
           verbose={verbose}
           inProgressToolUseIDs={inProgressToolUseIDs}
+          pendingPermissionToolUseIDs={pendingPermissionToolUseIDs}
           progressMessagesForMessage={progressMessagesForMessage}
           shouldAnimate={shouldAnimate}
           shouldShowDot={shouldShowDot}

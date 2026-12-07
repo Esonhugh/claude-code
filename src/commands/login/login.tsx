@@ -36,12 +36,13 @@ export async function call(
   onDone: LocalJSXCommandOnDone,
   context: LocalJSXCommandContext,
 ): Promise<React.ReactNode> {
-  const isOpenAIProvider = isEnvTruthy(process.env.CLAUDE_CODE_USE_OPENAI)
-  const isGeminiProvider = isEnvTruthy(process.env.CLAUDE_CODE_USE_GEMINI)
+  const wasGeminiProvider = isEnvTruthy(process.env.CLAUDE_CODE_USE_GEMINI)
 
   return (
     <Login
       onDone={async success => {
+        const isOpenAIProvider = isEnvTruthy(process.env.CLAUDE_CODE_USE_OPENAI)
+        const isGeminiProvider = isEnvTruthy(process.env.CLAUDE_CODE_USE_GEMINI)
         if (shouldRunLoginSuccessSideEffects(success)) {
           context.onChangeAPIKey()
           // Signature-bearing blocks (thinking, connector_text) are bound to the API key —
@@ -93,7 +94,12 @@ export async function call(
             }
           }
         }
-        onDone(success ? 'Login successful' : 'Login interrupted')
+        const message = !success
+          ? 'Login interrupted'
+          : isGeminiProvider && !wasGeminiProvider
+            ? 'Gemini API key saved to ~/.gemini/auth.json and activated for this session (set CLAUDE_CODE_USE_GEMINI=1 for future sessions)'
+            : 'Login successful'
+        onDone(message)
       }}
     />
   )
@@ -106,12 +112,17 @@ export function Login(props: {
   const mainLoopModel = useMainLoopModel()
   const isOpenAIProvider = isEnvTruthy(process.env.CLAUDE_CODE_USE_OPENAI)
   const isGeminiProvider = isEnvTruthy(process.env.CLAUDE_CODE_USE_GEMINI)
+  const [consoleFlowOwnsEsc, setConsoleFlowOwnsEsc] = React.useState(false)
+  const childOwnsEsc =
+    isOpenAIProvider || isGeminiProvider || consoleFlowOwnsEsc
 
   return (
     <Dialog
       title="Login"
       onCancel={() => props.onDone(false, mainLoopModel)}
       color="permission"
+      isCancelActive={!childOwnsEsc}
+      hideInputGuide={childOwnsEsc}
       inputGuide={exitState =>
         exitState.pending ? (
           <Text>Press {exitState.keyName} again to exit</Text>
@@ -138,6 +149,8 @@ export function Login(props: {
       ) : (
         <ConsoleOAuthFlow
           onDone={() => props.onDone(true, mainLoopModel)}
+          onCancel={() => props.onDone(false, mainLoopModel)}
+          onOwnsEscChange={setConsoleFlowOwnsEsc}
           startingMessage={props.startingMessage}
         />
       )}

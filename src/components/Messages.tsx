@@ -38,6 +38,7 @@ import {
   buildMessageLookups,
   createAssistantMessage,
   deriveUUID,
+  EMPTY_STRING_SET,
   getMessagesForCompactDisplay,
   getToolUseID,
   getToolUseIDs,
@@ -773,6 +774,14 @@ const MessagesImpl = ({
     [tools],
   )
 
+  const pendingPermissionToolUseIDs = useMemo(
+    () =>
+      toolUseConfirmQueue.length === 0
+        ? EMPTY_STRING_SET
+        : new Set(toolUseConfirmQueue.map(confirm => confirm.toolUseID)),
+    [toolUseConfirmQueue],
+  )
+
   const canAnimate =
     (!toolJSX || !!toolJSX.shouldContinueAnimation) &&
     !toolUseConfirmQueue.length &&
@@ -839,6 +848,7 @@ const MessagesImpl = ({
           (cursor?.expanded === true && index === selectedIdx)
         }
         inProgressToolUseIDs={inProgressToolUseIDs}
+        pendingPermissionToolUseIDs={pendingPermissionToolUseIDs}
         streamingToolUseIDs={streamingToolUseIDs}
         screen={screen}
         canAnimate={canAnimate}

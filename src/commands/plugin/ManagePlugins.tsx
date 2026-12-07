@@ -582,6 +582,10 @@ export function ManagePlugins({
     onExit: () => {
       setIsSearchMode(false)
     },
+    onEscapeEmpty: () => {
+      setIsSearchMode(false)
+      setParentViewState({ type: 'menu' })
+    },
   })
   const [selectedPlugin, setSelectedPlugin] = useState<PluginState | null>(null)
 
@@ -678,10 +682,12 @@ export function ManagePlugins({
       viewState.type === 'mcp-tool-detail'
     ) {
       setViewState({ type: 'mcp-tools', client: viewState.client })
+    } else if (viewState === 'plugin-list' && searchQuery.length > 0) {
+      setSearchQuery('')
     } else {
       setParentViewState({ type: 'menu' })
     }
-  }, [viewState, setParentViewState, setResult, onManageComplete])
+  }, [viewState, searchQuery, setSearchQuery, setParentViewState, setResult, onManageComplete])
 
   // Escape when not in search mode - go back.
   // Excludes confirm-project-uninstall (has its own confirm:no handler in
@@ -2156,9 +2162,9 @@ export function ManagePlugins({
       }
 
       // Enter search mode with '/' or any printable character (except navigation keys)
-      if (input === '/' && keyIsNotCtrlOrMeta) {
+      if (input.startsWith('/') && keyIsNotCtrlOrMeta) {
         setIsSearchMode(true)
-        setSearchQuery('')
+        setSearchQuery(input.slice(1))
         setSelectedIndex(0)
       } else if (
         keyIsNotCtrlOrMeta &&
@@ -3146,7 +3152,7 @@ export function ManagePlugins({
               action="confirm:no"
               context="Confirmation"
               fallback="Esc"
-              description="go back"
+              description={searchQuery ? 'clear' : 'go back'}
             />
           </Byline>
         </Text>

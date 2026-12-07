@@ -292,7 +292,7 @@ export function TrustDialog({ onDone, commands }: Props): React.ReactNode {
           {exitState.pending ? (
             <>Press {exitState.keyName} again to exit</>
           ) : (
-            <>Enter to confirm · Esc to cancel</>
+            <>↑/↓ to select · Enter to confirm · Esc to cancel</>
           )}
         </Text>
       </Box>

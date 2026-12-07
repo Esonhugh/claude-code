@@ -5,7 +5,7 @@ import type { ModelOption } from '../protocol'
 import { effortChoices, shownModels } from './Composer'
 import { Dialog } from './Dialog'
 import { configSummary, useProfiles } from './SessionConfig'
-import { FootMenu, type T } from './ui'
+import { canPickDirectory, FootMenu, pickDirectory, type T } from './ui'
 
 /** The task default model choices; null inherits the coordinator's model (CLAUDE_CODE_SUBAGENT_MODEL unset). */
 export const WORKER_MODELS: { value: string | null; label: string }[] = [
@@ -241,18 +241,37 @@ export function ProjectDialog({
           {project ? (
             <span className="mono pj-cwd">{tilde(project.cwd)}</span>
           ) : (
-            <input
-              id="pj-path"
-              className="mono"
-              value={cwd}
-              required
-              style={{ width: 240 }}
-              aria-label={t('projectFolder')}
-              onChange={e => {
-                setCwd(e.target.value)
-                setTrustDir(undefined)
-              }}
-            />
+            <div className="pj-path-row">
+              <input
+                id="pj-path"
+                className="mono"
+                value={cwd}
+                required
+                style={{ width: canPickDirectory() ? 190 : 240 }}
+                aria-label={t('projectFolder')}
+                onChange={e => {
+                  setCwd(e.target.value)
+                  setTrustDir(undefined)
+                }}
+              />
+              {canPickDirectory() && (
+                <button
+                  type="button"
+                  className="btn"
+                  data-pick-dir
+                  onClick={() => {
+                    const initial = cwd.trim().startsWith('~') ? workspace : cwd.trim() || workspace
+                    void pickDirectory(initial).then(dir => {
+                      if (!dir) return
+                      setCwd(dir)
+                      setTrustDir(undefined)
+                    })
+                  }}
+                >
+                  {t('browseFolder')}
+                </button>
+              )}
+            </div>
           )}
         </div>
         <div className="setrow col">

@@ -185,7 +185,7 @@ describe('Tmux in the chat details sidebar', () => {
     const html = await render({ sessionId: 's1', toolUseId: 'capture' })
     expect(html).toContain('class="side open"')
     expect(html).toMatch(/aria-selected="true"[^>]*>Tmux<\/button>/)
-    expect(html).toMatch(/aria-selected="false"[^>]*>Files/)
+    expect(html).toMatch(/aria-selected="false"[^>]*>sideFiles/)
     expect(html).toContain('&lt;b&gt;one&lt;/b&gt;\ntwo</pre>')
     expect(html).toContain('tmuxResultJson')
     expect(html).not.toContain('class="filelist"')
@@ -223,7 +223,7 @@ describe('Tmux in the chat details sidebar', () => {
   it('restores the real Files pane without a matching session and tool selection', async () => {
     for (const selection of [undefined, { sessionId: 'old', toolUseId: 'capture' }, { sessionId: 's1', toolUseId: 'read' }]) {
       const html = await render(selection)
-      expect(html).toMatch(/aria-selected="true"[^>]*>Files/)
+      expect(html).toMatch(/aria-selected="true"[^>]*>sideFiles/)
       expect(html).toContain('note.txt')
       expect(html).not.toContain('tmux-details')
     }
@@ -250,7 +250,7 @@ describe('Tmux in the chat details sidebar', () => {
     const html = render('mod:notes')
     const labels = [...html.matchAll(/role="tab"[^>]*>([^<]+)/g)].map(m => m[1])
     expect(labels.slice(-2)).toEqual(['GitHub', 'Notes'])
-    expect(labels.indexOf('Agents')).toBeLessThan(labels.indexOf('GitHub'))
+    expect(labels.indexOf('sideAgents')).toBeLessThan(labels.indexOf('GitHub'))
     expect(labels).not.toContain('Mods')
     expect(html).toMatch(/aria-selected="true"[^>]*>Notes/)
     expect(html).toContain('<span class="mono mod-plugin">notes</span>')
@@ -258,6 +258,42 @@ describe('Tmux in the chat details sidebar', () => {
     expect(html).toMatch(/<div hidden="">\s*<section class="mods-tab mod-pane"><header><b>GitHub</)
     expect(html).not.toMatch(/<div hidden="">\s*<section class="mods-tab mod-pane"><header><b>Notes</)
     expect(render('files')).toMatch(/<div hidden="">\s*<section class="mods-tab mod-pane"><header><b>Notes</)
-    expect(render('mod:gone')).toMatch(/aria-selected="true"[^>]*>Status/)
+    expect(render('mod:gone')).toMatch(/aria-selected="true"[^>]*>sideStatus/)
+  })
+
+  it('localizes built-in tabs and permission mode in Chinese while preserving English labels and desktop collapse button', async () => {
+    const react = await import('react')
+    ;(globalThis as { React?: unknown }).React ??= react
+    const { renderToStaticMarkup } = await import('react-dom/server')
+    const { SidePanel } = await import('./SidePanel')
+    const { initialState } = await import('../protocol')
+    const { translate } = await import('../i18n')
+    const nop = () => {}
+    const renderLang = (lang: 'en' | 'zh-Hans' | 'zh-Hant') => renderToStaticMarkup(react.createElement(SidePanel, {
+      t: ((key, vars) => translate(lang, key, vars)) as T, open: true, tab: 'status', setTab: nop, sessionId: 's1',
+      workspaceTreeSupported: true,
+      chat: { ...initialState, mode: 'readonly', permissionMode: 'default', start: 0 }, title: 'chat', models: [], statusText: 'idle',
+      agentsView: { kind: 'tree' }, setAgentsView: nop, setWorkflowId: nop, onOpenFile: nop, onStopTask: nop,
+      onSendTask: async () => {}, agentInput: { tools: {} as never, models: [] } as never,
+      onRequest: async () => ({}), onModsRequest: async () => ({}), onModCanvas: nop, onCloseTmux: nop, onClose: nop,
+    }))
+    const zh = renderLang('zh-Hans')
+    expect(zh).toContain('>状态</button>')
+    expect(zh).toContain('>会话文件</button>')
+    expect(zh).toContain('>工作区文件</button>')
+    expect(zh).toContain('>代理</button>')
+    expect(zh).toContain('手动确认模式')
+    expect(zh).not.toContain('manual mode on')
+    expect(zh).toContain('class="side-collapse"')
+    const hant = renderLang('zh-Hant')
+    expect(hant).toContain('>狀態</button>')
+    expect(hant).toContain('>工作階段檔案</button>')
+    expect(hant).toContain('>工作區檔案</button>')
+    expect(hant).not.toContain('manual mode on')
+    const en = renderLang('en')
+    expect(en).toContain('>Status</button>')
+    expect(en).toContain('>Files</button>')
+    expect(en).toContain('>Agents</button>')
+    expect(en).toContain('manual mode on')
   })
 })

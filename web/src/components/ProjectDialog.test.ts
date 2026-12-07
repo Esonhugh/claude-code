@@ -35,3 +35,37 @@ describe('taskDefaultMenu', () => {
     expect(empty.hidden).toBe(0)
   })
 })
+
+describe('ProjectDialog directory picker', () => {
+  it('shows Browse button next to folder input only when window.claudeDesktop.pickDirectory is available', async () => {
+    const react = await import('react')
+    ;(globalThis as { React?: unknown }).React ??= react
+    const { renderToStaticMarkup } = await import('react-dom/server')
+    const { ProjectDialog } = await import('./ProjectDialog')
+    const { translate } = await import('../i18n')
+    const render = (win: unknown) => {
+      const origWin = Object.getOwnPropertyDescriptor(globalThis, 'window')
+      const origDoc = Object.getOwnPropertyDescriptor(globalThis, 'document')
+      try {
+        Object.defineProperty(globalThis, 'window', { configurable: true, value: win })
+        Object.defineProperty(globalThis, 'document', { configurable: true, value: { activeElement: null } })
+        return renderToStaticMarkup(
+          react.createElement(ProjectDialog, {
+            t: (key, vars) => translate('en', key, vars),
+            workspace: '/tmp/proj',
+            models: [],
+            onSaved: () => {},
+            onClose: () => {},
+          }),
+        )
+      } finally {
+        if (origWin) Object.defineProperty(globalThis, 'window', origWin)
+        else Reflect.deleteProperty(globalThis, 'window')
+        if (origDoc) Object.defineProperty(globalThis, 'document', origDoc)
+        else Reflect.deleteProperty(globalThis, 'document')
+      }
+    }
+    expect(render({})).not.toContain('data-pick-dir')
+    expect(render({ claudeDesktop: { pickDirectory: async () => '/picked' } })).toContain('data-pick-dir')
+  })
+})

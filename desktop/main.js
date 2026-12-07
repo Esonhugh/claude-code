@@ -1,9 +1,16 @@
 import { execFile } from 'node:child_process'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, protocol, session, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, shell } from 'electron'
+import {
+  buildAppMenuTemplate,
+  buildPickDirectoryOptions,
+  createExternalNavigationHandler,
+  createFailOnce,
+  formatSidecarFailure,
+} from './shell.js'
 import { startSidecar } from './sidecar.js'
-import { isThemeMode, readThemeMode, windowBackground, writeThemeMode } from './theme.js'
+import { createThemeSync, initialThemeMode, isThemeMode, readSavedThemeMode, windowBackground, writeThemeMode } from './theme.js'
 
 const SCHEME = 'claude-app'
 const APP_ORIGIN = `${SCHEME}://app`
@@ -51,6 +58,7 @@ const isAppUrl = url => url === APP_ORIGIN || url.startsWith(APP_URL)
 
 let sidecar
 let stopped = false
+let syncTheme = () => {}
 // Session sockets by `<webContents id>:<page's socket number>`.
 const sockets = new Map()
 
@@ -83,19 +91,29 @@ ipcMain.on('socket:close', (event, n, code, reason) => {
   if (fromAppPage(event)) sockets.get(`${event.sender.id}:${n}`)?.close(code, reason)
 })
 
+ipcMain.handle('dialog:pickDirectory', async (event, defaultPath) => {
+  if (!fromAppPage(event)) return null
+  const win = BrowserWindow.fromWebContents(event.sender)
+  const options = buildPickDirectoryOptions(defaultPath)
+  const result = win && !win.isDestroyed() ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+  if (result.canceled || !result.filePaths.length) return null
+  return result.filePaths[0]
+})
+
 // The page's appearance setting, so native menus, dialogs and the title bar follow it.
 const themeFile = () => join(app.getPath('userData'), 'appearance.json')
 ipcMain.on('theme:set', (event, mode) => {
-  if (!fromAppPage(event) || !isThemeMode(mode) || nativeTheme.themeSource === mode) return
-  nativeTheme.themeSource = mode
-  try {
-    writeThemeMode(themeFile(), mode)
-  } catch (err) {
-    console.warn(`could not save the appearance: ${err.message}`)
-  }
+  if (!fromAppPage(event)) return
+  syncTheme(mode)
 })
 nativeTheme.on('updated', () => {
   for (const win of BrowserWindow.getAllWindows()) win.setBackgroundColor(windowBackground(nativeTheme.shouldUseDarkColors))
+})
+
+const handleExternalNavigation = createExternalNavigationHandler({
+  isAppUrl,
+  isHttp,
+  openExternal: url => shell.openExternal(url),
 })
 
 app.on('web-contents-created', (_event, contents) => {
@@ -104,33 +122,17 @@ app.on('web-contents-created', (_event, contents) => {
   contents.on('did-start-navigation', details => {
     if (details.isMainFrame && !details.isSameDocument) closeSockets(contents.id)
   })
-  contents.on('will-navigate', (event, url) => {
-    if (isAppUrl(url)) return
-    event.preventDefault()
-    if (isHttp(url)) void shell.openExternal(url)
-  })
-  contents.setWindowOpenHandler(({ url }) => {
-    if (isAppUrl(url)) return { action: 'allow' }
-    // Sign-in opens a blank tab and then points it at the provider; that goes to the browser.
-    if (url === '' || url === 'about:blank') return { action: 'allow', overrideBrowserWindowOptions: { show: false } }
-    if (isHttp(url)) void shell.openExternal(url)
-    return { action: 'deny' }
-  })
-  contents.on('did-create-window', child => {
-    if (child.webContents.getURL() !== 'about:blank' && child.webContents.getURL() !== '') return
-    child.webContents.on('did-start-navigation', ({ url, isMainFrame }) => {
-      if (!isMainFrame || !isHttp(url)) return
-      void shell.openExternal(url)
-      child.destroy()
-    })
-  })
+  handleExternalNavigation(contents)
 })
 
 function createWindow() {
   const win = new BrowserWindow({
     width: 1280,
     height: 860,
+    minWidth: 760,
+    minHeight: 540,
     show: false,
+    autoHideMenuBar: true,
     title: 'Claude Code',
     backgroundColor: windowBackground(nativeTheme.shouldUseDarkColors),
     webPreferences: {
@@ -144,10 +146,10 @@ function createWindow() {
   void win.loadURL(APP_URL)
 }
 
-function fail(message) {
-  dialog.showErrorBox('Claude Code', message)
-  app.exit(1)
-}
+const fail = createFailOnce({
+  showErrorBox: (title, message) => dialog.showErrorBox(title, message),
+  exit: code => app.exit(code),
+})
 
 if (!app.requestSingleInstanceLock()) {
   app.quit()
@@ -160,7 +162,11 @@ if (!app.requestSingleInstanceLock()) {
   })
 
   app.whenReady().then(async () => {
-    nativeTheme.themeSource = readThemeMode(themeFile())
+    const appearancePath = themeFile()
+    const initialSaved = readSavedThemeMode(appearancePath)
+    let startupTheme = initialSaved ?? initialThemeMode(appearancePath)
+    nativeTheme.themeSource = startupTheme
+    Menu.setApplicationMenu(Menu.buildFromTemplate(buildAppMenuTemplate(process.platform, app.name)))
     // The app's own page may ask (clipboard, notifications); frames from elsewhere may not.
     session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback, details) => {
       callback(isAppUrl(details.requestingUrl))
@@ -177,6 +183,7 @@ if (!app.requestSingleInstanceLock()) {
       callback({ requestHeaders })
     })
     const recent = []
+    let sidecarReady = false
     sidecar = startSidecar({
       command: sidecarCommand(),
       env: await loginShellEnv(),
@@ -187,7 +194,15 @@ if (!app.requestSingleInstanceLock()) {
         if (recent.length > 20) recent.shift()
       },
       onExit: (code, signal) => {
-        if (!stopped) fail(`claude stopped unexpectedly (${signal ?? code}).\n\n${recent.join('\n')}`)
+        if (!stopped) {
+          fail(
+            formatSidecarFailure({
+              kind: sidecarReady ? 'unexpected-exit' : 'startup',
+              reason: String(signal ?? code),
+              logs: recent,
+            }),
+          )
+        }
       },
     })
     protocol.handle(SCHEME, request =>
@@ -195,9 +210,39 @@ if (!app.requestSingleInstanceLock()) {
     )
     try {
       await sidecar.ready
+      sidecarReady = true
     } catch (err) {
-      return fail(`${err.message}\n\n${recent.join('\n')}`)
+      return fail(formatSidecarFailure({ kind: 'startup', reason: err?.message ?? String(err), logs: recent }))
     }
+    if (initialSaved === null) {
+      try {
+        const res = await sidecar.fetch(new Request(`${APP_URL}api/info`, { headers: { origin: APP_ORIGIN } }))
+        if (res.ok) {
+          const info = await res.json()
+          if (isThemeMode(info?.theme)) {
+            startupTheme = info.theme
+            nativeTheme.themeSource = startupTheme
+          }
+        }
+      } catch {
+        // Keep the dark startup default if /api/info is unavailable.
+      }
+    }
+    syncTheme = createThemeSync({
+      initialSaved,
+      startupTheme,
+      getNativeTheme: () => nativeTheme.themeSource,
+      setNativeTheme: mode => {
+        nativeTheme.themeSource = mode
+      },
+      save: mode => {
+        try {
+          writeThemeMode(themeFile(), mode)
+        } catch (err) {
+          console.warn(`could not save the appearance: ${err.message}`)
+        }
+      },
+    })
     createWindow()
   })
 

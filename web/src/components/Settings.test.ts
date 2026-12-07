@@ -126,3 +126,57 @@ describe('PlanLimits', () => {
     expect(render({ ...usage, source: 'claude' })).not.toContain('Available reset credits')
   })
 })
+
+describe('SettingsBody desktop mode', () => {
+  const renderSettings = async (desktop: boolean, lang: Lang = 'zh-Hans') => {
+    const { SettingsBody } = await import('./Settings')
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'window')
+    try {
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        value: desktop ? { claudeDesktop: {} } : {},
+      })
+      return renderToStaticMarkup(
+        React.createElement(SettingsBody, {
+          t: (key, vars) => translate(lang, key, vars),
+          lang,
+          setLang: () => {},
+          theme: 'dark',
+          setTheme: () => {},
+          palette: 'clay',
+          setPalette: () => {},
+          motion: 'system',
+          setMotion: () => {},
+          workspace: '/tmp/ws',
+          onSettings: () => {},
+          usage: { usage: async () => ({}), tools: {}, subagents: { total: 0, running: 0 }, live: false },
+          models: [],
+        }),
+      )
+    } finally {
+      if (original) Object.defineProperty(globalThis, 'window', original)
+      else Reflect.deleteProperty(globalThis, 'window')
+    }
+  }
+
+  it('hides web-only address and LAN rows on desktop and uses desktop copy with ~/.claude/desktop/', async () => {
+    const webHtml = await renderSettings(false, 'zh-Hans')
+    expect(webHtml).toContain('访问地址')
+    expect(webHtml).toContain('局域网访问')
+    expect(webHtml).toContain('浏览器')
+    expect(webHtml).not.toContain('data-desktop-config')
+
+    const desktopHtml = await renderSettings(true, 'zh-Hans')
+    expect(desktopHtml).not.toContain('访问地址')
+    expect(desktopHtml).not.toContain('局域网访问')
+    expect(desktopHtml).toContain('data-desktop-config')
+    expect(desktopHtml).toContain('~/.claude/desktop/')
+    expect(desktopHtml).toContain('窗口标题')
+    expect(desktopHtml).toContain('当前桌面应用')
+
+    const desktopEn = await renderSettings(true, 'en')
+    expect(desktopEn).not.toContain('LAN access')
+    expect(desktopEn).toContain('window title')
+    expect(desktopEn).toContain('~/.claude/desktop/')
+  })
+})

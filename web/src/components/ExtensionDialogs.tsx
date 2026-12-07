@@ -10,6 +10,7 @@ import {
   type PluginScope,
 } from '../extApi'
 import { type Control, errorText, type ExtProps, Switch } from './extShared'
+import { canPickDirectory, pickDirectory } from './ui'
 
 type McpServer = {
   name: string
@@ -590,6 +591,42 @@ function Problems({ z, data }: { z: ExtProps['z']; data: PluginList }) {
   )
 }
 
+/** Inline confirmation card shown before removing a marketplace across CLI, web and desktop. */
+export function MarketplaceRemoveConfirm({
+  z,
+  name,
+  affected,
+  busy = false,
+  onAccept,
+  onCancel,
+}: {
+  z: ExtProps['z']
+  name: string
+  affected: string[]
+  busy?: boolean
+  onAccept: () => void
+  onCancel: () => void
+}) {
+  return (
+    <div className="rw-confirm" role="alertdialog" data-mk-remove-confirm={name}>
+      <b>{z(`移除市场源 ${name}？`)}</b>
+      <span>
+        {affected.length
+          ? z(`将同时从命令行、网页版和桌面版移除此市场源及其已安装插件（${affected.join(', ')}），此操作不可撤销。`)
+          : z('将同时从命令行、网页版和桌面版移除此市场源，此操作不可撤销。')}
+      </span>
+      <div className="btns">
+        <button className="btn danger" type="button" data-mk-remove-accept={name} disabled={busy} onClick={onAccept}>
+          {z('确认移除')}
+        </button>
+        <button className="btn" type="button" onClick={onCancel}>
+          {z('取消')}
+        </button>
+      </div>
+    </div>
+  )
+}
+
 /** Plugins: installed and built-in / discover / marketplaces, plus Codex apps under the OpenAI provider. */
 export function PluginsBody({ z, flash, control, lang, openai }: ExtProps & { openai?: boolean }) {
   const [tab, setTab] = useState<'installed' | 'discover' | 'markets' | 'codex'>('installed')
@@ -600,6 +637,7 @@ export function PluginsBody({ z, flash, control, lang, openai }: ExtProps & { op
   const [source, setSource] = useState('')
   const [scope, setScope] = useState<InstallScope>('user')
   const [configuring, setConfiguring] = useState<string>()
+  const [confirmRemove, setConfirmRemove] = useState<string>()
   const load = () => ext.plugins().then(setData, e => setError(errorText(e)))
   useEffect(() => {
     void load()
@@ -797,37 +835,53 @@ export function PluginsBody({ z, flash, control, lang, openai }: ExtProps & { op
       <>
         <Problems z={z} data={{ ...data, errors: data.errors.filter(e => e.source === 'known_marketplaces.json'), notes: [] }} />
         <div>
-          {data.marketplaces.map(m => (
-            <div className="xrow" key={m.name}>
-              <div>
-                <b>{m.name}</b> {m.official && <span className="badge completed">{z('官方')}</span>}
-                <small className="mono">{m.url}</small>
-              </div>
-              <div className="acts">
-                <button
-                  className="btn"
-                  type="button"
-                  data-mk-refresh={m.name}
-                  disabled={!!busy}
-                  onClick={() => void run(m.name, () => ext.marketplace(m.name, 'refresh'), `已刷新 ${m.name}`)}
-                >
-                  {z('刷新')}
-                </button>
-                {!m.official && (
+          {data.marketplaces.map(m => {
+            const affected = data.installed.filter(p => p.marketplace === m.name).map(p => p.name)
+            return (
+              <div className="xrow" key={m.name}>
+                <div>
+                  <b>{m.name}</b> {m.official && <span className="badge completed">{z('官方')}</span>}
+                  <small className="mono">{m.url}</small>
+                </div>
+                <div className="acts">
                   <button
                     className="btn"
                     type="button"
-                    data-mk-remove={m.name}
-                    title={z('移除会同时从命令行、网页版和桌面版移除这个市场源及其插件')}
+                    data-mk-refresh={m.name}
                     disabled={!!busy}
-                    onClick={() => void run(m.name, () => ext.marketplace(m.name, 'remove'), removed(m.name))}
+                    onClick={() => void run(m.name, () => ext.marketplace(m.name, 'refresh'), `已刷新 ${m.name}`)}
                   >
-                    {z('移除')}
+                    {z('刷新')}
                   </button>
+                  {!m.official && confirmRemove !== m.name && (
+                    <button
+                      className="btn"
+                      type="button"
+                      data-mk-remove={m.name}
+                      title={z('移除会同时从命令行、网页版和桌面版移除这个市场源及其插件')}
+                      disabled={!!busy}
+                      onClick={() => setConfirmRemove(m.name)}
+                    >
+                      {z('移除')}
+                    </button>
+                  )}
+                </div>
+                {confirmRemove === m.name && (
+                  <MarketplaceRemoveConfirm
+                    z={z}
+                    name={m.name}
+                    affected={affected}
+                    busy={!!busy}
+                    onAccept={() => {
+                      setConfirmRemove(undefined)
+                      void run(m.name, () => ext.marketplace(m.name, 'remove'), removed(m.name))
+                    }}
+                    onCancel={() => setConfirmRemove(undefined)}
+                  />
                 )}
               </div>
-            </div>
-          ))}
+            )
+          })}
         </div>
         <form className="memsearch mk-add" id="mk-add" onSubmit={add}>
           <input
@@ -838,6 +892,21 @@ export function PluginsBody({ z, flash, control, lang, openai }: ExtProps & { op
             value={source}
             onChange={e => setSource(e.target.value)}
           />
+          {data.localSources && canPickDirectory() && (
+            <button
+              className="btn"
+              type="button"
+              data-mk-pick-dir
+              disabled={!!busy}
+              onClick={() => {
+                void pickDirectory(source.trim() || undefined).then(dir => {
+                  if (dir) setSource(dir)
+                })
+              }}
+            >
+              {z('浏览…')}
+            </button>
+          )}
           <button className="btn" type="submit" disabled={!!busy}>
             {z(busy === 'mk-add' ? '添加中…' : '添加')}
           </button>
@@ -856,6 +925,7 @@ export function PluginsBody({ z, flash, control, lang, openai }: ExtProps & { op
             aria-pressed={k === tab}
             onClick={() => {
               setConfiguring(undefined)
+              setConfirmRemove(undefined)
               setTab(k)
             }}
           >

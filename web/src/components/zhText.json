@@ -1,6 +1,34 @@
 {
 "en": [
 [
+"将同时从命令行、网页版和桌面版移除此市场源及其已安装插件（",
+"This will remove this marketplace and its installed plugins ("
+],
+[
+"将同时从命令行、网页版和桌面版移除此市场源，此操作不可撤销。",
+"This will remove this marketplace across CLI, web, and desktop. This cannot be undone."
+],
+[
+"），此操作不可撤销。",
+") across CLI, web, and desktop. This cannot be undone."
+],
+[
+"移除市场源 ",
+"Remove marketplace "
+],
+[
+"确认移除",
+"Confirm remove"
+],
+[
+"浏览…",
+"Browse…"
+],
+[
+"？",
+"?"
+],
+[
 "本会话正在接收消息",
 "This session receives its messages"
 ],
@@ -966,6 +994,18 @@
 ]
 ],
 "hant": [
+[
+"此操作不可撤销",
+"此操作無法復原"
+],
+[
+"确认移除",
+"確認移除"
+],
+[
+"浏览…",
+"瀏覽…"
+],
 [
 "接收消息",
 "接收訊息"

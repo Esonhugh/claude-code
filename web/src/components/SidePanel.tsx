@@ -331,7 +331,7 @@ function StatusPane({
           <small>{roundsText}</small>
         </div>
         <div className="st-model">
-          {[modelName(chat.model, models) ?? '—', chat.effort, modeOf(chat.permissionMode).label].filter(Boolean).join(' · ')}
+          {[modelName(chat.model, models) ?? '—', chat.effort, t(modeOf(chat.permissionMode).labelKey)].filter(Boolean).join(' · ')}
         </div>
         <div className="usage">
           <div className="ulabel">
@@ -369,10 +369,10 @@ function StatusPane({
       <Section title={t('backgroundGroup')} summary={running ? t('nRunning', { n: String(running) }) : t('none')} open>
         <Kv
           rows={[
-            ['Agents', `${t('nRunning', { n: String(runningCount(agents)) })} / ${agents.length}`],
-            ['Terminals', `${t('nRunning', { n: String(runningCount(terminals)) })} / ${terminals.length}`],
-            ['Monitor', `${t('nRunning', { n: String(runningCount(monitors)) })} / ${monitors.length}`],
-            ['Background', `${t('nRunning', { n: String(runningCount(background)) })} / ${background.length}`],
+            [t('sideAgents'), `${t('nRunning', { n: String(runningCount(agents)) })} / ${agents.length}`],
+            [t('sideTerminals'), `${t('nRunning', { n: String(runningCount(terminals)) })} / ${terminals.length}`],
+            [t('sideMonitor'), `${t('nRunning', { n: String(runningCount(monitors)) })} / ${monitors.length}`],
+            [t('sideBgShort'), `${t('nRunning', { n: String(runningCount(background)) })} / ${background.length}`],
             [
               t('pendingLabel'),
               chat.approvals.length ? t('nRequests', { n: String(chat.approvals.length) }) : t('none'),
@@ -527,7 +527,19 @@ export function DetailPanel({ t, open, onClose, children }: { t: T; open: boolea
 }
 
 /** A selected project has its own root only before a coordinator session is selected. */
-export function ProjectWorkspacePanel({ projectId, t, open, onClose }: { projectId: string; t: T; open: boolean; onClose: () => void }) {
+export function ProjectWorkspacePanel({
+  projectId,
+  t,
+  open,
+  desktopOpen = true,
+  onClose,
+}: {
+  projectId: string
+  t: T
+  open: boolean
+  desktopOpen?: boolean
+  onClose: () => void
+}) {
   const compact = useCompactDetailPanel()
   const [expanded, setExpanded] = useState(false)
   return (
@@ -535,7 +547,7 @@ export function ProjectWorkspacePanel({ projectId, t, open, onClose }: { project
       <div className="pane">
         <details onToggle={event => setExpanded(event.currentTarget.open)}>
           <summary data-workspace-summary>{t('workspaceFilesTab')}</summary>
-          <WorkspaceFiles scope={{ kind: 'project', id: projectId }} active={expanded && (!compact || open)} t={t} />
+          <WorkspaceFiles scope={{ kind: 'project', id: projectId }} active={expanded && (compact ? open : desktopOpen)} t={t} />
         </details>
       </div>
     </DetailPanel>
@@ -546,6 +558,7 @@ export function ProjectWorkspacePanel({ projectId, t, open, onClose }: { project
 export function SidePanel({
   t,
   open,
+  desktopOpen = true,
   tab: requestedTab,
   setTab,
   workspaceTreeSupported,
@@ -576,6 +589,7 @@ export function SidePanel({
 }: {
   t: T
   open: boolean
+  desktopOpen?: boolean
   tab: SideTab
   setTab: (tab: SideTab) => void
   workspaceTreeSupported?: boolean
@@ -622,14 +636,14 @@ export function SidePanel({
   const used = useMemo(() => usedPanes(chat.tasks, chat.items, bg.groups), [chat.tasks, chat.items, bg.groups])
   const tabs: { id: SideTab | 'tmux'; label: string; count?: number }[] = (
     [
-      { id: 'status', label: 'Status' },
-      { id: 'files', label: 'Files', count: files },
+      { id: 'status', label: t('sideStatus') },
+      { id: 'files', label: t('sideFiles'), count: files },
       { id: 'workspace', label: t('workspaceFilesTab') },
-      { id: 'agents', label: 'Agents', count: agents },
-      { id: 'workflow', label: 'Workflow' },
-      { id: 'terminals', label: 'Terminals', count: terminals.length },
-      { id: 'monitor', label: 'Monitor', count: monitors.length },
-      { id: 'bg', label: 'Background Tasks', count: background.length },
+      { id: 'agents', label: t('sideAgents'), count: agents },
+      { id: 'workflow', label: t('sideWorkflow') },
+      { id: 'terminals', label: t('sideTerminals'), count: terminals.length },
+      { id: 'monitor', label: t('sideMonitor'), count: monitors.length },
+      { id: 'bg', label: t('sideBg'), count: background.length },
     ] satisfies { id: SideTab; label: string; count?: number }[]
   ).filter(
     x =>
@@ -643,17 +657,28 @@ export function SidePanel({
   tabs.push(...chat.mods.panes.map(x => ({ id: `mod:${x.id}` as const, label: x.title })))
   return (
     <DetailPanel t={t} open={open} onClose={onClose}>
-      <DetailTabs
-        panelId="chat-details"
-        label={t('panel')}
-        tabs={tabs}
-        selected={tab}
-        onSelect={id => {
-          if (id === 'tmux') return
-          setTab(id)
-          if (id === 'agents') setAgentsView({ kind: 'tree' })
-        }}
-      />
+      <div className="side-tabs-bar">
+        <DetailTabs
+          panelId="chat-details"
+          label={t('panel')}
+          tabs={tabs}
+          selected={tab}
+          onSelect={id => {
+            if (id === 'tmux') return
+            setTab(id)
+            if (id === 'agents') setAgentsView({ kind: 'tree' })
+          }}
+        />
+        <button
+          type="button"
+          className="side-collapse"
+          aria-label={t('closePanel')}
+          title={t('closePanel')}
+          onClick={onClose}
+        >
+          »
+        </button>
+      </div>
       <div className="pane" id="chat-details" role="tabpanel" aria-labelledby={`chat-details-${tab}`} tabIndex={0}>
         {tmux && <TmuxDetails key={tmux.id} block={tmux} t={t} onClose={onCloseTmux} />}
         {tab === 'status' && (
@@ -675,7 +700,7 @@ export function SidePanel({
           <WorkspaceFiles
             scope={{ kind: 'session', id: sessionId }}
             sessionMode={chat.mode}
-            active={tab === 'workspace' && (!compact || open)}
+            active={tab === 'workspace' && (compact ? open : desktopOpen)}
             t={t}
           />
         )}

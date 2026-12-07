@@ -44,7 +44,7 @@ import { type DialogKind, Sidebar, type SidebarProject } from './components/Side
 import { ProjectWorkspacePanel, SidePanel, type SideTab } from './components/SidePanel'
 import { StartPage } from './components/StartPage'
 import { ColumnDrag, type Columns, columnVars } from './components/ColumnDrag'
-import { FootMenu, followScroll, formatElapsed, readStored, type T, writeStored } from './components/ui'
+import { FootMenu, followScroll, formatElapsed, readStored, scrollToEnd, type T, writeStored } from './components/ui'
 import { WebPreview } from './components/WebPreview'
 import { chatMarkdown, exportFileName } from './exportChat'
 import { baseName, dataUrlFile, filesBase, IMAGE_TYPES, mentionPath, readAsDataUrl, sessionFiles, setHome, tilde, uploadFile } from './files'
@@ -220,6 +220,31 @@ export function App() {
     setSideTab(tab)
   }, [])
   const [sheetOpen, setSheetOpen] = useState(false)
+  const [sideOpen, setSideOpen] = useState(() => !isNarrow(1080))
+  const sideManual = useRef(false)
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 1080px)')
+    const onChange = () => {
+      if (!sideManual.current) setSideOpen(!mq.matches)
+    }
+    mq.addEventListener('change', onChange)
+    return () => mq.removeEventListener('change', onChange)
+  }, [])
+  const openPanel = useCallback(() => {
+    setPreview(undefined)
+    if (isNarrow(760)) setSheetOpen(true)
+    else {
+      sideManual.current = true
+      setSideOpen(true)
+    }
+  }, [])
+  const closePanel = useCallback(() => {
+    if (isNarrow(760)) setSheetOpen(false)
+    else {
+      sideManual.current = true
+      setSideOpen(false)
+    }
+  }, [])
   const [agentsView, setAgentsView] = useState<AgentsView>({ kind: 'tree' })
   const [workflowId, setWorkflowId] = useState<string>()
   const [dialog, setDialog] = useState<DialogKind>()
@@ -260,6 +285,7 @@ export function App() {
   const menuRef = useRef<HTMLButtonElement>(null)
   const stickToBottom = useRef(true)
   const feedTop = useRef(0)
+  const [scrollTick, setScrollTick] = useState(0)
   const stateRef = useRef(state)
   stateRef.current = state
 
@@ -407,13 +433,12 @@ export function App() {
             base: filesBase(view),
             cwd: chatCwd,
             showFiles: () => {
-              setPreview(undefined)
               selectSideTab('files')
-              if (isNarrow(760)) setSheetOpen(true)
+              openPanel()
             },
           }
         : {},
-    [view, openFile, chatCwd, selectSideTab, t, inProject],
+    [view, openFile, chatCwd, selectSideTab, openPanel, t, inProject],
   )
   const webPreviewValue = useMemo(() => {
     const target = (href: string) => previewTarget(href, { uiOrigin: location.origin, origins: info.previewOrigins })
@@ -477,7 +502,6 @@ export function App() {
         return target && (tasks?.[target.to] ?? (target.toolUseId ? byToolUse.get(target.toolUseId) : undefined))
       },
       open: (taskId: string) => {
-        setPreview(undefined)
         const task = tasks?.[taskId]
         if (task?.type === 'local_workflow') {
           setWorkflowId(taskId)
@@ -486,10 +510,10 @@ export function App() {
           selectSideTab('agents')
           setAgentsView({ kind: 'task', id: taskId })
         }
-        if (isNarrow(760)) setSheetOpen(true)
+        openPanel()
       },
     }
-  }, [tasks, agentNames, selectSideTab])
+  }, [tasks, agentNames, selectSideTab, openPanel])
   useEffect(() => {
     setAgentsView({ kind: 'tree' })
     setWorkflowId(undefined)
@@ -612,7 +636,8 @@ export function App() {
     document.body.classList.toggle('nosess', !chat && !projectWorkspace)
     document.body.classList.toggle('art', previewing)
     document.body.classList.toggle('proj', inProject)
-  }, [chat, previewing, inProject, projectWorkspace])
+    document.body.classList.toggle('side-closed', !sideOpen)
+  }, [chat, previewing, inProject, projectWorkspace, sideOpen])
 
   useEffect(() => {
     void refreshHistory()
@@ -660,42 +685,65 @@ export function App() {
   // Messages that arrived while the reader was scrolled up, for the "↓ N new messages" button.
   const [newBelow, setNewBelow] = useState(0)
   const shownTurns = useRef<{ view?: string | null; n: number }>({ n: 0 })
-  useEffect(() => {
+  // An earlier page lands above the reader; keep what they were looking at in place.
+  const fromBottom = useRef<number>(undefined)
+  const pinToBottom = useCallback(() => {
+    stickToBottom.current = true
+    setNewBelow(0)
+    const feed = feedRef.current
+    if (feed) {
+      feed.style.overflowAnchor = 'none'
+      scrollToEnd(feed, feedTop)
+    }
+    setScrollTick(n => n + 1)
+  }, [])
+  useLayoutEffect(() => {
+    const feed = feedRef.current
+    if (!feed || fromBottom.current === undefined) return
+    feed.scrollTop = feed.scrollHeight - fromBottom.current
+    feedTop.current = feed.scrollTop
+    fromBottom.current = undefined
+  }, [chat?.items])
+  useLayoutEffect(() => {
     const feed = feedRef.current
     const n = chat?.items.length ?? 0
     const seen = shownTurns.current
+    if (seen.view !== view) feedTop.current = 0
     if (seen.view === view && n > seen.n && !stickToBottom.current) setNewBelow(k => k + n - seen.n)
     if (seen.view !== view || stickToBottom.current) setNewBelow(0)
     shownTurns.current = { view, n }
-    if (!feed || !stickToBottom.current) return
+    if (!feed || !stickToBottom.current || fromBottom.current !== undefined) return
     // Pinned to the bottom, the page follows the end itself; scroll anchoring would instead move
     // the view up when a reply laid out late is shorter than its estimate, which reads as the
     // reader scrolling up. A reader who scrolled up gets anchoring back (onScroll below).
     feed.style.overflowAnchor = 'none'
-    feed.scrollTop = feed.scrollHeight
-    // Replies off screen are laid out only when scrolled to (content-visibility), so the
-    // ones landed on take their real height in a later frame; follow until the height
-    // holds for two frames (a frame lays them out after its rAF callbacks).
+    scrollToEnd(feed, feedTop)
+    // Replies off screen are laid out only when scrolled to (content-visibility), and queued
+    // bubbles + Send now render on the next paint; follow until the height holds for two frames.
     let height = feed.scrollHeight
     let same = 0
     let frames = 0
     let frame = requestAnimationFrame(function settle() {
       if (!stickToBottom.current) return
-      feed.scrollTop = feed.scrollHeight
+      scrollToEnd(feed, feedTop)
       same = feed.scrollHeight === height ? same + 1 : 0
       height = feed.scrollHeight
       if (same < 2 && ++frames < 20) frame = requestAnimationFrame(settle)
     })
     return () => cancelAnimationFrame(frame)
-  }, [chat?.items, chat?.approvals, view])
-  // An earlier page lands above the reader; keep what they were looking at in place.
-  const fromBottom = useRef<number>(undefined)
-  useLayoutEffect(() => {
+  }, [chat?.items, chat?.queued, chat?.approvals, chat?.busy, chat?.taskNotes, view, scrollTick])
+  const hasFeed = Boolean(chat && !inProject)
+  useEffect(() => {
     const feed = feedRef.current
-    if (!feed || fromBottom.current === undefined) return
-    feed.scrollTop = feed.scrollHeight - fromBottom.current
-    fromBottom.current = undefined
-  }, [chat?.items])
+    if (!feed || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => {
+      if (!stickToBottom.current) return
+      feed.style.overflowAnchor = 'none'
+      scrollToEnd(feed, feedTop)
+    })
+    ro.observe(feed)
+    return () => ro.disconnect()
+  }, [view, hasFeed])
 
   // The server's own list, so a new browser or the first session already has the discovered models.
   const provider = account.account?.provider
@@ -944,6 +992,7 @@ export function App() {
     beginNavigation()
     setProjectId(undefined)
     stickToBottom.current = true
+    feedTop.current = 0
     dispatch({ type: 'view', id: entry.id })
     return openOnce(`s:${entry.id}`, () => loadSession(entry))
   }
@@ -1193,7 +1242,7 @@ export function App() {
     const current = stateRef.current.chats[id]
     if (!current || current.busy || current.mode === 'elsewhere') return
     if (current.mode !== 'live' && !(await resume(id))) return
-    stickToBottom.current = true
+    pinToBottom()
     const uuid = newUuid()
     dispatch({ type: 'chat', id, action: recap ? { type: 'recap', away: recap.away } : { type: 'user', text, images, uuid } })
     send(id, userMessage(text, images, uuid))
@@ -1204,7 +1253,7 @@ export function App() {
     const current = stateRef.current.chats[id]
     if (!current || current.mode === 'elsewhere') return
     if (current.mode !== 'live' && !(await resume(id))) return
-    stickToBottom.current = true
+    pinToBottom()
     const done = (output: string, isError?: boolean) =>
       dispatch({ type: 'chat', id, action: { type: 'pageCommand', text, output, isError } })
     try {
@@ -1234,9 +1283,8 @@ export function App() {
       return true
     }
     if ('panel' in native) {
-      setPreview(undefined)
       selectSideTab(native.panel)
-      if (isNarrow(760)) setSheetOpen(true)
+      openPanel()
       return true
     }
     if ('search' in native) {
@@ -1343,7 +1391,7 @@ export function App() {
         })
         return
       }
-      stickToBottom.current = true
+      pinToBottom()
       if (chat.notice) dispatch({ type: 'chat', id, action: { type: 'local', patch: { notice: undefined } } })
       const uuid = newUuid()
       // The turn may have started or ended while the content was prepared: read busy now.
@@ -1361,7 +1409,7 @@ export function App() {
     const current = stateRef.current.chats[id]
     if (!current || current.mode === 'elsewhere') return
     if (current.mode !== 'live' && !(await resume(id))) return
-    stickToBottom.current = true
+    pinToBottom()
     const uuid = newUuid()
     dispatch({ type: 'chat', id, action: { type: stateRef.current.chats[id]?.busy ? 'queue' : 'user', text, uuid } })
     send(id, userMessage(text, undefined, uuid))
@@ -1398,7 +1446,8 @@ export function App() {
       setProjectId(undefined)
       setDrafts(d => ({ ...d, '': '' }))
       setAttachments(a => ({ ...a, '': [] }))
-      stickToBottom.current = true
+      feedTop.current = 0
+      pinToBottom()
       dispatch({
         type: 'created',
         id,
@@ -1575,9 +1624,8 @@ export function App() {
   }, [sheetOpen])
 
   const openStatus = () => {
-    setPreview(undefined)
     selectSideTab('status')
-    if (isNarrow(760)) setSheetOpen(true)
+    openPanel()
   }
   // Page shortcuts: Ctrl+K search, Ctrl+Shift+O new session, Ctrl+. Status, ? help.
   useEffect(() => {
@@ -1604,6 +1652,7 @@ export function App() {
 
   /** ctrl+enter on an empty box or "Send now": queued messages interrupt the turn and run now. */
   const sendQueuedNow = (id: string) => {
+    pinToBottom()
     for (const q of stateRef.current.chats[id]?.queued ?? []) {
       void requestAsync(id, REQUEST_PREFIX.cancelQueued, { subtype: 'cancel_async_message', message_uuid: q.id }).then(
         r => {
@@ -1980,13 +2029,12 @@ export function App() {
       control,
       openTmux: view && !inProject
         ? (toolUseId: string) => {
-            setPreview(undefined)
             setTmuxSelection({ sessionId: view, toolUseId })
-            if (isNarrow(760)) setSheetOpen(true)
+            openPanel()
           }
         : undefined,
     }),
-    [decisions, canRewind, inProject, view, rewindTarget, rewindPoints, control],
+    [decisions, canRewind, inProject, view, rewindTarget, rewindPoints, control, openPanel],
   )
 
   const withChat = (node: ReactNode) => (
@@ -1999,17 +2047,29 @@ export function App() {
     </AgentsContext.Provider>
   )
 
+  const panelShown = isNarrow(760) ? sheetOpen : sideOpen && !previewing
+  const togglePanel = () => {
+    if (isNarrow(760)) {
+      if (!sheetOpen) setPreview(undefined)
+      setSheetOpen(v => !v)
+    } else if (previewing) {
+      setPreview(undefined)
+      sideManual.current = true
+      setSideOpen(true)
+    } else {
+      sideManual.current = true
+      setSideOpen(v => !v)
+    }
+  }
   const panelButton = (
     <button
       type="button"
       className="menu-btn panel-btn"
       id="panel-btn"
-      aria-label={t('openPanel')}
-      aria-expanded={sheetOpen}
-      onClick={() => {
-        setPreview(undefined)
-        setSheetOpen(true)
-      }}
+      aria-label={t(panelShown ? 'closePanel' : 'openPanel')}
+      title={t(panelShown ? 'closePanel' : 'openPanel')}
+      aria-expanded={panelShown}
+      onClick={togglePanel}
     >
       ▤
     </button>
@@ -2076,6 +2136,21 @@ export function App() {
               />
             )}
             <span className="sp" />
+            {view && (
+              <button
+                type="button"
+                className="chip session-cfg-btn"
+                aria-label={t('sessionConfig')}
+                title={t('sessionConfig')}
+                onClick={() => {
+                  const entry = state.history.find(h => h.id === view) ?? { id: view, title: chatTitle, lastModified: Date.now() }
+                  setSessionConfigFor(entry)
+                }}
+              >
+                <span aria-hidden="true">⚙</span>
+                <span className="cfg-lbl">{t('sessionConfig')}</span>
+              </button>
+            )}
             {chat.items.length > 0 && (
               <div className="export">
                 <FootMenu button={t('export')}>
@@ -2177,7 +2252,11 @@ export function App() {
                   const feed = feedRef.current
                   stickToBottom.current = true
                   setNewBelow(0)
-                  feed?.scrollTo({ top: feed.scrollHeight, behavior: 'smooth' })
+                  if (feed) {
+                    feed.style.overflowAnchor = 'none'
+                    feed.scrollTo({ top: feed.scrollHeight, behavior: 'smooth' })
+                    feedTop.current = feed.scrollTop
+                  }
                 }}
               >
                 ↓ {t('newMessages', { n: String(newBelow) })}
@@ -2508,6 +2587,7 @@ export function App() {
         <SidePanel
           t={t}
           open={sheetOpen}
+          desktopOpen={sideOpen}
           tab={sideTab}
           setTab={selectSideTab}
           workspaceTreeSupported={info.workspaceTree}
@@ -2540,11 +2620,11 @@ export function App() {
           onRequest={body => requestAsync(view, REQUEST_PREFIX.background, body)}
           tmuxSelection={tmuxSelection}
           onCloseTmux={() => setTmuxSelection(undefined)}
-          onClose={() => setSheetOpen(false)}
+          onClose={closePanel}
         />
       )}
       {projectWorkspace && (
-        <ProjectWorkspacePanel key={projectWorkspace} projectId={projectWorkspace} t={t} open={sheetOpen} onClose={() => setSheetOpen(false)} />
+        <ProjectWorkspacePanel key={projectWorkspace} projectId={projectWorkspace} t={t} open={sheetOpen} desktopOpen={sideOpen} onClose={closePanel} />
       )}
       {sidebarOpen && <div className="scrim" aria-hidden="true" onClick={() => setSidebarOpen(false)} />}
       {sheetOpen && (

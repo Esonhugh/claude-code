@@ -1,0 +1,173 @@
+import { describe, expect, it } from 'bun:test'
+import { EventEmitter } from 'node:events'
+import {
+  buildAppMenuTemplate,
+  buildPickDirectoryOptions,
+  createExternalNavigationHandler,
+  createFailOnce,
+  formatSidecarFailure,
+} from './shell.js'
+
+const rolesOf = template => template.flatMap(menu => (menu.submenu ?? []).map(item => item.role).filter(Boolean))
+
+function fakeContents(initialUrl = 'claude-app://app/') {
+  const emitter = new EventEmitter()
+  let windowOpenHandler = null
+  return Object.assign(emitter, {
+    getURL: () => initialUrl,
+    setWindowOpenHandler(fn) {
+      windowOpenHandler = fn
+    },
+    openWindow(details) {
+      return windowOpenHandler?.(details)
+    },
+  })
+}
+
+function fakeChild(initialUrl = 'about:blank') {
+  const webContents = fakeContents(initialUrl)
+  let destroyed = false
+  let destroyCount = 0
+  return {
+    webContents,
+    isDestroyed: () => destroyed,
+    destroy: () => {
+      destroyed = true
+      destroyCount++
+    },
+    get destroyCount() {
+      return destroyCount
+    },
+  }
+}
+
+describe('buildAppMenuTemplate', () => {
+  it('omits developer items and keeps standard Edit/View/Window roles on Linux/Windows', () => {
+    const template = buildAppMenuTemplate('linux', 'Claude Code')
+    expect(template.map(m => m.label)).toEqual(['File', 'Edit', 'View', 'Window'])
+    const roles = rolesOf(template)
+    expect(roles).not.toContain('reload')
+    expect(roles).not.toContain('forceReload')
+    expect(roles).not.toContain('toggleDevTools')
+    for (const expected of ['quit', 'undo', 'redo', 'cut', 'copy', 'paste', 'selectAll', 'resetZoom', 'zoomIn', 'zoomOut', 'minimize', 'close']) {
+      expect(roles).toContain(expected)
+    }
+  })
+
+  it('includes the standard macOS App menu and omits developer items', () => {
+    const template = buildAppMenuTemplate('darwin', 'Claude')
+    expect(template.map(m => m.label)).toEqual(['Claude', 'Edit', 'View', 'Window'])
+    const roles = rolesOf(template)
+    expect(roles).not.toContain('reload')
+    expect(roles).not.toContain('forceReload')
+    expect(roles).not.toContain('toggleDevTools')
+    for (const expected of ['about', 'services', 'hide', 'quit', 'undo', 'copy', 'paste', 'selectAll', 'resetZoom', 'minimize', 'close']) {
+      expect(roles).toContain(expected)
+    }
+  })
+})
+
+describe('buildPickDirectoryOptions', () => {
+  it('always enables openDirectory and createDirectory, adding defaultPath only for non-empty strings', () => {
+    expect(buildPickDirectoryOptions(undefined)).toEqual({ properties: ['openDirectory', 'createDirectory'] })
+    expect(buildPickDirectoryOptions('')).toEqual({ properties: ['openDirectory', 'createDirectory'] })
+    expect(buildPickDirectoryOptions(123)).toEqual({ properties: ['openDirectory', 'createDirectory'] })
+    expect(buildPickDirectoryOptions('/tmp/project')).toEqual({
+      properties: ['openDirectory', 'createDirectory'],
+      defaultPath: '/tmp/project',
+    })
+  })
+})
+
+describe('createExternalNavigationHandler', () => {
+  const isAppUrl = url => url === 'claude-app://app' || url.startsWith('claude-app://app/')
+  const isHttp = url => url.startsWith('http://') || url.startsWith('https://')
+
+  it('opens an OAuth blank child URL strictly once even when both will-navigate and did-start-navigation fire', () => {
+    const opened = []
+    const attach = createExternalNavigationHandler({ isAppUrl, isHttp, openExternal: url => opened.push(url) })
+
+    // Order 1: will-navigate then did-start-navigation
+    const parent = fakeContents()
+    attach(parent)
+    expect(parent.openWindow({ url: '' })).toEqual({ action: 'allow', overrideBrowserWindowOptions: { show: false } })
+    const child1 = fakeChild('about:blank')
+    attach(child1.webContents)
+    parent.emit('did-create-window', child1)
+
+    let prevented = false
+    child1.webContents.emit('will-navigate', { preventDefault: () => (prevented = true) }, 'https://claude.ai/oauth/1')
+    child1.webContents.emit('did-start-navigation', { url: 'https://claude.ai/oauth/1', isMainFrame: true })
+    expect(prevented).toBe(true)
+    expect(opened).toEqual(['https://claude.ai/oauth/1'])
+    expect(child1.destroyCount).toBe(1)
+
+    // Order 2: did-start-navigation (about:blank then https) followed by will-navigate
+    const child2 = fakeChild('')
+    attach(child2.webContents)
+    parent.emit('did-create-window', child2)
+
+    child2.webContents.emit('did-start-navigation', { url: 'about:blank', isMainFrame: true })
+    expect(child2.destroyCount).toBe(0)
+    child2.webContents.emit('did-start-navigation', { url: 'https://claude.ai/oauth/2', isMainFrame: true })
+    child2.webContents.emit('will-navigate', { preventDefault: () => {} }, 'https://claude.ai/oauth/2')
+    expect(opened).toEqual(['https://claude.ai/oauth/1', 'https://claude.ai/oauth/2'])
+    expect(child2.destroyCount).toBe(1)
+  })
+
+  it('handles direct external window.open and main-window navigations safely', () => {
+    const opened = []
+    const attach = createExternalNavigationHandler({ isAppUrl, isHttp, openExternal: url => opened.push(url) })
+    const parent = fakeContents()
+    attach(parent)
+
+    expect(parent.openWindow({ url: 'claude-app://app/settings' })).toEqual({ action: 'allow' })
+    expect(parent.openWindow({ url: 'https://example.com/docs' })).toEqual({ action: 'deny' })
+    expect(parent.openWindow({ url: 'javascript:alert(1)' })).toEqual({ action: 'deny' })
+    expect(opened).toEqual(['https://example.com/docs'])
+
+    let appPrevented = false
+    parent.emit('will-navigate', { preventDefault: () => (appPrevented = true) }, 'claude-app://app/session')
+    expect(appPrevented).toBe(false)
+
+    let extPrevented = false
+    parent.emit('will-navigate', { preventDefault: () => (extPrevented = true) }, 'https://example.com/out')
+    expect(extPrevented).toBe(true)
+
+    let jsPrevented = false
+    parent.emit('will-navigate', { preventDefault: () => (jsPrevented = true) }, 'javascript:void(0)')
+    expect(jsPrevented).toBe(true)
+    expect(opened).toEqual(['https://example.com/docs', 'https://example.com/out'])
+  })
+})
+
+describe('sidecar failure reporting', () => {
+  it('shows the error box and exits strictly once across duplicate fail calls', () => {
+    const shown = []
+    const exits = []
+    const fail = createFailOnce({
+      showErrorBox: (title, message) => shown.push({ title, message }),
+      exit: code => exits.push(code),
+    })
+
+    expect(fail('first failure')).toBe(true)
+    expect(fail('second failure')).toBe(false)
+    expect(shown).toEqual([{ title: 'Claude Code', message: 'first failure' }])
+    expect(exits).toEqual([1])
+  })
+
+  it('formats clear startup and unexpected-exit messages with optional recent output', () => {
+    const startup = formatSidecarFailure({
+      kind: 'startup',
+      reason: 'claude exited before it was ready (ENOENT)',
+      logs: ['  ', 'could not start claude: ENOENT'],
+    })
+    expect(startup).toContain('could not start its background service')
+    expect(startup).toContain('Details: claude exited before it was ready (ENOENT)')
+    expect(startup).toContain('Recent output:\ncould not start claude: ENOENT')
+
+    const crash = formatSidecarFailure({ kind: 'unexpected-exit', reason: 'SIGTERM', logs: [] })
+    expect(crash).toContain('stopped unexpectedly (SIGTERM)')
+    expect(crash).not.toContain('Recent output:')
+  })
+})

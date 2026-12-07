@@ -76,8 +76,8 @@ export function SkillsBody({ z, flash, control, onUse }: ExtProps & { onUse: (na
                   style={x.on ? undefined : { opacity: 0.55 }}
                   onClick={() => setOpen(x.name)}
                 >
-                  /{x.display}
-                  <small>{x.description}</small>
+                  <span className="memlist-name">/{x.display}</span>
+                  <small title={x.description}>{x.description}</small>
                 </button>
               ))}
             </Fragment>
@@ -89,7 +89,7 @@ export function SkillsBody({ z, flash, control, onUse }: ExtProps & { onUse: (na
           )}
         </div>
         {current && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 }}>
+          <div className="skill-detail">
             <div className="xrow" style={{ border: 0, padding: 0 }}>
               <div>
                 <b className="mono">/{current.display}</b>
@@ -108,6 +108,7 @@ export function SkillsBody({ z, flash, control, onUse }: ExtProps & { onUse: (na
                 </button>
               </div>
             </div>
+            {current.description && <p className="note skill-desc">{current.description}</p>}
             <pre className="memview">{preview(current)}</pre>
           </div>
         )}

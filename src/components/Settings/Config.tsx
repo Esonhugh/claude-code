@@ -365,6 +365,8 @@ export function Config({
       ...models,
     ]
   }, [showSubmenu, globalConfig.teammateDefaultModel])
+  const hasClosedRef = React.useRef(false)
+  const handleSaveAndCloseRef = React.useRef<() => void>(() => {})
   const {
     query: searchQuery,
     setQuery: setSearchQuery,
@@ -372,6 +374,7 @@ export function Config({
   } = useSearchInput({
     isActive: isSearchMode && showSubmenu === null && editingConfig === null && !headerFocused,
     onExit: () => setIsSearchMode(false),
+    onEscapeEmpty: () => handleSaveAndCloseRef.current(),
     onExitUp: focusHeader,
     // Ctrl+C/D must reach Settings' useExitOnCtrlCD; 'd' also avoids
     // double-action (delete-char + exit-pending).
@@ -1536,9 +1539,10 @@ export function Config({
   const handleSaveAndClose = useCallback(() => {
     // Submenu handling: each submenu has its own Enter/Esc — don't close
     // the whole panel while one is open.
-    if (showSubmenu !== null) {
+    if (showSubmenu !== null || hasClosedRef.current) {
       return
     }
+    hasClosedRef.current = true
     // Log any changes that were made
     // TODO: Make these proper messages
     const formattedChanges: string[] = Object.entries(changes).map(
@@ -1710,8 +1714,11 @@ export function Config({
     onClose,
   ])
 
+  handleSaveAndCloseRef.current = handleSaveAndClose
+
   // Disable when a submenu is open so the submenu's Dialog handles Esc, and in
-  // search mode so the onKeyDown handler (which clears-then-exits search) wins.
+  // search mode so the search handler (which clears non-empty query or closes
+  // immediately when empty) wins.
   useKeybinding('confirm:no', handleSaveAndClose, {
     context: 'Settings',
     isActive: showSubmenu === null && editingConfig === null && (!isSearchMode || headerFocused),
@@ -1906,14 +1913,14 @@ export function Config({
     (e: KeyboardEvent) => {
       if (showSubmenu !== null || editingConfig !== null) return
       if (headerFocused) return
-      // Search mode: Esc clears then exits, Enter/↓ moves to the list.
+      // Search mode: Esc clears non-empty query or closes panel when empty, Enter/↓ moves to the list.
       if (isSearchMode) {
         if (e.key === 'escape') {
           e.preventDefault()
           if (searchQuery.length > 0) {
             setSearchQuery('')
           } else {
-            setIsSearchMode(false)
+            handleSaveAndClose()
           }
           return
         }
@@ -1952,6 +1959,7 @@ export function Config({
       isSearchMode,
       searchQuery,
       setSearchQuery,
+      handleSaveAndClose,
       toggleSetting,
     ],
   )
@@ -2543,7 +2551,7 @@ export function Config({
                   action="confirm:no"
                   context="Settings"
                   fallback="Esc"
-                  description="clear"
+                  description={searchQuery ? 'clear' : 'close'}
                 />
               </Byline>
             </Text>

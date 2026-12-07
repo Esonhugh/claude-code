@@ -22,7 +22,9 @@ const workspace = { workspaceTreeSupported: true, workspaceTreeScope: { kind: 's
 
 it('leaves Workspace out of the projects and chats navigation', () => {
   const props = {
-    t, lang: 'en' as const, open: true, uiName: 'Fixture', env: {}, history: [], historyMore: false, folders: {},
+    t, lang: 'en' as const, open: true, uiName: 'Fixture', env: {},
+    history: [{ id: sessionId, title: 'Chat A', lastModified: 1, cwd: '/fixture' }],
+    historyMore: false, folders: {},
     running: {}, view: sessionId, searchRef: { current: null }, onNew: nop, onOpen: nop, onPatched: nop,
     onDeleted: nop, onMore: nop, onDialog: nop, onSessionConfig: nop, account: null, projects: [], onProject: nop, onNewProject: nop,
     onProjectSettings: nop, onProjectChanged: nop, archivedProjects: [], onProjectRestored: nop, onBrandIconError: nop, ...workspace,
@@ -30,6 +32,20 @@ it('leaves Workspace out of the projects and chats navigation', () => {
   const html = renderToStaticMarkup(createElement(Sidebar, props))
   expect(html).toContain('class="sessions sidebar open"')
   expect(html).not.toContain('workspace-files')
+  expect(html).toContain('claude web')
+  expect(html).toContain('class="foot-settings"')
+  expect(html).toContain('aria-label="sessionActions"')
+
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  try {
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: { claudeDesktop: {} } })
+    const desktopHtml = renderToStaticMarkup(createElement(Sidebar, props))
+    expect(desktopHtml).toContain('claude desktop')
+    expect(desktopHtml).not.toContain('claude web')
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'window', original)
+    else Reflect.deleteProperty(globalThis, 'window')
+  }
 })
 
 it('keeps Status and session Files, and browses Workspace in the same right panel only when selected', () => {
@@ -42,7 +58,7 @@ it('keeps Status and session Files, and browses Workspace in the same right pane
   const status = render('status')
   expect(status).toContain('class="side open"')
   expect(status).toContain('status-pane')
-  expect(status).toContain('>Files<span class="count">1</span>')
+  expect(status).toContain('>sideFiles<span class="count">1</span>')
   expect(status).toContain('workspaceFilesTab')
   expect(status).not.toContain('workspace-files')
   const files = render('files')

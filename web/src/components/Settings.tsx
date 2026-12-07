@@ -5,7 +5,7 @@ import { type Lang, LANGS } from '../i18n'
 import type { ModelOption } from '../protocol'
 import { keyName } from './Account'
 import { modelName } from './Message'
-import { compactHint, formatElapsed, type T } from './ui'
+import { compactHint, formatElapsed, isDesktop, type T } from './ui'
 
 export type Theme = 'system' | 'light' | 'dark'
 export type Palette = 'default' | 'clay' | 'mono'
@@ -301,7 +301,7 @@ function UsageTab({
               </b>
             </div>
             <div>
-              <small>subagent</small>
+              <small>{t('subagentsLabel')}</small>
               <b>{source.subagents.total}</b>
               <small>{t('nRunning', { n: String(source.subagents.running) })}</small>
             </div>
@@ -381,6 +381,7 @@ export function SettingsBody({
       onSettings({ uiName: value.trim() })
     }, 400)
   }
+  const desktop = isDesktop()
   const tabs = [
     ['general', t('general')],
     ['usage', t('usageTab')],
@@ -400,14 +401,14 @@ export function SettingsBody({
           <div className="setrow">
             <div>
               <b>{t('uiLanguage')}</b>
-              <small>{t('uiLanguageHint')}</small>
+              <small>{t(desktop ? 'uiLanguageHintDesktop' : 'uiLanguageHint')}</small>
             </div>
             <Seg label="Language" value={lang} options={LANGS.map(l => ({ value: l.id, label: l.label }))} onChange={setLang} />
           </div>
           <div className="setrow">
             <div>
               <b>{t('uiName')}</b>
-              <small>{t('uiNameHint')}</small>
+              <small>{t(desktop ? 'uiNameHintDesktop' : 'uiNameHint')}</small>
             </div>
             <input
               id="ui-name-input"
@@ -423,7 +424,7 @@ export function SettingsBody({
           <div className="setrow">
             <div>
               <b>{t('appearance')}</b>
-              <small>{t('appearanceHint')}</small>
+              <small>{t(desktop ? 'appearanceHintDesktop' : 'appearanceHint')}</small>
             </div>
             <Seg
               label={t('appearance')}
@@ -462,7 +463,7 @@ export function SettingsBody({
           <div className="setrow">
             <div>
               <b>{t('motion')}</b>
-              <small>{t('motionHint')}</small>
+              <small>{t(desktop ? 'motionHintDesktop' : 'motionHint')}</small>
             </div>
             <Seg
               label={t('motion')}
@@ -483,22 +484,34 @@ export function SettingsBody({
               <span className="mono">{workspace}</span>
             </div>
           )}
-          <div className="setrow">
-            <div>
-              <b>{t('accessAddress')}</b>
-              <small>{t('accessAddressHint')}</small>
+          {desktop ? (
+            <div className="setrow" data-desktop-config>
+              <div>
+                <b>{t('desktopDataDir')}</b>
+                <small>{t('desktopDataDirHint')}</small>
+              </div>
+              <span className="mono">~/.claude/desktop/</span>
             </div>
-            <span className="mono">{location.host}</span>
-          </div>
-          <div className="setrow">
-            <div>
-              <b>{t('lanAccess')}</b>
-              <small>{t('lanAccessHint')}</small>
-            </div>
-            <span className={`badge ${settings?.allow_local_network ? 'completed' : 'idle'}`}>
-              {t(settings?.allow_local_network ? 'lanOn' : 'lanOff')}
-            </span>
-          </div>
+          ) : (
+            <>
+              <div className="setrow">
+                <div>
+                  <b>{t('accessAddress')}</b>
+                  <small>{t('accessAddressHint')}</small>
+                </div>
+                <span className="mono">{typeof location !== 'undefined' ? location.host : ''}</span>
+              </div>
+              <div className="setrow">
+                <div>
+                  <b>{t('lanAccess')}</b>
+                  <small>{t('lanAccessHint')}</small>
+                </div>
+                <span className={`badge ${settings?.allow_local_network ? 'completed' : 'idle'}`}>
+                  {t(settings?.allow_local_network ? 'lanOn' : 'lanOff')}
+                </span>
+              </div>
+            </>
+          )}
         </div>
       )}
       {tab === 'usage' && <UsageTab t={t} lang={lang} account={account} source={usage} models={models} />}

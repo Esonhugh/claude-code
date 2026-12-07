@@ -41,16 +41,46 @@ export function SendIcon() {
   )
 }
 
+type ClaudeDesktopBridge = {
+  pickDirectory?: (defaultPath?: string) => Promise<string | null>
+  setTheme?: (mode: 'system' | 'light' | 'dark') => void
+}
+
+/** True inside the Electron desktop app (preload exposes `window.claudeDesktop`). */
+export const isDesktop = (): boolean =>
+  typeof window !== 'undefined' && Boolean((window as { claudeDesktop?: unknown }).claudeDesktop)
+
+/** True when the desktop preload exposes the native directory picker. */
+export const canPickDirectory = (): boolean =>
+  typeof window !== 'undefined' &&
+  typeof (window as { claudeDesktop?: ClaudeDesktopBridge }).claudeDesktop?.pickDirectory === 'function'
+
+/** Opens the desktop native directory picker when available; returns null otherwise or on cancel. */
+export function pickDirectory(defaultPath?: string): Promise<string | null> {
+  const fn =
+    typeof window !== 'undefined'
+      ? (window as { claudeDesktop?: ClaudeDesktopBridge }).claudeDesktop?.pickDirectory
+      : undefined
+  return fn ? fn(defaultPath).catch(() => null) : Promise.resolve(null)
+}
+
 /**
- * Permission modes as the TUI names them; the labels stay English in every
- * language, like the prototype. Only the one-line descriptions translate.
+ * Permission modes as the TUI names them (`label`), plus locale keys (`labelKey`
+ * for the full label and `shortKey` for compact containers) and descriptions.
  */
-export const MODES: { key: string; mark: string; label: string; desc: MessageKey }[] = [
-  { key: 'default', mark: '○', label: 'manual mode on', desc: 'modeDescDefault' },
-  { key: 'acceptEdits', mark: '⏵⏵', label: 'accept edits on', desc: 'modeDescAcceptEdits' },
-  { key: 'plan', mark: '⏸', label: 'plan mode on', desc: 'modeDescPlan' },
-  { key: 'auto', mark: '⏵⏵', label: 'auto mode on', desc: 'modeDescAuto' },
-  { key: 'bypassPermissions', mark: '⏵⏵', label: 'bypass permissions on', desc: 'modeDescBypass' },
+export const MODES: {
+  key: string
+  mark: string
+  label: string
+  labelKey: MessageKey
+  shortKey: MessageKey
+  desc: MessageKey
+}[] = [
+  { key: 'default', mark: '○', label: 'manual mode on', labelKey: 'modeDefault', shortKey: 'modeShortDefault', desc: 'modeDescDefault' },
+  { key: 'acceptEdits', mark: '⏵⏵', label: 'accept edits on', labelKey: 'modeAcceptEdits', shortKey: 'modeShortAcceptEdits', desc: 'modeDescAcceptEdits' },
+  { key: 'plan', mark: '⏸', label: 'plan mode on', labelKey: 'modePlan', shortKey: 'modeShortPlan', desc: 'modeDescPlan' },
+  { key: 'auto', mark: '⏵⏵', label: 'auto mode on', labelKey: 'modeAuto', shortKey: 'modeShortAuto', desc: 'modeDescAuto' },
+  { key: 'bypassPermissions', mark: '⏵⏵', label: 'bypass permissions on', labelKey: 'modeBypass', shortKey: 'modeShortBypass', desc: 'modeDescBypass' },
 ]
 
 export const modeOf = (key: string | undefined) => MODES.find(m => m.key === key) ?? MODES[0]!
@@ -235,7 +265,16 @@ export function followScroll(
   lastTop: { current: number },
 ): boolean {
   const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 40
-  const up = el.scrollTop < lastTop.current
+  const up = el.scrollTop < lastTop.current - 1
   lastTop.current = el.scrollTop
   return atEnd || (following && !up)
+}
+
+/** Pins a scrolling feed to its bottom and syncs `lastTop` so subsequent scroll events do not misread a shorter feed as an upward scroll. */
+export function scrollToEnd(
+  el: { scrollHeight: number; scrollTop: number },
+  lastTop: { current: number },
+): void {
+  el.scrollTop = el.scrollHeight
+  lastTop.current = el.scrollTop
 }

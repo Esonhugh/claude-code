@@ -95,14 +95,22 @@ export function ModelPicker({
   const maxVisible = 10
 
   const [isSearchMode, setIsSearchMode] = useState(false)
+  const isSearchModeRef = useRef(false)
+  isSearchModeRef.current = isSearchMode
   const filteredCountRef = useRef(0)
   const searchQueryRef = useRef('')
   const handleExitSearch = useCallback(() => {
     if (filteredCountRef.current === 0 && searchQueryRef.current.length > 0) {
       return
     }
+    isSearchModeRef.current = false
     setIsSearchMode(false)
   }, [])
+  const handleEscapeEmptySearch = useCallback(() => {
+    isSearchModeRef.current = false
+    setIsSearchMode(false)
+    onCancel?.()
+  }, [onCancel])
   const {
     query: searchQuery,
     setQuery: setSearchQuery,
@@ -110,6 +118,7 @@ export function ModelPicker({
   } = useSearchInput({
     isActive: isSearchMode,
     onExit: handleExitSearch,
+    onEscapeEmpty: handleEscapeEmptySearch,
   })
   searchQueryRef.current = searchQuery
 
@@ -270,6 +279,7 @@ export function ModelPicker({
   }, [searchQuery, setSearchQuery, onCancel])
 
   const handleUpFromFirstItem = useCallback(() => {
+    isSearchModeRef.current = true
     setIsSearchMode(true)
   }, [])
 
@@ -280,15 +290,48 @@ export function ModelPicker({
     !focusedOption?.disabled
   useInput(
     (input, key) => {
-      if (input === '/' && !key.ctrl && !key.meta) {
+      // Handle rapid keystrokes arriving after '/' in the same tick before
+      // React commits isSearchMode=true and activates useSearchInput.
+      if (isSearchModeRef.current) {
+        if (key.escape) {
+          if (searchQueryRef.current.length > 0) {
+            searchQueryRef.current = ''
+            setSearchQuery('')
+          } else {
+            handleEscapeEmptySearch()
+          }
+          return
+        }
+        if (key.return || key.downArrow) {
+          handleExitSearch()
+          return
+        }
+        if (key.backspace || key.delete) {
+          const next = searchQueryRef.current.slice(0, -1)
+          searchQueryRef.current = next
+          setSearchQuery(next)
+          return
+        }
+        if (!key.ctrl && !key.meta && input.length > 0) {
+          const next = searchQueryRef.current + input
+          searchQueryRef.current = next
+          setSearchQuery(next)
+        }
+        return
+      }
+      if (input.startsWith('/') && !key.ctrl && !key.meta) {
+        const initialQuery = input.slice(1)
+        isSearchModeRef.current = true
+        searchQueryRef.current = initialQuery
         setIsSearchMode(true)
-        setSearchQuery('')
+        setSearchQuery(initialQuery)
         return
       }
       if (filteredOptions.length === 0) {
         if (key.escape) {
           handleCancel()
         } else if (key.upArrow) {
+          isSearchModeRef.current = true
           setIsSearchMode(true)
         }
         return
@@ -476,7 +519,7 @@ export function ModelPicker({
               <KeyboardShortcutHint shortcut="Enter/↓" action="select" />
               <KeyboardShortcutHint
                 shortcut="Esc"
-                action={searchQuery ? 'clear' : 'exit search'}
+                action={searchQuery ? 'clear' : 'cancel'}
               />
             </Byline>
           ) : !focusedOption || focusedOption.disabled ? (

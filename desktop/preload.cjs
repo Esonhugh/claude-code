@@ -25,4 +25,7 @@ contextBridge.exposeInMainWorld('claudeDesktop', {
   setTheme(mode) {
     if (mode === 'system' || mode === 'light' || mode === 'dark') ipcRenderer.send('theme:set', mode)
   },
+  pickDirectory(defaultPath) {
+    return ipcRenderer.invoke('dialog:pickDirectory', typeof defaultPath === 'string' ? defaultPath : undefined)
+  },
 })

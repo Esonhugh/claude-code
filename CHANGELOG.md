@@ -13,11 +13,11 @@
 
 ### 版本状态
 
-- 发布候选：`dev` 合并到 `master` 后打 tag `v2.1.299`。汇总 `v2.1.298` 之后至 PR #1720 / #1707 的全部 254 个提交；`Makefile`、`README.md` 与构建文档同步至 `2.1.299`，`package.json` 保持 `0.0.0-dev`。
+- 发布候选：`dev` 合并到 `master` 后打 tag `v2.1.299`。汇总 `v2.1.298` 之后至 PR #1725 与三端体验优化（#1726）的全部变更；`Makefile`、`README.md` 与构建文档同步至 `2.1.299`，`package.json` 保持 `0.0.0-dev`。
 
 ### 关联提交
 
-- 核心 PR（`v2.1.298..dev`）：#1713/#1718/#1719 Google Gemini provider（CLI/Web/Desktop 全链路）；#1716 模型选择器搜索；#1714/#1720 Mods 2.1.329 契约与竞态修复；#1698 Web 单会话配置与配置方案；#1665 Recall+Remember 记忆工具；#1658 `claude plugin eval`；#1663/#1660/#1657/#1695/#1708–#1710 插件/Marketplace 与内置插件体系；#1707 v2.1.299 Remotion 宣传视频；#1711/#1715 官方差异基线与 Site/Wiki 更新；Electron 桌面端、`/fork`、`claude reset-identity`、Hooks/SDK/Code Mode 对齐。
+- 核心 PR / Issue（`v2.1.298..dev`）：#1713/#1718/#1719 Google Gemini provider（CLI/Web/Desktop 全链路）；#1716 模型选择器搜索；#1714/#1720 Mods 2.1.329 契约与竞态修复；#1698 Web 单会话配置与配置方案；#1665 Recall+Remember 记忆工具；#1658 `claude plugin eval`；#1663/#1660/#1657/#1695/#1708–#1710 插件/Marketplace 与内置插件体系；#1707 v2.1.299 Remotion 宣传视频；#1711/#1715 官方差异基线与 Site/Wiki 更新；#1725 Electron nativeTheme CDP QA 技能；#1726 三端视觉与交互体验集中优化；Electron 桌面端、`/fork`、`claude reset-identity`、Hooks/SDK/Code Mode 对齐。
 
 ### 变更内容
 
@@ -39,6 +39,10 @@
 
 #### 修复
 
+- **Web 视觉与交互修复（#1726）**：修复 Skills 左侧超长描述溢出（两行截断，右侧完整展示）、回合中排队/新回复未自动滚底与输入时停止按钮消失、窄窗模型选择器 Effort `max` 折行及中英文混杂、分栏预览权限按钮退化为空圆圈（改为紧凑短标签）、删除 Marketplace 无内联二次确认、会话配置仅右键可达（补充可见 `⋯` 与顶栏入口、左下角独立设置按钮）及弹窗表单控件对齐。
+- **Desktop 原生壳与设置修复（#1726）**：默认隐藏顶部浅色菜单栏并精简菜单项、修复冷启动深色闪白、设置页隐藏纯 Web 项并接入原生目录选择器 `pickDirectory`、支持所有桌面宽度显式折叠右侧详情栏与暗色细滚动条、修复 OAuth 空白窗重复外链打开与 Sidecar 错误框重复弹出。
+- **TUI 上手与键盘交互修复（#1726）**：Trust 弹窗补充 `↑/↓ to select` 提示；`/login` 补齐 Anthropic API key 与 Google Gemini API key 入口（预留隐藏的 Gemini OAuth 扩展位）、全子步骤 `Esc` 返回与 `c` 复制链接反馈；统一 `/model`、`/config`、`/plugin` 搜索框 `Esc` 关闭行为并修复 `/model` 快速输入丢字；待审批工具行改为显示 `Waiting for permission…`。
+- **记忆索引保护**：修复大小写不敏感文件系统（macOS/Windows）下 `Remember` 使用 `memory` 等保留名覆盖或删除 `MEMORY.md` 索引的缺陷。
 - **并发竞态与稳定性修复**：修复 `src/services/mods/ui.ts` 在重绘取消（`ui.render: superseded`）时误销毁上一已发布绘制活跃 Client 句柄导致 `ModsAbovePrompt` 抛错的问题；修复 `src/utils/config.ts` 多进程并发初始化 `~/.claude.json` 时误向 stderr 输出配置缺失告警的竞态（#1720）。
 - **Mods 运行时泄漏与挂死修复**：修复 Mod Worker 中 `AbortSignal.timeout()` 定时器泄漏、`ui_render('Theme')` 漏带 `draws`、`workerDied()` 漏清缓存、`observeSpawn()` 卸载后空转及 `ui_render` 遇 `ui_detach` 挂死；修复模块发布前打开的 pane 丢失与主线程卡顿误判 hook 超时（#1714、#1678）。
 - **Gemini 与跨 provider 隔离修复**：修复 Gemini 模式下 `/login` / `/logout` 隐藏与命令缓存未清理、Gemini/OpenAI 定向登出隔离、Agent Teams tmux 队友环境变量透传、欢迎横幅显示 `Google Gemini` 及 SSH 隧道环境变量清理（#1719）。
@@ -46,11 +50,11 @@
 
 #### 文档与工具
 
-- 更新官网导览与 Wiki 三语功能索引，新增 Gemini provider、Web 会话配置、官方差异基线与插件评测三语文档，新增 `video/` 下 `v2.1.299` Remotion 宣传视频工程及云端环境配置（#1701、#1707、#1711、#1715）。
+- 更新官网导览与 Wiki 三语功能索引，新增 Gemini provider、Web 会话配置、官方差异基线与插件评测三语文档，新增 `video/` 下 `v2.1.299` Remotion 宣传视频工程及云端环境配置（#1701、#1707、#1711、#1715、#1725）。
 
 ### 测试覆盖
 
-- 全量 PR CI（`lint`、`unit-tests` 5 分片、`web-e2e`、`linux-sandbox-tests`、`macos-e2e`、`windows-e2e`）均绿；Linux 本地三端（CLI 9/9、Web Chrome CDP 7/7、Desktop Electron 单元测试 8/8 + E2E 11/11 + Gemini E2E 9/9 + AppImage/deb 打包）全通；PR #1720 竞态压测（`ModsAbovePrompt` 15/15、`configConcurrentWrite` 10/10）及 `make release-check VERSION=2.1.299` 通过。
+- 全量 PR CI（`lint`、`unit-tests` 5 分片、`web-e2e`、`linux-sandbox-tests`、`macos-e2e`、`windows-e2e`）均绿；Linux 本地三端（CLI、Web Chrome CDP、Desktop Electron 单元测试 17/17 + E2E + Gemini E2E + AppImage/deb 打包）与三端 UX 修复回归测试（Web 328/328、TUI 60+、Desktop 17/17）全通；PR #1720 竞态压测及 `make release-check VERSION=2.1.299` 通过。
 
 ## 2026-11-19 - v2.1.298 - Code Mode 与 Advisor、客户端版本号可配置、OpenAI ultra 与路径拒绝规则加固
 

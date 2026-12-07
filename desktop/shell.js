@@ -1,0 +1,151 @@
+/**
+ * Pure desktop shell helpers (application menu, directory dialog options,
+ * external navigation deduplication, and idempotent sidecar failure reporting).
+ * Kept free of Electron imports so they can be unit-tested directly with `bun test`.
+ */
+
+/** Builds a streamlined cross-platform application menu without developer items. */
+export function buildAppMenuTemplate(platform = process.platform, appName = 'Claude Code') {
+  const isMac = platform === 'darwin'
+  return [
+    ...(isMac
+      ? [
+          {
+            label: appName,
+            submenu: [
+              { role: 'about' },
+              { type: 'separator' },
+              { role: 'services' },
+              { type: 'separator' },
+              { role: 'hide' },
+              { role: 'hideOthers' },
+              { role: 'unhide' },
+              { type: 'separator' },
+              { role: 'quit' },
+            ],
+          },
+        ]
+      : [
+          {
+            label: 'File',
+            submenu: [{ role: 'quit' }],
+          },
+        ]),
+    {
+      label: 'Edit',
+      submenu: [
+        { role: 'undo' },
+        { role: 'redo' },
+        { type: 'separator' },
+        { role: 'cut' },
+        { role: 'copy' },
+        { role: 'paste' },
+        ...(isMac ? [{ role: 'pasteAndMatchStyle' }] : []),
+        { role: 'delete' },
+        { type: 'separator' },
+        { role: 'selectAll' },
+      ],
+    },
+    {
+      label: 'View',
+      submenu: [
+        { role: 'resetZoom' },
+        { role: 'zoomIn' },
+        { role: 'zoomOut' },
+        { type: 'separator' },
+        { role: 'togglefullscreen' },
+      ],
+    },
+    {
+      label: 'Window',
+      submenu: isMac
+        ? [{ role: 'minimize' }, { role: 'zoom' }, { role: 'close' }, { type: 'separator' }, { role: 'front' }]
+        : [{ role: 'minimize' }, { role: 'close' }],
+    },
+  ]
+}
+
+/** Builds options for Electron's `dialog.showOpenDialog` directory picker. */
+export function buildPickDirectoryOptions(defaultPath) {
+  return {
+    properties: ['openDirectory', 'createDirectory'],
+    ...(typeof defaultPath === 'string' && defaultPath ? { defaultPath } : {}),
+  }
+}
+
+/**
+ * Attaches external-link and blank-tab OAuth handoff guards to created WebContents.
+ * Blank child windows opened via `window.open('', '_blank')` / `about:blank` may fire
+ * both `will-navigate` and `did-start-navigation` when pointed at an external URL;
+ * a per-child idempotent handoff ensures `openExternal` runs strictly once and the
+ * hidden child window is always destroyed.
+ */
+export function createExternalNavigationHandler({ isAppUrl, isHttp, openExternal }) {
+  const blankChildHandoffs = new WeakMap()
+
+  return contents => {
+    contents.on('will-navigate', (event, url) => {
+      if (isAppUrl(url)) return
+      event.preventDefault()
+      const handoff = blankChildHandoffs.get(contents)
+      if (handoff) {
+        handoff(url)
+        return
+      }
+      if (isHttp(url)) void openExternal(url)
+    })
+
+    contents.setWindowOpenHandler(({ url }) => {
+      if (isAppUrl(url)) return { action: 'allow' }
+      // Sign-in opens a blank tab and then points it at the provider; that goes to the browser.
+      if (url === '' || url === 'about:blank') return { action: 'allow', overrideBrowserWindowOptions: { show: false } }
+      if (isHttp(url)) void openExternal(url)
+      return { action: 'deny' }
+    })
+
+    contents.on('did-create-window', child => {
+      const initialUrl = child.webContents.getURL()
+      if (initialUrl !== 'about:blank' && initialUrl !== '') return
+      let handedOff = false
+      const handoff = url => {
+        if (!isHttp(url)) return false
+        if (!handedOff) {
+          handedOff = true
+          void openExternal(url)
+        }
+        if (!child.isDestroyed()) child.destroy()
+        return true
+      }
+      blankChildHandoffs.set(child.webContents, handoff)
+      child.webContents.on('did-start-navigation', ({ url, isMainFrame }) => {
+        if (!isMainFrame) return
+        handoff(url)
+      })
+    })
+  }
+}
+
+/** Formats a clear, user-readable message when the sidecar fails to start or exits unexpectedly. */
+export function formatSidecarFailure({ kind, reason, logs = [] }) {
+  const headline =
+    kind === 'startup'
+      ? 'Claude Code could not start its background service.\n\nTry reopening the app. If the problem persists, verify your installation or reinstall Claude Code.'
+      : `Claude Code's background service stopped unexpectedly (${reason}).\n\nPlease reopen the app to continue.`
+  const parts = [headline]
+  if (kind === 'startup' && reason) parts.push(`Details: ${reason}`)
+  const output = logs.filter(line => typeof line === 'string' && line.trim()).join('\n')
+  if (output) parts.push(`Recent output:\n${output}`)
+  return parts.join('\n\n')
+}
+
+/** Returns an idempotent fatal-error reporter so concurrent failure paths only show one error box. */
+export function createFailOnce({ showErrorBox, exit, title = 'Claude Code' }) {
+  let failed = false
+  return message => {
+    if (failed) return false
+    failed = true
+    showErrorBox(title, message)
+    exit(1)
+    return true
+  }
+}

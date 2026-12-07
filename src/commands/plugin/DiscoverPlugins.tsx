@@ -111,6 +111,10 @@ export function DiscoverPlugins({
     onExit: () => {
       setIsSearchMode(false)
     },
+    onEscapeEmpty: () => {
+      setIsSearchMode(false)
+      setParentViewState({ type: 'menu' })
+    },
   })
   const isTerminalFocused = useTerminalFocus()
   const insideModal = useIsInsideModal()
@@ -430,10 +434,14 @@ export function DiscoverPlugins({
     },
   )
 
-  // Escape in plugin-list view (not search mode) - exit to parent menu
+  // Escape in plugin-list view (not search mode) - clear active filter first, then exit to parent menu
   useKeybinding(
     'confirm:no',
     () => {
+      if (searchQuery.length > 0) {
+        setSearchQuery('')
+        return
+      }
       setParentViewState({ type: 'menu' })
     },
     {
@@ -448,9 +456,9 @@ export function DiscoverPlugins({
       const keyIsNotCtrlOrMeta = !_key.ctrl && !_key.meta
       if (!isSearchMode) {
         // Enter search mode with '/' or any printable character
-        if (input === '/' && keyIsNotCtrlOrMeta) {
+        if (input.startsWith('/') && keyIsNotCtrlOrMeta) {
           setIsSearchMode(true)
-          setSearchQuery('')
+          setSearchQuery(input.slice(1))
         } else if (
           keyIsNotCtrlOrMeta &&
           input.length > 0 &&
@@ -917,6 +925,7 @@ export function DiscoverPlugins({
           selectedIndex < filteredPlugins.length &&
           !filteredPlugins[selectedIndex]?.isInstalled
         }
+        hasSearchQuery={searchQuery.length > 0}
       />
     </Box>
   )
@@ -925,9 +934,11 @@ export function DiscoverPlugins({
 function DiscoverPluginsKeyHint({
   hasSelection,
   canToggle,
+  hasSearchQuery,
 }: {
   hasSelection: boolean
   canToggle: boolean
+  hasSearchQuery: boolean
 }): React.ReactNode {
   return (
     <Box marginTop={1}>
@@ -961,7 +972,7 @@ function DiscoverPluginsKeyHint({
             action="confirm:no"
             context="Confirmation"
             fallback="Esc"
-            description="go back"
+            description={hasSearchQuery ? 'clear' : 'go back'}
           />
         </Byline>
       </Text>

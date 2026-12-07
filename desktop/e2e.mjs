@@ -148,6 +148,28 @@ async function run() {
   await until('the page to render', () => page('document.getElementById("root")?.childElementCount > 0'))
   log('ok   page rendered')
   if ((await page('typeof window.claudeDesktop?.socket')) !== 'function') throw new Error('no window.claudeDesktop bridge')
+  if ((await page('typeof window.claudeDesktop?.pickDirectory')) !== 'function') throw new Error('no window.claudeDesktop.pickDirectory bridge')
+
+  const [minW, minH] = win.getMinimumSize()
+  if (minW < 760 || minH < 540) throw new Error(`unexpected minimum window size: ${minW}x${minH}`)
+  if (process.platform !== 'darwin' && !win.isMenuBarAutoHide()) throw new Error('menu bar should auto-hide on non-macOS')
+
+  const origShowOpenDialog = dialog.showOpenDialog
+  const pickCalls = []
+  dialog.showOpenDialog = async (_w, options) => {
+    pickCalls.push(options)
+    return options.defaultPath === '/cancel' ? { canceled: true, filePaths: [] } : { canceled: false, filePaths: [home] }
+  }
+  try {
+    const picked = await page(`window.claudeDesktop.pickDirectory(${JSON.stringify(home)})`)
+    const canceled = await page(`window.claudeDesktop.pickDirectory('/cancel')`)
+    if (picked !== home || canceled !== null || pickCalls.length !== 2) {
+      throw new Error(`pickDirectory: ${JSON.stringify({ picked, canceled, pickCalls })}`)
+    }
+  } finally {
+    dialog.showOpenDialog = origShowOpenDialog
+  }
+  log('ok   pickDirectory bridge opens native folder dialog and handles cancel')
 
   const created = await page(`fetch('/api/sessions', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"temporary":true}' })
     .then(async res => ({ status: res.status, body: await res.json() }))`)
@@ -189,6 +211,8 @@ async function run() {
   const handedOff = async (what, url) => {
     await until(`${what} to open in the browser`, () => opened.includes(url), 10_000)
     await until(`${what} to leave no window behind`, () => BrowserWindow.getAllWindows().length === 1, 10_000)
+    const count = opened.filter(item => item === url).length
+    if (count !== 1) throw new Error(`${what} opened ${count} times instead of once: ${url}`)
   }
   const signIn = await page(SIGN_IN, true)
   if (signIn.status !== 200 || !signIn.tab || !/^https:\/\//.test(signIn.body.url)) throw new Error(`sign-in: ${JSON.stringify(signIn)}`)
@@ -201,13 +225,13 @@ async function run() {
     await post('/api/account/oauth/code', '{"code":"a#b"}'),
   ]
   if (statuses.join() !== '400,204,409') throw new Error(`sign-in code and cancel: ${statuses.join()}`)
-  log('ok   sign-in opens in the browser; a bad code and cancel are handled')
+  log('ok   sign-in opens once in the browser; a bad code and cancel are handled')
 
   await page(`window.open('about:blank', '_blank').location.href = 'https://example.com/mcp-auth', 0`, true)
   await handedOff('an MCP server sign-in', 'https://example.com/mcp-auth')
   await page(`window.open('https://example.com/link', '_blank', 'noopener,noreferrer'), 0`, true)
   await handedOff('a link from an MCP App', 'https://example.com/link')
-  log('ok   MCP sign-in and links open in the browser')
+  log('ok   MCP sign-in and links open once in the browser')
 
   const probed = await page(mcpApp(HOSTILE_MCP_APP))
   if (probed.results?.join() !== 'blocked,blocked,blocked') throw new Error(`MCP App reached the app: ${JSON.stringify(probed)}`)

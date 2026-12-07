@@ -3,34 +3,54 @@ import {
   type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
   logEvent,
 } from 'src/services/analytics/index.js'
+import { isAnt } from 'src/utils/userType.js'
 import { installOAuthTokens } from '../cli/handlers/auth.js'
 import { useTerminalSize } from '../hooks/useTerminalSize.js'
 import { setClipboard } from '../ink/termio/osc.js'
 import { useTerminalNotification } from '../ink/useTerminalNotification.js'
-import { Box, Link, Text } from '../ink.js'
+import { Box, Link, Text, useInput } from '../ink.js'
 import { useKeybinding } from '../keybindings/useKeybinding.js'
 import { getSSLErrorHint } from '../services/api/errorUtils.js'
+import { clearGeminiAuthCaches } from '../services/gemini-auth/storage.js'
 import { sendNotification } from '../services/notifier.js'
 import { OAuthService } from '../services/oauth/index.js'
-import { getOauthAccountInfo, validateForceLoginOrg } from '../utils/auth.js'
+import {
+  clearOAuthTokenCache,
+  getOauthAccountInfo,
+  saveApiKey,
+  validateForceLoginOrg,
+} from '../utils/auth.js'
+import { saveGlobalConfig } from '../utils/config.js'
+import { errorMessage } from '../utils/errors.js'
 import { logError } from '../utils/log.js'
+import { getSecureStorage } from '../utils/secureStorage/index.js'
 import { getSettings_DEPRECATED } from '../utils/settings/settings.js'
 import { Select } from './CustomSelect/select.js'
 import { KeyboardShortcutHint } from './design-system/KeyboardShortcutHint.js'
+import { GeminiAuthFlow } from './GeminiAuthFlow.js'
 import { Spinner } from './Spinner.js'
 import TextInput from './TextInput.js'
-import { isAnt } from 'src/utils/userType.js'
-
 
 type Props = {
   onDone(): void
+  onCancel?: () => void
   startingMessage?: string
   mode?: 'login' | 'setup-token'
   forceLoginMethod?: 'claudeai' | 'console'
+  /** Reports when this flow owns Esc (sub-steps/inputs) so a wrapping Dialog yields confirm:no. */
+  onOwnsEscChange?: (ownsEsc: boolean) => void
 }
 
 type OAuthStatus =
   | { state: 'idle' } // Initial state, waiting to select login method
+  | {
+      state: 'anthropic_api_key'
+      value: string
+      cursorOffset: number
+      validationError?: string
+    }
+  | { state: 'saving_api_key' }
+  | { state: 'gemini_auth' }
   | { state: 'platform_setup' } // Show platform setup info (Bedrock/Vertex/Foundry)
   | { state: 'ready_to_start' } // Flow started, waiting for browser to open
   | { state: 'waiting_for_login'; url: string } // Browser opened, waiting for user to login
@@ -43,17 +63,22 @@ type OAuthStatus =
       toRetry?: OAuthStatus
     }
 
+type UrlCopyState = 'idle' | 'copied' | 'failed'
+
 const PASTE_HERE_MSG = 'Paste code here if prompted > '
 
 export function ConsoleOAuthFlow({
   onDone,
+  onCancel,
   startingMessage,
   mode = 'login',
   forceLoginMethod: forceLoginMethodProp,
+  onOwnsEscChange,
 }: Props): React.ReactNode {
   const settings = getSettings_DEPRECATED() || {}
   const forceLoginMethod = forceLoginMethodProp ?? settings.forceLoginMethod
   const orgUUID = settings.forceLoginOrgUUID
+  const canGoBack = mode !== 'setup-token' && !forceLoginMethod
   const forcedMethodMessage =
     forceLoginMethod === 'claudeai'
       ? 'Login method pre-selected: Subscription Plan (Claude Pro/Max)'
@@ -75,7 +100,10 @@ export function ConsoleOAuthFlow({
 
   const [pastedCode, setPastedCode] = useState('')
   const [cursorOffset, setCursorOffset] = useState(0)
-  const [oauthService] = useState(() => new OAuthService())
+  const oauthServiceRef = useRef<OAuthService>(new OAuthService())
+  const oauthAttemptRef = useRef(0)
+  const pastePromptTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const urlCopiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [loginWithClaudeAi, setLoginWithClaudeAi] = useState(() => {
     // Use Claude AI auth for setup-token mode to support user:inference scope
     return mode === 'setup-token' || forceLoginMethod === 'claudeai'
@@ -84,9 +112,19 @@ export function ConsoleOAuthFlow({
   // browser did not open automatically. In this flow we expect the user to
   // copy the code from the browser and paste it in the terminal
   const [showPastePrompt, setShowPastePrompt] = useState(false)
-  const [urlCopied, setUrlCopied] = useState(false)
+  const [urlCopyState, setUrlCopyState] = useState<UrlCopyState>('idle')
 
   const textInputColumns = useTerminalSize().columns - PASTE_HERE_MSG.length - 1
+
+  const ownsEsc = oauthStatus.state !== 'idle'
+  useEffect(() => {
+    onOwnsEscChange?.(ownsEsc)
+  }, [onOwnsEscChange, ownsEsc])
+  useEffect(() => {
+    return () => {
+      onOwnsEscChange?.(false)
+    }
+  }, [onOwnsEscChange])
 
   // Log forced login method on mount
   useEffect(() => {
@@ -104,6 +142,120 @@ export function ConsoleOAuthFlow({
       return () => clearTimeout(timer)
     }
   }, [oauthStatus])
+
+  const cancelInFlightOAuth = useCallback(() => {
+    oauthAttemptRef.current += 1
+    oauthServiceRef.current.cleanup()
+    oauthServiceRef.current = new OAuthService()
+    if (pastePromptTimerRef.current) {
+      clearTimeout(pastePromptTimerRef.current)
+      pastePromptTimerRef.current = null
+    }
+    if (urlCopiedTimerRef.current) {
+      clearTimeout(urlCopiedTimerRef.current)
+      urlCopiedTimerRef.current = null
+    }
+    setShowPastePrompt(false)
+    setPastedCode('')
+    setCursorOffset(0)
+    setUrlCopyState('idle')
+  }, [])
+
+  const handleGoBackOrCancel = useCallback(() => {
+    cancelInFlightOAuth()
+    if (canGoBack) {
+      setOAuthStatus({ state: 'idle' })
+    } else {
+      onCancel?.()
+    }
+  }, [canGoBack, cancelInFlightOAuth, onCancel])
+
+  const triggerCopyUrl = useCallback((url: string) => {
+    if (urlCopiedTimerRef.current) {
+      clearTimeout(urlCopiedTimerRef.current)
+    }
+    setUrlCopyState('copied')
+    void setClipboard(url)
+      .then(raw => {
+        if (raw) process.stdout.write(raw)
+      })
+      .catch(() => {
+        setUrlCopyState('failed')
+      })
+    urlCopiedTimerRef.current = setTimeout(() => {
+      setUrlCopyState('idle')
+      urlCopiedTimerRef.current = null
+    }, 3000)
+  }, [])
+
+  const handlePastedCodeChange = useCallback(
+    (value: string) => {
+      if (
+        pastedCode === '' &&
+        value.toLowerCase() === 'c' &&
+        oauthStatus.state === 'waiting_for_login' &&
+        showPastePrompt
+      ) {
+        triggerCopyUrl(oauthStatus.url)
+        setPastedCode('')
+        setCursorOffset(0)
+        return
+      }
+      setPastedCode(value)
+    },
+    [pastedCode, oauthStatus, showPastePrompt, triggerCopyUrl],
+  )
+
+  const handleAnthropicApiKeySubmit = useCallback(
+    async (value: string) => {
+      const apiKey = value.trim()
+      if (!apiKey) {
+        setOAuthStatus({
+          state: 'anthropic_api_key',
+          value: '',
+          cursorOffset: 0,
+          validationError: 'Anthropic API key cannot be empty',
+        })
+        return
+      }
+
+      setOAuthStatus({ state: 'saving_api_key' })
+      try {
+        await saveApiKey(apiKey)
+        // Clear any previously saved Claude.ai OAuth token so the new API key
+        // takes effect immediately without wiping unrelated stored credentials.
+        const storage = getSecureStorage() as unknown as {
+          read(): Record<string, unknown> | null | undefined
+          update(data: Record<string, unknown>): void
+        }
+        const stored = storage.read()
+        if (stored && 'claudeAiOauth' in stored && stored.claudeAiOauth) {
+          const { claudeAiOauth: _, ...rest } = stored
+          storage.update(rest)
+          saveGlobalConfig(current => ({ ...current, oauthAccount: undefined }))
+          clearOAuthTokenCache()
+        }
+        delete process.env.CLAUDE_CODE_USE_GEMINI
+        delete process.env.CLAUDE_CODE_USE_OPENAI
+        onDone()
+      } catch (err) {
+        setOAuthStatus({
+          state: 'anthropic_api_key',
+          value,
+          cursorOffset: value.length,
+          validationError: errorMessage(err),
+        })
+      }
+    },
+    [onDone],
+  )
+
+  const handleGeminiDone = useCallback(() => {
+    process.env.CLAUDE_CODE_USE_GEMINI = '1'
+    delete process.env.CLAUDE_CODE_USE_OPENAI
+    clearGeminiAuthCaches()
+    onDone()
+  }, [onDone])
 
   // Handle Enter to continue on success state
   useKeybinding(
@@ -136,6 +288,7 @@ export function ConsoleOAuthFlow({
     () => {
       if (oauthStatus.state === 'error' && oauthStatus.toRetry) {
         setPastedCode('')
+        setCursorOffset(0)
         setOAuthStatus({
           state: 'about_to_retry',
           nextState: oauthStatus.toRetry,
@@ -148,21 +301,34 @@ export function ConsoleOAuthFlow({
     },
   )
 
-  useEffect(() => {
-    if (
-      pastedCode === 'c' &&
-      oauthStatus.state === 'waiting_for_login' &&
-      showPastePrompt &&
-      !urlCopied
-    ) {
-      void setClipboard(oauthStatus.url).then(raw => {
-        if (raw) process.stdout.write(raw)
-        setUrlCopied(true)
-        setTimeout(setUrlCopied, 2000, false)
-      })
-      setPastedCode('')
-    }
-  }, [pastedCode, oauthStatus, showPastePrompt, urlCopied])
+  // Handle Esc to go back to login options (or cancel when forced/setup-token)
+  // across platform_setup, ready_to_start, waiting_for_login, anthropic_api_key,
+  // and error states. gemini_auth handles its own Esc via GeminiAuthFlow.onExit.
+  useKeybinding('confirm:no', handleGoBackOrCancel, {
+    context: 'Confirmation',
+    isActive:
+      oauthStatus.state === 'platform_setup' ||
+      oauthStatus.state === 'ready_to_start' ||
+      oauthStatus.state === 'waiting_for_login' ||
+      oauthStatus.state === 'anthropic_api_key' ||
+      oauthStatus.state === 'error',
+  })
+
+  // Allow pressing 'c' to copy the OAuth URL even before the paste prompt appears
+  useInput(
+    (input, key) => {
+      if (
+        oauthStatus.state === 'waiting_for_login' &&
+        !showPastePrompt &&
+        !key.ctrl &&
+        !key.meta &&
+        input.toLowerCase() === 'c'
+      ) {
+        triggerCopyUrl(oauthStatus.url)
+      }
+    },
+    { isActive: oauthStatus.state === 'waiting_for_login' && !showPastePrompt },
+  )
 
   async function handleSubmitCode(value: string, url: string) {
     try {
@@ -180,7 +346,7 @@ export function ConsoleOAuthFlow({
 
       // Track which path the user is taking (manual code entry)
       logEvent('tengu_oauth_manual_entry', {})
-      oauthService.handleManualAuthCodeInput({
+      oauthServiceRef.current.handleManualAuthCodeInput({
         authorizationCode,
         state,
       })
@@ -195,14 +361,25 @@ export function ConsoleOAuthFlow({
   }
 
   const startOAuth = useCallback(async () => {
+    const attemptId = ++oauthAttemptRef.current
+    const service = oauthServiceRef.current
     try {
       logEvent('tengu_oauth_flow_start', { loginWithClaudeAi })
 
-      const result = await oauthService
+      const result = await service
         .startOAuthFlow(
           async url => {
+            if (attemptId !== oauthAttemptRef.current) return
             setOAuthStatus({ state: 'waiting_for_login', url })
-            setTimeout(setShowPastePrompt, 3000, true)
+            if (pastePromptTimerRef.current) {
+              clearTimeout(pastePromptTimerRef.current)
+            }
+            pastePromptTimerRef.current = setTimeout(() => {
+              if (attemptId === oauthAttemptRef.current) {
+                setShowPastePrompt(true)
+              }
+              pastePromptTimerRef.current = null
+            }, 3000)
           },
           {
             loginWithClaudeAi,
@@ -212,6 +389,9 @@ export function ConsoleOAuthFlow({
           },
         )
         .catch(err => {
+          if (attemptId !== oauthAttemptRef.current) {
+            throw err
+          }
           const isTokenExchangeError = err.message.includes(
             'Token exchange failed',
           )
@@ -238,6 +418,8 @@ export function ConsoleOAuthFlow({
           throw err
         })
 
+      if (attemptId !== oauthAttemptRef.current) return
+
       if (mode === 'setup-token') {
         // For setup-token mode, return the OAuth access token directly (it can be used as an API key)
         // Don't save to keychain - the token is displayed for manual use with CLAUDE_CODE_OAUTH_TOKEN
@@ -250,6 +432,7 @@ export function ConsoleOAuthFlow({
           throw new Error(orgResult.message)
         }
 
+        if (attemptId !== oauthAttemptRef.current) return
         setOAuthStatus({ state: 'success' })
         void sendNotification(
           {
@@ -260,22 +443,23 @@ export function ConsoleOAuthFlow({
         )
       }
     } catch (err) {
-      const errorMessage = (err as Error).message
+      if (attemptId !== oauthAttemptRef.current) return
+      const errMsg = (err as Error).message
       const sslHint = getSSLErrorHint(err)
       setOAuthStatus({
         state: 'error',
-        message: sslHint ?? errorMessage,
+        message: sslHint ?? errMsg,
         toRetry: {
           state: mode === 'setup-token' ? 'ready_to_start' : 'idle',
         },
       })
       logEvent('tengu_oauth_error', {
         error:
-          errorMessage as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
+          errMsg as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
         ssl_error: sslHint !== null,
       })
     }
-  }, [oauthService, setShowPastePrompt, loginWithClaudeAi, mode, orgUUID])
+  }, [loginWithClaudeAi, mode, orgUUID, terminal])
 
   const pendingOAuthStartRef = useRef(false)
 
@@ -317,12 +501,19 @@ export function ConsoleOAuthFlow({
     }
   }, [mode, oauthStatus, loginWithClaudeAi, onDone])
 
-  // Cleanup OAuth service when component unmounts
+  // Cleanup OAuth service and timers when component unmounts
   useEffect(() => {
     return () => {
-      oauthService.cleanup()
+      oauthAttemptRef.current += 1
+      oauthServiceRef.current.cleanup()
+      if (pastePromptTimerRef.current) {
+        clearTimeout(pastePromptTimerRef.current)
+      }
+      if (urlCopiedTimerRef.current) {
+        clearTimeout(urlCopiedTimerRef.current)
+      }
     }
-  }, [oauthService])
+  }, [])
 
   return (
     <Box flexDirection="column" gap={1}>
@@ -332,8 +523,8 @@ export function ConsoleOAuthFlow({
             <Text dimColor>
               Browser didn&apos;t open? Use the url below to sign in{' '}
             </Text>
-            {urlCopied ? (
-              <Text color="success">(Copied!)</Text>
+            {urlCopyState === 'copied' ? (
+              <Text color="success">(Copied URL to clipboard)</Text>
             ) : (
               <Text dimColor>
                 <KeyboardShortcutHint shortcut="c" action="copy" parens />
@@ -370,17 +561,23 @@ export function ConsoleOAuthFlow({
         <OAuthStatusMessage
           oauthStatus={oauthStatus}
           mode={mode}
+          canGoBack={canGoBack}
+          urlCopyState={urlCopyState}
           startingMessage={startingMessage}
           forcedMethodMessage={forcedMethodMessage}
           showPastePrompt={showPastePrompt}
           pastedCode={pastedCode}
-          setPastedCode={setPastedCode}
+          onPastedCodeChange={handlePastedCodeChange}
           cursorOffset={cursorOffset}
           setCursorOffset={setCursorOffset}
           textInputColumns={textInputColumns}
           handleSubmitCode={handleSubmitCode}
+          handleAnthropicApiKeySubmit={handleAnthropicApiKeySubmit}
+          handleGeminiDone={handleGeminiDone}
+          handleGoBackOrCancel={handleGoBackOrCancel}
           setOAuthStatus={setOAuthStatus}
           setLoginWithClaudeAi={setLoginWithClaudeAi}
+          onCancel={onCancel}
         />
       </Box>
     </Box>
@@ -390,34 +587,48 @@ export function ConsoleOAuthFlow({
 type OAuthStatusMessageProps = {
   oauthStatus: OAuthStatus
   mode: 'login' | 'setup-token'
+  canGoBack: boolean
+  urlCopyState: UrlCopyState
   startingMessage: string | undefined
   forcedMethodMessage: string | null
   showPastePrompt: boolean
   pastedCode: string
-  setPastedCode: (value: string) => void
+  onPastedCodeChange: (value: string) => void
   cursorOffset: number
   setCursorOffset: (offset: number) => void
   textInputColumns: number
   handleSubmitCode: (value: string, url: string) => void
-  setOAuthStatus: (status: OAuthStatus) => void
+  handleAnthropicApiKeySubmit: (value: string) => void
+  handleGeminiDone: () => void
+  handleGoBackOrCancel: () => void
+  setOAuthStatus: React.Dispatch<React.SetStateAction<OAuthStatus>>
   setLoginWithClaudeAi: (value: boolean) => void
+  onCancel?: () => void
 }
 
 function OAuthStatusMessage({
   oauthStatus,
   mode,
+  canGoBack,
+  urlCopyState,
   startingMessage,
   forcedMethodMessage,
   showPastePrompt,
   pastedCode,
-  setPastedCode,
+  onPastedCodeChange,
   cursorOffset,
   setCursorOffset,
   textInputColumns,
   handleSubmitCode,
+  handleAnthropicApiKeySubmit,
+  handleGeminiDone,
+  handleGoBackOrCancel,
   setOAuthStatus,
   setLoginWithClaudeAi,
+  onCancel,
 }: OAuthStatusMessageProps): React.ReactNode {
+  const escActionLabel = canGoBack ? 'Esc to go back' : 'Esc to cancel'
+
   switch (oauthStatus.state) {
     case 'idle':
       return (
@@ -467,6 +678,28 @@ function OAuthStatusMessage({
                 {
                   label: (
                     <Text>
+                      Anthropic API key ·{' '}
+                      <Text dimColor>Enter your ANTHROPIC_API_KEY</Text>
+                      {'\n'}
+                    </Text>
+                  ),
+                  value: 'anthropic_api_key',
+                },
+                {
+                  label: (
+                    <Text>
+                      Google Gemini API key ·{' '}
+                      <Text dimColor>
+                        Configure GEMINI_API_KEY (~/.gemini/auth.json)
+                      </Text>
+                      {'\n'}
+                    </Text>
+                  ),
+                  value: 'gemini_api_key',
+                },
+                {
+                  label: (
+                    <Text>
                       3rd-party platform ·{' '}
                       <Text dimColor>
                         Amazon Bedrock, Microsoft Foundry, Google Vertex AI
@@ -481,6 +714,14 @@ function OAuthStatusMessage({
                 if (value === 'platform') {
                   logEvent('tengu_oauth_platform_selected', {})
                   setOAuthStatus({ state: 'platform_setup' })
+                } else if (value === 'anthropic_api_key') {
+                  setOAuthStatus({
+                    state: 'anthropic_api_key',
+                    value: '',
+                    cursorOffset: 0,
+                  })
+                } else if (value === 'gemini_api_key') {
+                  setOAuthStatus({ state: 'gemini_auth' })
                 } else {
                   setOAuthStatus({ state: 'ready_to_start' })
                   if (value === 'claudeai') {
@@ -492,9 +733,63 @@ function OAuthStatusMessage({
                   }
                 }
               }}
+              onCancel={onCancel}
             />
           </Box>
         </Box>
+      )
+
+    case 'anthropic_api_key':
+      return (
+        <Box flexDirection="column" gap={1} marginTop={1}>
+          <Text color="permission">Enter Anthropic API key</Text>
+          <Text dimColor>
+            Enter your ANTHROPIC_API_KEY. It will be saved securely and will not
+            be printed.
+          </Text>
+          {oauthStatus.validationError ? (
+            <Text color="error">{oauthStatus.validationError}</Text>
+          ) : null}
+          <Box>
+            <Text>ANTHROPIC_API_KEY: </Text>
+            <TextInput
+              value={oauthStatus.value}
+              onChange={value =>
+                setOAuthStatus(current =>
+                  current.state === 'anthropic_api_key'
+                    ? { ...current, value, validationError: undefined }
+                    : current,
+                )
+              }
+              onSubmit={handleAnthropicApiKeySubmit}
+              cursorOffset={oauthStatus.cursorOffset}
+              onChangeCursorOffset={cursorOffset =>
+                setOAuthStatus(current =>
+                  current.state === 'anthropic_api_key'
+                    ? { ...current, cursorOffset }
+                    : current,
+                )
+              }
+              columns={Math.max(20, textInputColumns)}
+              mask="*"
+              disableEscapeDoublePress
+              onExit={handleGoBackOrCancel}
+            />
+          </Box>
+          <Text dimColor>Enter to save · {escActionLabel}</Text>
+        </Box>
+      )
+
+    case 'saving_api_key':
+      return <Text color="permission">Saving Anthropic API key…</Text>
+
+    case 'gemini_auth':
+      return (
+        <GeminiAuthFlow
+          cancelLabel={canGoBack ? 'go back' : 'cancel'}
+          onDone={handleGeminiDone}
+          onExit={handleGoBackOrCancel}
+        />
       )
 
     case 'platform_setup':
@@ -538,10 +833,27 @@ function OAuthStatusMessage({
 
             <Box marginTop={1}>
               <Text dimColor>
-                Press <Text bold>Enter</Text> to go back to login options.
+                Press <Text bold>Enter</Text> or <Text bold>Esc</Text> to go
+                back to login options.
               </Text>
             </Box>
           </Box>
+        </Box>
+      )
+
+    case 'ready_to_start':
+      return (
+        <Box flexDirection="column" gap={1}>
+          {forcedMethodMessage && (
+            <Box>
+              <Text dimColor>{forcedMethodMessage}</Text>
+            </Box>
+          )}
+          <Box>
+            <Spinner />
+            <Text>Starting login…</Text>
+          </Box>
+          <Text dimColor>{escActionLabel}</Text>
         </Box>
       )
 
@@ -566,7 +878,7 @@ function OAuthStatusMessage({
               <Text>{PASTE_HERE_MSG}</Text>
               <TextInput
                 value={pastedCode}
-                onChange={setPastedCode}
+                onChange={onPastedCodeChange}
                 onSubmit={(value: string) =>
                   handleSubmitCode(value, oauthStatus.url)
                 }
@@ -574,9 +886,24 @@ function OAuthStatusMessage({
                 onChangeCursorOffset={setCursorOffset}
                 columns={textInputColumns}
                 mask="*"
+                disableEscapeDoublePress
+                onExit={handleGoBackOrCancel}
               />
             </Box>
           )}
+
+          {urlCopyState === 'copied' && (
+            <Text color="success">✓ Copied URL to clipboard</Text>
+          )}
+          {urlCopyState === 'failed' && (
+            <Text color="warning">
+              Could not copy URL to clipboard — copy the URL above manually.
+            </Text>
+          )}
+
+          <Text dimColor>
+            c to copy URL · {escActionLabel}
+          </Text>
         </Box>
       )
 
@@ -621,13 +948,19 @@ function OAuthStatusMessage({
         <Box flexDirection="column" gap={1}>
           <Text color="error">OAuth error: {oauthStatus.message}</Text>
 
-          {oauthStatus.toRetry && (
-            <Box marginTop={1}>
-              <Text color="permission">
-                Press <Text bold>Enter</Text> to retry.
-              </Text>
-            </Box>
-          )}
+          <Box marginTop={1}>
+            <Text dimColor>
+              {oauthStatus.toRetry ? (
+                <>
+                  <Text color="permission">
+                    Press <Text bold>Enter</Text> to retry
+                  </Text>
+                  {' · '}
+                </>
+              ) : null}
+              {escActionLabel}
+            </Text>
+          </Box>
         </Box>
       )
 
