@@ -54,3 +54,45 @@ it('keeps the Composer key intact and provides the right tab and startup directo
     }
   }
 })
+
+it('renders clickable file buttons when cwd and onOpenFile are provided, and plain list items otherwise', async () => {
+  const react = await import('react')
+  ;(globalThis as { React?: unknown }).React ??= react
+  const { renderToStaticMarkup } = await import('react-dom/server')
+  const { Branch } = await import('./WorkspaceFiles')
+  const cache = new Map([
+    [
+      '',
+      {
+        entries: [
+          { name: 'src', type: 'directory' as const },
+          { name: 'README.md', type: 'file' as const },
+        ],
+        truncated: false,
+      },
+    ],
+  ])
+  const clickable = renderToStaticMarkup(
+    react.createElement(Branch, {
+      scope: { kind: 'session', id: 's1' },
+      cache,
+      cwd: '/repo',
+      onOpenFile: () => {},
+      dir: '',
+      t: (key => key) as T,
+    }),
+  )
+  expect(clickable).toContain('<button type="button" class="workspace-file-btn" title="README.md"><bdi>README.md</bdi></button>')
+
+  const plain = renderToStaticMarkup(
+    react.createElement(Branch, {
+      scope: { kind: 'session', id: 's1' },
+      cache,
+      cwd: '/repo',
+      dir: '',
+      t: (key => key) as T,
+    }),
+  )
+  expect(plain).toContain('<li class="workspace-file"><bdi>README.md</bdi></li>')
+  expect(plain).not.toContain('workspace-file-btn')
+})

@@ -158,7 +158,10 @@ const messageOf = (err: unknown) => (err instanceof Error ? err.message : String
  */
 export function createAccountApi(
   backend: AccountBackend,
-  { allowLocalNetwork }: { allowLocalNetwork: boolean },
+  {
+    allowLocalNetwork,
+    onAuthChanged,
+  }: { allowLocalNetwork: boolean; onAuthChanged?: () => void },
 ): (req: Request, url: URL) => Promise<Response | undefined> {
   let pending:
     | { provider: OAuthProvider; url: string; manualUrl: string; flow: OAuthFlow }
@@ -188,6 +191,7 @@ export function createAccountApi(
     flow.done.then(
       () => {
         if (pending?.flow === flow) pending = undefined
+        onAuthChanged?.()
       },
       err => {
         if (pending?.flow !== flow) return
@@ -221,6 +225,7 @@ export function createAccountApi(
         await backend.useApiKey(provider, key || undefined)
         if (baseUrl !== undefined) await backend.setBaseUrl(provider, baseUrl)
         lastError = undefined
+        onAuthChanged?.()
       } catch (err) {
         return errorResponse(500, messageOf(err))
       }
@@ -251,6 +256,7 @@ export function createAccountApi(
         cancelPending()
         await backend.useOAuth(parsed.data.provider)
         lastError = undefined
+        onAuthChanged?.()
       } catch (err) {
         return errorResponse(500, messageOf(err))
       }

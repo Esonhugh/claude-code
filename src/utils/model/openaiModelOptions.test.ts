@@ -43,7 +43,7 @@ try {
   const { setInitialMainLoopModel, setMainLoopModelOverride } = await import(
     '../../bootstrap/state.js'
   )
-  const { saveGlobalConfig } = await import('../config.js')
+  const { enableConfigs, saveGlobalConfig } = await import('../config.js')
   const { CACHE_PATHS } = await import('../cachePaths.js')
   const { resetSettingsCache } = await import('../settings/settingsCache.js')
   const openAIModelOptions = await import('./openaiModelOptions.js')
@@ -597,6 +597,57 @@ try {
     true,
   )
   process.env.ANTHROPIC_BASE_URL = 'https://gateway.example'
+
+  // Managed (/login / Web UI) API key + Bearer fallback when a gateway refuses x-api-key with 401.
+  {
+    delete process.env.ANTHROPIC_API_KEY
+    delete process.env.ANTHROPIC_AUTH_TOKEN
+    delete process.env.ANTHROPIC_CUSTOM_HEADERS
+    process.env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY = '1'
+    process.env.ANTHROPIC_BASE_URL = 'https://managed-gateway.example'
+    const savedAxiosGet = axios.get
+    const savedNodeEnv = process.env.NODE_ENV
+    const savedCi = process.env.CI
+    const seenHeaders: Array<Record<string, unknown> | undefined> = []
+    try {
+      enableConfigs()
+      process.env.NODE_ENV = 'production'
+      delete process.env.CI
+      await authModule.saveApiKey('sk-ant-managed-gateway-key')
+      assert.equal(openAIModelOptions.hasCurrentGatewayModelCache(), false)
+      axios.get = (async (_url: string, config?: { headers?: Record<string, unknown> }) => {
+        seenHeaders.push(config?.headers)
+        if (seenHeaders.length === 1) {
+          throw new axios.AxiosError(
+            'Unauthorized',
+            'ERR_BAD_REQUEST',
+            undefined,
+            undefined,
+            { status: 401, data: {}, headers: {}, statusText: 'Unauthorized', config: {} as never },
+          )
+        }
+        return {
+          data: { data: [{ id: 'kimi-k3', display_name: 'Kimi K3' }] },
+        }
+      }) as typeof axios.get
+      await openAIModelOptions.fetchGatewayModels()
+      assert.equal(seenHeaders.length, 2)
+      assert.equal(seenHeaders[0]?.['x-api-key'], 'sk-ant-managed-gateway-key')
+      assert.equal(seenHeaders[1]?.['Authorization'], 'Bearer sk-ant-managed-gateway-key')
+      assert.equal(openAIModelOptions.hasCurrentGatewayModelCache(), true)
+      assert.deepEqual(openAIModelOptions.getGatewayModelOptions(), [
+        { value: 'kimi-k3', label: 'Kimi K3', description: 'From gateway' },
+      ])
+    } finally {
+      axios.get = savedAxiosGet
+      await authModule.removeApiKey()
+      if (savedNodeEnv === undefined) delete process.env.NODE_ENV
+      else process.env.NODE_ENV = savedNodeEnv
+      if (savedCi === undefined) delete process.env.CI
+      else process.env.CI = savedCi
+      delete process.env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY
+    }
+  }
 
   process.env.CLAUDE_CODE_USE_OPENAI = '1'
   authModule.getOpenAIAuthInfo.cache.set(undefined, {

@@ -242,6 +242,9 @@ h1, h2, h3 { text-wrap: balance; margin: 0 }
 .workspace-directory:hover { background: var(--sunken) }
 .workspace-directory span, .workspace-files-note { color: var(--muted) }
 .workspace-file { color: var(--fg); padding: 3px 4px 3px 17px; overflow-wrap: anywhere }
+.workspace-file:has(> .workspace-file-btn) { padding: 0 }
+.workspace-file-btn { display: block; width: 100%; border: 0; background: transparent; color: var(--fg); font: inherit; text-align: start; padding: 3px 4px 3px 17px; border-radius: 4px; overflow-wrap: anywhere; cursor: pointer }
+.workspace-file-btn:hover { background: var(--sunken) }
 .workspace-files-note { margin: 3px 0 3px 12px }
 .foot { border-top: 1px solid var(--line); padding: 6px 10px 8px 12px; display: flex; align-items: center; gap: 4px }
 .foot .foot-main { flex: 1; min-width: 0 }
@@ -743,6 +746,12 @@ body.hist #goal-wrap + .footwrap { margin-left: auto }
 .mm-search:focus { border-bottom-color: var(--accent) }
 .mm-empty { color: var(--muted); font-size: 12.5px; padding: 8px; text-align: center }
 .mm-more { display: flex !important; gap: 6px; align-items: center }
+.mm-custom { display: flex; gap: 6px; align-items: center; padding: 5px 8px 3px; border-top: 1px solid var(--line); margin-top: 2px }
+.mm-custom .mm-custom-input { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); font: inherit; font-size: 12.5px; padding: 4px 8px; margin-bottom: 0; outline: 0 }
+.mm-custom .mm-custom-input:focus { border-color: var(--accent) }
+.mm-custom .mm-custom-btn { flex: none; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--fg); font: inherit; font-size: 12px; padding: 4px 10px; cursor: pointer; white-space: nowrap }
+.mm-custom .mm-custom-btn:hover:not(:disabled) { background: var(--sunken); border-color: var(--accent) }
+.mm-custom .mm-custom-btn:disabled { opacity: .45; cursor: default }
 .wl-pick .seg button { display: block; padding: 4px 8px; border-radius: 0; text-align: center; color: var(--muted) }
 .wl-pick .seg button[aria-checked="true"] { background: var(--accent); color: var(--surface) }
 .wl-pick .mh { font-size: 11px; color: var(--muted); padding: 4px 8px 2px; text-transform: uppercase; letter-spacing: .06em }

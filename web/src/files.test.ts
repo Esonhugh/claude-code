@@ -4,14 +4,15 @@ import { dataUrlFile, fileNeighbors, homeRelative, mentionPath, parseCsv, previe
 import { userMessage } from './protocol'
 
 describe('files', () => {
+  const tool = (id: string, name: string, path: string) => ({
+    kind: 'tool' as const,
+    id,
+    name,
+    input: JSON.stringify({ file_path: path }),
+    result: 'ok',
+  })
+
   it('lists the files a chat uploaded, read, edited and wrote, newest action first', () => {
-    const tool = (id: string, name: string, path: string) => ({
-      kind: 'tool' as const,
-      id,
-      name,
-      input: JSON.stringify({ file_path: path }),
-      result: 'ok',
-    })
     const files = sessionFiles([
       { kind: 'user', id: 'u1', text: 'see @"/h/.claude/web/uploads/s1/notes.txt" and @/w/a.md' },
       {
@@ -78,7 +79,7 @@ describe('files', () => {
     expect(many).toEqual({ rows: [['1'], ['2']], truncated: true })
   })
 
-  it('round-trips @ mentions with spaces and quotes', () => {
+  it('round-trips @ mentions with spaces and quotes, plus workspace-relative paths', () => {
     const path = '/tmp/up/my "file" (1).txt'
     const text = `see ${mentionPath(path)} and @/etc/x.md, not a@/b`
     expect(splitMentions(text)).toEqual([
@@ -87,6 +88,27 @@ describe('files', () => {
       { text: ' and ' },
       { path: '/etc/x.md,' },
       { text: ' not a@/b' },
+    ])
+    expect(splitMentions('check @README.md, @src/app.ts and @"docs/my file.md", ignore @alice and @../secret and @codex-app:x')).toEqual([
+      { text: 'check ' },
+      { path: 'README.md' },
+      { text: ', ' },
+      { path: 'src/app.ts' },
+      { text: ' and ' },
+      { path: 'docs/my file.md' },
+      { text: ', ignore @alice and @../secret and @codex-app:x' },
+    ])
+    expect(
+      sessionFiles(
+        [
+          { kind: 'user', id: 'u1', text: 'check @README.md' },
+          { kind: 'assistant', id: 'a1', streamed: false, blocks: [tool('t1', 'Read', 'src/app.ts'), tool('t2', 'Read', '/repo/README.md')] },
+        ],
+        '/repo',
+      ),
+    ).toEqual([
+      { path: '/repo/README.md', source: 'read' },
+      { path: '/repo/src/app.ts', source: 'read' },
     ])
   })
 

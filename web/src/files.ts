@@ -171,22 +171,34 @@ export function mentionPath(path: string): string {
 
 export type TextSegment = { text: string } | { path: string }
 
-/** Splits user text into plain runs and absolute-path `@` mentions. */
+/** Splits user text into plain runs and file `@` mentions (absolute or workspace-relative). */
 export function splitMentions(text: string): TextSegment[] {
   const out: TextSegment[] = []
-  const re = /(^|\s)@(?:"((?:[^"\\]|\\.)*)"|((?:\/|[A-Za-z]:[\\/])\S*))/g
+  const re =
+    /(^|\s)@(?:"((?:[^"\\]|\\.)+)"|((?:\/|[A-Za-z]:[\\/])\S*)|((?!codex-app:)(?!\.\.(?:\/|$))(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]*[A-Za-z0-9_-]|[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,16})(?=$|[\s,;:!?)]|\.(?=\s|$))))/g
   let last = 0
   for (let m = re.exec(text); m; m = re.exec(text)) {
     const start = m.index + m[1]!.length
-    let path = m[3]
+    let path = m[3] ?? m[4]
     if (m[2] !== undefined) {
       try {
         path = JSON.parse(`"${m[2]}"`) as string
       } catch {
         path = m[2]
       }
+      if (
+        !path ||
+        path.startsWith('codex-app:') ||
+        (!/^(\/|[A-Za-z]:[\\/])/.test(path) &&
+          (path.split(/[\\/]/).includes('..') || !(/[\\/]/.test(path) || /\.[A-Za-z0-9]{1,16}$/.test(path))))
+      ) {
+        continue
+      }
+    } else if (m[4] !== undefined) {
+      if (!path || path.split('/').some(seg => seg === '..' || seg === '')) continue
+    } else if (!path || !/^(\/|[A-Za-z]:[\\/])/.test(path)) {
+      continue
     }
-    if (!path || !/^(\/|[A-Za-z]:[\\/])/.test(path)) continue
     if (start > last) out.push({ text: text.slice(last, start) })
     out.push({ path })
     last = m.index + m[0].length
@@ -206,16 +218,24 @@ const TOOL_SOURCE: Record<string, SessionFile['source']> = {
 }
 const RANK = { read: 0, upload: 1, edited: 2, written: 3 }
 
+function resolveSessionPath(path: string, cwd: string | undefined): string {
+  if (!cwd || /^(\/|[A-Za-z]:[\\/])/.test(path)) return path
+  const base = cwd.replace(/[\\/]+$/, '')
+  const rel = path.replace(/^\.\/+/, '')
+  return base ? `${base}/${rel}` : rel
+}
+
 /**
  * Files a chat touched, newest first: uploads and @-mentions in user messages
  * and file tools in the transcript. A file keeps its strongest action.
  */
-export function sessionFiles(items: Item[]): SessionFile[] {
+export function sessionFiles(items: Item[], cwd?: string): SessionFile[] {
   const found = new Map<string, SessionFile['source']>()
   const add = (path: string, source: SessionFile['source']) => {
-    const prev = found.get(path)
-    found.delete(path)
-    found.set(path, prev && RANK[prev] > RANK[source] ? prev : source)
+    const resolved = resolveSessionPath(path, cwd)
+    const prev = found.get(resolved)
+    found.delete(resolved)
+    found.set(resolved, prev && RANK[prev] > RANK[source] ? prev : source)
   }
   for (const item of items) {
     if (item.kind === 'user') {
@@ -232,7 +252,7 @@ export function sessionFiles(items: Item[]): SessionFile[] {
       try {
         const input = JSON.parse(block.input) as { file_path?: unknown; notebook_path?: unknown }
         const path = input.file_path ?? input.notebook_path
-        if (typeof path === 'string') add(path, source)
+        if (typeof path === 'string' && path) add(path, source)
       } catch {
         // Input still streaming.
       }

@@ -205,6 +205,74 @@ async function run() {
   if (shown.text !== 'hello' || shown.origin !== 'null') throw new Error(`MCP App frame: ${JSON.stringify(shown)}`)
   log('ok   MCP App frame runs the app at an opaque origin')
 
+  const seenGatewayHeaders = []
+  const gateway = createServer((req, res) => {
+    if (req.url?.startsWith('/v1/models')) {
+      seenGatewayHeaders.push(req.headers)
+      if (!req.headers.authorization) {
+        res.statusCode = 401
+        res.setHeader('content-type', 'application/json')
+        res.end('{"error":"Bearer required"}')
+        return
+      }
+      if (req.headers.authorization === 'Bearer sk-ant-desktop-e2e-gateway-key') {
+        res.statusCode = 200
+        res.setHeader('content-type', 'application/json')
+        res.end('{"data":[{"id":"kimi-k3","display_name":"Kimi K3"}]}')
+        return
+      }
+    }
+    res.statusCode = 404
+    res.end()
+  })
+  await new Promise(resolve => gateway.listen(0, '127.0.0.1', resolve))
+  try {
+    const baseUrl = `http://127.0.0.1:${gateway.address().port}`
+    await until('sign-in gate Anthropic key button', () =>
+      page(`(() => {
+        const btn = Array.from(document.querySelectorAll('#gate .gopts button')).find(b => /Anthropic/i.test(b.textContent || ''));
+        if (!btn) return false;
+        btn.click();
+        return true;
+      })()`),
+    )
+    await until('API key dialog', () => page(`Boolean(document.getElementById('apikey-form'))`))
+    await page(`(() => {
+      const set = (el, val) => {
+        const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+        desc.set.call(el, val);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      set(document.getElementById('ak-key'), 'sk-ant-desktop-e2e-gateway-key');
+      set(document.getElementById('ak-base'), ${JSON.stringify(baseUrl)});
+      document.querySelector('#apikey-form button[type="submit"]').click();
+    })()`)
+    await until('API key dialog to save and close', () => page(`!document.getElementById('apikey-form')`))
+    await page(`document.querySelector('.wl-bar-right .footbtn .ml')?.closest('button')?.click()`)
+    await until('gateway model list and custom model input in picker', () =>
+      page(`(() => {
+        const menu = document.querySelector('.wl-models');
+        if (!menu) return false;
+        const more = menu.querySelector('.mm-more');
+        if (more) more.click();
+        return Boolean(menu.textContent?.includes('Kimi K3') && menu.querySelector('.mm-custom-input'));
+      })()`),
+    )
+    if (seenGatewayHeaders.length < 2 || seenGatewayHeaders[0]['x-api-key'] !== 'sk-ant-desktop-e2e-gateway-key' || seenGatewayHeaders[1].authorization !== 'Bearer sk-ant-desktop-e2e-gateway-key') {
+      throw new Error(`gateway headers mismatch: ${JSON.stringify(seenGatewayHeaders)}`)
+    }
+    await page(`document.querySelector('.wl-bar-right .footbtn .ml')?.closest('button')?.click()`)
+    log('ok   desktop gateway model discovery (401 Bearer fallback) and custom model input')
+  } finally {
+    gateway.close()
+    await page(`(async () => {
+      await fetch('/api/account/api-key', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"provider":"anthropic","base_url":""}' });
+      await fetch('/api/account/api-key', { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: '{"provider":"anthropic"}' });
+    })()`).catch(() => {})
+    win.webContents.reload()
+    await until('page reload after cleaning gateway key', () => page('Boolean(document.querySelector("#gate .gopts"))'))
+  }
+
   if (consoleErrors.length) throw new Error(`console errors:\n${consoleErrors.join('\n')}`)
   log('ok   no console errors')
 

@@ -131,6 +131,13 @@ export function filterWebModels(models: ModelOption[], query: string): ModelOpti
   })
 }
 
+const CUSTOM_MODEL_RE = /^[^\s\p{C}-](?:[^\p{C}\p{Zl}\p{Zp}]{0,126}[^\s\p{C}])?$/u
+
+/** Matches server validation for custom model IDs passed via `--model` / `set_model`. */
+export function isValidCustomModel(value: string): boolean {
+  return value !== 'default' && CUSTOM_MODEL_RE.test(value)
+}
+
 export function ModelMenu({
   t,
   model,
@@ -164,6 +171,7 @@ export function ModelMenu({
   contextWindow?: { value: number | null | undefined; onChange: (value: number | null) => void }
 }) {
   const current = modelOption(model, models)
+  const activeCustom = model && model !== 'default' && !current ? model : undefined
   const tiers = contextWindowChoices(model, models, contextWindow?.value)
   const maxWindow = tiers.at(-1)
   const selectedWindow =
@@ -174,10 +182,28 @@ export function ModelMenu({
   const selectedEffort = effectiveEffort(effort, levels, defaultEffort)
   const [expanded, setExpanded] = useState(false)
   const [query, setQuery] = useState('')
+  const [customModel, setCustomModel] = useState(activeCustom ?? '')
+  useEffect(() => {
+    if (activeCustom !== undefined) setCustomModel(activeCustom)
+  }, [activeCustom])
   const trimmedQuery = query.trim()
   const shown = trimmedQuery
     ? filterWebModels(models, trimmedQuery)
     : shownModels(models, current?.value, expanded)
+  const showActiveCustom =
+    Boolean(activeCustom) && (!trimmedQuery || activeCustom!.toLowerCase().includes(trimmedQuery.toLowerCase()))
+  const canQuickUseCustom =
+    !locked &&
+    Boolean(trimmedQuery) &&
+    isValidCustomModel(trimmedQuery) &&
+    !models.some(m => m.value === trimmedQuery) &&
+    activeCustom !== trimmedQuery
+  const trimmedCustom = customModel.trim()
+  const applyCustom = (value: string) => {
+    if (locked || !isValidCustomModel(value)) return
+    onModel(value)
+    close()
+  }
   return (
     <>
       <div className="mh">{heading ?? t('modelGroup')}</div>
@@ -191,15 +217,20 @@ export function ModelMenu({
           value={query}
           onChange={e => setQuery(e.target.value)}
           onKeyDown={e => {
-            if (e.key === 'Enter' && trimmedQuery && shown.length > 0) {
-              e.preventDefault()
-              onModel(shown[0]!.value)
-              close()
+            if (e.key === 'Enter' && trimmedQuery) {
+              if (shown.length > 0) {
+                e.preventDefault()
+                onModel(shown[0]!.value)
+                close()
+              } else if (canQuickUseCustom) {
+                e.preventDefault()
+                applyCustom(trimmedQuery)
+              }
             }
           }}
         />
       )}
-      {shown.length === 0 && trimmedQuery ? (
+      {shown.length === 0 && !showActiveCustom && trimmedQuery ? (
         <div className="mm-empty">{t('noModelsMatch', { q: trimmedQuery })}</div>
       ) : (
         shown.map(m => (
@@ -219,10 +250,64 @@ export function ModelMenu({
           </button>
         ))
       )}
+      {showActiveCustom && (
+        <button
+          type="button"
+          role="menuitemradio"
+          key={`custom:${activeCustom}`}
+          disabled={locked}
+          aria-checked="true"
+          onClick={() => {
+            onModel(activeCustom!)
+            close()
+          }}
+        >
+          {activeCustom}
+          <small>{t('customModel')}</small>
+        </button>
+      )}
+      {canQuickUseCustom && (
+        <button
+          type="button"
+          role="menuitemradio"
+          className="mm-custom-pick"
+          aria-checked="false"
+          onClick={() => applyCustom(trimmedQuery)}
+        >
+          {t('useCustomModel', { model: trimmedQuery })}
+          <small>{t('customModel')}</small>
+        </button>
+      )}
       {!trimmedQuery && shown.length < models.length && (
         <button type="button" className="mm-more" aria-expanded={false} onClick={() => setExpanded(true)}>
           {t('moreModels', { n: String(models.length - shown.length) })} <span aria-hidden="true">›</span>
         </button>
+      )}
+      {!locked && (
+        <div className="mm-custom">
+          <input
+            className="mm-custom-input"
+            placeholder={t('customModelPlaceholder')}
+            aria-label={t('customModel')}
+            autoComplete="off"
+            value={customModel}
+            onChange={e => setCustomModel(e.target.value)}
+            onKeyDown={e => {
+              if (e.key === 'Enter' && isValidCustomModel(trimmedCustom)) {
+                e.preventDefault()
+                applyCustom(trimmedCustom)
+              }
+            }}
+          />
+          <button
+            type="button"
+            className="mm-custom-btn"
+            disabled={!isValidCustomModel(trimmedCustom)}
+            onClick={() => applyCustom(trimmedCustom)}
+          >
+            {t('customModelUse')}
+          </button>
+        </div>
       )}
       {onEffort && (
         <div className="mm-effort">

@@ -6,7 +6,7 @@ import { createServerLogger } from '../server/serverLog.js'
 import { SessionManager } from '../server/sessionManager.js'
 import * as usage from '../services/api/usage.js'
 import type { AccountBackend, AccountStatus, AuthProvider, OAuthProvider, WebSettings } from './account.js'
-import { isValidBaseUrl } from './account.js'
+import { createAccountApi, isValidBaseUrl } from './account.js'
 import { setOauthTokenFromFd } from '../bootstrap/state.js'
 import { getGlobalConfig } from '../utils/config.js'
 import { keyTail, localAccountBackend } from './accountBackend.js'
@@ -572,20 +572,84 @@ describe('local account status', () => {
     expect(process.env.GEMINI_BASE_URL).toBeUndefined()
     expect((await backend.status()).keys.find(k => k.provider === 'gemini')?.base_url).toBe('')
 
-    // Switching away clears CLAUDE_CODE_USE_GEMINI from both process.env and userSettings.env.
+    // Switching away clears CLAUDE_CODE_USE_GEMINI from both process.env and userSettings.env,
+    // and persists CLAUDE_CODE_USE_OPENAI='1' for restarts.
     writeFileSync(settingsPath, JSON.stringify({ env: { CLAUDE_CODE_USE_GEMINI: '1' } }))
     await backend.useApiKey('openai', 'sk-proj-switchkey0123456789')
     expect(process.env.CLAUDE_CODE_USE_OPENAI).toBe('1')
     expect(process.env.CLAUDE_CODE_USE_GEMINI).toBeUndefined()
-    expect(JSON.parse(readFileSync(settingsPath, 'utf8')).env?.CLAUDE_CODE_USE_GEMINI).toBeUndefined()
+    expect(JSON.parse(readFileSync(settingsPath, 'utf8')).env).toEqual({ CLAUDE_CODE_USE_OPENAI: '1' })
 
-    // Switching back to Gemini reuses ~/.gemini/auth.json without re-entering the key, and logout drops it.
+    // Switching back to Gemini persists CLAUDE_CODE_USE_GEMINI='1', clears CLAUDE_CODE_USE_OPENAI, and reuses ~/.gemini/auth.json.
     await backend.useApiKey('gemini', undefined)
     expect(process.env.CLAUDE_CODE_USE_GEMINI).toBe('1')
     expect(process.env.CLAUDE_CODE_USE_OPENAI).toBeUndefined()
+    expect(JSON.parse(readFileSync(settingsPath, 'utf8')).env).toEqual({ CLAUDE_CODE_USE_GEMINI: '1' })
     expect(await backend.status()).toMatchObject({ kind: 'apikey', provider: 'gemini' })
+
+    // Switching back to Anthropic removes both provider flags from settings.json.
+    await backend.useApiKey('anthropic', 'sk-ant-switchkey0123456789')
+    expect(process.env.CLAUDE_CODE_USE_GEMINI).toBeUndefined()
+    expect(process.env.CLAUDE_CODE_USE_OPENAI).toBeUndefined()
+    expect(JSON.parse(readFileSync(settingsPath, 'utf8')).env).toEqual({})
+
+    await backend.useApiKey('gemini', undefined)
     await backend.logout()
     expect(existsSync(geminiAuthPath)).toBe(false)
     expect(await backend.status()).toMatchObject({ kind: null, provider: 'gemini' })
+  })
+
+  it('invokes onAuthChanged after useApiKey + setBaseUrl, useOAuth, and OAuth completion', async () => {
+    const fake = fakeBackend()
+    fake.state.oauth = ['openai']
+    const events: string[] = []
+    const origUse = fake.backend.useApiKey
+    const origBase = fake.backend.setBaseUrl
+    const handler = createAccountApi(
+      {
+        ...fake.backend,
+        useApiKey: async (p, k) => {
+          events.push(`useApiKey:${p}`)
+          await origUse(p, k)
+        },
+        setBaseUrl: async (p, u) => {
+          events.push(`setBaseUrl:${u}`)
+          await origBase(p, u)
+        },
+      },
+      {
+        allowLocalNetwork: false,
+        onAuthChanged: () => {
+          events.push(`authChanged:${fake.state.provider}:${fake.state.kind}:${fake.state.base[fake.state.provider]}`)
+        },
+      },
+    )
+    const callApi = (path: string, method: string, body?: unknown) =>
+      handler(
+        new Request(`http://127.0.0.1${path}`, {
+          method,
+          headers: { 'content-type': 'application/json' },
+          ...(body !== undefined && { body: JSON.stringify(body) }),
+        }),
+        new URL(`http://127.0.0.1${path}`),
+      )
+
+    await callApi('/api/account/api-key', 'POST', {
+      provider: 'anthropic',
+      key: SECRET,
+      base_url: 'https://relay.example',
+    })
+    await callApi('/api/account/oauth/use', 'POST', { provider: 'openai' })
+    await callApi('/api/account/oauth', 'POST', { provider: 'anthropic' })
+    fake.state.finish!()
+    await Bun.sleep(10)
+
+    expect(events).toEqual([
+      'useApiKey:anthropic',
+      'setBaseUrl:https://relay.example',
+      'authChanged:anthropic:apikey:https://relay.example',
+      'authChanged:openai:chatgpt:',
+      'authChanged:anthropic:claude:https://relay.example',
+    ])
   })
 })

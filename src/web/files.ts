@@ -1,7 +1,7 @@
 import { createHash } from 'crypto'
-import { mkdir, readdir, realpath, stat, writeFile } from 'fs/promises'
+import { mkdir, readdir, readFile, realpath, stat, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
-import { basename, extname, join, sep } from 'path'
+import { basename, extname, isAbsolute, join, resolve, sep } from 'path'
 import { execFileNoThrowWithCwd } from '../utils/execFileNoThrow.js'
 import { loadTranscriptFromFile } from '../utils/sessionStorage.js'
 import { resolveSessionFilePath } from '../utils/sessionStoragePortable.js'
@@ -92,6 +92,21 @@ async function real(path: string): Promise<string | undefined> {
   }
 }
 
+async function readFirstTranscriptCwd(filePath: string): Promise<string | undefined> {
+  const raw = await readFile(filePath, 'utf8').catch(() => '')
+  for (const line of raw.split('\n')) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    try {
+      const parsed = JSON.parse(trimmed) as { cwd?: unknown }
+      if (typeof parsed.cwd === 'string' && parsed.cwd) return parsed.cwd
+    } catch {
+      // Ignore malformed or partial JSONL lines
+    }
+  }
+  return undefined
+}
+
 /** Working directory and the files its tools read or wrote, from the transcript. */
 export async function transcriptFileScope(
   sessionId: string,
@@ -103,7 +118,10 @@ export async function transcriptFileScope(
     if (err instanceof Error && /^No (messages|valid conversation chain) found/.test(err.message)) return undefined
     throw err
   })
-  if (!log) return { cwd: found.projectPath, files: [] }
+  if (!log) {
+    const fallbackCwd = found.projectPath ?? (await readFirstTranscriptCwd(found.filePath))
+    return { cwd: fallbackCwd, files: [] }
+  }
   const files = new Set<string>()
   let cwd: string | undefined
   type Block = { type?: string; id?: string; tool_use_id?: string; is_error?: boolean; input?: Record<string, unknown> }
@@ -123,11 +141,15 @@ export async function transcriptFileScope(
       if (block.type !== 'tool_use' || !block.input || !ran.has(block.id)) continue
       for (const key of ['file_path', 'notebook_path']) {
         const value = block.input[key]
-        if (typeof value === 'string') files.add(value)
+        if (typeof value === 'string' && value) files.add(value)
       }
     }
   }
-  return { cwd: cwd ?? found.projectPath, files: [...files] }
+  const sessionCwd = cwd ?? found.projectPath ?? (await readFirstTranscriptCwd(found.filePath))
+  const resolvedFiles = [...files].map(file =>
+    isAbsolute(file) || !sessionCwd ? file : resolve(sessionCwd, file),
+  )
+  return { cwd: sessionCwd, files: resolvedFiles }
 }
 
 /**

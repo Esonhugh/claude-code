@@ -47,6 +47,7 @@
 - **Mods 运行时泄漏与挂死修复**：修复 Mod Worker 中 `AbortSignal.timeout()` 定时器泄漏、`ui_render('Theme')` 漏带 `draws`、`workerDied()` 漏清缓存、`observeSpawn()` 卸载后空转及 `ui_render` 遇 `ui_detach` 挂死；修复模块发布前打开的 pane 丢失与主线程卡顿误判 hook 超时（#1714、#1678）。
 - **Gemini 与跨 provider 隔离修复**：修复 Gemini 模式下 `/login` / `/logout` 隐藏与命令缓存未清理、Gemini/OpenAI 定向登出隔离、Agent Teams tmux 队友环境变量透传、欢迎横幅显示 `Google Gemini` 及 SSH 隧道环境变量清理（#1719）。
 - **Web、插件与终端修复**：修复 Web 刷新丢最后一轮/排队消息、断线未撤下确认框、卸载插件被 CLI 恢复、PDF 预览关闭未捕获异常与重复 locale 键；修复插件缓存 `.in_use` 回收保护、BOM/损坏配置处理、同名 marketplace 覆盖提示与 `claude rm` 符号链接 worktree 识别；修复主屏重绘保留滚动历史与全屏 transcript 搜索。
+- **Desktop / Web 模型发现、自定义模型与工作区文件读入修复**：打通 `/login`/Web UI 托管密钥及未审批 profile 环境变量的网关模型发现，支持 `/v1/models` 在网关拒绝 `x-api-key` 返回 `401`/`403` 时自动回退 `Authorization: Bearer`，服务端 `GET /api/models` 等待冷启动发现并在鉴权/Base URL 变更及持久化 `CLAUDE_CODE_USE_OPENAI`/`CLAUDE_CODE_USE_GEMINI` 切换时自动刷新；在开始页/会话 `ModelMenu` 与项目 `WorkerModelMenu` 增加自定义模型名输入；支持隔离配置目录继承 TUI `~/.claude.json` 目录信任、历史/恢复 verified transcript 会话的工作区文件浏览与点击预览，以及相对路径 `@file` 引用和工具 `file_path` 解析。
 
 #### 文档与工具
 

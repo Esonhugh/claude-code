@@ -702,5 +702,9 @@
   "appearanceHintDesktop": "Follow the system, or always light or dark; until picked here, as the CLI's /theme. Stored only in this desktop app",
   "motionHintDesktop": "Follow the system, or reduce animations; stored only in this desktop app",
   "desktopDataDir": "Desktop config",
-  "desktopDataDirHint": "The desktop app stores its preferences in ~/.claude/desktop/, separate from browsers"
+  "desktopDataDirHint": "The desktop app stores its preferences in ~/.claude/desktop/, separate from browsers",
+  "customModel": "Custom model",
+  "customModelPlaceholder": "Enter custom model name…",
+  "customModelUse": "Use",
+  "useCustomModel": "Use custom model \"{model}\""
 }

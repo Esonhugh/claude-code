@@ -2,7 +2,7 @@ import { type FormEvent, useState } from 'react'
 import { createProject, NeedsTrustError, patchProject, type Project } from '../api'
 import { tilde } from '../files'
 import type { ModelOption } from '../protocol'
-import { effortChoices, shownModels } from './Composer'
+import { effortChoices, isValidCustomModel, shownModels } from './Composer'
 import { Dialog } from './Dialog'
 import { configSummary, useProfiles } from './SessionConfig'
 import { canPickDirectory, FootMenu, pickDirectory, type T } from './ui'
@@ -90,8 +90,20 @@ function WorkerModelMenu({
 }) {
   const [moreModels, setMoreModels] = useState(false)
   const [query, setQuery] = useState('')
+  const [customModel, setCustomModel] = useState(workerModel ?? '')
   const trimmedQuery = query.trim()
   const menu = taskDefaultMenu(models, workerModel, workerEffort, inheritModel, moreModels, trimmedQuery)
+  const canQuickUseCustom =
+    Boolean(trimmedQuery) &&
+    isValidCustomModel(trimmedQuery) &&
+    !models.some(m => m.value === trimmedQuery) &&
+    workerModel !== trimmedQuery
+  const trimmedCustom = customModel.trim()
+  const applyCustom = (value: string) => {
+    if (!isValidCustomModel(value)) return
+    onModel(value)
+    close()
+  }
   return (
     <>
       <input
@@ -103,11 +115,13 @@ function WorkerModelMenu({
         value={query}
         onChange={e => setQuery(e.target.value)}
         onKeyDown={e => {
-          if (e.key === 'Enter') {
+          if (e.key === 'Enter' && trimmedQuery) {
             e.preventDefault()
-            if (trimmedQuery && menu.shown.length > 0) {
+            if (menu.shown.length > 0) {
               onModel(menu.shown[0]!.value)
               close()
+            } else if (canQuickUseCustom) {
+              applyCustom(trimmedQuery)
             }
           }
         }}
@@ -130,11 +144,46 @@ function WorkerModelMenu({
           </button>
         ))
       )}
+      {canQuickUseCustom && (
+        <button
+          type="button"
+          role="menuitemradio"
+          className="mm-custom-pick"
+          aria-checked="false"
+          onClick={() => applyCustom(trimmedQuery)}
+        >
+          {t('useCustomModel', { model: trimmedQuery })}
+        </button>
+      )}
       {menu.hidden > 0 && (
         <button type="button" className="mm-more" onClick={() => setMoreModels(true)}>
           {t('moreModels', { n: String(menu.hidden) })} <span aria-hidden="true">›</span>
         </button>
       )}
+      <div className="mm-custom">
+        <input
+          className="mm-custom-input"
+          placeholder={t('customModelPlaceholder')}
+          aria-label={t('customModel')}
+          autoComplete="off"
+          value={customModel}
+          onChange={e => setCustomModel(e.target.value)}
+          onKeyDown={e => {
+            if (e.key === 'Enter' && isValidCustomModel(trimmedCustom)) {
+              e.preventDefault()
+              applyCustom(trimmedCustom)
+            }
+          }}
+        />
+        <button
+          type="button"
+          className="mm-custom-btn"
+          disabled={!isValidCustomModel(trimmedCustom)}
+          onClick={() => applyCustom(trimmedCustom)}
+        >
+          {t('customModelUse')}
+        </button>
+      </div>
       <div className="mm-effort">
         <div className="mh">{t('effort')}</div>
         <div className="seg" role="radiogroup" aria-label={t('effort')}>
@@ -298,7 +347,7 @@ export function ProjectDialog({
             buttonClass="pj-model"
             button={
               <>
-                {choices.find(c => c.value === workerModel)?.label || t('inheritModel')}
+                {choices.find(c => c.value === workerModel)?.label || workerModel || t('inheritModel')}
                 {workerEffort && ` · ${workerEffort}`} <span aria-hidden="true">▾</span>
               </>
             }

@@ -405,17 +405,21 @@ export function App() {
   const previewing = !!preview && preview.sessionId === view
   const since = useTurnStart(chat?.busy, view)
 
+  const chatCwd = chat?.cwd ?? chat?.workDir
   const openFile = useCallback(
     (path: string) => {
       if (!view) return
-      setPreview({ sessionId: view, path })
+      const target =
+        /^(\/|[A-Za-z]:[\\/])/.test(path) || !chatCwd
+          ? path
+          : `${chatCwd.replace(/[\\/]+$/, '')}/${path.replace(/^\.\/+/, '')}`
+      setPreview({ sessionId: view, path: target })
       setSheetOpen(false)
     },
-    [view],
+    [view, chatCwd],
   )
   const chatItems = chat?.items
-  const chatFiles = useMemo(() => (chatItems ? sessionFiles(chatItems) : []), [chatItems])
-  const chatCwd = chat?.cwd ?? chat?.workDir
+  const chatFiles = useMemo(() => (chatItems ? sessionFiles(chatItems, chatCwd) : []), [chatItems, chatCwd])
   const filesValue = useMemo(
     () =>
       view
@@ -747,13 +751,22 @@ export function App() {
 
   // The server's own list, so a new browser or the first session already has the discovered models.
   const provider = account.account?.provider
+  const activeProviderKey = provider ? account.account?.keys.find(k => k.provider === provider) : undefined
+  const accountSignature = account.account
+    ? `${account.account.provider}:${account.account.kind ?? ''}:${account.account.source ?? ''}:${activeProviderKey?.source ?? ''}:${activeProviderKey?.tail ?? ''}:${activeProviderKey?.base_url ?? ''}`
+    : ''
   // Asked again on each return to the start page: a session may have saved another model.
   const [startModel, setStartModel] = useState<string>()
   const onStartPage = state.view === null
+  const lastFetchedSig = useRef<string>('')
   useEffect(() => {
-    if (!onStartPage) return
+    const authChanged = Boolean(accountSignature) && accountSignature !== lastFetchedSig.current
+    if (!onStartPage && !authChanged) return
+    if (accountSignature) lastFetchedSig.current = accountSignature
+    let cancelled = false
     loadModels().then(
       ({ models, model }) => {
+        if (cancelled) return
         setStartModel(model)
         if (!models.length) return
         const known = { provider, models }
@@ -762,7 +775,10 @@ export function App() {
       },
       () => {},
     )
-  }, [provider, onStartPage])
+    return () => {
+      cancelled = true
+    }
+  }, [accountSignature, onStartPage, provider])
   useEffect(() => {
     if (chat?.models.length) {
       const known = { provider: account.account?.provider, models: chat.models }

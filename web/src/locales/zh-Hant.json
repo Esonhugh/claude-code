@@ -702,5 +702,9 @@
   "appearanceHintDesktop": "跟隨系統，或固定淺色、深色；沒選過時沿用 CLI 的 /theme；僅儲存在目前桌面應用程式",
   "motionHintDesktop": "跟隨系統，或減少動畫；僅儲存在目前桌面應用程式",
   "desktopDataDir": "桌面設定目錄",
-  "desktopDataDirHint": "桌面應用程式使用獨立設定目錄 ~/.claude/desktop/，與瀏覽器設定互不影響"
+  "desktopDataDirHint": "桌面應用程式使用獨立設定目錄 ~/.claude/desktop/，與瀏覽器設定互不影響",
+  "customModel": "自訂模型",
+  "customModelPlaceholder": "輸入自訂模型名稱…",
+  "customModelUse": "使用",
+  "useCustomModel": "使用自訂模型「{model}」"
 }

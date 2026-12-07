@@ -77,11 +77,18 @@ function clearAuthCaches(): void {
   clearGeminiAuthCaches()
 }
 
-function clearSettingsProviderFlag(name: 'CLAUDE_CODE_USE_OPENAI' | 'CLAUDE_CODE_USE_GEMINI'): void {
+function setSettingsProviderFlags(
+  patch: Partial<Record<'CLAUDE_CODE_USE_OPENAI' | 'CLAUDE_CODE_USE_GEMINI', '1' | undefined>>,
+): void {
   try {
     resetSettingsCache()
-    if (getInitialSettings().env?.[name] !== undefined) {
-      updateSettingsForSource('userSettings', { env: { [name]: undefined } } as SettingsJson)
+    const env = getInitialSettings().env
+    const dirty = (Object.entries(patch) as [
+      'CLAUDE_CODE_USE_OPENAI' | 'CLAUDE_CODE_USE_GEMINI',
+      '1' | undefined,
+    ][]).some(([key, value]) => env?.[key] !== value)
+    if (dirty) {
+      updateSettingsForSource('userSettings', { env: patch } as SettingsJson)
     }
   } catch {
     // Best-effort: process.env already reflects the switched provider.
@@ -92,16 +99,24 @@ function useProvider(provider: AuthProvider): void {
   if (provider === 'openai') {
     process.env.CLAUDE_CODE_USE_OPENAI = '1'
     delete process.env.CLAUDE_CODE_USE_GEMINI
-    clearSettingsProviderFlag('CLAUDE_CODE_USE_GEMINI')
+    setSettingsProviderFlags({
+      CLAUDE_CODE_USE_OPENAI: '1',
+      CLAUDE_CODE_USE_GEMINI: undefined,
+    })
   } else if (provider === 'gemini') {
     process.env.CLAUDE_CODE_USE_GEMINI = '1'
     delete process.env.CLAUDE_CODE_USE_OPENAI
-    clearSettingsProviderFlag('CLAUDE_CODE_USE_OPENAI')
+    setSettingsProviderFlags({
+      CLAUDE_CODE_USE_OPENAI: undefined,
+      CLAUDE_CODE_USE_GEMINI: '1',
+    })
   } else {
     delete process.env.CLAUDE_CODE_USE_OPENAI
     delete process.env.CLAUDE_CODE_USE_GEMINI
-    clearSettingsProviderFlag('CLAUDE_CODE_USE_OPENAI')
-    clearSettingsProviderFlag('CLAUDE_CODE_USE_GEMINI')
+    setSettingsProviderFlags({
+      CLAUDE_CODE_USE_OPENAI: undefined,
+      CLAUDE_CODE_USE_GEMINI: undefined,
+    })
   }
 }
 

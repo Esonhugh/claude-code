@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import * as react from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { translate } from '../i18n'
-import { contextWindowChoices, decoratedRuns, effectiveEffort, effortChoices, filterWebModels, formatWindow, InputBox, matchApps, matchTargets, ModeButton, modelButtonLabel, ModelMenu, pinText, PlusMenu, shownModels } from './Composer'
+import { contextWindowChoices, decoratedRuns, effectiveEffort, effortChoices, filterWebModels, formatWindow, InputBox, isValidCustomModel, matchApps, matchTargets, ModeButton, modelButtonLabel, ModelMenu, pinText, PlusMenu, shownModels } from './Composer'
 import { nextMode, offeredModes, type T } from './ui'
 
 ;(globalThis as { React?: unknown }).React ??= react
@@ -175,6 +175,29 @@ describe('effectiveEffort and ModelMenu highlighting', () => {
       }),
     )
     expect(html).toMatch(/role="radio"[^>]*aria-checked="true"[^>]*>medium</)
+    expect(html).toContain('class="mm-custom"')
+    expect(html).toContain('class="mm-custom-input"')
+  })
+
+  it('validates custom model names and marks an unlisted custom model active', () => {
+    expect(isValidCustomModel('kimi-k3')).toBe(true)
+    expect(isValidCustomModel('gpt-6.1-sol-满血版')).toBe(true)
+    expect(isValidCustomModel('')).toBe(false)
+    expect(isValidCustomModel('default')).toBe(false)
+    expect(isValidCustomModel('-bad-flag')).toBe(false)
+
+    const html = renderToStaticMarkup(
+      react.createElement(ModelMenu, {
+        t,
+        model: 'custom-gateway-model',
+        effort: undefined,
+        models,
+        onModel: () => {},
+        close: () => {},
+      }),
+    )
+    expect(html).toContain('aria-checked="true">custom-gateway-model<small>Custom model</small>')
+    expect(html).toContain('value="custom-gateway-model"')
   })
 })
 
