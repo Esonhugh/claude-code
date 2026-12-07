@@ -154,8 +154,20 @@ async function listDir(dir: string, recursive = false): Promise<string[] | null>
   }
 }
 
-async function listSources(scopes: readonly MemoryScope[]): Promise<Listing> {
+type ListSourcesOptions = {
+  allSessions?: boolean
+  extraMemoryFiles?: readonly string[]
+}
+
+async function listSources(scopes: readonly MemoryScope[], opts?: ListSourcesOptions): Promise<Listing> {
   const listing: Listing = { files: [], dirs: [] }
+  const seenFiles = new Set<string>()
+  const addFile = (entry: SourceFile) => {
+    const key = resolve(entry.path)
+    if (seenFiles.has(key)) return
+    seenFiles.add(key)
+    listing.files.push(entry)
+  }
   const projectDir = getProjectDir(getOriginalCwd())
   const project = basename(projectDir)
   const autoMemDir = resolve(getAutoMemPath())
@@ -164,17 +176,28 @@ async function listSources(scopes: readonly MemoryScope[]): Promise<Listing> {
     const names = await listDir(autoMemDir, true)
     if (names) listing.dirs.push({ dir: autoMemDir, recursive: true })
     for (const name of names ?? []) {
-      if (name.endsWith('.md')) listing.files.push({ path: join(autoMemDir, name), kind: 'memory', project })
+      if (name.endsWith('.md')) addFile({ path: join(autoMemDir, name), kind: 'memory', project })
     }
   }
   if (scopes.includes('session')) {
     // The running session is already in context; only past sessions count.
     const current = `${getSessionId()}.jsonl`
-    const names = await listDir(projectDir)
-    if (names) listing.dirs.push({ dir: resolve(projectDir), recursive: false })
-    for (const name of names ?? []) {
-      if (name.endsWith('.jsonl') && name !== current) {
-        listing.files.push({ path: join(projectDir, name), kind: 'transcript', project })
+    const addSessionDir = async (dirPath: string, dirProject: string) => {
+      const names = await listDir(dirPath)
+      if (names) listing.dirs.push({ dir: resolve(dirPath), recursive: false })
+      for (const name of names ?? []) {
+        if (name.endsWith('.jsonl') && name !== current) {
+          addFile({ path: join(dirPath, name), kind: 'transcript', project: dirProject })
+        }
+      }
+    }
+    await addSessionDir(projectDir, project)
+    if (opts?.allSessions) {
+      const projectsDir = getProjectsDir()
+      for (const name of (await listDir(projectsDir)) ?? []) {
+        const dirPath = join(projectsDir, name)
+        if (resolve(dirPath) === resolve(projectDir)) continue
+        await addSessionDir(dirPath, name)
       }
     }
   }
@@ -185,9 +208,12 @@ async function listSources(scopes: readonly MemoryScope[]): Promise<Listing> {
       const files = await listDir(memDir, true)
       if (files) listing.dirs.push({ dir: resolve(memDir), recursive: true })
       for (const file of files ?? []) {
-        if (file.endsWith('.md')) listing.files.push({ path: join(memDir, file), kind: 'memory', project: name })
+        if (file.endsWith('.md')) addFile({ path: join(memDir, file), kind: 'memory', project: name })
       }
     }
+  }
+  for (const filePath of opts?.extraMemoryFiles ?? []) {
+    addFile({ path: filePath, kind: 'memory', project })
   }
   return listing
 }
@@ -371,9 +397,16 @@ export async function searchMemory(params: {
   limit: number
   /** Only each file's best chunk, so `limit` counts files instead of chunks. */
   onePerFile?: boolean
+  /** Web/Desktop memory search scans transcripts across all projects, not only getOriginalCwd(). */
+  allSessions?: boolean
+  /** Extra instruction files (CLAUDE.md / .claude/rules) indexed for web full-text search without pruning their dirs. */
+  extraMemoryFiles?: readonly string[]
 }): Promise<MemorySearchHit[]> {
   const index = openIndex()
-  const listing = await listSources(params.scopes)
+  const listing = await listSources(params.scopes, {
+    allSessions: params.allSessions,
+    extraMemoryFiles: params.extraMemoryFiles,
+  })
   const { files } = listing
   await refresh(index, files)
   await prune(index, listing)
@@ -396,8 +429,8 @@ export async function searchMemory(params: {
 export function memoryLastUsed(paths: readonly string[]): Map<string, number> {
   if (paths.length === 0) return new Map()
   const rows = openIndex()
-    .query(`SELECT path, last_used FROM usage WHERE path IN (${paths.map(() => '?').join(',')})`)
-    .all(...paths) as { path: string; last_used: number }[]
+    .query('SELECT path, last_used FROM usage WHERE path IN (SELECT value FROM json_each(?))')
+    .all(JSON.stringify(paths)) as { path: string; last_used: number }[]
   return new Map(rows.map(row => [row.path, row.last_used]))
 }
 
@@ -461,7 +494,7 @@ function rankChunks(
     args.push(long.map(w => `"${w.replaceAll('"', '""')}"`).join(' OR '))
   }
   const covered = words.map(() => '(instr(lower(c.body), lower(?)) > 0)').join(' + ')
-  args.push(...words, ...paths)
+  args.push(...words, JSON.stringify(paths))
   const any = [...(long.length > 0 ? ['m.id IS NOT NULL'] : []), ...short.map(() => "c.body LIKE ? ESCAPE '\\'")]
   for (const w of short) args.push(`%${w.replace(/[\\%_]/g, c => `\\${c}`)}%`)
   args.push(limit)
@@ -474,7 +507,7 @@ function rankChunks(
          SELECT c.path, c.kind, c.line, ${withBody ? 'c.body, c.text' : 'NULL AS body, NULL AS text'}, f.mtime,
            ${covered} AS covered, CAST(f.mtime / ${DAY_MS} AS INTEGER) AS day, m.rank AS rank, c.rowid AS id
          FROM chunks c LEFT JOIN m ON m.id = c.rowid LEFT JOIN files f ON f.path = c.path
-         WHERE c.path IN (${paths.map(() => '?').join(',')}) AND (${any.join(' OR ')})
+         WHERE c.path IN (SELECT value FROM json_each(?)) AND (${any.join(' OR ')})
        )
        SELECT path, kind, line, body, text, mtime FROM ${
          onePerFile ? `(SELECT *, ROW_NUMBER() OVER (PARTITION BY path ORDER BY ${order}) AS n FROM r) WHERE n = 1` : 'r'

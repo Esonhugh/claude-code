@@ -426,7 +426,13 @@ async function handleExtApi(
     desktop,
     pluginsChanged,
     channelHolds = () => [],
-  }: { desktop: boolean; pluginsChanged: () => void; channelHolds?: () => ChannelHold[] },
+    resolveContextCwd,
+  }: {
+    desktop: boolean
+    pluginsChanged: () => void
+    channelHolds?: () => ChannelHold[]
+    resolveContextCwd?: (url: URL) => Promise<string | undefined>
+  },
 ): Promise<Response> {
   const match = EXT_PATH.exec(url.pathname)
   if (!match) return errorResponse(404, 'Not found')
@@ -478,13 +484,14 @@ async function handleExtApi(
         return ok()
       }
       case 'GET memory':
-        return Response.json(await ext.listMemory())
+        return Response.json(await ext.listMemory(await resolveContextCwd?.(url)))
       case 'GET memory/:arg':
         if (arg !== 'search') break
         return Response.json(
           await ext.searchMemoryIndex(
             url.searchParams.get('q') ?? '',
             (['memory', 'session'] as const).find(s => s === url.searchParams.get('scope')) ?? 'all',
+            await resolveContextCwd?.(url),
           ),
         )
       case 'PUT memory': {
@@ -1649,6 +1656,22 @@ export function startWebServer(
         desktop: !!config.stdio,
         pluginsChanged: reloadPluginsEverywhere,
         channelHolds: () => sessionManager.channelHolds(),
+        resolveContextCwd: async reqUrl => {
+          const projectId = reqUrl.searchParams.get('project')
+          if (projectId) {
+            const p = projects().get(projectId)
+            if (p && p.archived_at === null && isDirectory(p.cwd)) return p.cwd
+          }
+          const sessionId = reqUrl.searchParams.get('session')
+          if (sessionId && SESSION_ID.test(sessionId)) {
+            const active = sessionManager.get(sessionId)
+            const root = active && sessionTreeRoots.get(active)?.root.path
+            if (root && treeRootTrusted(root)) return root
+            const cold = await confirmedTranscriptTreeRoot(sessionId)
+            if (cold) return cold.path
+          }
+          return undefined
+        },
       })
     }
     if (

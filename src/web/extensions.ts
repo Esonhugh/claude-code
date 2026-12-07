@@ -8,14 +8,14 @@
  * file paths are always looked up here, never taken from a request.
  */
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'fs'
-import { mkdir, readFile, writeFile } from 'fs/promises'
+import { mkdir, readdir, readFile, writeFile } from 'fs/promises'
 import { homedir } from 'os'
 import { basename, dirname, join, relative, resolve, sep } from 'path'
 import { z } from 'zod/v4'
 import { getOriginalCwd } from '../bootstrap/state.js'
 import { type Command, clearCommandsCache, getCommandName, getCommands } from '../commands.js'
-import { scanMemoryFiles } from '../memdir/memoryScan.js'
-import { getAutoMemPath, isAutoMemoryEnabled } from '../memdir/paths.js'
+import { listFilesRecursive, scanMemoryFiles } from '../memdir/memoryScan.js'
+import { getAutoMemPath, getMemoryBaseDir, isAutoMemoryEnabled } from '../memdir/paths.js'
 import type { HookCommand, HookMatcher } from '../schemas/hooks.js'
 import { fetchOpenAIActivity } from '../services/api/usage.js'
 import { isChannelAllowlisted } from '../services/mcp/channelAllowlist.js'
@@ -32,6 +32,7 @@ import { clearMemoryFileCaches, getMemoryFiles } from '../utils/claudemd.js'
 import { logForDebugging } from '../utils/debug.js'
 import { getClaudeConfigHomeDir } from '../utils/envUtils.js'
 import { errorMessage } from '../utils/errors.js'
+import { parseSessionInfoFromLite } from '../utils/listSessionsImpl.js'
 import { renderModelName } from '../utils/model/model.js'
 import { clearAllCaches } from '../utils/plugins/cacheUtils.js'
 import {
@@ -70,6 +71,8 @@ import {
   type PluginOptionSchema,
   savePluginOptions,
 } from '../utils/plugins/pluginOptionsStorage.js'
+import { getProjectsDir } from '../utils/sessionStorage.js'
+import { readSessionLite, sanitizePath } from '../utils/sessionStoragePortable.js'
 import type { EditableSettingSource } from '../utils/settings/constants.js'
 import {
   getInitialSettings,
@@ -670,24 +673,44 @@ export async function setDefaultChannel(configDir: string, plugin: string, on: b
 
 type MemoryEntry = { id: string; kind: string; title: string; where: string; path: string; modified?: number; missing?: boolean }
 
-async function memoryEntries(): Promise<MemoryEntry[]> {
+async function memoryEntries(contextCwd?: string): Promise<MemoryEntry[]> {
   clearMemoryFileCaches()
-  const cwd = getOriginalCwd()
+  const originalCwd = getOriginalCwd()
+  const cwd = contextCwd ? resolve(contextCwd) : originalCwd
+  const useOriginalCwd = resolve(cwd) === resolve(originalCwd)
   const userPath = join(getClaudeConfigHomeDir(), 'CLAUDE.md')
   const projectPath = join(cwd, 'CLAUDE.md')
-  const loaded = (await getMemoryFiles()).filter(f => f.type !== 'AutoMem' && f.type !== 'TeamMem')
-  const paths = [userPath, projectPath, ...loaded.map(f => f.path)]
+  const loaded = (await getMemoryFiles()).filter(f =>
+    useOriginalCwd ? f.type !== 'AutoMem' && f.type !== 'TeamMem' : f.type === 'Managed' || f.type === 'User',
+  )
+  const contextRuleFiles = useOriginalCwd
+    ? []
+    : await listFilesRecursive(join(cwd, '.claude', 'rules'))
+        .then(names => names.filter(f => f.endsWith('.md')).map(f => join(cwd, '.claude', 'rules', f)))
+        .catch(() => [])
+  const paths = [
+    userPath,
+    projectPath,
+    ...(useOriginalCwd
+      ? []
+      : [join(cwd, '.claude', 'CLAUDE.md'), join(cwd, 'CLAUDE.local.md'), ...contextRuleFiles]),
+    ...loaded.map(f => f.path),
+  ]
   const seen = new Set<string>()
   const entries: MemoryEntry[] = []
+  const resolvedUser = resolve(userPath)
+  const resolvedProject = resolve(projectPath)
+  const resolvedDotProject = resolve(join(cwd, '.claude', 'CLAUDE.md'))
   for (const path of paths) {
-    if (seen.has(path)) continue
-    seen.add(path)
+    const key = resolve(path)
+    if (seen.has(key)) continue
+    seen.add(key)
     const missing = !existsSync(path)
-    if (path !== userPath && path !== projectPath && missing) continue
+    if (key !== resolvedUser && key !== resolvedProject && missing) continue
     const kind =
-      path === userPath
+      key === resolvedUser
         ? 'user'
-        : path === projectPath || path === join(cwd, '.claude', 'CLAUDE.md')
+        : key === resolvedProject || key === resolvedDotProject
           ? 'project'
           : basename(path) === 'CLAUDE.local.md'
             ? 'local'
@@ -696,9 +719,34 @@ async function memoryEntries(): Promise<MemoryEntry[]> {
     entries.push({ id: `f${entries.length}`, kind, title: basename(path), where: tildify(path), path, ...(missing && { missing }) })
   }
   if (isAutoMemoryEnabled()) {
-    // Every file, not the newest 200 that recall prompts list, so the page can show and search all of them.
-    const headers = await scanMemoryFiles(getAutoMemPath(), new AbortController().signal, Infinity)
-    for (const m of headers.sort((a, b) => b.mtimeMs - a.mtimeMs)) {
+    const signal = new AbortController().signal
+    const autoDirs: string[] = [getAutoMemPath()]
+    const memProjectsDir = join(getMemoryBaseDir(), 'projects')
+    const storageProjectsDir = getProjectsDir()
+    if (!useOriginalCwd && !process.env.CLAUDE_COWORK_MEMORY_PATH_OVERRIDE) {
+      autoDirs.push(join(memProjectsDir, sanitizePath(cwd), 'memory'))
+    }
+    for (const base of [memProjectsDir, storageProjectsDir]) {
+      for (const dir of await readdir(base).catch(() => [])) {
+        autoDirs.push(join(base, dir, 'memory'))
+      }
+    }
+    const seenAutoDirs = new Set<string>()
+    const seenAutoFiles = new Set<string>()
+    const allHeaders = []
+    for (const dir of autoDirs) {
+      const resolvedDir = resolve(dir)
+      if (seenAutoDirs.has(resolvedDir)) continue
+      seenAutoDirs.add(resolvedDir)
+      // Every file, not the newest 200 that recall prompts list, so the page can show and search all of them.
+      for (const header of await scanMemoryFiles(dir, signal, Infinity)) {
+        const fileKey = resolve(header.filePath)
+        if (seenAutoFiles.has(fileKey)) continue
+        seenAutoFiles.add(fileKey)
+        allHeaders.push(header)
+      }
+    }
+    for (const m of allHeaders.sort((a, b) => b.mtimeMs - a.mtimeMs)) {
       entries.push({
         id: `a${entries.length}`,
         kind: 'auto',
@@ -716,8 +764,8 @@ function sqliteEnabled(): boolean {
   return getInitialSettings().memory?.sqlite?.enabled === true
 }
 
-export async function listMemory() {
-  const entries = await memoryEntries()
+export async function listMemory(contextCwd?: string) {
+  const entries = await memoryEntries(contextCwd)
   const sqlite = sqliteEnabled()
   let index: { path: string; files: number; chunks: number; builtAt?: number } | undefined
   if (sqlite && typeof Bun !== 'undefined') {
@@ -735,24 +783,67 @@ export async function listMemory() {
   }
 }
 
-export async function searchMemoryIndex(query: string, scope: 'all' | 'memory' | 'session') {
+export type MemorySearchResult = {
+  memory: { id: string; snippet: string; match?: [number, number] }[]
+  sessions: { session: string; title?: string; snippet: string; match?: [number, number] }[]
+}
+
+export async function searchMemoryIndex(
+  query: string,
+  scope: 'all' | 'memory' | 'session',
+  contextCwd?: string,
+): Promise<MemorySearchResult> {
   const q = query.trim().slice(0, 200)
   if (q.length < 2 || !sqliteEnabled() || typeof Bun === 'undefined') return { memory: [], sessions: [] }
+  const entries = await memoryEntries(contextCwd)
+  const extraMemoryFiles = entries.filter(e => !e.missing && e.kind !== 'auto').map(e => e.path)
   const { searchMemory } = await import('../memdir/memoryIndex.js')
   // Separate searches, so transcript chunks cannot take every slot from memory files.
   // One row per file, so a long session cannot fill the slots and hide other sessions.
   const [memoryHits, sessionHits] = await Promise.all([
-    scope === 'session' ? [] : searchMemory({ query: q, scopes: ['user', 'project'], limit: 1000, onePerFile: true }),
-    scope === 'memory' ? [] : searchMemory({ query: q, scopes: ['session'], limit: 1000, onePerFile: true }),
+    scope === 'session'
+      ? []
+      : searchMemory({
+          query: q,
+          scopes: ['user', 'project'],
+          limit: 1000,
+          onePerFile: true,
+          extraMemoryFiles,
+        }),
+    scope === 'memory'
+      ? []
+      : searchMemory({ query: q, scopes: ['session'], limit: 1000, onePerFile: true, allSessions: true }),
   ])
-  const entries = await memoryEntries()
   const byPath = new Map(entries.map(e => [resolve(e.path), e.id]))
+  const enrichLimit = 200
+  const enrichedHead = await Promise.all(
+    sessionHits.slice(0, enrichLimit).map(async (h): Promise<MemorySearchResult['sessions']> => {
+      const session = basename(h.path, '.jsonl')
+      const lite = await readSessionLite(h.path).catch(() => null)
+      if (lite) {
+        const firstNewline = lite.head.indexOf('\n')
+        const firstLine = firstNewline >= 0 ? lite.head.slice(0, firstNewline) : lite.head
+        if (firstLine.includes('"isSidechain":true') || firstLine.includes('"isSidechain": true')) {
+          return []
+        }
+        const info = parseSessionInfoFromLite(session, lite)
+        const title = info?.customTitle || info?.summary || info?.firstPrompt
+        return [{ session, ...(title && { title }), snippet: h.snippet, match: h.match }]
+      }
+      return [{ session, snippet: h.snippet, match: h.match }]
+    }),
+  )
+  const remainingSessions: MemorySearchResult['sessions'] = sessionHits.slice(enrichLimit).map(h => ({
+    session: basename(h.path, '.jsonl'),
+    snippet: h.snippet,
+    match: h.match,
+  }))
   return {
     memory: memoryHits.flatMap(h => {
       const id = h.kind === 'memory' ? byPath.get(resolve(h.path)) : undefined
       return id ? [{ id, snippet: h.snippet, match: h.match }] : []
     }),
-    sessions: sessionHits.map(h => ({ session: basename(h.path, '.jsonl'), snippet: h.snippet, match: h.match })),
+    sessions: [...enrichedHead.flat(), ...remainingSessions],
   }
 }
 

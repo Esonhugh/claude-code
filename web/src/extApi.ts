@@ -128,6 +128,10 @@ export type MemoryFile = {
 /** A search snippet; `match` is where its bracketed match sits, brackets included. */
 export type MemorySnippet = { snippet: string; match?: [number, number] }
 
+export type MemorySessionHit = MemorySnippet & { session: string; title?: string }
+
+export type MemoryContext = { sessionId?: string; projectId?: string }
+
 export type MemoryList = {
   files: MemoryFile[]
   autoMemory: boolean
@@ -175,6 +179,13 @@ export type Stats = {
 
 const enc = encodeURIComponent
 
+function memoryContextParams(ctx?: MemoryContext): string {
+  const params = new URLSearchParams()
+  if (ctx?.sessionId) params.set('session', ctx.sessionId)
+  if (ctx?.projectId) params.set('project', ctx.projectId)
+  return params.toString()
+}
+
 export const ext = {
   skills: () => call<Skill[]>('GET', 'skills'),
   skillContent: (name: string) => call<{ content: string; file?: string }>('GET', `skills/${enc(name)}`),
@@ -194,12 +205,19 @@ export const ext = {
     }),
   channels: () => call<ChannelPlugin[]>('GET', 'channels'),
   setDefaultChannel: (plugin: string, on: boolean) => call<void>('PUT', 'channels', { plugin, on }),
-  memory: () => call<MemoryList>('GET', 'memory'),
-  searchMemory: (q: string, scope: string) =>
-    call<{ memory: (MemorySnippet & { id: string })[]; sessions: (MemorySnippet & { session: string })[] }>(
+  memory: (ctx?: MemoryContext) => {
+    const qs = memoryContextParams(ctx)
+    return call<MemoryList>('GET', qs ? `memory?${qs}` : 'memory')
+  },
+  searchMemory: (q: string, scope: string, ctx?: MemoryContext) => {
+    const params = new URLSearchParams({ q, scope })
+    if (ctx?.sessionId) params.set('session', ctx.sessionId)
+    if (ctx?.projectId) params.set('project', ctx.projectId)
+    return call<{ memory: (MemorySnippet & { id: string })[]; sessions: MemorySessionHit[] }>(
       'GET',
-      `memory/search?q=${enc(q)}&scope=${enc(scope)}`,
-    ),
+      `memory/search?${params.toString()}`,
+    )
+  },
   setMemory: (key: 'autoMemory' | 'sqlite', on: boolean) => call<void>('PUT', 'memory', { key, on }),
   hooks: () => call<{ disabled: boolean; hooks: HookRow[] }>('GET', 'hooks'),
   mods: () => call<Mod[]>('GET', 'mods'),
