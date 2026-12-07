@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { useTerminalSize } from '../hooks/useTerminalSize.js'
 import { Box, Text, useInput } from '../ink.js'
 import { saveGeminiAuth } from '../services/gemini-auth/storage.js'
 import {
@@ -14,8 +15,8 @@ export type GeminiAuthMethod = 'api_key' | 'oauth'
 
 /**
  * Extension point for future Google Gemini OAuth support.
- * Keep disabled until the Gemini OAuth flow is wired up so the UI hides OAuth
- * and goes directly to the API key entry.
+ * Keep disabled until the Gemini OAuth flow is wired up so the choose menu
+ * shows only API key and Exit.
  */
 export const ENABLE_GEMINI_OAUTH = false
 
@@ -30,7 +31,7 @@ const ALL_GEMINI_AUTH_METHODS: readonly GeminiAuthMethodOption[] = [
   {
     value: 'api_key',
     label: 'Use API key',
-    description: 'Enter a GEMINI_API_KEY and save it to ~/.gemini/auth.json',
+    description: 'Paste a Gemini API key and save it to ~/.gemini/auth.json',
     enabled: true,
   },
   {
@@ -103,18 +104,11 @@ export function GeminiAuthFlow(props: {
   const onExitRef = React.useRef(props.onExit)
   const onErrorRef = React.useRef(props.onError)
   const enabledMethods = React.useMemo(() => getEnabledGeminiAuthMethods(), [])
-  const hasMultipleMethods = enabledMethods.length > 1
   const existingAuth = React.useMemo(() => getGeminiAuthInfo(), [])
   const cancelLabel = props.cancelLabel ?? 'cancel'
-  const [status, setStatus] = React.useState<GeminiAuthStatus>(() =>
-    hasMultipleMethods
-      ? { state: 'choose' }
-      : {
-          state: 'api_key',
-          value: '',
-          cursorOffset: 0,
-        },
-  )
+  const [status, setStatus] = React.useState<GeminiAuthStatus>({
+    state: 'choose',
+  })
 
   React.useEffect(() => {
     onDoneRef.current = props.onDone
@@ -139,22 +133,19 @@ export function GeminiAuthFlow(props: {
       })
       return
     }
-    if (
-      hasMultipleMethods &&
-      (status.state === 'api_key' || status.state === 'oauth_waiting')
-    ) {
+    if (status.state === 'api_key' || status.state === 'oauth_waiting') {
       setStatus({ state: 'choose' })
       return
     }
     handleExit()
-  }, [handleExit, hasMultipleMethods, status])
+  }, [handleExit, status])
 
   useInput((input, key) => {
     if (key.ctrl && input === 'c') {
       handleExit()
       return
     }
-    if (key.escape) {
+    if (key.escape && status.state !== 'choose') {
       handleEscape()
     }
   })
@@ -237,6 +228,9 @@ export function GeminiAuthFlow(props: {
     [status],
   )
 
+  const { columns: terminalColumns } = useTerminalSize()
+  const inputColumns = Math.max(20, Math.min(76, terminalColumns - 10))
+
   return (
     <Box flexDirection="column" gap={1}>
       {status.state === 'choose' ? (
@@ -248,20 +242,30 @@ export function GeminiAuthFlow(props: {
           <Select<GeminiMethodChoice>
             options={[
               ...enabledMethods.map(method => ({
-                label: method.label,
+                label: (
+                  <Text>
+                    {method.label} · <Text dimColor>{method.description}</Text>
+                    {'\n'}
+                  </Text>
+                ),
                 value: method.value as GeminiMethodChoice,
-                description: method.description,
               })),
               {
-                label: 'Exit',
+                label: (
+                  <Text>
+                    Exit · <Text dimColor>Cancel Gemini login</Text>
+                    {'\n'}
+                  </Text>
+                ),
                 value: 'exit' as const,
-                description: 'Cancel Gemini login',
               },
             ]}
             onChange={handleMethod}
             onCancel={handleExit}
           />
-          <Text dimColor>Enter to confirm · Esc to {cancelLabel}</Text>
+          <Text dimColor>
+            ↑/↓ to select · Enter to confirm · Esc to {cancelLabel}
+          </Text>
         </>
       ) : null}
 
@@ -284,35 +288,43 @@ export function GeminiAuthFlow(props: {
           {status.validationError ? (
             <Text color="error">{status.validationError}</Text>
           ) : null}
-          <Box>
-            <Text>GEMINI_API_KEY: </Text>
-            <TextInput
-              value={status.value}
-              onChange={value =>
-                setStatus(current =>
-                  current.state === 'api_key'
-                    ? { ...current, value, validationError: undefined }
-                    : current,
-                )
-              }
-              onSubmit={handleApiKeySubmit}
-              cursorOffset={status.cursorOffset}
-              onChangeCursorOffset={cursorOffset =>
-                setStatus(current =>
-                  current.state === 'api_key'
-                    ? { ...current, cursorOffset }
-                    : current,
-                )
-              }
-              columns={80}
-              mask="*"
-              disableEscapeDoublePress
-              onExit={handleExit}
-            />
+          <Box flexDirection="column">
+            <Text bold>GEMINI_API_KEY:</Text>
+            <Box
+              borderStyle="round"
+              borderColor="permission"
+              paddingX={1}
+              marginTop={0}
+            >
+              <TextInput
+                showCursor
+                placeholder="Paste your Gemini API key (AIza…)…"
+                value={status.value}
+                onChange={value =>
+                  setStatus(current =>
+                    current.state === 'api_key'
+                      ? { ...current, value, validationError: undefined }
+                      : current,
+                  )
+                }
+                onSubmit={handleApiKeySubmit}
+                cursorOffset={status.cursorOffset}
+                onChangeCursorOffset={cursorOffset =>
+                  setStatus(current =>
+                    current.state === 'api_key'
+                      ? { ...current, cursorOffset }
+                      : current,
+                  )
+                }
+                columns={inputColumns}
+                mask="*"
+                disableEscapeDoublePress
+                onExit={handleEscape}
+              />
+            </Box>
           </Box>
           <Text dimColor>
-            Enter to continue · Esc to{' '}
-            {hasMultipleMethods ? 'go back' : cancelLabel}
+            Enter to continue · Esc to go back · Ctrl+C to cancel
           </Text>
         </>
       ) : null}
@@ -327,30 +339,39 @@ export function GeminiAuthFlow(props: {
           {status.validationError ? (
             <Text color="error">{status.validationError}</Text>
           ) : null}
-          <Box>
-            <Text>GEMINI_BASE_URL: </Text>
-            <TextInput
-              value={status.value}
-              onChange={value =>
-                setStatus(current =>
-                  current.state === 'base_url'
-                    ? { ...current, value, validationError: undefined }
-                    : current,
-                )
-              }
-              onSubmit={handleBaseUrlSubmit}
-              cursorOffset={status.cursorOffset}
-              onChangeCursorOffset={cursorOffset =>
-                setStatus(current =>
-                  current.state === 'base_url'
-                    ? { ...current, cursorOffset }
-                    : current,
-                )
-              }
-              columns={80}
-              disableEscapeDoublePress
-              onExit={handleExit}
-            />
+          <Box flexDirection="column">
+            <Text bold>GEMINI_BASE_URL:</Text>
+            <Box
+              borderStyle="round"
+              borderColor="permission"
+              paddingX={1}
+              marginTop={0}
+            >
+              <TextInput
+                showCursor
+                placeholder={DEFAULT_GEMINI_BASE_URL}
+                value={status.value}
+                onChange={value =>
+                  setStatus(current =>
+                    current.state === 'base_url'
+                      ? { ...current, value, validationError: undefined }
+                      : current,
+                  )
+                }
+                onSubmit={handleBaseUrlSubmit}
+                cursorOffset={status.cursorOffset}
+                onChangeCursorOffset={cursorOffset =>
+                  setStatus(current =>
+                    current.state === 'base_url'
+                      ? { ...current, cursorOffset }
+                      : current,
+                  )
+                }
+                columns={inputColumns}
+                disableEscapeDoublePress
+                onExit={handleEscape}
+              />
+            </Box>
           </Box>
           <Text dimColor>
             Enter to save · Esc to go back · Ctrl+C to cancel

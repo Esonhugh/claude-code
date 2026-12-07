@@ -67,14 +67,15 @@ describe('modeOf', () => {
     expect(modeOf(undefined).label).toBe('manual mode on')
   })
 
-  it('provides localized full and short labels across all locales without English leakage in Chinese', () => {
+  it('keeps permission mode labels and compact short labels in canonical English across all locales', () => {
     for (const m of MODES) {
       expect(translate('en', m.labelKey)).toBe(m.label)
-      expect(translate('en', m.shortKey).length).toBeGreaterThan(0)
-      expect(translate('zh-Hans', m.labelKey)).not.toMatch(/mode on|permissions on|edits on/)
-      expect(translate('zh-Hant', m.labelKey)).not.toMatch(/mode on|permissions on|edits on/)
-      expect(translate('zh-Hans', m.shortKey).length).toBeGreaterThan(0)
-      expect(translate('zh-Hant', m.shortKey).length).toBeGreaterThan(0)
+      expect(translate('zh-Hans', m.labelKey)).toBe(m.label)
+      expect(translate('zh-Hant', m.labelKey)).toBe(m.label)
+      const shortEn = translate('en', m.shortKey)
+      expect(shortEn.length).toBeGreaterThan(0)
+      expect(translate('zh-Hans', m.shortKey)).toBe(shortEn)
+      expect(translate('zh-Hant', m.shortKey)).toBe(shortEn)
     }
   })
 })

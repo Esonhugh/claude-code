@@ -66,7 +66,7 @@ async function renderFlow(opts?: { onCancel?: () => void }) {
   }
 }
 
-test('ConsoleOAuthFlow offers Anthropic API key and Gemini API key options and supports Esc back from 3rd-party and API key steps', async () => {
+test('ConsoleOAuthFlow offers Anthropic API key without Gemini in Claude mode and supports Esc back', async () => {
   let cancelled = 0
   const flow = await renderFlow({
     onCancel: () => {
@@ -78,12 +78,13 @@ test('ConsoleOAuthFlow offers Anthropic API key and Gemini API key options and s
     expect(menuText).toContain('Claude account with subscription')
     expect(menuText).toContain('Anthropic Console account')
     expect(menuText).toContain('Anthropic API key')
-    expect(menuText).toContain('Google Gemini API key')
     expect(menuText).toContain('3rd-party platform')
+    expect(menuText).not.toContain('Google Gemini API key')
 
     // Move down to Anthropic API key (index 2) and select
     flow.stdin.write('\x1b[B\x1b[B\r')
     expect(await flow.waitFor('ANTHROPIC_API_KEY:')).toContain('ANTHROPIC_API_KEY:')
+    expect(flow.text()).toContain('Paste your Anthropic API key')
     expect(flow.text()).toContain('Esc to go back')
 
     // Esc returns to login menu without cancelling
@@ -92,23 +93,9 @@ test('ConsoleOAuthFlow offers Anthropic API key and Gemini API key options and s
     expect(await flow.waitFor('Select login method:')).toContain('Select login method:')
     expect(cancelled).toBe(0)
 
-    // Move down to Google Gemini API key (index 3) and select
+    // Move down to 3rd-party platform (index 3) and select
     flow.resetOutput()
     flow.stdin.write('\x1b[B\x1b[B\x1b[B\r')
-    expect(await flow.waitFor('Configure Google Gemini API Key')).toContain(
-      'Configure Google Gemini API Key',
-    )
-    expect(flow.text()).not.toContain('Google OAuth')
-
-    // Esc returns to login menu without cancelling
-    flow.resetOutput()
-    flow.stdin.write('\x1b')
-    expect(await flow.waitFor('Select login method:')).toContain('Select login method:')
-    expect(cancelled).toBe(0)
-
-    // Move down to 3rd-party platform (index 4) and select
-    flow.resetOutput()
-    flow.stdin.write('\x1b[B\x1b[B\x1b[B\x1b[B\r')
     expect(await flow.waitFor('Using 3rd-party platforms')).toContain(
       'Using 3rd-party platforms',
     )

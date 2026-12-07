@@ -11,7 +11,6 @@ import { useTerminalNotification } from '../ink/useTerminalNotification.js'
 import { Box, Link, Text, useInput } from '../ink.js'
 import { useKeybinding } from '../keybindings/useKeybinding.js'
 import { getSSLErrorHint } from '../services/api/errorUtils.js'
-import { clearGeminiAuthCaches } from '../services/gemini-auth/storage.js'
 import { sendNotification } from '../services/notifier.js'
 import { OAuthService } from '../services/oauth/index.js'
 import {
@@ -27,7 +26,6 @@ import { getSecureStorage } from '../utils/secureStorage/index.js'
 import { getSettings_DEPRECATED } from '../utils/settings/settings.js'
 import { Select } from './CustomSelect/select.js'
 import { KeyboardShortcutHint } from './design-system/KeyboardShortcutHint.js'
-import { GeminiAuthFlow } from './GeminiAuthFlow.js'
 import { Spinner } from './Spinner.js'
 import TextInput from './TextInput.js'
 
@@ -50,7 +48,6 @@ type OAuthStatus =
       validationError?: string
     }
   | { state: 'saving_api_key' }
-  | { state: 'gemini_auth' }
   | { state: 'platform_setup' } // Show platform setup info (Bedrock/Vertex/Foundry)
   | { state: 'ready_to_start' } // Flow started, waiting for browser to open
   | { state: 'waiting_for_login'; url: string } // Browser opened, waiting for user to login
@@ -250,13 +247,6 @@ export function ConsoleOAuthFlow({
     [onDone],
   )
 
-  const handleGeminiDone = useCallback(() => {
-    process.env.CLAUDE_CODE_USE_GEMINI = '1'
-    delete process.env.CLAUDE_CODE_USE_OPENAI
-    clearGeminiAuthCaches()
-    onDone()
-  }, [onDone])
-
   // Handle Enter to continue on success state
   useKeybinding(
     'confirm:yes',
@@ -303,7 +293,7 @@ export function ConsoleOAuthFlow({
 
   // Handle Esc to go back to login options (or cancel when forced/setup-token)
   // across platform_setup, ready_to_start, waiting_for_login, anthropic_api_key,
-  // and error states. gemini_auth handles its own Esc via GeminiAuthFlow.onExit.
+  // and error states.
   useKeybinding('confirm:no', handleGoBackOrCancel, {
     context: 'Confirmation',
     isActive:
@@ -573,7 +563,6 @@ export function ConsoleOAuthFlow({
           textInputColumns={textInputColumns}
           handleSubmitCode={handleSubmitCode}
           handleAnthropicApiKeySubmit={handleAnthropicApiKeySubmit}
-          handleGeminiDone={handleGeminiDone}
           handleGoBackOrCancel={handleGoBackOrCancel}
           setOAuthStatus={setOAuthStatus}
           setLoginWithClaudeAi={setLoginWithClaudeAi}
@@ -599,7 +588,6 @@ type OAuthStatusMessageProps = {
   textInputColumns: number
   handleSubmitCode: (value: string, url: string) => void
   handleAnthropicApiKeySubmit: (value: string) => void
-  handleGeminiDone: () => void
   handleGoBackOrCancel: () => void
   setOAuthStatus: React.Dispatch<React.SetStateAction<OAuthStatus>>
   setLoginWithClaudeAi: (value: boolean) => void
@@ -621,7 +609,6 @@ function OAuthStatusMessage({
   textInputColumns,
   handleSubmitCode,
   handleAnthropicApiKeySubmit,
-  handleGeminiDone,
   handleGoBackOrCancel,
   setOAuthStatus,
   setLoginWithClaudeAi,
@@ -688,18 +675,6 @@ function OAuthStatusMessage({
                 {
                   label: (
                     <Text>
-                      Google Gemini API key ·{' '}
-                      <Text dimColor>
-                        Configure GEMINI_API_KEY (~/.gemini/auth.json)
-                      </Text>
-                      {'\n'}
-                    </Text>
-                  ),
-                  value: 'gemini_api_key',
-                },
-                {
-                  label: (
-                    <Text>
                       3rd-party platform ·{' '}
                       <Text dimColor>
                         Amazon Bedrock, Microsoft Foundry, Google Vertex AI
@@ -720,8 +695,6 @@ function OAuthStatusMessage({
                     value: '',
                     cursorOffset: 0,
                   })
-                } else if (value === 'gemini_api_key') {
-                  setOAuthStatus({ state: 'gemini_auth' })
                 } else {
                   setOAuthStatus({ state: 'ready_to_start' })
                   if (value === 'claudeai') {
@@ -750,31 +723,40 @@ function OAuthStatusMessage({
           {oauthStatus.validationError ? (
             <Text color="error">{oauthStatus.validationError}</Text>
           ) : null}
-          <Box>
-            <Text>ANTHROPIC_API_KEY: </Text>
-            <TextInput
-              value={oauthStatus.value}
-              onChange={value =>
-                setOAuthStatus(current =>
-                  current.state === 'anthropic_api_key'
-                    ? { ...current, value, validationError: undefined }
-                    : current,
-                )
-              }
-              onSubmit={handleAnthropicApiKeySubmit}
-              cursorOffset={oauthStatus.cursorOffset}
-              onChangeCursorOffset={cursorOffset =>
-                setOAuthStatus(current =>
-                  current.state === 'anthropic_api_key'
-                    ? { ...current, cursorOffset }
-                    : current,
-                )
-              }
-              columns={Math.max(20, textInputColumns)}
-              mask="*"
-              disableEscapeDoublePress
-              onExit={handleGoBackOrCancel}
-            />
+          <Box flexDirection="column">
+            <Text bold>ANTHROPIC_API_KEY:</Text>
+            <Box
+              borderStyle="round"
+              borderColor="permission"
+              paddingX={1}
+              marginTop={0}
+            >
+              <TextInput
+                showCursor
+                placeholder="Paste your Anthropic API key (sk-ant-…)…"
+                value={oauthStatus.value}
+                onChange={value =>
+                  setOAuthStatus(current =>
+                    current.state === 'anthropic_api_key'
+                      ? { ...current, value, validationError: undefined }
+                      : current,
+                  )
+                }
+                onSubmit={handleAnthropicApiKeySubmit}
+                cursorOffset={oauthStatus.cursorOffset}
+                onChangeCursorOffset={cursorOffset =>
+                  setOAuthStatus(current =>
+                    current.state === 'anthropic_api_key'
+                      ? { ...current, cursorOffset }
+                      : current,
+                  )
+                }
+                columns={Math.max(20, Math.min(76, textInputColumns))}
+                mask="*"
+                disableEscapeDoublePress
+                onExit={handleGoBackOrCancel}
+              />
+            </Box>
           </Box>
           <Text dimColor>Enter to save · {escActionLabel}</Text>
         </Box>
@@ -782,15 +764,6 @@ function OAuthStatusMessage({
 
     case 'saving_api_key':
       return <Text color="permission">Saving Anthropic API key…</Text>
-
-    case 'gemini_auth':
-      return (
-        <GeminiAuthFlow
-          cancelLabel={canGoBack ? 'go back' : 'cancel'}
-          onDone={handleGeminiDone}
-          onExit={handleGoBackOrCancel}
-        />
-      )
 
     case 'platform_setup':
       return (
