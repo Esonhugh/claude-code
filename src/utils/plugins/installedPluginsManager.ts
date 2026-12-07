@@ -895,6 +895,7 @@ export function updateInstallationPathOnDisk(
   newVersion: string,
   gitCommitSha?: string,
   sourceCommand?: string,
+  sourceProducerPath?: string,
 ): void {
   return withRegistryLock(() => {
     const diskData = loadInstalledPluginsFromDisk()
@@ -920,6 +921,9 @@ export function updateInstallationPathOnDisk(
       }
       if (sourceCommand !== undefined) {
         entry.sourceCommand = sourceCommand
+      }
+      if (sourceProducerPath !== undefined) {
+        entry.sourceProducerPath = sourceProducerPath
       }
 
       // Write to single file (V2 format with version=2)
@@ -1136,6 +1140,27 @@ export function removeAllPluginsForMarketplace(marketplaceName: string): {
 }
 
 /**
+ * Drop the install records of plugins a marketplace renamed, keeping managed
+ * ones, as official 2.1.329 does; the new name installs on its own.
+ */
+export function removeRenamedPluginInstallations(
+  renames: readonly { oldId: string }[],
+): void {
+  const data = loadInstalledPluginsFromDisk()
+  let changed = false
+  for (const { oldId } of renames) {
+    const entries = data.plugins[oldId]
+    if (!entries) continue
+    const managed = entries.filter(entry => entry.scope === 'managed')
+    if (managed.length === entries.length) continue
+    if (managed.length > 0) data.plugins[oldId] = managed
+    else delete data.plugins[oldId]
+    changed = true
+  }
+  if (changed) saveInstalledPluginsV2(data)
+}
+
+/**
  * Predicate: is this installation relevant to the current project context?
  *
  * V2 installed_plugins.json may contain project-scoped entries from OTHER
@@ -1232,9 +1257,15 @@ export function addInstalledPlugin(
   metadata: InstalledPlugin,
   scope: PersistableScope = 'user',
   projectPath?: string,
+  // Installed because another plugin depends on it. An installation the user
+  // asked for by name stays a manual one.
+  asDependency = false,
 ): void {
   return withRegistryLock(() => {
     const v2Data = loadInstalledPluginsFromDisk()
+    const previous = v2Data.plugins[pluginId]?.find(
+      entry => entry.scope === scope && entry.projectPath === projectPath,
+    )
     const v2Entry: PluginInstallationEntry = {
       scope,
       installPath: metadata.installPath,
@@ -1243,7 +1274,11 @@ export function addInstalledPlugin(
       lastUpdated: metadata.lastUpdated,
       gitCommitSha: metadata.gitCommitSha,
       ...(metadata.sourceCommand && { sourceCommand: metadata.sourceCommand }),
+      ...(metadata.sourceProducerPath && {
+        sourceProducerPath: metadata.sourceProducerPath,
+      }),
       ...(projectPath && { projectPath }),
+      ...(asDependency && (!previous || previous.auto === true) && { auto: true }),
     }
 
     // Get or create array for this plugin (preserves other scope installations)
@@ -1267,6 +1302,27 @@ export function addInstalledPlugin(
     logForDebugging(
       `${isUpdate ? 'Updated' : 'Added'} installed plugin: ${pluginId} (scope: ${scope})`,
     )
+  })
+}
+
+/**
+ * Mark an auto-installed dependency as one the user asked for by name.
+ * Returns whether the record changed; the rest of the record is kept.
+ */
+export function markPluginInstallationManual(
+  pluginId: string,
+  scope: PersistableScope,
+  projectPath?: string,
+): boolean {
+  return withRegistryLock(() => {
+    const v2Data = loadInstalledPluginsFromDisk()
+    const entry = v2Data.plugins[pluginId]?.find(
+      inst => inst.scope === scope && inst.projectPath === projectPath,
+    )
+    if (entry?.auto !== true) return false
+    delete entry.auto
+    saveInstalledPluginsV2(v2Data)
+    return true
   })
 }
 

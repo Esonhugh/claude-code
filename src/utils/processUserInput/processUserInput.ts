@@ -180,6 +180,11 @@ export async function processUserInput({
 
   queryCheckpoint('query_process_user_input_base_start')
 
+  // Input from the person ends the refusal of plugin input that their Stop began.
+  const personKind = promptSubmitMetadata?.origin.kind
+  if (personKind === 'composer' || personKind === 'sdk' || personKind === 'bridge')
+    context.mods?.notePersonInput()
+
   if (promptSubmitMetadata) context = {
     ...context,
     modCommand: {
@@ -197,13 +202,11 @@ export async function processUserInput({
   // blocking hook also stops the shell commands embedded in it (2.1.299).
   let screened: ProcessUserInputBaseResult | undefined
   let screenedPromptId: string | undefined
+  let screenedContext: Message[] = []
   if (!skipHooks && !isRemoteShellInput && !deferCommands && expandsPromptCommand()) {
     screenedPromptId = randomUUID()
     setPromptId(screenedPromptId)
-    screened = await runClassicHooks(
-      { messages: [], shouldQuery: true },
-      getContentText(input) || '',
-    )
+    screened = await screenPromptCommand(getContentText(input) || '')
     if (!screened.shouldQuery) {
       onPromptAdmission?.(screened)
       return screened
@@ -235,7 +238,10 @@ export async function processUserInput({
 
   // A `!` command Claude responds to still skips UserPromptSubmit, like 2.1.311.
   if (!result.shouldQuery || isRemoteShellInput || skipHooks || screened || mode === 'bash') {
-    if (screened && result.shouldQuery) result.messages.push(...screened.messages)
+    if (screened && result.shouldQuery) {
+      result.messages.unshift(...screenedContext)
+      result.messages.push(...screened.messages)
+    }
     applyPluginPromptOrigin(result)
     if (!result.deferred) onPromptAdmission?.(result)
     return result
@@ -398,6 +404,49 @@ export async function processUserInput({
     snapshot?.release()
   }
 
+  // prompt.submit sees a prompt command's typed text before it expands. Like
+  // 2.1.329 its drop and context apply; a text rewrite is logged, not applied.
+  async function screenPromptCommand(text: string): Promise<ProcessUserInputBaseResult> {
+    const screen = () => runClassicHooks({ messages: [], shouldQuery: true }, text)
+    const snapshot = context.mods?.capture({
+      toolCatalog: () => createToolCatalogForContext(context),
+      toolHost: () => createModToolHost(context, canUseTool ?? context.canUseTool ?? hasPermissionsToUseTool),
+    })
+    try {
+      if (!snapshot?.hasHooks('prompt.submit')) return await screen()
+      const { outcome, submissions } = await runModPromptSubmit({
+        snapshot,
+        callerChain: promptSubmitCallerChain,
+        signal: context.abortController.signal,
+        input: { text, ...(promptSubmitMetadata ?? { origin: { kind: 'unclassified' }, wait: false }) },
+        core: async entered => {
+          if (entered.text !== text)
+            logForDebugging(`prompt.submit: text rewritten by a hook (${text.length} -> ${entered.text.length} chars)`)
+          if (entered.context?.length) screenedContext = [createAttachmentMessage({
+            type: 'hook_additional_context',
+            content: await persistModPromptContext(entered.context, context.abortController.signal),
+            hookName: 'prompt.submit',
+            toolUseID: `hook-${randomUUID()}`,
+            hookEvent: 'UserPromptSubmit',
+            modEvent: 'prompt.submit',
+          })]
+          return screen()
+        },
+      })
+      const last = submissions.at(-1)
+      const messages = submissions.flatMap(submitted => submitted.messages)
+      if (outcome.drop !== undefined && !submissions.some(submitted => submitted.admission?.drop === outcome.drop))
+        messages.push(createSystemMessage(outcome.drop, 'warning'))
+      if (!last) {
+        const drop = outcome.drop ?? 'a hook answered without passing the prompt on'
+        return { messages, shouldQuery: false, admission: { drop } }
+      }
+      return { ...last, messages, shouldQuery: outcome.drop === undefined && last.shouldQuery }
+    } finally {
+      snapshot?.release()
+    }
+  }
+
   function expandsPromptCommand(): boolean {
     const text =
       typeof input === 'string'
@@ -540,16 +589,29 @@ export async function processUserInput({
         const blockingMessage = getUserPromptSubmitHookBlockingMessage(
           hookResult.blockingError,
         )
+        // Like official 2.1.329, the result names the dropped prompt too, and
+        // the line says how the prompt ended (SDK prompt_submit_outcome).
+        const blockedText = `${blockingMessage}\n\nOriginal prompt: ${input}`
+        const { blockingError, command } = hookResult.blockingError
+        const commandPrefix = `[${command}]: `
+        const reason = (
+          blockingError.startsWith(commandPrefix)
+            ? blockingError.slice(commandPrefix.length)
+            : blockingError
+        ).trim()
         return {
           messages: [
             // TODO: Make this an attachment message
-            createSystemMessage(
-              `${blockingMessage}\n\nOriginal prompt: ${input}`,
-              'warning',
-            ),
+            {
+              ...createSystemMessage(blockedText, 'warning', undefined, true),
+              promptSubmitEnding: {
+                ending: { kind: 'blocked_by_hook', ...(reason && { reason }) },
+                promptKept: false,
+              },
+            },
           ],
           shouldQuery: false,
-          resultText: blockingMessage,
+          resultText: blockedText,
           allowedTools: result.allowedTools,
         }
       }

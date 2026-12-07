@@ -6,6 +6,7 @@ import type {
   PluginAuthor,
   PluginManifest,
 } from '../utils/plugins/schemas.js'
+import { pluginCliCommand } from '../utils/plugins/pluginIdentifier.js'
 import type { HooksSettings } from '../utils/settings/types.js'
 
 export type { PluginAuthor, PluginManifest, CommandMetadata }
@@ -65,6 +66,8 @@ export type LoadedPlugin = {
   isBuiltin?: boolean // true for built-in plugins that ship with the CLI
   /** Host-verified in-place source matching managed policy; never read from plugin.json. */
   managedSource?: boolean
+  /** The marketplace folder a plugin loaded in place is read from, as its registration names it. */
+  readFromFolder?: string
   /** Real path of the marketplace a plugin loaded in place must stay inside. */
   containmentRoot?: string
   sha?: string // Git commit SHA for version pinning (from marketplace entry source)
@@ -328,6 +331,11 @@ export function getMarketplaceRegistrationGuidance(error: MissingMarketplaceErro
     capitalize(marketplaceRegistrationGuidance[error.registrationHidden])
 }
 
+/** A load failure's reason the way official 2.1.332 writes it: one line, quotes made typographic. */
+export function pluginErrorReason(reason: string): string {
+  return reason.replace(/\s+/g, ' ').trim().replace(/"/g, '\u201D').replace(/'/g, '\u2019')
+}
+
 export function getPluginErrorMessage(error: PluginError): string {
   switch (error.type) {
     case 'generic-error':
@@ -366,7 +374,7 @@ export function getPluginErrorMessage(error: PluginError): string {
       return `MCP server "${error.serverName}" skipped — same command/URL as ${dup}`
     }
     case 'hook-load-failed':
-      return `Hook load failed: ${error.reason}`
+      return `Hook load failed: ${pluginErrorReason(error.reason)}`
     case 'component-load-failed':
       return `${error.component} load failed from ${error.path}: ${error.reason}`
     case 'mcpb-download-failed':
@@ -394,10 +402,11 @@ export function getPluginErrorMessage(error: PluginError): string {
       }
       return `Marketplace '${error.marketplace}' is not in the allowed marketplace list`
     case 'dependency-unsatisfied': {
+      const install = pluginCliCommand('install', error.dependency)
       const hint =
         error.reason === 'not-enabled'
           ? 'disabled — enable it or remove the dependency'
-          : 'not found in any configured marketplace'
+          : `not installed — ${install ? `run \`${install}\`, or ` : ''}check that its marketplace is added`
       return `Dependency "${error.dependency}" is ${hint}`
     }
     case 'plugin-cache-miss':

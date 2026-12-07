@@ -3,7 +3,7 @@ import type { SettingsJson } from '../settings/types.js'
 import type { LoadedPlugin, PluginError } from '../../types/plugin.js'
 import { logForDebugging } from '../debug.js'
 import type { MarketplaceSource } from './schemas.js'
-import { PluginMarketplaceSchema } from './schemas.js'
+import { PluginMarketplaceSchema, resolveBareSourceNames } from './schemas.js'
 import { readFile, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import isEqual from 'lodash-es/isEqual.js'
@@ -59,7 +59,7 @@ export async function getInPlacePluginSource(
   if (source.source !== 'directory' || !isAbsolute(source.path)) return undefined
   const location=registered?.installLocation ?? source.path
   const root=await realpath(location)
-  const catalog=PluginMarketplaceSchema().parse(JSON.parse(stripBOM(await readFile(join(root,'.claude-plugin','marketplace.json'),'utf8'))))
+  const catalog=PluginMarketplaceSchema().parse(resolveBareSourceNames(JSON.parse(stripBOM(await readFile(join(root,'.claude-plugin','marketplace.json'),'utf8')))))
   if (catalog.name !== marketplace) return undefined
   const entry=catalog.plugins.find(plugin=>plugin.name===name)
   if (!entry || typeof entry.source !== 'string' || isAbsolute(entry.source)) return undefined
@@ -74,7 +74,9 @@ export async function getInPlacePluginSource(
   if (child==='..' || child.startsWith(`..${sep}`) || isAbsolute(child) || !(await stat(path)).isDirectory()) return undefined
   const managedSource=policy?.enabledPlugins?.[pluginId]===true && policySource?.source==='directory' &&
     sameDirectory(source.path,location) && sameDirectory(source.path,policySource.path)
-  return {entry,path,source,managedSource,root}
+  // The folder as the registration names it, for `plugin list` and install to report.
+  const folder=join(location,entry.source)
+  return {entry,path,source,managedSource,root,folder}
 }
 
 /**

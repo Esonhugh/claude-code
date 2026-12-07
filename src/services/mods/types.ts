@@ -1,4 +1,5 @@
 import type { ModMatcher } from './matcher.js'
+import type { EngineForm } from './engineForm.js'
 
 export type PromptComposeScope = 'shared' | 'session'
 export type PromptComposeTrait = 'bare' | 'lean' | 'sdk-preset' | 'teammate' | 'analysis' | 'print' | 'skills' | 'send-user-message'
@@ -74,13 +75,34 @@ export type ModDeclaration = {
   modules: ModModule[]
   links: { from: string; specifier: string; to: string }[]
   clients?: { path: string; module: string }[]
+  /** Files `$.wasm.compile` literals name (plugin-relative, `/`-separated, with their content hash, null when
+   * unreadable) and whether bytes are also passed. */
+  wasm?: { files: { path: string; spellings: string[]; sha256: string | null }[]; isMadeAtRunTime?: true }
   events: string[]
   calls: string[]
+  /** Hosts the module's literal $.http.fetch / $.audio.play URLs name, and the calls whose host is not read. */
+  hosts?: { named: string[]; unread: string[] }
   /** Static command names carried by an original shipped module scan. */
   runCommands?: string[]
   validation?: {
     registrations: readonly string[]
     helperCalls: Readonly<Record<string, readonly string[]>>
+    /** Registrations on an event a hook can refuse, and whether each has a .catch. */
+    gates?: readonly { pattern: string; registration: string; hasCatch: boolean }[]
+    /** Read for validate --json: each registration as official 2.1.329 lists it. */
+    hooks?: readonly { pattern: string; matcher: unknown; defaultKeys: readonly string[]; isGate: boolean; hasCatch: boolean }[]
+    /** Read for validate only: the engine.create hook in its one form, or where it leaves it. */
+    engineForm?: EngineForm & { at?: string }
+    /** Read for validate only: a refusal of a spelling official 2.1.329 loads, which this loader refuses. */
+    engineSpelling?: string
+    /** Read for validate only: ui.render matchers no component and surface can meet. */
+    renderWarnings?: readonly string[]
+    /** Read for validate only: ui.render hooks that hide a component every mod shares. */
+    renderAdvice?: readonly string[]
+    /** The telemetry streams the module's telemetry hooks stand on. */
+    telemetry?: readonly string[]
+    /** Read for validate only: why loading refuses the module for its telemetry streams. */
+    telemetryRefusal?: string
   }
   env?: { reads: string[]; writes: string[] }
   state?: { reads: ModStateReference[]; writes: ModStateReference[] }

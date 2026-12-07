@@ -169,19 +169,20 @@ export function dispatchModStream(options: {
         Atomics.add(clock, 0, 1n)
       }
       const stop = () => {
-        if (timer !== undefined) { clearTimeout(timer); timer = undefined; remaining -= performance.now() - started }
+        if (timer !== undefined) {
+          clearTimeout(timer); timer = undefined; remaining -= performance.now() - started
+          // An overdue timer never got to run: the host thread was stalled, not
+          // the hook. Give back the stalled time once per invocation.
+          if (!stalled && remaining <= -1) { stalled = true; remaining = Math.min(-remaining, allowance) }
+        }
         publish()
       }
       const resume = () => {
         if (!working || pauses || timer !== undefined || controller.signal.aborted) return
         started = performance.now()
-        const deadline = started + Math.max(0, remaining)
         timer = setTimeout(() => {
-          // A late timer means the host thread was stalled, not the hook: give
-          // back the stalled time once per invocation, as dispatchModEvent does.
-          const late = performance.now() - deadline
           stop()
-          if (!stalled && late >= 1) { stalled = true; remaining = Math.min(late, allowance); resume(); return }
+          if (remaining > 0) { resume(); return }
           timedOut = true
           const error = new Error(`Mod ${hook?.plugin} timed out for ${options.event}`)
           operationController.abort(error); expire?.(error); controller.abort(error)
@@ -407,6 +408,7 @@ export async function dispatchModEvent(options: {
   origin?: ModOrigin
   skip?: { plugin: string; registrationId?: number }
   callerChain?: ModCallerChain
+  projectNext?: (plugin:string, result:unknown) => Promise<unknown>
   budgetMs?: number
   catchGraceMs?: number
   validateResult?: (value: unknown, nextResults: readonly unknown[]) => void
@@ -435,6 +437,8 @@ export async function dispatchModEvent(options: {
   const pinned = (
     options.event === 'tool.call'
       ? ['tool', 'tool_use_id', 'agentId']
+      : options.event === 'tool.judge'
+        ? ['tool', 'input', 'tool_use_id', 'agentId', 'isReadOnly']
       : options.event === 'tool.check'
         ? ['tool', 'input', 'tool_use_id', 'agentId', 'ceiling']
       : options.event === 'telemetry.log'
@@ -447,6 +451,10 @@ export async function dispatchModEvent(options: {
           ? ['command', 'origin', 'presentation']
           : options.event === 'env.get' || options.event === 'env.set'
             ? ['name']
+          : options.event === 'wasm.compile'
+            ? ['path']
+            : options.event === 'session.stop'
+              ? ['isTurnRunning']
             : options.event === 'session.end'
               ? ['reason', 'sessionId', 'resume']
               : options.event === 'session.attach'
@@ -526,6 +534,15 @@ export async function dispatchModEvent(options: {
         : { plugin: hook.plugin, results: [] as unknown[] }
       : undefined
     function settleToolResult(value: unknown): unknown {
+      if (options.event === 'tool.judge' && hook && value && typeof value === 'object') {
+        const { decision, reason, plugin } = value as ModInput
+        const matches = nextResults.filter((r): r is ModInput => !!r && typeof r === 'object' &&
+          'decision' in r && r.decision === decision && (r as ModInput).reason === reason)
+        // A matching receipt keeps its host-pinned author even after a Worker round trip.
+        const prior = matches.find(r => r.plugin === plugin) ?? matches[0]
+        const owner = prior && plugin !== '' ? prior.plugin : hook.plugin
+        return { decision, ...(reason !== undefined && {reason}), ...(owner !== undefined && {plugin:owner}) }
+      }
       if (!toolFrame || toolFrame === parentToolFrame) return value
       return restoreToolCallReadOnly(value, toolFrame.results)
     }
@@ -643,6 +660,10 @@ export async function dispatchModEvent(options: {
         clearTimeout(timer)
         timer = undefined
         remaining -= performance.now() - started
+        // An overdue timer never got to run: the host thread was stalled, not
+        // the hook, whose answer may be queued behind the stall. Give back the
+        // stalled time once per invocation, so a hung hook still times out promptly.
+        if (!stalled && remaining <= -1) { stalled = true; remaining = Math.min(-remaining, allowance) }
       }
       publishBudget()
     }
@@ -657,14 +678,9 @@ export async function dispatchModEvent(options: {
         return
       if (pending > 0 || external > 0) return
       started = performance.now()
-      const deadline = started + Math.max(0, remaining)
       timer = setTimeout(() => {
-        // A late timer means the host thread was stalled, not the hook: the
-        // hook's answer may be queued behind the stall. Give back the stalled
-        // time once per invocation, so a hung hook still times out promptly.
-        const late = performance.now() - deadline
         stopTimer()
-        if (!stalled && late >= 1) { stalled = true; remaining = Math.min(late, allowance); startTimer(); return }
+        if (remaining > 0) { startTimer(); return }
         expire?.()
       }, Math.max(0, remaining))
       publishBudget()
@@ -711,6 +727,8 @@ export async function dispatchModEvent(options: {
               ? Object.assign(new Error(`${hook.plugin}: next() passed an argument with a changed ${key} (the tool, its input and the call are the question and are pinned; a hook answers { decision }, it does not ask about another call)`), {name:'HooksError'})
               : options.event === 'telemetry.log'
               ? Object.assign(new Error(`${hook.plugin}: next() passed an argument with a changed to (pinned)`), {name:'HooksError'})
+              : options.event === 'wasm.compile'
+              ? Object.assign(new Error(`${hook.plugin}: next() passed an argument with a changed path (the file asked for; next(e) passes it on)`), {name:'HooksError'})
               : new Error(`Mod ${hook.plugin} cannot rewrite ${key} for ${options.event}`),
           )
       }
@@ -835,6 +853,7 @@ export async function dispatchModEvent(options: {
               new Error(`Mod ${hook.plugin} next is no longer active`),
           )
         }
+        if (options.event === 'tool.run' && !catching && inFlight) return Promise.resolve({deny:'This admitted tool call has already run'})
         const result = catching
           ? replay(rewritten, target)
           : below(rewritten, target)
@@ -842,7 +861,7 @@ export async function dispatchModEvent(options: {
           (value) => { nextResults.push(value) },
           () => {},
         )
-        return result
+        return options.projectNext ? result.then(value => options.projectNext!(hook.plugin,value)) : result
       }
       const next = ((rewritten: ModInput) =>
         continueBelow(rewritten)) as ModNext

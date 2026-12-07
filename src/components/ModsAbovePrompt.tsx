@@ -108,13 +108,14 @@ export function ModsAbovePrompt({
     viewport: { columns, rows, isFullscreen: isFullscreenEnvEnabled() },
     props: {
       hasSurvey,
+      isCollapsed: collapsed,
       isWorking,
       maxRows: settledRows,
       bodyColumns,
       scroll: { offset: effectiveOffset, bodyRows },
       view,
     },
-  }), [bodyRows, bodyColumns, columns, effectiveOffset, hasSurvey, isWorking, rows, settledRows, view])
+  }), [bodyRows, bodyColumns, collapsed, columns, effectiveOffset, hasSurvey, isWorking, rows, settledRows, view])
 
   const latestInput = React.useRef(input)
   latestInput.current = input

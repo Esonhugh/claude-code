@@ -10,7 +10,7 @@ import { z } from 'zod/v4'
 import type { Tool } from '../../Tool.js'
 import { ensureModDeclarations, generateModDeclarationFiles } from './declarations.js'
 import { createModsRuntime } from './runtime.js'
-import officialDeclaration from '../../../assets/mods-2.1.303.d.ts.txt' with {type: 'text'}
+import officialDeclaration from '../../../assets/mods-2.1.329.d.ts.txt' with {type: 'text'}
 
 const repository = new URL('../../../', import.meta.url).pathname
 
@@ -105,18 +105,18 @@ describe('generated Mods declarations', () => {
         const text:Promise<string>=read('file');
         const bytes:Promise<FsBytes>=read('file',bytesOptions);
         const either:Promise<string|FsBytes>=read('file',options);
-        const explicitText:Promise<string|FsBytes>=read('file',{as:'text'});
+        const explicitText:Promise<string>=read('file',{as:'text'});
+        const emptyOptions:Promise<string|FsBytes>=$.fs.read('file',{});
+        const sliced:Promise<FsBytes>=$.fs.read('file',{as:'bytes',offset:0,length:64});
         const stat:Promise<FsStat>=$.fs.stat('file');
         const statWithOptions:Promise<FsStat>=$.fs.stat('file',statOptions);
-        // @ts-expect-error Explicit options must carry the representation.
-        $.fs.read('file',{});
-        // @ts-expect-error Explicit options must carry resolve.
+        // @ts-expect-error Explicit stat options must carry resolve.
         $.fs.stat('file',{});
-        // @ts-expect-error The official general overload remains a union even for explicit text.
-        const textOnly:Promise<string>=$.fs.read('file',{as:'text'});
+        // @ts-expect-error General FsReadOptions without literal as remains a union.
+        const unionAsText:Promise<string>=$.fs.read('file',options);
         // @ts-expect-error Raw bytes return a base64 receipt, not text.
         const bytesAsText:Promise<string>=$.fs.read('file',{as:'bytes'});
-        void [text,bytes,either,explicitText,stat,statWithOptions,textOnly,bytesAsText];`,
+        void [text,bytes,either,explicitText,emptyOptions,sliced,stat,statWithOptions,unionAsText,bytesAsText];`,
     }
     expect(messages(diagnostics(files, [declaration, plugin], {skipLibCheck:false}))).toBe('')
   }, 30_000) // the first type check loads TypeScript (~5s on a loaded machine)
@@ -626,15 +626,15 @@ describe('generated Mods declarations', () => {
     }
   })
 
-  test('are deterministic and version-bound with exactly the official 303 source', () => {
+  test('are deterministic and version-bound with exactly the official 329 source', () => {
     expect(generateModDeclarationFiles('1.2.3')).toEqual(generateModDeclarationFiles('1.2.3'))
     const text = source('1.2.3'), header = '// Written by Claude Code 1.2.3.\n'
     expect(text.startsWith(header)).toBe(true)
     const end = text.lastIndexOf('\n// Claude Code owned declaration sha256=')
     expect(end).toBeGreaterThan(header.length)
     // The original 45 KB subset omitted public names and browser APIs. Full
-    expect(createHash('sha256').update(text.slice(text.indexOf('// Claude Code function hooks:'), end)).digest('hex')).toBe('8afa71883ecfa52901eb7a04cf31fef700d8ba565eaad244f4884cc620f8d56e')
-    expect(createHash('sha256').update(source('1.2.4').slice(source('1.2.4').indexOf('// Claude Code function hooks:'), end)).digest('hex')).toBe('8afa71883ecfa52901eb7a04cf31fef700d8ba565eaad244f4884cc620f8d56e')
+    expect(createHash('sha256').update(text.slice(text.indexOf('// Claude Code function hooks:'), end)).digest('hex')).toBe('2844f0e5e0886272ad3736e5282d3c4a9f7a9296d0d7ccb823451aa9dbe7365b')
+    expect(createHash('sha256').update(source('1.2.4').slice(source('1.2.4').indexOf('// Claude Code function hooks:'), end)).digest('hex')).toBe('2844f0e5e0886272ad3736e5282d3c4a9f7a9296d0d7ccb823451aa9dbe7365b')
   })
 
   test('types register, state families, CAS, UI, usage, and the implemented testing expect', () => {
@@ -783,7 +783,7 @@ describe('generated Mods declarations', () => {
             return next(event)
           })
           await clock.advance(10)
-          const props: import('claude-code').RenderPropsOf['AbovePrompt'] = {hasSurvey:false,isWorking:false,maxRows:24,bodyColumns:80,scroll:{offset:0,bodyRows:24},view:{}}
+          const props: import('claude-code').RenderPropsOf['AbovePrompt'] = {hasSurvey:false,isCollapsed:false,isWorking:false,maxRows:24,bodyColumns:80,scroll:{offset:0,bodyRows:24},view:{}}
           const ui = await $.ui.mount({plugin:'notes',surface:'terminal',component:'AbovePrompt',props})
           await ui.drawn()
           const scope: import('claude-code/testing').ClientScope = {in:'counter'}

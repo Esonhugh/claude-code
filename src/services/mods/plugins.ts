@@ -1,7 +1,7 @@
 import { dirname, join } from 'node:path'
 import { logForDebugging } from '../../utils/debug.js'
 import type { LoadedPlugin } from '../../types/plugin.js'
-import { markBuiltinModInput } from '../../plugins/builtinPlugins.js'
+import { builtinPluginSetting, markBuiltinModInput } from '../../plugins/builtinPlugins.js'
 import { validateUserConfig } from '../../utils/plugins/mcpbHandler.js'
 import { getPluginStorageId, isPluginOptionsPending, loadPluginSecrets, resolvePluginOptions } from '../../utils/plugins/pluginOptionsStorage.js'
 import type { SettingsJson } from '../../utils/settings/types.js'
@@ -56,7 +56,10 @@ function configuredOptions(
   ]) {
     if (storageId.endsWith('@inline'))
       Object.assign(result, source?.pluginConfigs?.[plugin.name]?.options)
-    Object.assign(result, source?.pluginConfigs?.[storageId]?.options)
+    // A built-in still honours its pre-2.1.332 key (agents-md@builtin).
+    Object.assign(result, plugin.isBuiltin === true && storageId === `${plugin.name}@builtin`
+      ? builtinPluginSetting(source?.pluginConfigs, plugin.name)?.options
+      : source?.pluginConfigs?.[storageId]?.options)
   }
   return result
 }
@@ -73,11 +76,12 @@ function prepareOptions(
     ...(hasSensitiveOptions ? loadPluginSecrets(storageId) : {}),
   }
   const options = resolvePluginOptions(schema, saved)
-  if (plugin.name === 'agents-md' && saved.projectInstructions !== undefined)
+  const agentsMd = plugin.name === 'cc-plugin-agents-md' || plugin.name === 'agents-md'
+  if (agentsMd && saved.projectInstructions !== undefined)
     options.projectInstructions = saved.projectInstructions
 
   const validation = validateUserConfig(
-    plugin.name === 'agents-md'
+    agentsMd
       ? Object.fromEntries(
           Object.entries(options).filter(
             ([key]) => key !== 'projectInstructions',

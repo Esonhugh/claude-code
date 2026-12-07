@@ -35,6 +35,7 @@ type Props = {
   commands: Command[]
   verbose: boolean
   inProgressToolUseIDs: Set<string>
+  pendingPermissionToolUseIDs?: ReadonlySet<string>
   progressMessagesForMessage: ProgressMessage[]
   shouldAnimate: boolean
   shouldShowDot: boolean
@@ -50,6 +51,7 @@ export function AssistantToolUseMessage({
   commands,
   verbose,
   inProgressToolUseIDs,
+  pendingPermissionToolUseIDs,
   progressMessagesForMessage,
   shouldAnimate,
   shouldShowDot,
@@ -110,7 +112,9 @@ export function AssistantToolUseMessage({
 
   const isResolved = lookups.resolvedToolUseIDs.has(param.id)
   const isQueued = !inProgressToolUseIDs.has(param.id) && !isResolved
-  const isWaitingForPermission = pendingWorkerRequest?.toolUseId === param.id
+  const isWaitingForPermission =
+    pendingWorkerRequest?.toolUseId === param.id ||
+    (pendingPermissionToolUseIDs?.has(param.id) ?? false)
 
   if (isTransparentWrapper) {
     const resultMsg = lookups.toolResultByToolUseID.get(param.id)
@@ -206,8 +210,7 @@ export function AssistantToolUseMessage({
             tool.renderToolUseTag(input.data)}
         </Box>
         {!isResolved &&
-          !isQueued &&
-          (isClassifierChecking ? (
+          (isClassifierChecking && !isQueued ? (
             <MessageResponse height={1}>
               <Text dimColor>
                 {isAutoClassifier
@@ -219,7 +222,7 @@ export function AssistantToolUseMessage({
             <MessageResponse height={1}>
               <Text dimColor>Waiting for permission…</Text>
             </MessageResponse>
-          ) : (
+          ) : !isQueued ? (
             renderToolUseProgressMessage(
               tool,
               tools,
@@ -233,8 +236,9 @@ export function AssistantToolUseMessage({
               },
               terminalSize,
             )
+          ) : (
+            renderToolUseQueuedMessage(tool)
           ))}
-        {!isResolved && isQueued && renderToolUseQueuedMessage(tool)}
       </Box>
     </Box>
   )

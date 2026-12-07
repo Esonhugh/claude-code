@@ -56,6 +56,19 @@ function modelHint(m: ModelOption): string | undefined {
 }
 
 /** Model list and effort levels, the prototype's `#model-menu`. */
+/** The effort level shown as active in the picker when `effort` is unset (model default). */
+export function effectiveEffort(
+  effort: string | undefined,
+  levels: string[],
+  fallback?: string,
+): string | undefined {
+  if (effort) return effort
+  if (fallback && levels.includes(fallback)) return fallback
+  if (levels.includes('medium')) return 'medium'
+  if (levels.includes('high')) return 'high'
+  return levels[0]
+}
+
 /**
  * The effort levels the menu offers for `model` (the default model's when unset), plus the current
  * level when the model does not list it (a settings `effortLevel`), so the menu matches the chip.
@@ -97,10 +110,32 @@ export function shownModels(models: ModelOption[], current: string | undefined, 
   return models.filter((m, i) => i < 4 || m.value === current)
 }
 
+/**
+ * Multi-token case-insensitive model filter matching display name, model ID, resolved ID,
+ * and description. Empty/whitespace queries return the original list unchanged.
+ */
+export function filterWebModels(models: ModelOption[], query: string): ModelOption[] {
+  const trimmed = query.trim().toLowerCase()
+  if (!trimmed) return models
+  const tokens = trimmed.split(/\s+/).filter(Boolean)
+  return models.filter(m => {
+    const haystack = [
+      m.displayName,
+      m.value === 'default' ? '' : m.value,
+      m.resolvedModel ?? '',
+      m.description ?? '',
+    ]
+      .join(' ')
+      .toLowerCase()
+    return tokens.every(token => haystack.includes(token))
+  })
+}
+
 export function ModelMenu({
   t,
   model,
   effort,
+  defaultEffort,
   models,
   onModel,
   onEffort,
@@ -113,6 +148,8 @@ export function ModelMenu({
   t: T
   model: string | undefined
   effort: string | undefined
+  /** Effort level to highlight when `effort` is unset. */
+  defaultEffort?: string
   models: ModelOption[]
   onModel: (value: string) => void
   onEffort?: (level: string) => void
@@ -134,28 +171,55 @@ export function ModelMenu({
       ? Math.min(contextWindow.value, maxWindow)
       : null
   const levels = effortChoices(model, models, effort)
+  const selectedEffort = effectiveEffort(effort, levels, defaultEffort)
   const [expanded, setExpanded] = useState(false)
-  const shown = shownModels(models, current?.value, expanded)
+  const [query, setQuery] = useState('')
+  const trimmedQuery = query.trim()
+  const shown = trimmedQuery
+    ? filterWebModels(models, trimmedQuery)
+    : shownModels(models, current?.value, expanded)
   return (
     <>
       <div className="mh">{heading ?? t('modelGroup')}</div>
-      {shown.map(m => (
-        <button
-          type="button"
-          role="menuitemradio"
-          key={m.value}
-          disabled={locked}
-          aria-checked={current?.value === m.value}
-          onClick={() => {
-            onModel(m.value)
-            close()
+      {!locked && models.length > 0 && (
+        <input
+          className="mm-search"
+          placeholder={t('searchModels')}
+          aria-label={t('searchModels')}
+          autoComplete="off"
+          autoFocus
+          value={query}
+          onChange={e => setQuery(e.target.value)}
+          onKeyDown={e => {
+            if (e.key === 'Enter' && trimmedQuery && shown.length > 0) {
+              e.preventDefault()
+              onModel(shown[0]!.value)
+              close()
+            }
           }}
-        >
-          {modelName(m.value, models) ?? m.displayName}
-          {modelHint(m) && <small title={modelHint(m)}>{modelHint(m)}</small>}
-        </button>
-      ))}
-      {shown.length < models.length && (
+        />
+      )}
+      {shown.length === 0 && trimmedQuery ? (
+        <div className="mm-empty">{t('noModelsMatch', { q: trimmedQuery })}</div>
+      ) : (
+        shown.map(m => (
+          <button
+            type="button"
+            role="menuitemradio"
+            key={m.value}
+            disabled={locked}
+            aria-checked={current?.value === m.value}
+            onClick={() => {
+              onModel(m.value)
+              close()
+            }}
+          >
+            {modelName(m.value, models) ?? m.displayName}
+            {modelHint(m) && <small title={modelHint(m)}>{modelHint(m)}</small>}
+          </button>
+        ))
+      )}
+      {!trimmedQuery && shown.length < models.length && (
         <button type="button" className="mm-more" aria-expanded={false} onClick={() => setExpanded(true)}>
           {t('moreModels', { n: String(models.length - shown.length) })} <span aria-hidden="true">›</span>
         </button>
@@ -170,7 +234,7 @@ export function ModelMenu({
                 role="radio"
                 key={level}
                 disabled={locked}
-                aria-checked={effort === level}
+                aria-checked={selectedEffort === level}
                 onClick={() => onEffort(level)}
               >
                 {level}
@@ -249,7 +313,7 @@ export function ModeItems({
           }}
         >
           <span className="mono">{m.mark}</span>
-          {m.label}
+          {t(m.labelKey)}
           <small>{t(m.desc)}</small>
         </button>
       ))}
@@ -295,7 +359,7 @@ export function PlusMenu({
         <span className="mono">/</span>
         <span>
           {t('useSkill')}
-          <small>{skills.length ? `${skills.slice(0, 3).join('、')}${skills.length > 3 ? '…' : ''}` : '/'}</small>
+          <small>{skills.length ? `${skills.slice(0, 3).join(t('listSep'))}${skills.length > 3 ? '…' : ''}` : '/'}</small>
         </span>
       </button>
       {onMention && (
@@ -930,22 +994,38 @@ export function InputBox({
       />
     </>
   )
-  // With text in the box a running turn still takes it (queued, fed in between tool calls).
-  const send = busy && !draft.trim() && !files.length ? (
-    <button type="button" className="send" aria-label={t('stop')} onClick={onStop}>
+  // With text in the box a running turn still takes it (queued, fed in between tool calls),
+  // while keeping the stop button reachable so mouse users can interrupt at any time.
+  const hasInput = Boolean(draft.trim() || files.length)
+  const stopBtn = (
+    <button type="button" className="send stop-btn" aria-label={t('stop')} title={t('stop')} onClick={onStop}>
       <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
         <rect x="3" y="3" width="10" height="10" rx="1.5" fill="currentColor" />
       </svg>
     </button>
-  ) : (
+  )
+  const submitBtn = (
     <button
       type="submit"
       className="send"
       aria-label={start ? t('start') : t('send')}
-      disabled={disabled || (!draft.trim() && !files.length)}
+      title={start ? t('start') : t('send')}
+      disabled={disabled || !hasInput}
     >
       <SendIcon />
     </button>
+  )
+  const send = busy ? (
+    hasInput ? (
+      <span className="send-acts">
+        {stopBtn}
+        {submitBtn}
+      </span>
+    ) : (
+      stopBtn
+    )
+  ) : (
+    submitBtn
   )
   const submit = (e: FormEvent) => {
     e.preventDefault()
@@ -1179,16 +1259,20 @@ export function ModeButton({
   onMode: (mode: string) => void
 }) {
   const current = modeOf(mode)
+  const fullLabel = t(current.labelKey)
   return (
     <FootMenu
       buttonClass="perm"
-      buttonProps={{ 'data-mode': current.key }}
+      buttonProps={{ 'data-mode': current.key, title: fullLabel }}
       button={
         <>
           <span className="pmark" aria-hidden="true">
             {current.mark}
           </span>
-          <span>{current.label}</span>
+          <span className="plabel-full">{fullLabel}</span>
+          <span className="plabel-short" aria-hidden="true">
+            {t(current.shortKey)}
+          </span>
         </>
       }
     >
@@ -1205,7 +1289,7 @@ function approvalOptions(approval: Approval, t: T): { key: ApprovalChoice; label
   const hint = [
     ...rules,
     ...(directories.length ? [t('approvalDirs', { dirs: directories.join(', ') })] : []),
-    ...(mode ? [t('approvalMode', { mode: modeOf(mode).label })] : []),
+    ...(mode ? [t('approvalMode', { mode: t(modeOf(mode).labelKey) })] : []),
   ].join(', ')
   return [
     { key: 'allow', label: t('allowOnce') },
@@ -1252,7 +1336,9 @@ export function AskDock({
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
       const target = e.target as HTMLElement | null
-      if (target?.closest?.('textarea, input, select, .sessions, .side, .artview, .dialog')) return
+      if (target?.closest?.('textarea, input, select, .sessions, .side, .artview, .dialog, .workspace-files')) return
+      // A dock in a hidden pane (another tab of the panel is shown) must not answer.
+      if (dockRef.current?.closest('[hidden]')) return
       const n = Number(e.key)
       if (n >= 1 && n <= options.length) {
         e.preventDefault()

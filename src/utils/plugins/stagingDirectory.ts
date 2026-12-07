@@ -23,15 +23,19 @@ async function publicationLock(finalPath: string, retries: boolean) {
   })
 }
 
-/** Build a sibling directory before replacing the published tree. */
+/**
+ * Build a sibling directory before replacing the published tree. `onReplace`
+ * runs once an existing tree has been moved aside for the new one.
+ */
 export async function publishDirectory(
   finalPath: string,
   build: (stagingPath: string) => Promise<void>,
   zipPath?: string,
+  staging = `${finalPath}.tmp.${process.pid}.${randomUUID()}`,
+  onReplace?: () => void,
 ): Promise<void> {
   await mkdir(dirname(finalPath), { recursive: true })
   const release = await publicationLock(finalPath, true)
-  const staging = `${finalPath}.tmp.${process.pid}.${randomUUID()}`
   let backup: string | undefined
   const errors: unknown[] = []
   try {
@@ -49,6 +53,7 @@ export async function publishDirectory(
         if (getErrnoCode(error) !== 'ENOENT') throw error
         backup = undefined
       }
+      if (backup) onReplace?.()
       try {
         await rename(staging, finalPath)
       } catch (error) {

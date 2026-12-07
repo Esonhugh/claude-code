@@ -2,6 +2,7 @@ import type { Database } from 'bun:sqlite'
 import { randomUUID } from 'crypto'
 import { mkdirSync } from 'fs'
 import { dirname } from 'path'
+import { overlayConfig, parseStoredConfig, type SessionConfig } from './sessionConfig.js'
 import { TASK_MIGRATION } from './tasks.js'
 
 /**
@@ -56,6 +57,29 @@ const MIGRATIONS: string[][] = [
       updated_at INTEGER NOT NULL
     )`,
   ],
+  // The coordinator's context window, next to its model and effort; until now only its session kept it.
+  [
+    'ALTER TABLE projects ADD COLUMN coordinator_context_window INTEGER',
+    `UPDATE projects SET coordinator_context_window =
+      (SELECT context_window FROM session_settings WHERE session_id = projects.coordinator_session_id)`,
+  ],
+  // Reusable session configs (#796), each session's profile and own entries, and the coordinator's profile.
+  [
+    `CREATE TABLE session_profiles (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      config TEXT NOT NULL DEFAULT '{}',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    )`,
+    `CREATE TABLE session_config (
+      session_id TEXT PRIMARY KEY,
+      profile_id TEXT REFERENCES session_profiles(id) ON DELETE SET NULL,
+      overrides TEXT NOT NULL DEFAULT '{}',
+      updated_at INTEGER NOT NULL
+    )`,
+    'ALTER TABLE projects ADD COLUMN coordinator_profile_id TEXT REFERENCES session_profiles(id) ON DELETE SET NULL',
+  ],
 ]
 
 export type Project = {
@@ -68,9 +92,13 @@ export type Project = {
   worker_effort: string | null
   permission_mode: string
   coordinator_session_id: string | null
-  /** The coordinator's model and effort as last changed from its input box; kept across restarts. */
+  /** The coordinator's model, effort and context window as last changed from its input box; kept across restarts. */
   coordinator_model: string | null
   coordinator_effort: string | null
+  /** null: auto. */
+  coordinator_context_window: number | null
+  /** The session profile the coordinator (and the tasks it runs) starts with; null: the global settings. */
+  coordinator_profile_id: string | null
   created_at: number
   updated_at: number
   archived_at: number | null
@@ -87,6 +115,8 @@ export type ProjectPatch = Partial<
     | 'coordinator_session_id'
     | 'coordinator_model'
     | 'coordinator_effort'
+    | 'coordinator_context_window'
+    | 'coordinator_profile_id'
   >
 >
 
@@ -111,9 +141,9 @@ export function openProjectsDb(path: string): Database {
 export class ProjectStore {
   constructor(private db: Database) {}
 
-  list(): Project[] {
+  list(archived = false): Project[] {
     return this.db
-      .query('SELECT * FROM projects WHERE archived_at IS NULL ORDER BY updated_at DESC')
+      .query(`SELECT * FROM projects ${archived ? '' : 'WHERE archived_at IS NULL '}ORDER BY updated_at DESC`)
       .all() as Project[]
   }
 
@@ -156,6 +186,12 @@ export class ProjectStore {
     if (!project || project.archived_at !== null) return undefined
     this.db.run('UPDATE projects SET archived_at = ? WHERE id = ?', [Date.now(), id])
     return project
+  }
+
+  unarchive(id: string): Project | undefined {
+    if (this.get(id)?.archived_at == null) return undefined
+    this.db.run('UPDATE projects SET archived_at = NULL WHERE id = ?', [id])
+    return this.get(id)
   }
 }
 
@@ -221,6 +257,7 @@ export function patchSessionMeta(db: Database, id: string, patch: SessionMetaPat
 export function deleteSessionMeta(db: Database, id: string): void {
   db.run('DELETE FROM session_meta WHERE session_id = ?', [id])
   db.run('DELETE FROM session_settings WHERE session_id = ?', [id])
+  db.run('DELETE FROM session_config WHERE session_id = ?', [id])
 }
 
 /** Session ids of project coordinators; their transcripts belong to the project, not a folder. */
@@ -282,4 +319,85 @@ export function patchSessionSettings(
       [id, provider, next.model, next.effort, next.context_window, next.permission_mode, now],
     )
   })()
+}
+
+/** A named session config (#796). */
+export type SessionProfile = {
+  id: string
+  name: string
+  config: SessionConfig
+  created_at: number
+  updated_at: number
+}
+
+type ProfileRow = Omit<SessionProfile, 'config'> & { config: string }
+
+const toProfile = (row: ProfileRow): SessionProfile => ({ ...row, config: parseStoredConfig(row.config) })
+
+export function listSessionProfiles(db: Database): SessionProfile[] {
+  return (db.query('SELECT * FROM session_profiles ORDER BY name COLLATE NOCASE, created_at').all() as ProfileRow[]).map(toProfile)
+}
+
+export function getSessionProfile(db: Database, id: string): SessionProfile | undefined {
+  const row = db.query('SELECT * FROM session_profiles WHERE id = ?').get(id) as ProfileRow | null
+  return row ? toProfile(row) : undefined
+}
+
+export function createSessionProfile(db: Database, name: string, config: SessionConfig, now = Date.now()): SessionProfile {
+  const id = randomUUID()
+  db.run('INSERT INTO session_profiles (id, name, config, created_at, updated_at) VALUES (?, ?, ?, ?, ?)', [
+    id,
+    name,
+    JSON.stringify(config),
+    now,
+    now,
+  ])
+  return getSessionProfile(db, id)!
+}
+
+export function updateSessionProfile(
+  db: Database,
+  id: string,
+  patch: { name?: string; config?: SessionConfig },
+  now = Date.now(),
+): SessionProfile | undefined {
+  const profile = getSessionProfile(db, id)
+  if (!profile) return undefined
+  db.run('UPDATE session_profiles SET name = ?, config = ?, updated_at = ? WHERE id = ?', [
+    patch.name ?? profile.name,
+    JSON.stringify(patch.config ?? profile.config),
+    now,
+    id,
+  ])
+  return getSessionProfile(db, id)
+}
+
+/** Deletes a profile; sessions and coordinators using it go back to the global settings. */
+export function deleteSessionProfile(db: Database, id: string): boolean {
+  return db.run('DELETE FROM session_profiles WHERE id = ?', [id]).changes > 0
+}
+
+/** A session's profile and its own entries over that profile; none for a session never given one. */
+export type StoredSessionConfig = { profile_id: string | null; overrides: SessionConfig }
+
+export function readSessionConfig(db: Database, sessionId: string): StoredSessionConfig | undefined {
+  const row = db.query('SELECT profile_id, overrides FROM session_config WHERE session_id = ?').get(sessionId) as {
+    profile_id: string | null
+    overrides: string
+  } | null
+  return row ? { profile_id: row.profile_id, overrides: parseStoredConfig(row.overrides) } : undefined
+}
+
+export function writeSessionConfig(db: Database, sessionId: string, stored: StoredSessionConfig, now = Date.now()): void {
+  db.run(
+    'INSERT OR REPLACE INTO session_config (session_id, profile_id, overrides, updated_at) VALUES (?, ?, ?, ?)',
+    [sessionId, stored.profile_id, JSON.stringify(stored.overrides), now],
+  )
+}
+
+/** The config a session runs with: its profile (if it still exists) with its own entries over it. */
+export function effectiveSessionConfig(db: Database, stored: StoredSessionConfig | undefined): SessionConfig {
+  if (!stored) return {}
+  const profile = stored.profile_id ? getSessionProfile(db, stored.profile_id) : undefined
+  return overlayConfig(profile?.config, stored.overrides)
 }

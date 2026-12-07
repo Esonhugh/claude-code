@@ -8,6 +8,8 @@
  */
 /* eslint-disable custom-rules/no-process-exit -- centralized CLI exit point */
 
+import figures from 'figures'
+
 // `return undefined as never` (not a post-exit throw) — tests spy on
 // process.exit and let it return. Call sites write `return cliError(...)`
 // where subsequent code would dereference narrowed-away values under mock.
@@ -28,4 +30,10 @@ export function cliOk(msg?: string): never {
   if (msg) process.stdout.write(msg + '\n')
   process.exit(0)
   return undefined as never
+}
+
+/** A ticked success line; on a terminal it drops a leading "Successfully", like official 2.1.329. */
+export function cliSuccess(msg: string): string {
+  const terminal = process.stdout.isTTY === true && process.stderr.isTTY === true
+  return `${figures.tick} ${terminal ? msg.replace(/^Successfully (\p{Ll})/u, (_, c: string) => c.toUpperCase()) : msg}`
 }

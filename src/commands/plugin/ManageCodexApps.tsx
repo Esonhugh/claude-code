@@ -90,6 +90,10 @@ export function ManageCodexApps({
   } = useSearchInput({
     isActive: view.type === 'list' && isSearchMode,
     onExit: () => setIsSearchMode(false),
+    onEscapeEmpty: () => {
+      setIsSearchMode(false)
+      onBack()
+    },
   })
   const isTerminalFocused = useTerminalFocus()
   const insideModal = useIsInsideModal()
@@ -195,9 +199,9 @@ export function ManageCodexApps({
         input !== 'j' &&
         input !== 'k' &&
         input !== ' '
-      if (input === '/' && !key.ctrl && !key.meta) {
+      if (input.startsWith('/') && !key.ctrl && !key.meta) {
         setIsSearchMode(true)
-        setSearchQuery('')
+        setSearchQuery(input.slice(1))
       } else if (printable) {
         setIsSearchMode(true)
         setSearchQuery(input)
@@ -296,6 +300,8 @@ export function ManageCodexApps({
       if (view.type === 'details') {
         setView({ type: 'list' })
         setProcessError(null)
+      } else if (searchQuery.length > 0) {
+        setSearchQuery('')
       } else {
         onBack()
       }
@@ -541,7 +547,7 @@ export function ManageCodexApps({
               action="confirm:no"
               context="Confirmation"
               fallback="Esc"
-              description="back"
+              description={searchQuery ? 'clear' : 'back'}
             />
           </Byline>
         </Text>

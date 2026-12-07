@@ -42,6 +42,29 @@ export function memoryFreshnessText(mtimeMs: number): string {
 }
 
 /**
+ * When a memory was last updated: the `updated:` date in its frontmatter, or
+ * the file's mtime when it has none (a file not written by Remember).
+ */
+export function memoryUpdatedMs(content: string, mtimeMs: number): number {
+  const frontmatter = /^---\n([\s\S]*?)\n---/.exec(content)?.[1]
+  const date = frontmatter && /^\s*updated:\s*(\d{4}-\d{2}-\d{2})\s*$/m.exec(frontmatter)?.[1]
+  const updated = date ? Date.parse(date) : NaN
+  return Number.isNaN(updated) ? mtimeMs : updated
+}
+
+/**
+ * Caveat for a memory neither updated nor used for `days`. Age alone flags
+ * nearly every memory; this singles out the ones nobody has touched.
+ */
+export function memoryUnusedText(days: number): string {
+  return (
+    `This memory has not been used or updated for ${days} days. ` +
+    `Check the files, commands or flags it names before relying on it; ` +
+    `if it is no longer right, forget it with the Remember tool or correct it by remembering it again under the same name.`
+  )
+}
+
+/**
  * Per-memory staleness note wrapped in <system-reminder> tags.
  * Returns '' for memories ≤ 1 day old.  Use this for callers that
  * don't add their own system-reminder wrapper (e.g. FileReadTool output).

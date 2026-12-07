@@ -6,7 +6,8 @@ import { tilde } from '../files'
 import type { ModelOption, SessionEnv } from '../protocol'
 import type { HistoryEntry, StartOptions } from '../store'
 import { InputBox, ModeItems, ModelMenu, modelButtonLabel } from './Composer'
-import { Clawd, FootMenu, modeOf, nextMode, type T } from './ui'
+import { configSummary, ProfilesDialog, useProfiles } from './SessionConfig'
+import { canPickDirectory, Clawd, FootMenu, modeOf, nextMode, pickDirectory, type T } from './ui'
 
 function greeting(t: T): string {
   const hr = new Date().getHours()
@@ -156,6 +157,13 @@ export function StartPage({
   const skills = useEnabledSkills()
   const palette = mergeSkills(commands, skills)
   const listFiles = useCallback((q: string) => (cwd ? listFolderFiles(cwd, q) : Promise.resolve([])), [cwd])
+  const { profiles, reload: reloadProfiles } = useProfiles()
+  const [managingProfiles, setManagingProfiles] = useState(false)
+  const profile = profiles?.find(p => p.id === options.profileId)
+  // A deleted profile is no longer picked.
+  useEffect(() => {
+    if (profiles && options.profileId && !profile) setOptions({ profileId: undefined })
+  }, [profiles, options.profileId, profile])
   return (
     <section className="welcome" aria-label={t('newSession').replace(/^\+\s*/, '')}>
       {menuButton}
@@ -208,8 +216,7 @@ export function StartPage({
             button={
               <>
                 <span className="mono">{options.temporary ? '◌' : '⌂'}</span>{' '}
-                {options.temporary ? t('temporaryChats') : folderName(cwd ?? '')}{' '}
-                <span aria-hidden="true">▾</span>
+                <span>{options.temporary ? t('temporaryChats') : folderName(cwd ?? '')}</span>
               </>
             }
           >
@@ -266,8 +273,19 @@ export function StartPage({
                 <hr />
                 <button
                   type="button"
+                  data-open-folder
                   onClick={() => {
-                    if (!openTyped(close)) folderInput.current?.focus()
+                    if (openTyped(close)) return
+                    if (canPickDirectory()) {
+                      void pickDirectory(cwd).then(dir => {
+                        if (!dir) return
+                        setOptions({ cwd: dir, temporary: false })
+                        setQuery('')
+                        close()
+                      })
+                      return
+                    }
+                    folderInput.current?.focus()
                   }}
                 >
                   <span className="mono">+</span>
@@ -279,25 +297,90 @@ export function StartPage({
               </>
             )}
           </FootMenu>
-          <span style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-            <FootMenu menuClass="pop wl-pick wl-modes" right fixed button={modeOf(options.mode).label}>
+          <span className="wl-bar-right">
+            <FootMenu
+              menuClass="pop wl-pick wl-profiles"
+              right
+              fixed
+              label={t('profile')}
+              button={
+                <>
+                  <span className="mono">◇</span> <span>{profile?.name ?? t('profile')}</span>
+                </>
+              }
+            >
               {close => (
-                <ModeItems
-                  t={t}
-                  mode={options.mode}
-                  plan={env.planMode}
-                  onMode={mode => setOptions({ mode })}
-                  close={close}
-                />
+                <>
+                  {[undefined, ...(profiles ?? [])].map(p => (
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      key={p?.id ?? ''}
+                      aria-checked={(p?.id ?? undefined) === (profile?.id ?? undefined)}
+                      onClick={() => {
+                        setOptions({ profileId: p?.id })
+                        close()
+                      }}
+                    >
+                      <span className="mono">◇</span>
+                      <span>
+                        {p ? p.name : t('noProfile')}
+                        <small>{configSummary(t, p?.config ?? {})}</small>
+                      </span>
+                    </button>
+                  ))}
+                  <hr />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setManagingProfiles(true)
+                      close()
+                    }}
+                  >
+                    <span className="mono">⚙</span>
+                    <span>{t('manageProfiles')}</span>
+                  </button>
+                </>
               )}
             </FootMenu>
+            {(() => {
+              const currentMode = modeOf(options.mode)
+              const modeTitle = t(currentMode.labelKey)
+              return (
+                <FootMenu
+                  menuClass="pop wl-pick wl-modes"
+                  buttonClass="perm"
+                  buttonProps={{ 'data-mode': currentMode.key, title: modeTitle }}
+                  right
+                  fixed
+                  button={
+                    <>
+                      <span className="pmark" aria-hidden="true">
+                        {currentMode.mark}
+                      </span>
+                      <span>{modeTitle}</span>
+                    </>
+                  }
+                >
+                  {close => (
+                    <ModeItems
+                      t={t}
+                      mode={options.mode}
+                      plan={env.planMode}
+                      onMode={mode => setOptions({ mode })}
+                      close={close}
+                    />
+                  )}
+                </FootMenu>
+              )
+            })()}
             {models.length > 0 && (
               <FootMenu
                 menuClass="pop wl-pick wl-models"
                 fixed
                 label={t('model')}
                 right
-                button={modelButtonLabel(options.model ?? 'default', options.effort, models, t, defaultModel)}
+                button={<span className="ml">{modelButtonLabel(options.model ?? 'default', options.effort, models, t, defaultModel)}</span>}
               >
                 {close => (
                   <ModelMenu
@@ -342,6 +425,9 @@ export function StartPage({
           )}
         </div>
       </div>
+      {managingProfiles && (
+        <ProfilesDialog t={t} mcpServers={env.mcpServers} onClose={() => setManagingProfiles(false)} onChanged={reloadProfiles} />
+      )}
     </section>
   )
 }

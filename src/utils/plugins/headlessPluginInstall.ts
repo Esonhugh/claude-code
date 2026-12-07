@@ -20,8 +20,9 @@ import {
   getDeclaredMarketplaces,
   registerSeedMarketplaces,
 } from './marketplaceManager.js'
+import { migrateFromEnabledPlugins } from './installedPluginsManager.js'
 import { detectAndUninstallDelistedPlugins } from './pluginBlocklist.js'
-import { clearPluginCache } from './pluginLoader.js'
+import { clearPluginCache, loadAllPlugins } from './pluginLoader.js'
 import { reconcileMarketplaces } from './reconciler.js'
 import {
   cleanupSessionPluginCache,
@@ -128,16 +129,19 @@ export async function installPluginsForHeadless(): Promise<boolean> {
       const marketplacesChanged =
         reconcileResult.installed.length + reconcileResult.updated.length
 
-      // Clear caches so newly-installed marketplace plugins are discoverable.
-      // Plugin caching is the loader's job. Only with
-      // CLAUDE_CODE_SYNC_PLUGIN_INSTALL does the caller's refreshPluginState()
-      // run the full loader (loadAllPluginsCacheOnly delegates to it) and cache
-      // missing plugins; the non-sync caller only re-diffs MCP from the
-      // cache-only load, so enabled remote plugins that were never installed
-      // stay plugin-cache-miss there.
+      // Clear caches so newly-installed marketplace plugins are discoverable,
+      // then record and cache their enabled plugins, like official 2.1.332's
+      // -p startup. Startup's initializeVersionedPlugins() ran before the
+      // marketplace was known, so without this the plugins were installed
+      // only by the next run. Only enabledPlugins entries are recorded; a
+      // dependency that is not enabled stays a load error, as in official.
       if (marketplacesChanged > 0) {
         clearMarketplacesCache()
         clearPluginCache('headlessPluginInstall: marketplaces reconciled')
+        await withDiagnosticsTiming('headless_plugin_materialize', async () => {
+          await migrateFromEnabledPlugins()
+          await loadAllPlugins()
+        })
         pluginsChanged = true
       }
 

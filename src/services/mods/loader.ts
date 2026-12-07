@@ -1,9 +1,11 @@
 import { OFFICIAL_CORE_CALLS } from './coreCalls.js'
 import { parse } from 'acorn'
 import { createHash } from 'node:crypto'
+import { createReadStream } from 'node:fs'
 import { open, realpath, stat } from 'node:fs/promises'
-import { extname, isAbsolute, relative, resolve, sep } from 'node:path'
-import { isModBroadEventPattern, EMPTY_MOD_EVENT_PATTERN_ERROR, isModEventPattern, normalizeModMatcher } from './matcher'
+import { dirname, extname, isAbsolute, relative, resolve, sep } from 'node:path'
+import { engineFormOf } from './engineForm.js'
+import { isModBroadEventPattern, EMPTY_MOD_EVENT_PATTERN_ERROR, isModEventPattern, matchesModEventPattern, normalizeModMatcher } from './matcher'
 import type { ModDeclaration, ModInput, ModRegistration, ModStateReference, ModTier } from './types'
 
 // Deliberately a small authoring language, not the official parser or a security sandbox.
@@ -23,46 +25,100 @@ type Binding = {
 type Capability = { role: Exclude<Role, null>; members: string[] }
 type Resolved = { binding: Binding; members: string[] }
 const tiers: ModTier[] = ['prepend', 'user', 'append', 'builtin', 'core']
-const coreNouns = new Set([
+export const coreNouns: ReadonlySet<string> = new Set([
   ...OFFICIAL_CORE_CALLS.map(call => call.split('.')[0]!),
   'engine', 'plugin', 'session', 'tool', 'clock', 'command', 'config', 'agent', 'mcp',
-  'prompt', 'model', 'turn', 'ui', 'fs', 'http', 'process', 'store', 'state', 'settings', 'env',
+  'prompt', 'model', 'turn', 'ui', 'fs', 'http', 'process', 'store', 'state', 'settings', 'env', 'wasm',
 ])
 const supportedEvents = new Set([
-  'engine.create', 'plugin.register', 'session.start', 'session.end', 'session.receive', 'session.send', 'session.compact', 'session.append', 'session.attach', 'session.detach', 'session.measure', 'tool.call', 'tool.check',
+  'engine.create', 'plugin.register', 'session.start', 'session.end', 'session.stop', 'session.receive', 'session.send', 'session.compact', 'session.append', 'session.attach', 'session.detach', 'session.measure', 'tool.call', 'tool.check',
   'clock.now', 'clock.sleep', 'clock.after', 'clock.every', 'mcp.call',
   'config.set', 'config.describe', 'session.authorize', 'http.fetch',
   'fs.read', 'fs.write', 'fs.list', 'fs.exists', 'fs.stat', 'fs.ancestors', 'process.run', 'process.spawn',
   'store.get', 'store.set', 'store.delete', 'store.keys', 'state.get', 'state.set', 'env.get', 'env.set',
-  'session.cwd', 'session.root', 'session.model', 'session.turns', 'session.id', 'session.repo', 'session.surface', 'session.surfaces', 'session.messages', 'session.usage', 'session.version', 'session.identity',
-  'agent.spawn', 'agent.register', 'agent.list', 'command.register', 'command.list', 'command.run', 'prompt.compose', 'prompt.autocomplete', 'prompt.edit', 'prompt.submit', 'prompt.mention', 'prompt.fill', 'prompt.read', 'prompt.suggest', 'model.complete', 'model.classify', 'model.fork', 'turn.start', 'turn.step', 'turn.complete', 'turn.abort',
+  'session.cwd', 'session.root', 'session.model', 'session.turns', 'session.id', 'session.repo', 'session.surface', 'session.surfaces', 'session.messages', 'session.usage', 'session.version', 'session.info', 'session.machine', 'process.hookEnv', 'ui.cancelNotify', 'session.identity',
+  'agent.spawn', 'agent.register', 'agent.list', 'agent.limits', 'agent.call', 'command.register', 'command.list', 'command.run', 'prompt.compose', 'prompt.autocomplete', 'prompt.edit', 'prompt.submit', 'prompt.mention', 'prompt.fill', 'prompt.read', 'prompt.suggest', 'model.complete', 'model.classify', 'model.fork', 'turn.start', 'turn.step', 'turn.complete', 'turn.abort',
   'ui.resolve', 'ui.render', 'ui.open', 'ui.close', 'ui.panes', 'ui.blit', 'ui.scroll', 'ui.focus', 'ui.invalidate', 'ui.notice', 'ui.log', 'ui.status', 'ui.toast', 'ui.notify', 'ui.selection', 'ui.copy',
   'mcp.connect',
-  'ui.press', 'ui.input', 'ui.select', 'ui.message', 'ui.fault',
-  'telemetry.log', 'telemetry.mark',
+  'ui.place', 'prompt.paint', 'theme.set', 'theme.clear', 'ui.pointer', 'ui.press', 'ui.input', 'ui.select', 'ui.message', 'ui.fault',
+  'telemetry.log', 'telemetry.mark', 'wasm.compile',
 ])
 const telemetryStreams = ['anthropic', 'collector']
 const telemetryStreamHint = '"to" is a string literal, or a list of them, from "anthropic", "collector", written in the call, so the streams a module\'s hooks stand on can be listed'
+// Official 2.1.329 ends every scan refusal with this.
+const spellingHint = '$ is always spelled $.noun.event(...) at the call site, on is always on("<event>", hook), and next.to always next.to(e, "<tier>")'
+const itselfUses: Record<string, string> = {
+  VariableDeclarator: 'bound to a name', AssignmentExpression: 'assigned', SpreadElement: 'spread', ReturnStatement: 'returned',
+  ArrowFunctionExpression: 'returned', Property: 'put in an object', ArrayExpression: 'put in an array',
+  ChainExpression: 'optionally chained', TemplateLiteral: 'put in a template',
+}
 
 const scanOnlyEvents = new Set([
   'prompt.section', 'prompt.context', 'prompt.attachment', 'skill.prompt', 'attribution.text',
-  'settings.read', 'tool.describe', 'command.describe', 'agent.offer',
+  'settings.read', 'tool.describe', 'command.describe', 'tool.judge', 'tool.run', 'tool.offer', 'agent.report', 'agent.offer',
   'tool.register', 'tool.list',
 ])
-const supportedCalls = new Set([...supportedEvents].filter(event => ![
-  'engine.create', 'plugin.register', 'session.start', 'session.end', 'session.receive', 'session.compact', 'session.measure', 'tool.call', 'command.run', 'turn.start', 'turn.complete', 'ui.render',
-  'ui.press', 'ui.input', 'ui.select', 'ui.fault', 'config.describe', 'prompt.autocomplete', 'prompt.edit', 'prompt.mention',
-].includes(event)))
-for (const call of OFFICIAL_CORE_CALLS) supportedCalls.add(call)
-supportedCalls.add('config.list')
-supportedCalls.add('mcp.call')
-const scanOnlyCalls = new Set(['settings.read', 'tool.list', 'tool.call', 'tool.register'])
+// Nouns whose events the engine dispatches itself; an event on any other noun needs a loaded plugin to provide it.
+export const engineEventNouns = new Set([...coreNouns, ...[...supportedEvents, ...scanOnlyEvents].map(event => event.split('.')[0]!), 'classic', 'theme'])
 const reserved = new Set(['__proto__', 'prototype', 'constructor'])
 export const esmModuleExtensions = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.mts', '.cjs', '.cts']
 
-function fail(path: string, message: string): never {
-  throw new Error(`Mod ${path}: ${message}`)
+// loadModDeclaration names the plugin in front, as official 2.1.329 does: `<plugin>: <file>: <message>`.
+class ModLoadError extends Error {}
+
+const urlCallSpellings = ['audio.play', 'http.fetch']
+const urlTextLimit = 2048
+const urlHostPattern = /^(?:[\w-]+(?:\.[\w-]+)*|\[[\da-f:.]+\])$/
+
+/** The host (and port) of a literal http(s) or ws(s) URL, or undefined when a ${slot} before its host leaves it unnamed. */
+export function urlHost(url: string): string | undefined {
+  const slot = url.indexOf('${')
+  const parsed = URL.parse(slot === -1 ? url : `${url.slice(0, slot)}@slot.invalid`)
+  const host = parsed?.hostname.replace(/\.$/, '') ?? ''
+  if (parsed === null || !/^(?:http|ws)s?:$/.test(parsed.protocol) || host === 'slot.invalid' || !urlHostPattern.test(host)) return undefined
+  return parsed.port === '' ? host : `${host}:${parsed.port}`
 }
+
+// A string written as a literal or a template with no substitution.
+function literalString(node: Node | undefined): string | undefined {
+  if (node?.type === 'Literal') return typeof node.value === 'string' ? node.value : undefined
+  if (node?.type !== 'TemplateLiteral' || node.expressions.length) return
+  return node.quasis[0]?.value.cooked ?? undefined
+}
+
+// How official 2.1.329 names an argument that had to be written as a literal.
+function spelled(node: Node | undefined): string {
+  switch (node?.type) {
+    case undefined: return 'no argument'
+    case 'Identifier': return `the variable ${node.name}`
+    case 'TemplateLiteral': return 'a template with a substitution'
+    case 'SpreadElement': return 'a spread'
+    case 'Literal': return `the literal ${node.raw ?? String(node.value)}`
+    case 'MemberExpression': return 'a member read'
+    case 'CallExpression': return 'a call'
+    case 'BinaryExpression': return 'a concatenation'
+    case 'ObjectExpression': return 'an object whose plugin or key is not a string literal'
+    default: return `a ${node.type}`
+  }
+}
+
+function fail(path: string, message: string): never {
+  throw new ModLoadError(`${path}: ${message}`)
+}
+
+// Official 2.1.329 scans a .js, .mjs or .cjs file as written and names its line; it names a compiled
+// line of any other file with the line itself, cut at 80 characters.
+function lineAt(line: number | undefined, compiled: string[] | undefined): string {
+  const excerpt = line === undefined || compiled === undefined ? undefined : compiled[line - 1]?.trim() ?? ''
+  return line === undefined ? '' : excerpt === undefined ? `:${line}` :
+    `, compiled line ${line} \`${excerpt.length > 80 ? `${excerpt.slice(0, 80)}...` : excerpt}\``
+}
+
+function refusal(path: string, line: number | undefined, compiled: string[] | undefined, construct: string): ModLoadError {
+  return new ModLoadError(`${path}${lineAt(line, compiled)}: ${construct}; ${spellingHint}`)
+}
+
+const scannedAsWritten = (path: string) => ['.js', '.mjs', '.cjs'].includes(extname(path))
 
 function children(node: Node): Node[] {
   const result: Node[] = []
@@ -78,10 +134,120 @@ function isFunction(node: Node): boolean {
   return ['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'].includes(node.type)
 }
 
-function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entrypoints: string[]) {
+const unknownMatcherPart = Symbol('unknown matcher part')
+const renderSurfaces = ['terminal', 'desktop', 'mobile', 'vscode']
+// Official 2.1.329: the surfaces each ui.render component is raised on, in its order.
+const renderComponentSurfaces: Record<string, readonly string[]> = {
+  AskUserQuestion: renderSurfaces, UserMessage: renderSurfaces, AssistantMessage: renderSurfaces, ToolUse: renderSurfaces, ToolResult: renderSurfaces,
+  ToolGroup: renderSurfaces, ToolProgress: ['terminal'], CommandOutput: renderSurfaces, Spinner: ['terminal', 'desktop', 'vscode'], TurnDuration: ['terminal'],
+  InfoNotice: ['terminal'], SessionMode: ['terminal', 'desktop'], PromptHint: ['terminal', 'desktop', 'mobile'], AbovePrompt: ['terminal', 'desktop', 'mobile'],
+  AbovePromptList: ['terminal', 'desktop', 'mobile'], AgentRow: renderSurfaces, ContextMenu: ['desktop'], Pane: renderSurfaces, Placed: renderSurfaces,
+  Backdrop: ['desktop', 'mobile'],
+}
+const renderComponents = Object.keys(renderComponentSurfaces)
+const sharedRenderComponents = ['SessionMode', 'PromptHint']
+
+const isPlainMatcher = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
+
+function matcherStrings(matcher: unknown, key: string): string[] {
+  if (!isPlainMatcher(matcher) || !Object.hasOwn(matcher, key)) return []
+  const value = matcher[key]
+  if (typeof value === 'string') return [value]
+  return Array.isArray(value) && value.length > 0 && value.every(item => typeof item === 'string') ? value : []
+}
+
+function matcherTakes(matcher: unknown, key: string, name: string): boolean {
+  const value = isPlainMatcher(matcher) ? matcher[key] : undefined
+  if (typeof value === 'string') return value === name || value === '*'
+  return !Array.isArray(value) || value.includes(name) || value.includes('*')
+}
+
+function editDistance(a: string, b: string): number {
+  let previous = Array.from({ length: b.length + 1 }, (_, index) => index)
+  for (let i = 1; i <= a.length; i++) {
+    const current = [i]
+    for (let j = 1; j <= b.length; j++) current[j] = Math.min(previous[j]! + 1, current[j - 1]! + 1, previous[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1))
+    previous = current
+  }
+  return previous[b.length]!
+}
+
+function unknownNames(names: string[], known: readonly string[], kind: string): string[] {
+  return [...new Set(names)].filter(name => !known.includes(name)).map(name => {
+    const [closest] = known.filter(candidate => Math.abs(candidate.length - name.length) <= 2)
+      .map(candidate => ({ candidate, distance: editDistance(name, candidate) }))
+      .filter(({ distance }) => distance <= 2).sort((a, b) => a.distance - b.distance)
+    return `no ${kind} is named ${name}${closest ? ` (did you mean ${closest.candidate}?)` : ''}`
+  })
+}
+
+function raisedOn(component: string): string {
+  const surfaces = renderComponentSurfaces[component]!
+  if (renderSurfaces.every(surface => surfaces.includes(surface))) return 'every attached surface'
+  return surfaces.length === 1 ? `the ${surfaces[0]} surface only` : `the ${surfaces.slice(0, -1).join(', ')} and ${surfaces.at(-1)} surfaces only`
+}
+
+function mentions(node: unknown, name: string): boolean {
+  if (Array.isArray(node)) return node.some(item => mentions(item, name))
+  if (!isPlainMatcher(node) || typeof node.type !== 'string') return false
+  if (node.type === 'Identifier') return node.name === name
+  return Object.entries(node).some(([key, child]) =>
+    !(key === 'property' && node.type === 'MemberExpression' && !node.computed) &&
+    !(key === 'key' && node.type === 'Property' && !node.computed) &&
+    mentions(child, name))
+}
+
+// Official 2.1.329 counts a hook as reaching next unless it names a third parameter it never reads.
+function hookReachesNext(handler: Node): boolean {
+  const next = handler.params?.[2]
+  return next !== undefined && (next.type !== 'Identifier' || mentions(handler.body, next.name)) || mentions(handler.body, 'eval')
+}
+
+// Official 2.1.329 warns about a ui.render matcher no component and surface can meet, and advises a hook that hides a shared component.
+function renderMatcherFindings(matchers: readonly { registration: string; matcher: unknown; reachesNext: boolean }[]) {
+  const renderWarnings: string[] = []
+  const renderAdvice: string[] = []
+  for (const { registration, matcher, reachesNext } of matchers) {
+    if (matcher === unknownMatcherPart) continue
+    const alternatives = (Array.isArray(matcher) ? matcher : [matcher]).map(item =>
+      isPlainMatcher(item) && [item.component].flat().includes('*') ? { ...item, component: undefined } : item)
+    const components = alternatives.flatMap(item => matcherStrings(item, 'component'))
+    const surfaces = alternatives.flatMap(item => matcherStrings(item, 'surface'))
+    const namedComponents = renderComponents.filter(component => components.includes(component))
+    const namedSurfaces = renderSurfaces.filter(surface => surfaces.includes(surface))
+    const neverRuns = alternatives.every(item => !renderComponents.some(component =>
+      matcherTakes(item, 'component', component) && renderComponentSurfaces[component]!.some(surface => matcherTakes(item, 'surface', surface))))
+    const parts = [
+      ...unknownNames(components, renderComponents, 'component'),
+      ...unknownNames(surfaces, renderSurfaces, 'surface'),
+      ...neverRuns && namedComponents.length && namedSurfaces.length
+        ? [`${namedComponents.map(component => `${component} is raised on ${raisedOn(component)}`).join(', ')}; this hook names ${namedSurfaces.join(', ')}`]
+        : [],
+    ]
+    if (parts.length) renderWarnings.push(`${parts.join('; ')}${neverRuns ? ', so it never runs' : ''} (on ${registration})`)
+    const shared = renderComponents.filter(component => sharedRenderComponents.includes(component) &&
+      (Array.isArray(matcher) ? matcher : [matcher]).some(item => matcherStrings(item, 'component').includes(component)))
+    if (!reachesNext && shared.length)
+      renderAdvice.push(`this hook never calls next(e), and every mod shares ${shared.join(', ')}, so a drawing it returns hides what the mods beneath draw there. To keep it, put await next(e) in its tree (on ${registration})`)
+  }
+  return { renderWarnings, renderAdvice }
+}
+
+function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entrypoints: string[], compiledLines: Map<string, string[]>, defersEngineSpelling = false) {
+  // A refusal names the line of the node the scan is at, unless it names a node itself.
+  let at: Node | undefined
+  function fail(file: string, message: string, node: Node | undefined = at): never {
+    throw refusal(file, node?.loc?.start.line, compiledLines.get(file), message)
+  }
+  // Official 2.1.329 loads these spellings of an engine.create hook and judges them as it runs; its validate
+  // names the hook outside its form instead, so both read on past them.
+  let engineSpelling: string | undefined
+  function failEngineSpelling(file: string, message: string, node: Node | undefined = at) {
+    if (defersEngineSpelling) engineSpelling ??= refusal(file, node?.loc?.start.line, compiledLines.get(file), message).message
+  }
   const events = new Set<string>()
   const calls = new Set<string>()
-  const registrationDescriptions = new Map<Node, { event: string; matcher?: Node; scope: Scope }>()
+  const registrationDescriptions = new Map<Node, { event: string; matcher?: Node; scope: Scope; hasCatch: boolean; handler?: Node }>()
   const firstRegistrations = new Map<string, { path: string; line?: number }>()
   const directCalls = new Set<string>()
   const callsVia = new Map<string, Set<string>>()
@@ -90,6 +256,8 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
   const env = { reads: new Set<string>(), writes: new Set<string>() }
   const state = { reads: new Map<string, ModStateReference>(), writes: new Map<string, ModStateReference>() }
   const nextTiers = new Set<ModTier>()
+  const wasm = { literals: [] as { path: string; spelling: string; line?: number }[], isMadeAtRunTime: false }
+  const urlCalls: { call: string; node: Node; scope: Scope }[] = []
   // Roles flow from register/handler parameters through lexical bindings and actual imports, never parameter names.
   const moduleScopes = new Map<string, Scope>()
   const registers = new Set<Node>()
@@ -106,6 +274,17 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
   let returningEngine = false
   let returningRegister = false
   let path = entrypoints[0]!
+  const parents = new WeakMap<Node, Node>()
+  for (const program of programs.values()) {
+    const stack = [program]
+    while (stack.length) {
+      const node = stack.pop()!
+      for (const child of children(node)) {
+        parents.set(child, node)
+        stack.push(child)
+      }
+    }
+  }
 
   function cachedScope(key: object, outer: Scope, signature: string, create: () => Scope): Scope {
     let parents = scopes.get(key)
@@ -171,7 +350,10 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
 
   function resolveValue(node: Node, scope: Scope, seen = new Set<Binding>(), trail = new Set<string>()): Resolved | undefined {
     if (node.type === 'MemberExpression' && !node.computed && !node.optional) {
-      const value = resolveValue(node.object, scope, seen, trail)
+      // Official 2.1.329 reads (await $).noun as $.noun: awaiting $ yields $.
+      let object = node.object
+      while (object.type === 'AwaitExpression') object = object.argument
+      const value = resolveValue(object, scope, seen, trail)
       if (value?.binding.namespace) return exported(value.binding.namespace, node.property.name, seen, trail)
       if (value) return { binding: value.binding, members: [...value.members, node.property.name] }
       return
@@ -227,17 +409,155 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
 
   function scanEnvironment(call: string, node: Node) {
     if (call !== 'env.get' && call !== 'env.set') return
-    const name = node.arguments[0]
-    if (name?.type !== 'Literal' || typeof name.value !== 'string')
-      fail(path, 'environment access requires a string literal name')
-    if (!name.value || /[=\0]/.test(name.value))
+    const argument = node.arguments[0]
+    const name = argument?.type === 'SpreadElement' ? undefined : literalString(argument)
+    if (name === undefined)
+      fail(path, `$.${call} takes a literal name as its first argument, so the variables a module reads and writes can be listed (got ${spelled(argument)})`, argument ?? node)
+    if (!name || /[=\0]/.test(name))
       fail(path, 'environment name must be nonempty without NUL or =')
-    env[call === 'env.get' ? 'reads' : 'writes'].add(name.value)
+    env[call === 'env.get' ? 'reads' : 'writes'].add(name)
+  }
+
+  // Official 2.1.329 follows a name by its spelling across the whole file, not by scope: every
+  // declaration of it must initialise it (to no other name) and nothing may assign it.
+  const fileNames = new Map<Node, { declared: Map<string, (Node | null)[]>; assigned: Set<string> }>()
+  function namesOf(program: Node) {
+    let names = fileNames.get(program)
+    if (names) return names
+    const found = names = { declared: new Map<string, (Node | null)[]>(), assigned: new Set<string>() }
+    const declare = (name: string, init: Node | null) => found.declared.set(name, [...found.declared.get(name) ?? [], init])
+    const pattern = (node: Node | null | undefined, each: (name: string) => void): void => {
+      switch (node?.type) {
+        case 'Identifier': each(node.name); break
+        case 'ObjectPattern': for (const property of node.properties) pattern(property.type === 'RestElement' ? property.argument : property.value, each); break
+        case 'ArrayPattern': for (const element of node.elements) pattern(element, each); break
+        case 'AssignmentPattern': pattern(node.left, each); break
+        case 'RestElement': pattern(node.argument, each); break
+      }
+    }
+    const walk = (node: Node) => {
+      switch (node.type) {
+        case 'VariableDeclarator':
+          if (node.id.type === 'Identifier') declare(node.id.name, node.init ?? null)
+          else pattern(node.id, name => declare(name, null))
+          break
+        case 'FunctionDeclaration': case 'FunctionExpression': case 'ArrowFunctionExpression':
+          if (node.id) declare(node.id.name, null)
+          for (const param of node.params) pattern(param, name => declare(name, null))
+          break
+        case 'ClassDeclaration': case 'ClassExpression': if (node.id) declare(node.id.name, null); break
+        case 'ImportSpecifier': case 'ImportDefaultSpecifier': case 'ImportNamespaceSpecifier': declare(node.local.name, null); break
+        case 'CatchClause': pattern(node.param, name => declare(name, null)); break
+        case 'AssignmentExpression': pattern(node.left, name => found.assigned.add(name)); break
+        case 'UpdateExpression': pattern(node.argument, name => found.assigned.add(name)); break
+        case 'ForInStatement': case 'ForOfStatement': if (node.left.type !== 'VariableDeclaration') pattern(node.left, name => found.assigned.add(name)); break
+      }
+      for (const child of children(node)) walk(child)
+    }
+    walk(program)
+    fileNames.set(program, found)
+    return found
+  }
+
+  // Official 2.1.329: a string-shaped argument that is no literal would name files the scan cannot list.
+  function stringShaped(node: Node): boolean {
+    switch (node.type) {
+      case 'SpreadElement': case 'Literal': case 'TemplateLiteral': case 'BinaryExpression': return true
+      case 'ConditionalExpression': return stringShaped(node.consequent) || stringShaped(node.alternate)
+      case 'LogicalExpression': return stringShaped(node.right)
+      case 'Identifier': {
+        const program = programs.get(path)
+        if (!program) return false
+        const { declared, assigned } = namesOf(program)
+        const inits = declared.get(node.name) ?? []
+        return inits.length > 0 && !assigned.has(node.name) &&
+          inits.every(init => init !== null && init.type !== 'Identifier' && stringShaped(init))
+      }
+      default: return false
+    }
+  }
+
+  function wasmArgument(node: Node | undefined): string {
+    switch (node?.type) {
+      case undefined: return 'no argument'
+      case 'Identifier': return `the variable ${node.name}`
+      case 'TemplateLiteral': return 'a template with a substitution'
+      case 'SpreadElement': return 'a spread'
+      case 'Literal': return `the literal ${node.raw ?? String(node.value)}`
+      case 'MemberExpression': return 'a member read'
+      case 'CallExpression': return 'a call'
+      case 'BinaryExpression': return 'a concatenation'
+      default: return `a ${node.type}`
+    }
+  }
+
+  function scanWasm(call: string, node: Node) {
+    if (call !== 'wasm.compile') return
+    const source = node.arguments[0] as Node | undefined
+    const spelling = source && literalString(source)
+    if (spelling !== undefined) {
+      wasm.literals.push({ path, spelling, line: node.loc?.start.line })
+      return
+    }
+    if (!source || stringShaped(source))
+      fail(path, `$.wasm.compile takes a string literal naming a .wasm file of the plugin's own, so the files a module compiles can be listed, or bytes (got ${wasmArgument(source)})`)
+    wasm.isMadeAtRunTime = true
   }
 
   function literalString(node: Node): string | undefined {
     if (node.type === 'Literal' && typeof node.value === 'string') return node.value
     if (node.type === 'TemplateLiteral' && !node.expressions.length) return node.quasis[0]?.value.cooked ?? undefined
+  }
+
+  // The text a URL argument spells, as official 2.1.329 reads it (its Ge): a literal, a const naming one, or a
+  // template up to its first substitution that is neither.
+  function urlText(node: Node, scope: Scope, seen = new Set<Binding>()): string | undefined {
+    if (node.type === 'Identifier') {
+      const binding = lookup(node.name, scope)
+      if (!binding?.alias || seen.has(binding)) return
+      return urlText(binding.alias.node, binding.alias.scope, new Set(seen).add(binding))
+    }
+    if (node.type !== 'TemplateLiteral') {
+      const text = literalString(node)
+      return (text?.length ?? 0) > urlTextLimit ? undefined : text
+    }
+    let text = ''
+    for (const [index, quasi] of (node.quasis as Node[]).entries()) {
+      text += quasi.value.cooked
+      const expression = node.expressions[index] as Node | undefined
+      if (expression !== undefined) text += urlText(expression, scope, seen) ?? '${'
+      if (text.length > urlTextLimit) return
+      if (text.includes('${')) break
+    }
+    return text
+  }
+
+  // The hosts $.http.fetch and $.audio.play calls name, and the calls whose host is not read (official 2.1.329's Yt).
+  function urlHosts(): { named: string[]; unread: string[] } | undefined {
+    if (!urlCalls.length) return
+    const named = new Set<string>()
+    const unread = new Set<string>()
+    const isPlain = (item: Node) => !(item.type === 'SpreadElement' || item.computed || item.kind !== 'init')
+    const isNamed = (item: Node, name: string) => item.type === 'Property' &&
+      (item.key.type === 'Identifier' && item.key.name === name || item.key.type === 'Literal' && item.key.value === name)
+    for (const { call, node, scope } of urlCalls) {
+      const [first, second] = node.arguments as (Node | undefined)[]
+      const isFetch = call === 'http.fetch'
+      const options = isFetch ? second : first
+      const isRead = first?.type !== 'SpreadElement' && options?.type === 'ObjectExpression' &&
+        !options.properties.some((item: Node) => !isPlain(item) || isNamed(item, '__proto__'))
+      const field = isRead ? (options!.properties as Node[]).findLast(item => isNamed(item, isFetch ? 'socketPath' : 'url')) : undefined
+      const fieldText = field?.type === 'Property' ? urlText(field.value, scope) : undefined
+      const hasNoField = isRead && field === undefined
+      if (!isFetch && hasNoField) continue
+      const viaSocket = isFetch && fieldText !== undefined
+      const hasUnreadOptions = isFetch && second !== undefined && !hasNoField
+      const url = isFetch ? first && urlText(first, scope) : fieldText
+      const host = url === undefined || viaSocket ? undefined : urlHost(url)
+      if (host !== undefined) named.add(host)
+      if (host === undefined || hasUnreadOptions) unread.add(call)
+    }
+    return { named: [...named].sort(), unread: [...unread].sort() }
   }
 
   function stateReference(node: Node, scope: Scope, resolving = new Set<Binding>()): ModStateReference | undefined {
@@ -310,10 +630,8 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
   function scanState(call: string, node: Node, scope: Scope) {
     if (call !== 'state.get' && call !== 'state.set') return
     const reference = node.arguments[0]
-    if (!reference || reference.type === 'SpreadElement')
-      fail(path, 'state access requires a reference with literal plugin and key')
-    const resolved = stateReference(reference, scope)
-    if (!resolved) fail(path, 'state access requires a reference with literal plugin and key; only id may be computed')
+    const resolved = reference && reference.type !== 'SpreadElement' ? stateReference(reference, scope) : undefined
+    if (!resolved) fail(path, `$.${call} takes a reference whose plugin and key are string literals ({ plugin: "p", key: "k" }, written there or in a const of this file; only id may be computed), so the values a module reads and writes can be listed (got ${spelled(reference)})`, reference ?? node)
     state[call === 'state.get' ? 'reads' : 'writes'].set(`${resolved.plugin}\0${resolved.key}`, resolved)
   }
 
@@ -372,11 +690,21 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
         const expression = item.init?.type === 'AwaitExpression' ? item.init.argument : item.init
         const callee = expression?.type === 'CallExpression' ? capabilityValue(expression.callee, inner) : undefined
         if (callee?.role === 'next' && (!callee.members.length || callee.members.join('.') === 'to')) {
-          if (node.kind !== 'const' || item.id.type !== 'Identifier' || item.init.type !== 'AwaitExpression') {
-            fail(path, 'engine.create next result requires const identifier = await next(input); aliases are unsupported')
+          if (node.kind !== 'const') fail(path, 'the value of next(e) at engine.create is bound with let or var (const only)', node)
+          // Official 2.1.329 withholds a noun as const { fs, ...beneath } = await next(e), leaving fs unread.
+          const properties = item.id.type === 'ObjectPattern' ? item.id.properties : []
+          const rest = properties.at(-1)
+          const withheld = properties.slice(0, -1)
+          const destructured = rest?.type === 'RestElement' && rest.argument.type === 'Identifier' &&
+            withheld.every((property: Node) => property.type === 'Property' && property.shorthand && property.value.type === 'Identifier')
+          if ((item.id.type !== 'Identifier' && !destructured) || item.init.type !== 'AwaitExpression') {
+            failEngineSpelling(path, 'engine.create next result requires const identifier = await next(input) or const { noun, ...rest } = await next(input); aliases are unsupported', item)
           }
-          bindings.set(item.id.name, { role: 'beneath' })
+          const beneath = destructured ? rest.argument.name : item.id.name
+          bindings.set(beneath, { role: 'beneath' })
           engineNextBindings.add(expression)
+          refuseMemberValues(body, beneath, true)
+          for (const property of withheld) refuseReads(body, property.value.name, item.id)
         }
       }
     }
@@ -488,6 +816,47 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
     }).join(', ')
   }
 
+  // ui hooks are matched on plugin and component by default; official names the keys a matcher leaves to that default.
+  function defaultMatcherKeys(event: string, matcher: Node | undefined, scope: Scope): string[] {
+    if (!['ui.focus', 'ui.input', 'ui.press', 'ui.render', 'ui.select'].includes(event)) return []
+    if (matcher === undefined) return ['plugin', 'component']
+    const value = diagnosticNode(matcher, scope, new Set())
+    if (value?.node.type !== 'ObjectExpression') return []
+    const properties = value.node.properties as Node[]
+    if (properties.some(property => property.type !== 'Property')) return []
+    const keys = properties.map(property => String(property.key.name ?? property.key.value))
+    const component = properties.findLast(property => String(property.key.name ?? property.key.value) === 'component')
+    if (event === 'ui.render' && component && !diagnosticMatcher(component.value, value.scope).split('|').some(name => ['Pane', 'AbovePrompt', 'ContextMenu'].includes(name))) return []
+    return ['plugin', 'component'].filter(key => !keys.includes(key))
+  }
+
+  // The matcher as a value, where its literals say it; unknown parts stay unknownMatcherPart.
+  function matcherValue(node: Node, scope: Scope, seen = new Set<Binding>()): unknown {
+    const value = diagnosticNode(node, scope, seen)
+    if (!value) return unknownMatcherPart
+    node = value.node; scope = value.scope; seen = value.seen
+    if (node.type === 'Literal') return typeof node.value === 'string' && !node.regex ? node.value : unknownMatcherPart
+    if (node.type === 'TemplateLiteral' && node.expressions.length === 0 && node.quasis[0]?.value.cooked != null) return node.quasis[0].value.cooked
+    if (node.type === 'ArrayExpression') return node.elements.map((item: Node | null) => item === null ? unknownMatcherPart : matcherValue(item, scope, seen))
+    if (node.type !== 'ObjectExpression' || node.properties.some((property: Node) => property.type !== 'Property' || property.computed)) return unknownMatcherPart
+    return Object.fromEntries(node.properties.map((property: Node) => [String(property.key.name ?? property.key.value), matcherValue(property.value, scope, seen)]))
+  }
+
+  // Official 2.1.329's JSON form of a hook's matcher (its yFl): null where the scan cannot read a part.
+  function matcherJson(node: Node, scope: Scope, seen = new Set<Binding>()): unknown {
+    const value = diagnosticNode(node, scope, seen)
+    if (!value) return null
+    node = value.node; scope = value.scope; seen = value.seen
+    if (node.type === 'Literal') {
+      if (node.regex) return { regex: node.regex.pattern, flags: node.regex.flags }
+      return node.bigint !== undefined || (typeof node.value === 'number' && !Number.isFinite(node.value)) ? null : { is: node.value }
+    }
+    if (node.type === 'TemplateLiteral' && node.expressions.length === 0 && node.quasis[0]?.value.cooked != null) return { is: node.quasis[0].value.cooked }
+    if (node.type === 'ArrayExpression') return { anyOf: node.elements.map((item: Node | null) => item === null ? null : matcherJson(item, scope, seen)) }
+    if (node.type !== 'ObjectExpression' || node.properties.some((property: Node) => property.type !== 'Property' || property.computed)) return null
+    return { has: Object.fromEntries(node.properties.map((property: Node) => [String(property.key.name ?? property.key.value), matcherJson(property.value, scope, seen)])) }
+  }
+
   function diagnosticMatcher(node: Node, scope: Scope, seen = new Set<Binding>()): string {
     const value = diagnosticNode(node, scope, seen)
     if (!value) return '?'
@@ -529,11 +898,211 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
     return event
   }
 
-  function visitFunction(node: Node, scope: Scope, roles: (Capability | undefined)[] = [], event?: string, handler = false) {
-    if (handler && (event === 'turn.step' || event === 'process.spawn')) {
-      if (!node.async || !node.generator) fail(path, `${event} handlers must be async generators`)
-    } else if (roles.length && node.generator) fail(path, 'generator register/handlers are unsupported')
-    const inner = cachedScope(node, scope, JSON.stringify([event, handler, roles]), () => {
+  function patternNames(pattern: Node | null | undefined, names: string[] = []): string[] {
+    if (pattern?.type === 'Identifier') names.push(pattern.name)
+    else if (pattern?.type === 'AssignmentPattern') patternNames(pattern.left, names)
+    else if (pattern?.type === 'RestElement') patternNames(pattern.argument, names)
+    else if (pattern?.type === 'ArrayPattern') for (const item of pattern.elements) patternNames(item, names)
+    else if (pattern?.type === 'ObjectPattern') {
+      for (const property of pattern.properties) patternNames(property.type === 'RestElement' ? property.argument : property.value, names)
+    }
+    return names
+  }
+
+  // Whether node opens a scope of its own that declares name again.
+  function redeclares(node: Node, name: string): boolean {
+    const declared = (item: Node, kinds: string[]) => item.type === 'VariableDeclaration' && kinds.includes(item.kind) &&
+      item.declarations.some((declarator: Node) => patternNames(declarator.id).includes(name))
+    const lexical = (statements: Node[]) => statements.some(statement => declared(statement, ['let', 'const']) ||
+      (['FunctionDeclaration', 'ClassDeclaration'].includes(statement.type) && statement.id?.name === name))
+    const hoisted = (item: Node): boolean => !isFunction(item) && (declared(item, ['var']) || children(item).some(hoisted))
+    if (isFunction(node)) {
+      return (node.type !== 'FunctionDeclaration' && node.id?.name === name) ||
+        node.params.some((param: Node) => patternNames(param).includes(name)) || children(node.body).some(hoisted)
+    }
+    if (node.type === 'BlockStatement' || node.type === 'StaticBlock') return lexical(node.body)
+    if (node.type === 'SwitchStatement') return lexical(node.cases.flatMap((item: Node) => item.consequent))
+    if (node.type === 'CatchClause') return patternNames(node.param).includes(name)
+    if (['ForStatement', 'ForInStatement', 'ForOfStatement'].includes(node.type)) return declared(node.init ?? node.left ?? { type: '' }, ['let', 'const'])
+    return false
+  }
+
+  // Official 2.1.329 refuses any declaration, at any depth, of the name a hook or helper receives $ or next by.
+  const shadowChecked = new Map<Node, Set<string>>()
+  function refuseShadow(body: Node, name: string, holds: 'holds $' | 'next') {
+    const names = shadowChecked.get(body) ?? new Set<string>()
+    if (names.has(name)) return
+    shadowChecked.set(body, names.add(name))
+    const ids = (pattern: Node | null | undefined, found: Node[] = []): Node[] => {
+      if (pattern?.type === 'Identifier') found.push(pattern)
+      else if (pattern?.type === 'AssignmentPattern') ids(pattern.left, found)
+      else if (pattern?.type === 'RestElement') ids(pattern.argument, found)
+      else if (pattern?.type === 'ArrayPattern') for (const item of pattern.elements) ids(item, found)
+      else if (pattern?.type === 'ObjectPattern') {
+        for (const property of pattern.properties) ids(property.type === 'RestElement' ? property.argument : property.value, found)
+      }
+      return found
+    }
+    const walk = (node: Node) => {
+      const declared = isFunction(node) ? [...ids(node.id), ...node.params.flatMap((param: Node) => ids(param))]
+        : node.type === 'VariableDeclarator' ? ids(node.id)
+        : node.type === 'CatchClause' ? ids(node.param)
+        : node.type === 'ClassDeclaration' || node.type === 'ClassExpression' ? ids(node.id) : []
+      const again = declared.find(id => id.name === name)
+      if (again) {
+        fail(path, holds === 'next'
+          ? `"${name}" (the continuation) is declared again (shadowed); rename the inner binding`
+          : `"${name}" (which holds $) is declared again (shadowed)`, again)
+      }
+      for (const child of children(node)) walk(child)
+    }
+    walk(body)
+  }
+
+  // Official 2.1.329 lets an engine.create hook only call its next, read a non-to member of it, or call next.to.
+  function refuseNextValues(body: Node, name: string) {
+    const walk = (node: Node, parent: Node | undefined, grandparent: Node | undefined) => {
+      if (node.type === 'Identifier' && node.name === name && !(parent?.type === 'MemberExpression' && parent.property === node && !parent.computed) &&
+        !(parent?.type === 'Property' && parent.key === node && !parent.computed && !parent.shorthand)) {
+        if (parent?.type === 'CallExpression' && parent.callee === node && !parent.optional) return
+        if (parent?.type === 'MemberExpression' && parent.object === node) {
+          if (parent.computed) {
+            if (parent.property.type === 'Literal' && typeof parent.property.value === 'string' && parent.property.value !== 'to') return
+            fail(path, `a computed member access on "${name}" (it may reach next.to)`, parent)
+          }
+          if (parent.property.name !== 'to') return
+          if (parent.optional) fail(path, 'next.to is reached through optional chaining', parent)
+          const call = grandparent
+          if (!(call?.type === 'CallExpression' && call.callee === parent && !call.optional)) {
+            fail(path, 'next.to is used as a value (bound, passed or read) instead of called as next.to(e, "<tier>")', parent)
+          }
+          return
+        }
+        fail(path, `"${name}" is passed on or bound inside an engine.create hook (its value is $)`, node)
+      }
+      for (const child of children(node)) walk(child, node, parent)
+    }
+    walk(body, undefined, undefined)
+  }
+
+  // Official 2.1.329 checks a hook's next syntactically: each use of the name itself, wherever it flows after that.
+  function refuseNextForms(body: Node, name: string) {
+    const continued = tiers.filter(tier => tier !== 'prepend')
+    const hint = 'next.to is reached only on the hook\'s own next'
+    const walk = (node: Node, parent: Node | undefined, grandparent: Node | undefined) => {
+      if (node.type === 'Identifier' && node.name === name && !(parent?.type === 'MemberExpression' && parent.property === node && !parent.computed) &&
+        !(['Property', 'MethodDefinition', 'PropertyDefinition'].includes(parent?.type) && parent.key === node && !parent.computed && !parent.shorthand)) {
+        if (parent?.type === 'MemberExpression' && parent.object === node) {
+          if (parent.computed) {
+            if (parent.property.type === 'Literal' && typeof parent.property.value === 'string' && parent.property.value !== 'to') return
+            fail(path, `a computed member access on "${name}" (it may reach next.to)`, parent)
+          }
+          if (parent.property.name !== 'to') return
+          if (parent.optional) fail(path, 'next.to is reached through optional chaining', parent)
+          const call = grandparent
+          if (!(call?.type === 'CallExpression' && call.callee === parent && !call.optional)) {
+            fail(path, 'next.to is used as a value (bound, passed or read) instead of called as next.to(e, "<tier>")', parent)
+          }
+          const tier = call.arguments[1]
+          if (call.arguments.length > 2) fail(path, 'next.to is called with more than (e, "<tier>")', call)
+          if (tier?.type !== 'Literal' || typeof tier.value !== 'string') {
+            fail(path, 'next.to names its tier other than as a string literal (a variable, a template or an expression)', call)
+          }
+          if (!continued.includes(tier.value)) {
+            fail(path, `next.to names "${tier.value}", which is not a tier a dispatch continues at (${continued.join(', ')})`, call)
+          }
+          nextTiers.add(tier.value)
+          return
+        }
+        if (parent?.type === 'VariableDeclarator' && parent.init === node) {
+          if (parent.id.type === 'Identifier') fail(path, `"${name}" (the hook's next) is bound to another name; ${hint}`, parent)
+          if (parent.id.type !== 'ObjectPattern') fail(path, 'next is destructured other than into an object pattern of plain keys', parent)
+          for (const property of parent.id.properties) {
+            if (property.type === 'RestElement') fail(path, 'a rest of next (it holds next.to)', property)
+            if (property.computed || property.key.type !== 'Identifier') fail(path, 'a computed or quoted key destructured from next', property)
+            if (property.key.name === 'to') {
+              fail(path, `next.to is destructured from next; it is reached only as next.to(e, "<tier>") on the hook's own next`, property)
+            }
+          }
+        }
+        if (parent?.type === 'AssignmentExpression' && parent.right === node) {
+          fail(path, `"${name}" (the hook's next) is assigned to another name; ${hint}`, parent)
+        }
+        return
+      }
+      for (const child of children(node)) walk(child, node, parent)
+    }
+    walk(body, undefined, undefined)
+  }
+
+  // Official 2.1.329 takes a noun of $ only as $.noun.event(...) and $.plugin only as $.plugin.<name>;
+  // the value of next(e) at engine.create is held to the same.
+  const membersChecked = new Map<Node, Set<string>>()
+  function refuseMemberValues(nodes: Node[], name: string, beneath = false) {
+    const walk = (node: Node) => {
+      if (redeclares(node, name)) return
+      if (node.type === 'Identifier' && node.name === name) {
+        let use = node
+        let parent = parents.get(use)
+        while (parent?.type === 'AwaitExpression') parent = parents.get(use = parent)
+        if (beneath && parent?.type === 'VariableDeclarator' && parent.init === use && parent.id.type === 'ObjectPattern') {
+          for (const property of parent.id.properties) if (property.value?.type === 'Identifier') refuseReads(nodes, property.value.name, parent.id)
+        }
+        if (parent?.type !== 'MemberExpression' || parent.object !== use) return
+        if (parent.computed || parent.optional) fail(path, 'a computed or optional member access on $', parent)
+        if (parent.property.type !== 'Identifier') fail(path, 'a member access on $ that is not a name', parent)
+        const noun = parent.property.name
+        const member = parents.get(parent)
+        const named = member?.type === 'MemberExpression' && member.object === parent && !member.computed && !member.optional &&
+          member.property.type === 'Identifier'
+        if (noun === 'plugin') {
+          if (named) return
+          fail(path, '$.plugin is used other than as $.plugin.name or $.plugin.root', parent)
+        }
+        if (!named) fail(path, `$.${noun} is used as a value (a noun of $ bound, passed or read)`, parent)
+        const call = parents.get(member)
+        if (call?.type !== 'CallExpression' || call.callee !== member || call.optional) {
+          fail(path, `$.${noun}.${member.property.name} is used as a value (an event of $ bound, passed or read) instead of called`, member)
+        }
+        return
+      }
+      for (const child of children(node)) walk(child)
+    }
+    for (const node of nodes) {
+      const names = membersChecked.get(node) ?? new Set<string>()
+      if (names.has(name)) continue
+      membersChecked.set(node, names.add(name))
+      walk(node)
+    }
+  }
+
+  // A noun destructured from next(e) at engine.create is withheld, and official 2.1.329 refuses any read of it.
+  function refuseReads(nodes: Node[], name: string, declaration: Node) {
+    const walk = (node: Node) => {
+      if (node === declaration || redeclares(node, name)) return
+      const parent = parents.get(node)
+      const named = (parent?.type === 'MemberExpression' && parent.property === node && !parent.computed) ||
+        (['Property', 'MethodDefinition', 'PropertyDefinition'].includes(parent?.type) && parent.key === node && !parent.computed && !parent.shorthand)
+      if (node.type === 'Identifier' && node.name === name && !named) {
+        fail(path, `"${name}", destructured from $ at engine.create, is read (a noun bound to a name); leave it unread or call it as $.noun.event(...)`, node)
+      }
+      for (const child of children(node)) walk(child)
+    }
+    nodes.forEach(walk)
+  }
+
+  // Official 2.1.329 checks only the async generator form, and only on a hook or .catch handler; a plain generator passes.
+  function visitFunction(node: Node, scope: Scope, declared: (Capability | undefined)[] = [], event?: string, handler: false | 'the hook' | 'the .catch handler' = false) {
+    // Outside engine.create, a hook's next is checked by refuseNextForms alone and is not tracked as a capability.
+    const formsOnly = !!handler && event !== 'engine.create' && declared[2]?.role === 'next' && node.params[2]?.type === 'Identifier'
+    const roles = formsOnly ? declared.map((value, index) => index === 2 ? undefined : value) : declared
+    if (handler) {
+      const streaming = event === 'turn.step' || event === 'process.spawn'
+      const asyncGenerator = node.async === true && node.generator === true
+      if (streaming && !asyncGenerator) fail(path, `${handler} on "${event}" is not an async generator: ${event} streams, so it takes async function* ($, e, next) { ... }, which yields the chunks and returns the result`)
+      if (!streaming && asyncGenerator) fail(path, `${handler} on "${event}" is an async generator: only a streaming event named as itself (turn.step, process.spawn) takes one; this pattern takes ($, e, next) => result`)
+    }
+    const inner = cachedScope(node, scope, JSON.stringify([event, !!handler, roles]), () => {
       const bindings = new Map<string, Binding>()
       if (node.id) bindings.set(node.id.name, { role: registers.has(node) ? 'register' : null, fn: { node, scope, path } })
       for (let i = 0; i < node.params.length; i++) {
@@ -545,6 +1114,19 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
       }
       return [...scope, bindings]
     })
+    node.params.forEach((param: Node, index: number) => {
+      if (roles[index]?.role === 'engine' && !roles[index]!.members.length && param.type === 'Identifier') refuseMemberValues([node.body], param.name)
+      if ((roles[index]?.role === 'engine' || roles[index]?.role === 'next') && !roles[index]!.members.length && param.type === 'Identifier') {
+        refuseShadow(node.body, param.name, roles[index]!.role === 'engine' ? 'holds $' : 'next')
+      }
+      if (handler && event === 'engine.create' && roles[index]?.role === 'next' && !roles[index]!.members.length && param.type === 'Identifier') {
+        refuseNextValues(node.body, param.name)
+      }
+    })
+    if (formsOnly) {
+      refuseShadow(node.body, node.params[2].name, 'next')
+      refuseNextForms(node.body, node.params[2].name)
+    }
     if (collecting) {
       if (collectedFunctions.has(inner)) return
       collectedFunctions.add(inner)
@@ -553,7 +1135,7 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
     const outerReturningRegister = returningRegister
     const outerEngineReturns = engineReturns
     engineReturns = new Set()
-    returningEngine = handler && event === 'engine.create'
+    returningEngine = !!handler && event === 'engine.create'
     returningRegister = registers.has(node)
     for (const param of node.params) visitPattern(param, inner, event)
     if ((returningEngine || returningRegister) && node.body.type !== 'BlockStatement') {
@@ -594,15 +1176,22 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
     const handler = node.arguments.at(-1) as Node
     const resolved = isFunction(handler) ? undefined : resolveValue(handler, scope)
     const helper = resolved && !resolved.members.length && resolved.binding.fn
-    if (!isFunction(handler) && (!helper || helper.scope.length !== 1 || helper.node.type !== 'FunctionDeclaration'))
-      fail(path, 'on handler must be an inline function or a function declared at the top of its file (possibly imported)')
+    // Official 2.1.329 takes a function declaration or a top-level const bound to a function, never let or var.
+    if (!isFunction(handler) && (!helper || helper.scope.length !== 1 || (handler.type === 'Identifier' && lookup(handler.name, scope)?.writes)))
+      fail(path, handler.type === 'Identifier'
+        ? `the hook "${handler.name}" is not a function declared at the top of this file (a function declaration, or a const bound to a function), nor imported from one of the module's own files`
+        : 'on handler must be an inline function or a function declared at the top of its file (possibly imported)')
     events.add(event)
-    if (!collecting) registrationDescriptions.set(node, { event, ...(node.arguments.length === 3 ? { matcher: node.arguments[1] } : {}), scope })
+    if (!collecting) {
+      const parent = parents.get(node)
+      const hasCatch = parent?.type === 'MemberExpression' && parent.object === node && !parent.computed && parent.property.type === 'Identifier' && parent.property.name === 'catch'
+      registrationDescriptions.set(node, { event, ...(node.arguments.length === 3 ? { matcher: node.arguments[1] } : {}), scope, hasCatch, handler: isFunction(handler) ? handler : helper ? helper.node : undefined })
+    }
     const callerPath = path
     try {
       if (helper) path = helper.path
       visitFunction(helper?.node ?? handler, helper?.scope ?? scope,
-        [{ role: 'engine', members: [] }, undefined, { role: 'next', members: [] }], event, true)
+        [{ role: 'engine', members: [] }, undefined, { role: 'next', members: [] }], event, 'the hook')
     } finally { path = callerPath }
     return event
   }
@@ -613,9 +1202,7 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
     const parts = value.members
     if (parts.length !== 2) fail(path, 'capabilities require static $.noun.method calls; computed/optional access is unsupported')
     const [noun, method] = parts as [string, string]
-    if (reserved.has(noun) || reserved.has(method) || (coreNouns.has(noun) && !supportedCalls.has(`${noun}.${method}`) && !scanOnlyCalls.has(`${noun}.${method}`))) {
-      fail(path, `unsupported core capability ${noun}.${method}`)
-    }
+    // Official 2.1.329 scans any $.noun.method; one the table lacks, $.clock.constructor included, fails when the hook calls it.
     return `${noun}.${method}`
   }
 
@@ -648,7 +1235,29 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
     return !!value && ['engine', 'beneath'].includes(value.role) && !value.members.length
   }
 
+  function isItself(node: Node | undefined, scope: Scope): boolean {
+    const value = node && capabilityValue(node, scope)
+    return !!value && value.role === 'engine' && !value.members.length
+  }
+
+  // Official 2.1.329 takes $ only as $.noun.event(...), $.plugin or the argument of a plain helper call.
+  function refuseItself(node: Node): never {
+    let use = node
+    let parent = parents.get(use)
+    while (parent?.type === 'AwaitExpression') parent = parents.get(use = parent)
+    const how = parent?.type === 'CallExpression' || parent?.type === 'NewExpression'
+      ? parent.callee === use ? 'called' : 'passed as an argument'
+      : parent === undefined ? 'used' : itselfUses[parent.type] ?? `used in a ${parent.type}`
+    fail(path, `$ itself is ${how} (bound, passed, spread, returned or read)`, node)
+  }
+
   function visit(node: Node | null | undefined, scope: Scope, event?: string, standalone = false) {
+    const outer = at
+    if (node?.loc) at = node
+    try { visitNode(node, scope, event, standalone) } finally { at = outer }
+  }
+
+  function visitNode(node: Node | null | undefined, scope: Scope, event?: string, standalone = false) {
     if (!node) return
     if (registers.has(node)) {
       if (!node.params.length) fail(path, 'register requires an on parameter')
@@ -673,7 +1282,7 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
           visitPattern(item.id, scope, event)
           if ((node.kind === 'let' || node.kind === 'var') && item.init) captureWrite(item.id, item.init, item, scope)
           const alias = ['const', 'let', 'var'].includes(node.kind) && item.id.type === 'Identifier' && item.init && capabilityValue(item.init, scope)
-          if (alias && ['engine', 'beneath', 'next'].includes(alias.role)) {
+          if (alias && ['engine', 'beneath', 'next'].includes(alias.role) && !isItself(item.init, scope)) {
             if ((alias.role === 'next' && !['', 'to', 'is'].includes(alias.members.join('.'))) ||
               (alias.role !== 'next' && alias.members.length > 2)) visit(item.init, scope, event)
           } else visit(item.init, scope, event)
@@ -740,7 +1349,7 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
         if (!directCapture) visit(assigned, scope, event)
         if (directCapture && standalone) {
           const value = capabilityValue(node.right, scope)
-          if (value && ['engine', 'beneath', 'next'].includes(value.role) &&
+          if (value && ['engine', 'beneath', 'next'].includes(value.role) && !isItself(node.right, scope) &&
             (value.role === 'next' ? ['', 'to', 'is'].includes(value.members.join('.')) : value.members.length <= 2)) return
         }
         visit(node.right, scope, event)
@@ -749,7 +1358,7 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
       case 'BinaryExpression':
         if (!collecting && ['===', '!=='].includes(node.operator)) {
           for (const operand of [node.left, node.right]) {
-            if (!identityValue(operand, scope)) visit(operand, scope, event)
+            if (!identityValue(operand, scope) || isItself(operand, scope)) visit(operand, scope, event)
           }
           return
         }
@@ -764,10 +1373,18 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
           if (['Object', 'globalThis', 'self', 'window'].includes(node.name) && !lookup(node.name, scope)) builtinObjectChanged = true
           return
         }
-        if (capabilityValue(node, scope)) fail(path, `capability alias/escape of ${node.name} is unsupported; use const aliases or statically bound helpers`)
-        if (['eval', 'Function', 'require', 'arguments'].includes(node.name)) fail(path, `${node.name} and dynamic code/module loading are unsupported`)
+        if (capabilityValue(node, scope)) {
+          let use = node
+          let parent = parents.get(use)
+          while (parent?.type === 'AwaitExpression') parent = parents.get(use = parent)
+          if (isItself(node, scope) && !(parent?.type === 'MemberExpression' && parent.object === use)) refuseItself(node)
+          const message = `capability alias/escape of ${node.name} is unsupported; use const aliases or statically bound helpers`
+          if (capabilityValue(node, scope)?.role !== 'beneath') fail(path, message)
+          failEngineSpelling(path, message)
+        }
+        if (node.name === 'arguments') fail(path, `${node.name} and dynamic code/module loading are unsupported`)
         return
-      case 'ImportExpression': fail(path, 'dynamic import is unsupported; use static relative imports')
+      case 'ImportExpression': fail(path, 'a dynamic import(); a hooks module imports its own files with an import declaration, as in import { name } from "./file.js"')
       case 'MetaProperty': fail(path, 'import.meta is unsupported')
       case 'CallExpression': {
         if (roleOf(node.callee, scope) === 'on') {
@@ -784,7 +1401,7 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
           const hookEvent = registration(callee.object, scope)!
           if (hookEvent === 'engine.create') fail(path, 'engine.create catch is unsupported')
           if (node.arguments.length !== 1 || !isFunction(node.arguments[0])) fail(path, 'catch requires one inline handler')
-          visitFunction(node.arguments[0], scope, [{ role: 'engine', members: [] }, undefined, { role: 'next', members: [] }], hookEvent, true)
+          visitFunction(node.arguments[0], scope, [{ role: 'engine', members: [] }, undefined, { role: 'next', members: [] }], hookEvent, 'the .catch handler')
           return
         }
         const stateOperation = stateHelper(node, scope)
@@ -830,15 +1447,18 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
         if (!builtinObjectChanged && !lookup('Object', scope) && !node.optional &&
           callee.type === 'MemberExpression' && !callee.computed && !callee.optional &&
           callee.object.type === 'Identifier' && callee.object.name === 'Object' && callee.property.name === 'isFrozen' &&
-          node.arguments.length === 1 && identityValue(node.arguments[0], scope)) return
+          node.arguments.length === 1 && identityValue(node.arguments[0], scope) && !isItself(node.arguments[0], scope)) return
+        if (isItself(callee, scope)) refuseItself(callee)
         const calleeCapability = capabilityValue(callee, scope)
         if (event === 'engine.create' && calleeCapability?.role === 'next' &&
           ['', 'to'].includes(calleeCapability.members.join('.')) &&
           !engineNextBindings.has(node) && !engineReturns.has(node)) {
-          fail(path, 'engine.create next result escape is unsupported; bind const identifier = await next(input)')
+          failEngineSpelling(path, 'engine.create next result escape is unsupported; bind const identifier = await next(input)')
         }
         const argumentsRoles = node.arguments.map((argument: Node) => capabilityValue(argument, scope))
         if (argumentsRoles.some(Boolean)) {
+          const passed = node.arguments.find((argument: Node) => isItself(argument, scope))
+          if (passed && (callee.type !== 'Identifier' || node.optional)) refuseItself(passed)
           const value = resolveValue(callee, scope)
           const helper = value && !value.members.length && value.binding.fn
           if (!helper || value.binding.role || node.optional || node.arguments.some((argument: Node) => argument.type === 'SpreadElement') ||
@@ -869,6 +1489,8 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
           recordCall(call)
           scanEnvironment(call, node)
           scanState(call, node, scope)
+          scanWasm(call, node)
+          if (urlCallSpellings.includes(call)) urlCalls.push({ call, node, scope })
         } else if (roleOf(callee, scope) === 'next') {
           if (node.optional || node.arguments.length !== 1) fail(path, 'next requires one input and a non-optional call')
         } else if (capabilityValue(callee, scope)?.role === 'next') {
@@ -897,8 +1519,10 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
         if ((node.computed || node.optional) && capabilityValue(node.object, scope)) fail(path, 'computed/optional capability access is unsupported; next.to requires a literal tier')
         if (['engine', 'beneath'].includes(roleOf(node.object, scope) ?? '') &&
           !node.computed && !node.optional && node.property.name === 'plugin') return
+        // At engine.create official 2.1.329 leaves any other read of next to the hook's form check.
         if (roleOf(node.object, scope) === 'next' && !node.computed && !node.optional &&
-          ['signal', 'event', 'origin', 'trace', 'budget', 'error', 'called'].includes(node.property.name)) return
+          (['signal', 'event', 'origin', 'trace', 'budget', 'error', 'called'].includes(node.property.name) ||
+            (event === 'engine.create' && node.property.name !== 'to'))) return
         visit(node.object, scope, event)
         if (node.computed) visit(node.property, scope, event)
         return
@@ -948,7 +1572,7 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
       }
     }
     const value = exported(module, 'register', new Set())
-    if (!value?.binding.fn) fail(path, 'entrypoint must export a named register function')
+    if (!value?.binding.fn) fail(path, 'no export named register (export function register(on, options) {...})')
     if (value.binding.fn.path !== module) fail(path, 're-exported register is unsupported; define register in the entrypoint')
     registers.add(value.binding.fn.node)
     value.binding.role = 'register'
@@ -1001,10 +1625,46 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
   const telemetryRegistrations = [...registrationDescriptions.values()].filter(({ event }) => event.startsWith('telemetry.'))
   const streams = new Set(telemetryRegistrations.flatMap(({ event, matcher }) => streamsOf(matcher, event)))
   const telemetry = telemetryRegistrations.length ? telemetryStreams.filter(stream => streams.has(stream)) : undefined
-  return { events, calls, env, state, nextTiers, telemetry, validation: {
-    registrations: [...registrationDescriptions.values()].map(({ event, matcher, scope }) => matcher === undefined ? event : `${event}${diagnosticMatcher(matcher, scope)}`),
+  const hosts = urlHosts()
+  return { events, calls, env, state, nextTiers, telemetry, wasm, hosts, engineSpelling, validation: {
+    registrations: [...registrationDescriptions.values()].map(({ event, matcher, scope }) => {
+      const registration = matcher === undefined ? event : `${event}${diagnosticMatcher(matcher, scope)}`
+      const keys = defaultMatcherKeys(event, matcher, scope)
+      return keys.length ? `${registration} (default matcher key: ${keys.join(', ')})` : registration
+    }),
+    ...renderMatcherFindings([...registrationDescriptions.values()].flatMap(({ event, matcher, scope, handler }) => event === 'ui.render' && matcher !== undefined
+      ? [{ registration: `${event}${diagnosticMatcher(matcher, scope)}`, matcher: matcherValue(matcher, scope), reachesNext: handler === undefined || hookReachesNext(handler) }]
+      : [])),
+    hooks: [...registrationDescriptions.values()].map(({ event, matcher, scope, hasCatch }) => ({
+      pattern: event,
+      matcher: matcher === undefined ? { has: {} } : matcherJson(matcher, scope),
+      defaultKeys: defaultMatcherKeys(event, matcher, scope),
+      isGate: isGate(event),
+      hasCatch,
+    })),
+    gates: [...registrationDescriptions.values()].filter(({ event }) => isGate(event)).map(({ event, matcher, scope, hasCatch }) => ({
+      pattern: event,
+      registration: matcher === undefined ? event : `${event}${diagnosticMatcher(matcher, scope)}`,
+      hasCatch,
+    })),
     helperCalls: Object.fromEntries([...callsVia].filter(([call]) => !directCalls.has(call)).map(([call, via]) => [call, [...via].sort()])),
   } }
+}
+
+// Official 2.1.329's events and whether a hook on each can refuse it (a gate); a pattern no known event matches counts as one.
+const eventGates: Record<string, boolean> = Object.fromEntries([
+  ...['tool.call', 'tool.check', 'tool.judge', 'tool.run', 'tool.offer', 'agent.offer', 'agent.spawn', 'agent.report', 'prompt.submit', 'prompt.mention',
+    'command.run', 'config.set', 'telemetry.log', 'telemetry.mark', 'plugin.register', 'session.receive', 'session.append', 'session.send',
+    'session.compact', 'ui.scroll', 'ui.focus'].map(event => [event, true]),
+  ...['tool.describe', 'prompt.fill', 'prompt.suggest', 'prompt.edit', 'prompt.change', 'prompt.autocomplete', 'prompt.section', 'prompt.context',
+    'prompt.attachment', 'prompt.compose', 'command.describe', 'config.describe', 'skill.prompt', 'attribution.text', 'session.start', 'session.attach',
+    'session.detach', 'session.measure', 'session.stop', 'session.end', 'turn.start', 'turn.step', 'turn.complete', 'ui.render', 'ui.resolve', 'ui.press',
+    'ui.input', 'ui.select', 'ui.message', 'ui.fault', 'ui.pointer', 'engine.create'].map(event => [event, false]),
+])
+
+function isGate(pattern: string): boolean {
+  const events = isModBroadEventPattern(pattern) ? Object.keys(eventGates).filter(event => matchesModEventPattern(pattern, event)) : [pattern]
+  return events.length === 0 || events.some(event => eventGates[event] !== false)
 }
 
 function within(root: string, path: string): boolean {
@@ -1035,7 +1695,9 @@ export function validateModRegistrations(
   })
 }
 
-export async function loadModDeclaration(input: {
+type ModLoadInput = {
+  /** Validate's reading: the engine.create hook in its one form, past the spellings official loads. */
+  readsEngineForm?: boolean
   name: string
   storageId: string
   version?: string
@@ -1045,7 +1707,20 @@ export async function loadModDeclaration(input: {
   options?: ModInput
   fingerprintOptions?: ModInput
   tier?: ModTier
-}): Promise<ModDeclaration> {
+  /** Validate's record of the files official 2.1.329 tries for each relative import, and the specifiers it reads. */
+  trace?: { tried: Set<string>; specifiers: string[] }
+}
+
+export async function loadModDeclaration(input: ModLoadInput): Promise<ModDeclaration> {
+  try {
+    return await readModDeclaration(input)
+  } catch (error) {
+    if (error instanceof ModLoadError) throw new ModLoadError(`${input.name}: ${error.message}`)
+    throw error
+  }
+}
+
+async function readModDeclaration(input: ModLoadInput): Promise<ModDeclaration> {
   const root = resolve(input.pluginRoot)
   const rootReal = await realpath(root)
   const entrypoints = input.entrypoints.map(path => {
@@ -1102,11 +1777,30 @@ export async function loadModDeclaration(input: {
   }
   let bytes = 0
   async function resolveModule(from: string, specifier: string, description: string): Promise<string> {
+    const trace = input.trace
+    if (description !== 'relative import' || !trace) return findModule(from, specifier, description)
+    trace.specifiers.push(specifier)
+    const base = ['.', '..', './', '../'].includes(specifier) ? resolve(from, '..', specifier, 'index') : resolve(from, '..', specifier)
+    const tried = [base]
+    for (const [written, emitted] of [['.js', ['.ts', '.tsx']], ['.jsx', ['.tsx']], ['.mjs', ['.mts']], ['.cjs', ['.cts']]] as const)
+      if (base.endsWith(written)) tried.push(...emitted.map(extension => base.slice(0, -written.length) + extension))
+    for (const extension of ['.ts', '.tsx', '.jsx', '.js', '.mjs', '.cjs', '.mts', '.cts']) tried.push(base + extension, `${base}${sep}index${extension}`)
+    let found: string | undefined
+    try {
+      return found = await findModule(from, specifier, description)
+    } finally {
+      for (const file of tried.slice(0, found === undefined ? tried.length : tried.indexOf(found) + 1 || tried.length)) trace.tried.add(file)
+    }
+  }
+  async function findModule(from: string, specifier: string, description: string): Promise<string> {
     if (specifier !== '.' && specifier !== '..' && !specifier.startsWith('./') && !specifier.startsWith('../')) {
       fail(from, `${description} must be relative: ${specifier}`)
     }
     const requested = resolve(from, '..', specifier)
-    if (!within(root, requested)) fail(from, `${description} is outside plugin root: ${specifier}`)
+    if (!within(root, requested)) {
+      if (description === 'relative import') importFail(from, specifier, `it is outside the plugin's folder (${root})`)
+      fail(from, `${description} is outside plugin root: ${specifier}`)
+    }
     const extension = extname(requested)
     const emittedExtension = extension === '.js' ? ['.ts', '.tsx'] : extension === '.jsx' ? ['.tsx'] : []
     const direct = extension ? [requested, ...emittedExtension.map(value => requested.slice(0, -extension.length) + value)] :
@@ -1117,20 +1811,34 @@ export async function loadModDeclaration(input: {
     for (const candidate of candidates) {
       try {
         const metadata = await stat(candidate)
-        if (metadata.isFile()) return candidate
+        // Official 2.1.329 skips a candidate that is a link out of the plugin's folder, as if no file were there.
+        if (metadata.isFile() && (description !== 'relative import' || within(rootReal, await realpath(candidate)))) return candidate
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT' && (error as NodeJS.ErrnoException).code !== 'ENOTDIR') throw error
       }
     }
+    if (description === 'relative import') importFail(from, specifier, `no such file under ${root}`)
     fail(from, `cannot resolve ${description} ${specifier}`)
   }
-  async function load(path: string) {
+  // Wording of official 2.1.329: an import a hooks module cannot follow names the importer by its path under the root.
+  function importFail(from: string, specifier: string, reason: string): never {
+    throw new ModLoadError(`cannot import "${specifier}" (from ${relative(root, from).split(sep).join('/') || from}): ${reason}`)
+  }
+  // Official 2.1.329 words a hooks module entrypoint it cannot read as `<plugin>: <path>: no such file` and the like.
+  async function load(path: string, entry = false) {
     if (seen.has(path)) return
     if (!within(root, path)) fail(path, 'path is outside plugin root')
-    const actual = await realpath(path)
-    if (!within(rootReal, actual)) fail(path, 'realpath is outside plugin root')
+    let actual: string
+    try {
+      actual = await realpath(path)
+    } catch (error) {
+      if (!entry) throw error
+      const code = (error as NodeJS.ErrnoException)?.code ?? 'EIO'
+      fail(path, code === 'EMFILE' || code === 'ENFILE' ? `not read, no file descriptor free (${code})` : 'no such file')
+    }
+    if (!within(rootReal, actual)) fail(path, entry ? `${actual} resolves outside the plugin's folder` : 'realpath is outside plugin root')
     if (!esmModuleExtensions.includes(extname(path))) fail(path, 'only TS/JS ESM files are supported')
-    if (!(await stat(actual)).isFile()) fail(path, 'module must be a regular file')
+    if (!(await stat(actual)).isFile()) fail(path, entry ? 'not a regular file' : 'module must be a regular file')
     if (seen.size >= 4096) fail(root, 'module graph exceeds 4096 files')
     seen.add(path)
     const file = await open(actual, 'r')
@@ -1156,9 +1864,18 @@ export async function loadModDeclaration(input: {
     try {
       const extension = extname(path)
       const syntax = extension === '.tsx' || extension === '.jsx' ? 'tsx' : 'ts'
-      compiled = transpilers[syntax].transformSync(source, syntax)
+      compiled = scannedAsWritten(path) ? source : transpilers[syntax].transformSync(source, syntax)
       program = parse(compiled, { ecmaVersion: 'latest', sourceType: 'module', locations: true }) as unknown as Node
-    } catch (error) { fail(path, `cannot parse/transpile module: ${error instanceof Error ? error.message : String(error)}`) }
+    } catch (error) {
+      // Wording of official 2.1.329: each error the transpiler lists, with its position.
+      const errors = (error as { errors?: unknown } | null)?.errors
+      const words = (Array.isArray(errors) ? errors : [error]).map(item => {
+        const { message, position } = (item ?? {}) as { message?: unknown; position?: { line?: unknown; column?: unknown } | null }
+        const text = message === undefined ? '' : String(message)
+        return typeof position?.line === 'number' && position.column !== undefined ? `${text} (line ${position.line}, column ${position.column})` : text
+      }).filter(Boolean).join('; ') || String(error)
+      throw new ModLoadError(`${path} does not parse: ${words}`)
+    }
     function clientSpecifier(node: Node): Node | undefined {
       if (node.type !== 'CallExpression') return
       const callee = node.callee
@@ -1195,6 +1912,13 @@ export async function loadModDeclaration(input: {
       return node.type === 'AwaitExpression' || (node.type === 'ForOfStatement' && node.await) || children(node).some(hasTopLevelAwait)
     }
     if (hasTopLevelAwait(program)) awaits.add(path)
+    // Official 2.1.329 resolves every import of a file together, so validate records the files each one tries even
+    // when a sibling import fails.
+    const specifiers = program.body.flatMap(statement =>
+      ['ImportDeclaration', 'ExportNamedDeclaration', 'ExportAllDeclaration'].includes(statement.type) && statement.source ? [statement.source.value as string] : [])
+      .filter(specifier => specifier !== 'claude-code')
+    if (input.trace && specifiers.every(specifier => specifier === '.' || specifier === '..' || specifier.startsWith('./') || specifier.startsWith('../')))
+      await Promise.allSettled(specifiers.map(specifier => resolveModule(path, specifier, 'relative import')))
     for (const statement of program.body) {
       if (!['ImportDeclaration', 'ExportNamedDeclaration', 'ExportAllDeclaration'].includes(statement.type) || !statement.source) continue
       const specifier = statement.source.value as string
@@ -1207,13 +1931,13 @@ export async function loadModDeclaration(input: {
         links.push({ from: path, specifier, to: 'claude-code' })
         continue
       }
-      if (specifier !== '.' && specifier !== '..' && !specifier.startsWith('./') && !specifier.startsWith('../')) fail(path, `bare/absolute imports are unsupported: ${specifier}`)
+      if (specifier !== '.' && specifier !== '..' && !specifier.startsWith('./') && !specifier.startsWith('../')) importFail(path, specifier, 'a hooks module imports its own files by relative path and "claude-code", nothing else')
       const to = await resolveModule(path, specifier, 'relative import')
       links.push({ from: path, specifier, to })
       await load(to)
     }
   }
-  for (const path of entrypoints) await load(path)
+  for (const path of entrypoints) await load(path, true)
   const hookPaths = new Set(seen)
   const declarations = [...clientDeclarations]
   clientDeclarations.length = 0
@@ -1243,7 +1967,12 @@ export async function loadModDeclaration(input: {
   for (const link of links) {
     if (awaits.has(link.to)) fail(link.to, 'top-level await in imported files is unsupported')
   }
-  const scanned = scan(new Map([...programs].filter(([path]) => hookPaths.has(path))), links, entrypoints)
+  const compiledLines = new Map(modules.filter(module => hookPaths.has(module.path) && !scannedAsWritten(module.path))
+    .map(module => [module.path, module.source.split('\n')]))
+  const scanned = scan(new Map([...programs].filter(([path]) => hookPaths.has(path))), links, entrypoints, compiledLines, input.readsEngineForm)
+  const entry = programs.get(entrypoints[0]!)
+  const form = input.readsEngineForm && entry ? engineFormOf(entry, entrypoints[0]!) : undefined
+  const engineForm = form?.isInForm === false ? { ...form, at: lineAt(form.line, compiledLines.get(form.file)) } : form
   for (const value of scanned.events) events.add(value)
   for (const value of scanned.calls) calls.add(value)
   for (const value of scanned.env.reads) env.reads.add(value)
@@ -1251,21 +1980,49 @@ export async function loadModDeclaration(input: {
   for (const [key, value] of scanned.state.reads) state.reads.set(key, value)
   for (const [key, value] of scanned.state.writes) state.writes.set(key, value)
   for (const value of scanned.nextTiers) nextTiers.add(value)
-  if (scanned.telemetry?.includes('anthropic') && tier !== 'builtin' && tier !== 'core')
-    fail(root, 'hooks module not loaded; its hooks stand on the telemetry stream "anthropic" (a matcher names it, or a telemetry hook names no "to" and so stands on every stream), which is for the plugins built into the CLI; name the collector on each telemetry hook: on("telemetry.log", { to: "collector" }, hook) (policy/scan)')
+  const telemetryRefusal = scanned.telemetry?.includes('anthropic') && tier !== 'builtin' && tier !== 'core'
+    ? 'its hooks stand on the telemetry stream "anthropic" (a matcher names it, or a telemetry hook names no "to" and so stands on every stream), which is for the plugins built into the CLI; name the collector on each telemetry hook: on("telemetry.log", { to: "collector" }, hook)'
+    : undefined
+  // Validate (the only reader of the engine form) reports the refusal and lists the module's notes; loading refuses it.
+  if (telemetryRefusal && !input.readsEngineForm) fail(root, `hooks module not loaded; ${telemetryRefusal} (policy/scan)`)
   const relativePath = (path: string) => relative(root, path).split(sep).join('/')
+  const wasmFiles = new Map<string, Set<string>>()
+  for (const { path, spelling, line } of scanned.wasm.literals) {
+    const refuse = (reason: string) => { throw refusal(path, line, compiledLines.get(path), `$.wasm.compile's path "${spelling}" ${reason}`) }
+    if (!spelling.startsWith('./') && !spelling.startsWith('../')) refuse('is not relative: spell it from this file ("./engine.wasm")')
+    if (!spelling.endsWith('.wasm')) refuse('does not end in .wasm')
+    const target = resolve(dirname(path), spelling)
+    if (!within(root, target) || target === root) refuse("leaves the plugin's folder")
+    const spellings = wasmFiles.get(relativePath(target)) ?? new Set<string>()
+    spellings.add(spelling)
+    wasmFiles.set(relativePath(target), spellings)
+  }
+  // A saved binary changes the declaration, so the mod reloads with it; a missing one hashes as null.
+  const wasmFile = async (path: string) => {
+    const hash = createHash('sha256')
+    try {
+      for await (const chunk of createReadStream(resolve(root, ...path.split('/')))) hash.update(chunk as Buffer)
+    } catch { return { path, spellings: [...wasmFiles.get(path)!].sort(), sha256: null } }
+    return { path, spellings: [...wasmFiles.get(path)!].sort(), sha256: hash.digest('hex') }
+  }
+  const wasm = wasmFiles.size || scanned.wasm.isMadeAtRunTime ? {
+    files: await Promise.all([...wasmFiles.keys()].sort((a, b) => a < b ? -1 : a > b ? 1 : 0).map(wasmFile)),
+    ...(scanned.wasm.isMadeAtRunTime ? { isMadeAtRunTime: true as const } : {}),
+  } : undefined
   // Absolute installation locations are plumbing, not declaration identity.
   const fingerprint = createHash('sha256').update(JSON.stringify({
     entrypoints: entrypoints.map(relativePath),
     modules: modules.map(module => ({ path: relativePath(module.path), source: module.source })).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
     clients: clients.map(client => ({ path: relativePath(client.path), module: client.module })).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
-    options: fingerprintOptions, tier,
+    options: fingerprintOptions, tier, ...(wasm ? { wasm } : {}),
   })).digest('hex')
   return {
     name: input.name, storageId: input.storageId, pluginRoot: root,
     ...(input.version === undefined ? {} : { version: input.version }),
     ...(input.isNative === true ? { isNative: true } : {}),
-    entrypoints, modules, links, ...(clients.length ? { clients } : {}), events: [...events], calls: [...calls].sort(), validation: scanned.validation,
+    entrypoints, modules, links, ...(clients.length ? { clients } : {}), ...(wasm ? { wasm } : {}), events: [...events], calls: [...calls].sort(),
+    ...(scanned.hosts ? { hosts: scanned.hosts } : {}),
+    validation: { ...scanned.validation, ...(engineForm && { engineForm }), ...(scanned.engineSpelling && { engineSpelling: scanned.engineSpelling }), ...(scanned.telemetry && { telemetry: scanned.telemetry }), ...(telemetryRefusal && { telemetryRefusal }) },
     ...(env.reads.size || env.writes.size ? { env: { reads: [...env.reads].sort(), writes: [...env.writes].sort() } } : {}),
     ...(state.reads.size || state.writes.size ? { state: {
       reads: [...state.reads.entries()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, value]) => value),

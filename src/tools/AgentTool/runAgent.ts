@@ -43,6 +43,8 @@ import type {
 } from '../../services/mcp/types.js'
 import type { Tool, Tools, ToolUseContext } from '../../Tool.js'
 import { killShellTasksForAgent } from '../../tasks/LocalShellTask/killShellTasks.js'
+import type { LocalAgentTaskState } from '../../tasks/LocalAgentTask/LocalAgentTask.js'
+import { updateTaskState } from '../../utils/task/framework.js'
 import type { Command } from '../../types/command.js'
 import type { AgentId } from '../../types/ids.js'
 import type { PermissionMode } from '../../types/permissions.js'
@@ -60,6 +62,8 @@ import type {
 } from '../../types/message.js'
 import { createAttachmentMessage, getDeferredToolsDeltaAttachment } from '../../utils/attachments.js'
 import { isClaudeInChromeMCPServer } from '../../utils/claudeInChrome/common.js'
+import { getProjectPathForConfig } from '../../utils/config.js'
+import { getGlobalClaudeFile } from '../../utils/env.js'
 import { AbortError } from '../../utils/errors.js'
 import { getDisplayPath } from '../../utils/file.js'
 import {
@@ -96,6 +100,7 @@ import {
   isRestrictedToPluginOnly,
   isSourceAdminTrusted,
 } from '../../utils/settings/pluginOnlyPolicy.js'
+import { isSettingSourceWorkspaceTrusted } from '../../utils/settings/workspaceTrust.js'
 import {
   asSystemPrompt,
   type SystemPrompt,
@@ -431,6 +436,30 @@ export function getAgentOptionsSubagentDepthForTesting(
   context: ToolUseContext,
 ): number | undefined {
   return context.options.subagentDepth
+}
+
+/**
+ * Whether an agent's frontmatter hooks may be registered. A project agent's
+ * definition file is workspace content: its hooks need the folder to be
+ * trusted, also in -p and SDK sessions (official 2.1.329).
+ */
+export function agentFrontmatterHooksAllowed(
+  agentDefinition: AgentDefinition,
+): boolean {
+  if (
+    isRestrictedToPluginOnly('hooks') &&
+    !isSourceAdminTrusted(agentDefinition.source)
+  ) {
+    return false
+  }
+  if (isSettingSourceWorkspaceTrusted(agentDefinition.source)) {
+    return true
+  }
+  logForDebugging(
+    `Skipping frontmatter hooks for agent '${agentDefinition.agentType.replace(/[\p{Cc}\p{Cf}\u2028\u2029]+/gu, ' ')}': the folder its definition file came from is not trusted (source: ${agentDefinition.source}). Run Claude Code in that folder once and accept the trust dialog, or set projects[${JSON.stringify(getProjectPathForConfig())}].hasTrustDialogAccepted: true in ${getGlobalClaudeFile()}.`,
+    { level: 'error' },
+  )
+  return false
 }
 
 /**
@@ -885,10 +914,7 @@ export async function* runAgent({
   // frontmatter-hook REGISTRATION here where source is known, rather than
   // blanket-blocking all session hooks at execution time (which would
   // also kill plugin agents' hooks).
-  const hooksAllowedForThisAgent =
-    !isRestrictedToPluginOnly('hooks') ||
-    isSourceAdminTrusted(agentDefinition.source)
-  if (agentDefinition.hooks && hooksAllowedForThisAgent) {
+  if (agentDefinition.hooks && agentFrontmatterHooksAllowed(agentDefinition)) {
     registerFrontmatterHooks(
       rootSetAppState,
       agentId,
@@ -1227,6 +1253,12 @@ export async function* runAgent({
       model: resolvedAgentModel,
     },
   ).catch((_err) => logForDebugging(`Failed to write agent metadata: ${_err}`))
+  // Its agent row reads the model and own directory off its task.
+  const ownCwd = worktreePath ?? cwd
+  updateTaskState<LocalAgentTaskState>(agentId, rootSetAppState, task =>
+    task.type !== 'local_agent' || (task.model === resolvedAgentModel && task.cwd === ownCwd)
+      ? task
+      : { ...task, model: resolvedAgentModel, ...(ownCwd !== undefined && { cwd: ownCwd }) })
 
   // Track the last recorded message UUID for parent chain continuity
   let lastRecordedUuid: UUID | null = newInitialMessages.findLast(isLoggableMessage)?.uuid ?? recordedParent

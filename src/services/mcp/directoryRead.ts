@@ -4,12 +4,31 @@ import {
   type ServerCapabilities,
 } from '@modelcontextprotocol/client'
 import { z } from 'zod/v4'
+import { isEnvTruthy } from '../../utils/envUtils.js'
 import { lazySchema } from '../../utils/lazySchema.js'
 import { logMCPDebug } from '../../utils/log.js'
 import type { ConnectedMCPServer } from './types.js'
 
 export const MCP_SKILLS_EXTENSION = 'io.modelcontextprotocol/skills'
 export const DIRECTORY_READ_MIME_TYPE = 'inode/directory'
+const SKILLS_PROTOCOL_VERSION = '2026-07-28'
+
+// Official builds keep MCP skills behind a remote flag that defaults off.
+export function isSkillOverMcpEnabled(): boolean {
+  return isEnvTruthy(process.env.CLAUDE_CODE_EXPERIMENTAL_SKILL_OVER_MCP)
+}
+
+export function servesMcpSkills(
+  client: Pick<ConnectedMCPServer, 'client' | 'capabilities'>,
+): boolean {
+  const version = client.client.getNegotiatedProtocolVersion?.()
+  return (
+    isSkillOverMcpEnabled() &&
+    client.capabilities.extensions?.[MCP_SKILLS_EXTENSION] !== undefined &&
+    version !== undefined &&
+    version >= SKILLS_PROTOCOL_VERSION
+  )
+}
 
 const MAX_DIRECTORY_READ_PAGES = 20
 const DEFAULT_MCP_REQUEST_TIMEOUT_MS = 30_000

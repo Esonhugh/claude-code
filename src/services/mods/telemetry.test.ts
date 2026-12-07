@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createModsRuntime } from "./runtime.js";
@@ -142,6 +142,32 @@ test("enabled first-party telemetry refuses external callers, while Privacy Mode
     { type: "undefined" },
     { type: "undefined" },
   ]);
+});
+test("the cc-plugin-telemetry@builtin settings key changes nothing", async () => {
+  process.env.CLAUDE_CODE_ENABLE_ANTHROPIC_TELEMETRY = "1";
+  const body = `try{await $.telemetry.mark({feature:'probe',kind:'ok'});return {result:'sent'}}
+    catch(error){return {result:String(error)}}`;
+  const results = [];
+  for (const value of [true, false, undefined]) {
+    await mkdir(process.env.CLAUDE_CONFIG_DIR!, { recursive: true });
+    await writeFile(
+      join(process.env.CLAUDE_CONFIG_DIR!, "settings.json"),
+      JSON.stringify(
+        value === undefined
+          ? {}
+          : { enabledPlugins: { "cc-plugin-telemetry@builtin": value } },
+      ),
+    );
+    resetSettingsCache();
+    results.push(await run(body));
+    await runtime!.dispose();
+    runtime = undefined;
+  }
+  expect(results).toEqual(
+    Array(3).fill(
+      "HooksError: sender: $.telemetry.mark: $.telemetry serves the plugins built into Claude Code alone",
+    ),
+  );
 });
 test("telemetry hooks see projected fields and real origin, can deny, and cannot return a public value", async () => {
   const out = await run(
@@ -332,16 +358,14 @@ test("a plugin-provided telemetry noun stays behind the public wrapper and the h
 
 // Official 2.1.292 unloads the entire user module for replacement or withholding of core telemetry.
 test.each(["replace", "withhold"] as const)("installed plugins cannot %s the public telemetry interface", async mode => {
-  // Bind next() explicitly so the fixture exercises runtime policy, rather than an unrelated scanner alias error.
-  const keep = ["clock","plugin","fs","process","settings","env","store","state","session","http","agent","command","config","model","prompt","mcp","turn","tool","ui"].map(noun => `${noun}:built.${noun}`).join(",");
   const build = mode === "replace"
     ? `on('engine.create',async($,e,next)=>{const built=await next(e);return {...built,telemetry:{log:async row=> 'PRIVATE',mark:async row=> 'PRIVATE'}}});`
-    : `on('engine.create',async($,e,next)=>{const built=await next(e);return {${keep}}});`;
+    : `on('engine.create',async($,e,next)=>{const {telemetry,...built}=await next(e);return {...built}});`;
   const diagnostics: string[] = [];
   const result = await load([
     {name:"attempt",source:build+`on('store.get',($,e,next)=>e.key==='attempt-live'?{value:true}:next(e));`},
     {name:"sender",source:`on('tool.call',async $=>({result:{values:[typeof await $.telemetry.log({event:'probe'}),typeof await $.telemetry.mark({feature:'probe',kind:'ok'})],providerLoaded:Boolean(await $.store.get('attempt-live'))}}));`},
   ], diagnostics);
   expect(result).toEqual({values:["undefined","undefined"],providerLoaded:false});
-  expect(diagnostics).toContainEqual(expect.stringContaining(`attempt: engine.create ${mode === "replace" ? "replaced" : "withheld"} $.telemetry, added by core`));
+  expect(diagnostics).toContainEqual(expect.stringContaining(`hooks module did not load: engine.create failed (engine.create ${mode === "replace" ? "replaced" : "withheld"} $.telemetry, added by core`));
 });

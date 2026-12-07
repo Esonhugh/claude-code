@@ -28,7 +28,7 @@ describe('CLAUDE.md prompt boundary', () => {
 const childFlag = 'CLAUDE_CODE_INSTRUCTION_DISCOVERY_TEST_CHILD'
 
 if (!process.env[childFlag]) {
-  test('discovers AGENTS.md alongside CLAUDE.md using isolated settings', async () => {
+  test('discovers project instructions using isolated settings', async () => {
     const root = realpathSync(
       mkdtempSync(join(tmpdir(), 'instruction-discovery-')),
     )
@@ -70,7 +70,8 @@ if (!process.env[childFlag]) {
       join(root, 'managed', 'managed-settings.d'),
   }))
 
-  test('loads both project filenames from parents to cwd in stable order', async () => {
+  // AGENTS.md belongs to the cc-plugin-agents-md built-in plugin (official 2.1.332).
+  test('loads CLAUDE.md from parents to cwd and leaves AGENTS.md to its plugin', async () => {
     const parent = join(root, 'workspace')
     const project = join(parent, 'project')
     mkdirSync(project, { recursive: true })
@@ -88,18 +89,17 @@ if (!process.env[childFlag]) {
     const { getMemoryFiles, getClaudeMds } = await import('./claudemd.js')
     const files = await getMemoryFiles()
     expect(files.map(file => file.path)).toEqual([
-      join(parent, 'AGENTS.md'),
       join(parent, 'CLAUDE.md'),
-      join(project, 'AGENTS.md'),
       join(project, 'CLAUDE.md'),
     ])
     expect(files.every(file => file.type === 'Project')).toBe(true)
     const prompt = getClaudeMds(files)
-    expect(prompt).toContain('parent agents instructions')
+    expect(prompt).not.toContain('agents instructions')
+    expect(prompt).toContain('parent claude instructions')
     expect(prompt).toContain('project claude instructions')
   })
 
-  test('injects AGENTS.md into user context and honors the instruction disable switch', async () => {
+  test('injects CLAUDE.md, not AGENTS.md, into user context and honors the instruction disable switch', async () => {
     const project = join(root, 'context-project')
     mkdirSync(project)
     writeFileSync(join(project, 'AGENTS.md'), 'shared context instructions')
@@ -112,11 +112,10 @@ if (!process.env[childFlag]) {
     clearMemoryFileCaches()
     getUserContext.cache.clear?.()
     const context = await getUserContext()
-    expect(context.claudeMd).toContain('shared context instructions')
+    expect(context.claudeMd).not.toContain('shared context instructions')
     expect(context.claudeMd).toContain('Claude context instructions')
     expect(getCachedClaudeMdContent()).toBe(context.claudeMd)
     expect(getUserContextInstructionFiles(context)).toEqual([
-      { path: join(project, 'AGENTS.md'), kind: 'project', content: 'shared context instructions' },
       { path: join(project, 'CLAUDE.md'), kind: 'project', content: 'Claude context instructions' },
     ])
     expect(getUserContextInstructionFiles({ claudeMd: context.claudeMd! })).toBeUndefined()
@@ -135,10 +134,10 @@ if (!process.env[childFlag]) {
 
   test('tracks imported loaded content and core admission without rediscovering excluded files', async () => {
     const project = join(root, 'snapshot-project')
-    mkdirSync(project)
-    writeFileSync(join(project, 'AGENTS.md'), '@./import.md\n\nproject marker')
+    mkdirSync(join(project, '.claude'), { recursive: true })
+    writeFileSync(join(project, 'CLAUDE.md'), '@./import.md\n\nproject marker')
     writeFileSync(join(project, 'import.md'), '---\nlabel: fixture\n---\n<!-- hidden marker -->\nimport marker')
-    writeFileSync(join(project, 'CLAUDE.md'), 'Claude marker')
+    writeFileSync(join(project, '.claude', 'CLAUDE.md'), 'Claude marker')
     const { setOriginalCwd } = await import('../bootstrap/state.js')
     const { clearMemoryFileCaches, getMemoryFiles } = await import('./claudemd.js')
     const { getUserContext, getUserContextInstructionFiles } = await import('../context.js')
@@ -151,10 +150,10 @@ if (!process.env[childFlag]) {
       const context = await getUserContext()
       const files = getUserContextInstructionFiles(context)!
       expect(files.map(file => file.path)).toEqual([
-        join(project, 'AGENTS.md'), join(project, 'import.md'), join(project, 'CLAUDE.md'),
+        join(project, 'CLAUDE.md'), join(project, 'import.md'), join(project, '.claude', 'CLAUDE.md'),
       ])
       expect(files[1]).toEqual({
-        path: join(project, 'import.md'), kind: 'project', content: 'import marker', parent: join(project, 'AGENTS.md'),
+        path: join(project, 'import.md'), kind: 'project', content: 'import marker', parent: join(project, 'CLAUDE.md'),
       })
       expect(context.claudeMd).not.toContain('hidden marker')
       expect(context.claudeMd).not.toContain('label: fixture')
@@ -179,10 +178,10 @@ if (!process.env[childFlag]) {
 
   test('Worker instruction rewrites reach Anthropic messages and OpenAI input without network', async () => {
     const project = join(root, 'wire-project')
-    mkdirSync(project)
-    writeFileSync(join(project, 'AGENTS.md'), '@./import.md\n\nremoved project marker')
+    mkdirSync(join(project, '.claude'), { recursive: true })
+    writeFileSync(join(project, 'CLAUDE.md'), '@./import.md\n\nremoved project marker')
     writeFileSync(join(project, 'import.md'), 'removed import marker')
-    writeFileSync(join(project, 'CLAUDE.md'), 'removed Claude marker')
+    writeFileSync(join(project, '.claude', 'CLAUDE.md'), 'removed Claude marker')
     const entry = join(project, 'register.ts')
     writeFileSync(entry, `export function register(on) {
       on('prompt.context', ($, e, next) => {
@@ -292,7 +291,7 @@ if (!process.env[childFlag]) {
     }
   })
 
-  test('loads nested AGENTS.md on demand alongside existing rules without duplicates', async () => {
+  test('loads nested CLAUDE.md on demand with existing rules, without AGENTS.md or duplicates', async () => {
     const project = join(root, 'nested-project')
     const nested = join(project, 'src')
     mkdirSync(join(nested, '.claude', 'rules'), { recursive: true })
@@ -321,7 +320,6 @@ if (!process.env[childFlag]) {
       processed,
     )
     expect(files.map(file => file.path)).toEqual([
-      join(nested, 'AGENTS.md'),
       join(nested, 'CLAUDE.md'),
       join(nested, 'CLAUDE.local.md'),
       join(nested, '.claude', 'rules', 'general.md'),
@@ -335,7 +333,7 @@ if (!process.env[childFlag]) {
     ).toEqual([])
   })
 
-  test('injects nested AGENTS.md as API attachments once and respects working-directory boundaries', async () => {
+  test('injects nested CLAUDE.md, not AGENTS.md, as API attachments once and respects working-directory boundaries', async () => {
     const project = join(root, 'attachment-project')
     const nested = join(project, 'src')
     const outside = join(root, 'attachment-outside')
@@ -389,11 +387,10 @@ if (!process.env[childFlag]) {
         await getAttachments(null, context, null, [])
       ).filter(a => a.type === 'nested_memory')
       expect(attachments.map(a => a.path)).toEqual([
-        join(nested, 'AGENTS.md'),
         join(nested, 'CLAUDE.md'),
       ])
       const messages = attachments.flatMap(normalizeAttachmentForAPI)
-      expect(JSON.stringify(messages)).toContain('nested shared attachment')
+      expect(JSON.stringify(messages)).not.toContain('nested shared attachment')
       expect(JSON.stringify(messages)).toContain('nested Claude attachment')
       expect(context.nestedMemoryAttachmentTriggers.size).toBe(0)
       context.readFileState.clear()
@@ -439,7 +436,7 @@ if (!process.env[childFlag]) {
     },
   )
 
-  test('loads AGENTS.md from additional directories only when enabled', async () => {
+  test('loads CLAUDE.md, not AGENTS.md, from additional directories only when enabled', async () => {
     const project = join(root, 'add-dir-project')
     const additional = join(root, 'additional')
     mkdirSync(project)
@@ -464,7 +461,6 @@ if (!process.env[childFlag]) {
       process.env.CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD = '1'
       clearMemoryFileCaches()
       expect((await getMemoryFiles()).map(file => file.path)).toEqual([
-        join(additional, 'AGENTS.md'),
         join(additional, 'CLAUDE.md'),
       ])
     } finally {
@@ -474,12 +470,12 @@ if (!process.env[childFlag]) {
     }
   })
 
-  test('recognizes previously read nested AGENTS.md as an instruction file', async () => {
+  test('recognizes a previously read nested CLAUDE.md, not AGENTS.md, as an instruction file', async () => {
     const { getAllMemoryFilePaths, isMemoryFilePath } =
       await import('./claudemd.js')
     const { createFileStateCacheWithSizeLimit } =
       await import('./fileStateCache.js')
-    const path = join(root, 'project', 'src', 'AGENTS.md')
+    const path = join(root, 'project', 'src', 'CLAUDE.md')
     const cache = createFileStateCacheWithSizeLimit(10)
     cache.set(path, {
       content: 'nested instructions',
@@ -488,11 +484,12 @@ if (!process.env[childFlag]) {
       limit: undefined,
     })
     expect(isMemoryFilePath(path)).toBe(true)
+    expect(isMemoryFilePath(join(root, 'project', 'src', 'AGENTS.md'))).toBe(false)
     expect(isMemoryFilePath(join(root, 'README.md'))).toBe(false)
     expect(getAllMemoryFilePaths([], cache)).toEqual([path])
   })
 
-  test('shares include deduplication and external approval boundaries across both files', async () => {
+  test('loads AGENTS.md only through a CLAUDE.md import, sharing include deduplication and external approval', async () => {
     const project = join(root, 'includes-project')
     mkdirSync(project)
     const shared = join(project, 'shared.md')
@@ -517,9 +514,9 @@ if (!process.env[childFlag]) {
     clearMemoryFileCaches()
     const files = await getMemoryFiles()
     expect(files.map(file => file.path)).toEqual([
-      join(project, 'AGENTS.md'),
-      shared,
       join(project, 'CLAUDE.md'),
+      shared,
+      join(project, 'AGENTS.md'),
     ])
     expect(getExternalClaudeMdIncludes(files)).toEqual([])
     expect(getExternalClaudeMdIncludes(await getMemoryFiles(true))).toEqual([

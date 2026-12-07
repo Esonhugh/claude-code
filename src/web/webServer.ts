@@ -1,6 +1,7 @@
 import type { Database } from 'bun:sqlite'
 import { spawn } from 'child_process'
 import { mkdirSync, mkdtempSync, realpathSync, statSync } from 'fs'
+import { rm } from 'fs/promises'
 import { homedir } from 'os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'path'
 import { z } from 'zod/v4'
@@ -15,15 +16,20 @@ import { getModelInfos } from '../utils/model/modelInfos.js'
 import { resetSettingsCache } from '../utils/settings/settingsCache.js'
 import { ensureModelStringsInitialized } from '../utils/model/modelStrings.js'
 import type { ServerLogger } from '../server/serverLog.js'
+import type { SessionInfo } from '../server/types.js'
 import {
+  type ChannelHold,
   type SessionManager,
   SessionManagerError,
+  type SessionSocket,
 } from '../server/sessionManager.js'
-import { isPathTrusted, savePathTrusted } from '../utils/config.js'
+import { getFlagSettingsPath } from '../bootstrap/state.js'
+import { getGlobalConfig, isPathTrusted, savePathTrusted } from '../utils/config.js'
 import { getClaudeConfigHomeDir } from '../utils/envUtils.js'
 import { formatPeerAddress } from '../utils/peerProtocol.js'
 import { listAllLiveSessions } from '../utils/udsClient.js'
 import { resolveSessionFilePath } from '../utils/sessionStoragePortable.js'
+import { defaultTreeWorkspace, identifyTreeRoot, listProjectTree, projectTreePath, projectTreeSupported, type TreeRoot } from './projectTree.js'
 import {
   convertToPdf,
   DEFAULT_UPLOAD_LIMITS,
@@ -48,19 +54,32 @@ import {
 import { type AccountBackend, createAccountApi } from './account.js'
 import { coordinatorSpawn } from './coordinator.js'
 import {
+  coordinatorSessionIds,
+  createSessionProfile,
   deleteSessionMeta,
+  deleteSessionProfile,
+  effectiveSessionConfig,
+  getSessionProfile,
+  listSessionProfiles,
   openProjectsDb,
   patchSessionMeta,
   patchSessionSettings,
   type Project,
   ProjectStore,
+  readSessionConfig,
   readSessionSettings,
   type SessionSettings,
+  type StoredSessionConfig,
+  updateSessionProfile,
+  writeSessionConfig,
 } from './projectsDb.js'
+import { type SessionConfig, sessionConfigSchema, sessionSpawnConfig, withChannelReceivers } from './sessionConfig.js'
 import { deleteTranscript, loadSidebar } from './sidebar.js'
 import { parseLine, type Task, TaskStore, transcriptTokens } from './tasks.js'
 import * as ext from './extensions.js'
 import { addressKind, isAllowedPeer, lanHostNames } from './network.js'
+import { BRAND_ICON_PATH, loadBrandIcon } from './brandIcon.js'
+import { serveStdio, STDIO_HOST } from './stdioTransport.js'
 import {
   allowedHosts,
   checkToken,
@@ -80,10 +99,12 @@ export type WebServerConfig = {
   token: string
   cookieKey: Buffer
   workspace: string
+  /** Startup metadata: true only when using the built-in workspace, not --workspace. */
+  usesDefaultWorkspace?: boolean
   /** Uploads land in `<uploadsDir>/<session id>/`. */
   uploadsDir: string
   uploadLimits?: UploadLimits
-  /** Defaults to the claude config dir; files under it are not served. */
+  /** Defaults to the Claude config dir. Only the normalized brand icon can be served from it. */
   configDir?: string
   trustedHosts?: string[]
   /** Also answer to this machine's LAN addresses and `<hostname>.local`. */
@@ -100,6 +121,8 @@ export type WebServerConfig = {
   projectsDb?: string
   /** Opens a file or folder with the OS default app; resolves to an error message. Tests pass a fake. */
   openLocal?: (path: string) => Promise<string | undefined>
+  /** Serve over these streams (see `serveStdio`) instead of a port; no sign-in cookie is needed. */
+  stdio?: { input: NodeJS.ReadableStream; output: NodeJS.WritableStream }
 }
 
 type SocketData = { sessionId: string }
@@ -161,6 +184,11 @@ const openBodySchema = lazySchema(() =>
   z.object({ path: z.string().max(4096).optional(), reveal: z.boolean().optional() }),
 )
 
+// A model alias or id, up to 128 characters. It reaches the session as one `--model` argv entry or one
+// env value, never through a shell, so gateway ids with spaces or any script ("Opus 5.5") pass.
+// Not allowed: a leading `-` (read as a flag), edge whitespace, control and format characters.
+const MODEL = /^[^\s\p{C}-](?:[^\p{C}\p{Zl}\p{Zp}]{0,126}[^\s\p{C}])?$/u
+
 const createSessionBodySchema = lazySchema(() =>
   z.object({
     cwd: z.string().optional(),
@@ -171,12 +199,12 @@ const createSessionBodySchema = lazySchema(() =>
     trust: z.boolean().optional(),
     permission_mode: z.enum(PERMISSION_MODES).optional(),
     // A model alias or id; passed to `--model` as one argv entry.
-    model: z
-      .string()
-      .regex(/^[A-Za-z0-9][\w.:[\]/@-]{0,127}$/)
-      .optional(),
+    model: z.string().regex(MODEL).optional(),
     // An effort level, passed to `--effort` (a resumed session keeps the one the page showed).
     effort: z.string().regex(EFFORT).optional(),
+    // A new session's config (#796): a profile and its own entries over it. A resumed session keeps the stored one.
+    profile_id: z.string().regex(PROFILE_ID).nullable().optional(),
+    config: sessionConfigSchema().optional(),
   }),
 )
 
@@ -189,8 +217,6 @@ const promptHistoryBodySchema = lazySchema(() =>
   }),
 )
 
-const MODEL = /^[A-Za-z0-9][\w.:[\]/@-]{0,127}$/
-
 const projectFieldsSchema = lazySchema(() =>
   z.object({
     name: z.string().trim().min(1).max(200),
@@ -200,6 +226,8 @@ const projectFieldsSchema = lazySchema(() =>
     // CLAUDE_CODE_SUBAGENT_EFFORT; null inherits the coordinator's.
     worker_effort: z.string().regex(EFFORT).nullable().optional(),
     permission_mode: z.enum(PERMISSION_MODES).optional(),
+    // The session profile the coordinator starts with; null: none.
+    coordinator_profile_id: z.string().regex(PROFILE_ID).nullable().optional(),
   }),
 )
 const createProjectBodySchema = lazySchema(() =>
@@ -212,6 +240,17 @@ const createProjectBodySchema = lazySchema(() =>
     .strict(),
 )
 const patchProjectBodySchema = lazySchema(() => projectFieldsSchema().partial().strict())
+
+/**
+ * The CLI's theme (`/theme`) as the page's light, dark or system: what the page
+ * shows until a theme is picked in its own settings. A custom theme and `auto`
+ * follow the system.
+ */
+export function cliWebTheme(setting: string | undefined): 'system' | 'light' | 'dark' {
+  if (setting?.startsWith('light')) return 'light'
+  if (setting?.startsWith('dark')) return 'dark'
+  return 'system'
+}
 
 /**
  * A project folder as an absolute, normalized real path: `~` is the home
@@ -237,8 +276,11 @@ const AGENT_ISSUERS_PATH = /^\/api\/history\/([^/]+)\/agent-issuers$/
 const FILES_PATH = /^\/api\/files\/([^/]+)(\/pdf|\/list)?$/
 const SNIPPET_PATH = /^\/api\/history\/([^/]+)\/snippet$/
 const FORK_PATH = /^\/api\/history\/([^/]+)\/fork$/
-const PROJECT_PATH = /^\/api\/projects\/([^/]+)(?:\/(coordinator|tasks)(?:\/([^/]+)(?:\/(transcript|review))?)?)?$/
+const PROJECT_PATH = /^\/api\/projects\/([^/]+)(?:\/(coordinator|tasks|unarchive)(?:\/([^/]+)(?:\/(transcript|review))?)?)?$/
 const EFFORT = /^[a-z]{1,20}$/
+const PROFILE_ID = /^[\w-]{1,100}$/
+const SESSION_CONFIG_PATH = /^\/api\/sessions\/([^/]+)\/config$/
+const PROFILE_PATH = /^\/api\/session-profiles(?:\/([^/]+))?$/
 
 // Served as text so a file from the workspace never runs as a page on this origin.
 // Markup and script would run as this origin (with the page's API), so they are shown as text.
@@ -314,12 +356,26 @@ const pluginBodySchema = lazySchema(() =>
   z.object({
     id: z.string().max(300),
     action: z.enum(['install', 'uninstall', 'enable', 'disable', 'update']),
+    scope: z.enum(['user', 'project', 'local']).optional(),
   }),
 )
+const pluginConfigSchema = lazySchema(() => z.object({ values: z.record(z.string().max(200), z.string()) }))
 const marketplaceBodySchema = lazySchema(() =>
-  z.object({ source: z.string().max(500) }).or(
-    z.object({ name: z.string().max(200), action: z.enum(['refresh', 'remove']) }),
-  ),
+  z
+    .object({ source: z.string().max(500) })
+    .or(z.object({ name: z.string().max(200), action: z.enum(['refresh', 'remove']) }))
+    .or(z.object({ action: z.literal('refresh-all') })),
+)
+const profileBodySchema = lazySchema(() =>
+  z.strictObject({ name: z.string().trim().min(1).max(100), config: sessionConfigSchema() }),
+)
+const patchProfileBodySchema = lazySchema(() =>
+  profileBodySchema()
+    .partial()
+    .refine(body => Object.keys(body).length > 0),
+)
+const sessionConfigBodySchema = lazySchema(() =>
+  z.strictObject({ profile_id: z.string().regex(PROFILE_ID).nullable(), overrides: sessionConfigSchema() }),
 )
 const channelBodySchema = lazySchema(() => z.object({ plugin: z.string().max(300), on: z.boolean() }))
 const memoryToggleSchema = lazySchema(() => z.object({ key: z.enum(['autoMemory', 'sqlite']), on: z.boolean() }))
@@ -337,10 +393,12 @@ async function parseBody<T>(req: Request, schema: z.ZodType<T>): Promise<T> {
  *   GET  /api/ext/skills                 → skills with group, source and on/off
  *   GET  /api/ext/skills/:name           → { content } of its SKILL.md
  *   PUT  /api/ext/skills/:name {on}      → skillOverrides in local settings
- *   GET  /api/ext/plugins                → { installed, discover, marketplaces }
- *   POST /api/ext/plugins {id, action}   → install/uninstall/enable/disable/update
- *   POST /api/ext/marketplaces {source} | {name, action}
- *   GET  /api/ext/channels               → channel plugins and their defaults
+ *   GET  /api/ext/plugins                → { installed, builtin, discover, marketplaces, errors, notes }
+ *   POST /api/ext/plugins {id, action, scope?} → install/uninstall/enable/disable/update
+ *   GET|PUT /api/ext/plugins/:id/config  → userConfig options, as `claude plugin configure`
+ *   POST /api/ext/marketplaces {source} | {name, action} | {action: 'refresh-all'}
+ *   GET  /api/ext/channels               → channel plugins, their defaults, the sessions listening
+ *                                          on each and the one receiving (the last to turn it on)
  *   PUT  /api/ext/channels {plugin, on}  → default `--channels` for new sessions
  *   GET  /api/ext/memory                 → memory files, auto memory, FTS index
  *   GET  /api/ext/memory/search?q=&scope=
@@ -350,8 +408,20 @@ async function parseBody<T>(req: Request, schema: z.ZodType<T>): Promise<T> {
  *   GET|PUT /api/ext/mods/:id/source     → entry module source
  *   PUT  /api/ext/mods/:id {on}
  *   GET  /api/ext/stats                  → daily tokens/sessions, streaks, hours
+ *
+ * A change to plugins reaches every running session (`pluginsChanged`). Local
+ * and ssh marketplace sources are taken only from the desktop app (`--stdio`).
  */
-async function handleExtApi(req: Request, url: URL, configDir: string): Promise<Response> {
+async function handleExtApi(
+  req: Request,
+  url: URL,
+  configDir: string,
+  {
+    desktop,
+    pluginsChanged,
+    channelHolds = () => [],
+  }: { desktop: boolean; pluginsChanged: () => void; channelHolds?: () => ChannelHold[] },
+): Promise<Response> {
   const match = EXT_PATH.exec(url.pathname)
   if (!match) return errorResponse(404, 'Not found')
   const [, area, rawArg, sub] = match
@@ -370,19 +440,32 @@ async function handleExtApi(req: Request, url: URL, configDir: string): Promise<
         await ext.setSkillEnabled(arg!, (await parseBody(req, onBodySchema())).on)
         return ok()
       case 'GET plugins':
-        return Response.json(await ext.listPlugins())
+        return Response.json({ ...(await ext.listPlugins()), localSources: desktop })
       case 'POST plugins': {
         const body = await parseBody(req, pluginBodySchema())
-        return Response.json(await ext.pluginAction(body.action, body.id))
+        const result = await ext.pluginAction(body.action, body.id, body.scope)
+        pluginsChanged()
+        return Response.json(result)
+      }
+      case 'GET plugins/:arg/config':
+        return Response.json(await ext.pluginConfig(arg!))
+      case 'PUT plugins/:arg/config': {
+        const result = await ext.savePluginConfig(arg!, (await parseBody(req, pluginConfigSchema())).values)
+        pluginsChanged()
+        return Response.json(result)
       }
       case 'POST marketplaces': {
         const body = await parseBody(req, marketplaceBodySchema())
-        if ('source' in body) return Response.json(await ext.addMarketplace(body.source))
-        await ext.marketplaceAction(body.action, body.name)
-        return ok()
+        let result: unknown
+        if ('source' in body) result = await ext.addMarketplace(body.source, { local: desktop })
+        else if (body.action === 'refresh-all') result = await ext.refreshAllMarketplaces()
+        else result = await ext.marketplaceAction(body.action, body.name)
+        pluginsChanged()
+        return Response.json(result)
       }
-      case 'GET channels':
-        return Response.json(await ext.listChannels(configDir))
+      case 'GET channels': {
+        return Response.json(withChannelReceivers(await ext.listChannels(configDir), channelHolds()))
+      }
       case 'PUT channels': {
         const body = await parseBody(req, channelBodySchema())
         await ext.setDefaultChannel(configDir, body.plugin, body.on)
@@ -407,8 +490,11 @@ async function handleExtApi(req: Request, url: URL, configDir: string): Promise<
         return Response.json(await ext.listHooks())
       case 'GET mods':
         return Response.json(await ext.listMods())
-      case 'PUT mods/:arg':
-        return Response.json(await ext.setModEnabled(arg!, (await parseBody(req, onBodySchema())).on))
+      case 'PUT mods/:arg': {
+        const result = await ext.setModEnabled(arg!, (await parseBody(req, onBodySchema())).on)
+        pluginsChanged()
+        return Response.json(result)
+      }
       case 'GET mods/:arg/source':
         return Response.json(await ext.modSource(arg!))
       case 'PUT mods/:arg/source':
@@ -504,11 +590,13 @@ function isDirectory(path: string): boolean {
  * `/?token=` URL once. `/api` and the WebSocket additionally require the
  * request to come from this server's own origin.
  *
- *   GET    /api/info                    → { workspace, preview_origins, temp_root, home, version }
+ *   GET    /api/info                    → { workspace, preview_origins, temp_root, home, version, local, workspace_tree, theme, brand_icon? }
+ *   GET    /api/brand-icon.png           → optional PNG override (signed-in Web or Desktop pipe)
  *   GET    /api/models                  → { models, model } the model picker lists before any session runs, and the model one started without a pick runs
  *   GET    /api/sessions                → running sessions
  *   POST   /api/sessions                → { session_id, work_dir } (new or resume);
  *                                          409 { needs_trust } for an untrusted folder
+ *   GET    /api/sessions/:id/tree?dir=   → bounded names/types under the admitted startup cwd (local only)
  *   GET    /api/sessions/:id/ws         → stream-json relay to the session
  *   DELETE /api/sessions/:id            → stop the session
  *   DELETE /api/sessions/:id?transcript=1 → stop it and delete its transcript
@@ -541,7 +629,15 @@ export function startWebServer(
   ]
   let hosts = allowedHosts(config.port, extraHosts)
   const previewOrigins = config.previewOrigins ?? []
-  const tempRoot = join(config.configDir ?? getClaudeConfigHomeDir(), 'web', 'temp')
+  const configDir = config.configDir ?? getClaudeConfigHomeDir()
+  const tempRoot = join(configDir, 'web', 'temp')
+  // Load once, only after the first authenticated request that needs branding.
+  let brandIcon: ReturnType<typeof loadBrandIcon> | undefined
+  const getBrandIcon = () => brandIcon ??= loadBrandIcon(configDir, config.stdio ? 'desktop' : 'web')
+  const defaultWorkspace = config.usesDefaultWorkspace ? defaultTreeWorkspace(configDir, config.workspace) : undefined
+  const treeAvailable = (local: boolean) => local && projectTreeSupported()
+  // Object keys isolate reused IDs, with no ID-based exit callback to clear a newer binding.
+  const sessionTreeRoots = new WeakMap<SessionInfo, { root: TreeRoot; projectId?: string }>()
   const csp = contentSecurityPolicy(previewOrigins)
   const withHeaders = (res: Response): Response => {
     res.headers.set('Content-Security-Policy', csp)
@@ -595,8 +691,10 @@ export function startWebServer(
       return Response.json({ files })
     }
     if (req.method === 'POST' && !pdf) {
-      const length = Number(req.headers.get('content-length'))
-      if (!Number.isFinite(length) || length <= 0) {
+      // An empty file is a valid upload: only a missing or malformed length is refused.
+      const header = req.headers.get('content-length')
+      const length = header === null ? NaN : Number(header)
+      if (!Number.isInteger(length) || length < 0) {
         return errorResponse(411, 'Content-Length required')
       }
       if (length > uploadLimits.fileBytes) {
@@ -663,10 +761,37 @@ export function startWebServer(
     }
   }
 
+  /** The `--channels` and `--settings` a session starts with for its config (#796); `{}` changes nothing. */
+  const spawnConfig = (sessionConfig: SessionConfig) =>
+    sessionSpawnConfig(sessionConfig, {
+      defaultChannels: ext.readDefaultChannels(config.configDir ?? getClaudeConfigHomeDir()),
+      baseSettingsPath: getFlagSettingsPath(),
+      warn: message => logger.warn(message),
+    })
+  /** A coordinator's: its project's coordinator profile. The tasks it runs share its process. */
+  const coordinatorConfig = (project: Project) =>
+    spawnConfig((project.coordinator_profile_id && getSessionProfile(db(), project.coordinator_profile_id)?.config) || {})
+  const unknownProfile = (id: string | null | undefined) => !!id && !getSessionProfile(db(), id)
+
+  // `/reload-plugins` in every running session after the Plugins dialog changed something.
+  // The `web-ext-` id lets an attached page take the session's new commands from the answer.
+  let reloadRequests = 0
+  const reloadPluginsEverywhere = () => {
+    for (const session of sessionManager.list()) {
+      if (session.status === 'stopping') continue
+      const request = { subtype: 'reload_plugins' }
+      sessionManager.write(
+        session.id,
+        JSON.stringify({ type: 'control_request', request_id: `web-ext-reload-${++reloadRequests}`, request }),
+      )
+    }
+  }
+
   // Coordinator session id → its project, for the lines the session manager relays.
   const coordinators = new Map<string, string>()
   // The coordinator's own set_model / effort requests in flight, kept once it accepts them.
-  const settingRequests = new Map<string, { projectId: string; patch: Pick<Project, 'coordinator_model'> | Pick<Project, 'coordinator_effort'> }>()
+  // Keyed by `<session id>:<request id>`: each page numbers its requests from 1.
+  const settingRequests = new Map<string, { projectId: string; patch: Partial<Pick<Project, 'coordinator_model' | 'coordinator_effort' | 'coordinator_context_window'>> }>()
   // Messages the page sent a session's agent or teammate (queued, resuming it, or
   // injected for a teammate's next turn), shown in
   // the agent's conversation from the moment they are sent until its transcript
@@ -753,10 +878,10 @@ export function startWebServer(
         tasks().fromChild(projectId, sessionId, line)
         if (settingRequests.size && line.includes('"type":"control_response"')) {
           const response = parseLine(line)?.response as { request_id?: unknown; subtype?: unknown } | undefined
-          const requestId = typeof response?.request_id === 'string' ? response.request_id : ''
-          const pending = settingRequests.get(requestId)
+          const key = `${sessionId}:${String(response?.request_id)}`
+          const pending = settingRequests.get(key)
           if (pending) {
-            settingRequests.delete(requestId)
+            settingRequests.delete(key)
             if (response!.subtype === 'success') projects().update(pending.projectId, pending.patch)
           }
         }
@@ -768,22 +893,30 @@ export function startWebServer(
       const request = (msg?.request ?? {}) as Record<string, unknown>
       const requestId = typeof msg?.request_id === 'string' ? msg.request_id : undefined
       if (!requestId) return
+      const key = `${sessionId}:${requestId}`
       if (request.subtype === 'set_model' && typeof request.model === 'string') {
+        // A model switch also resets the effort to the new model's own, as the session does.
         const model = request.model === 'default' || !MODEL.test(request.model) ? null : request.model
-        settingRequests.set(requestId, { projectId, patch: { coordinator_model: model } })
+        settingRequests.set(key, { projectId, patch: { coordinator_model: model, coordinator_effort: null } })
       }
-      const effort = (request.settings as { effortLevel?: unknown } | undefined)?.effortLevel
-      if (request.subtype === 'apply_flag_settings' && typeof effort === 'string' && EFFORT.test(effort)) {
-        settingRequests.set(requestId, { projectId, patch: { coordinator_effort: effort } })
+      if (request.subtype === 'apply_flag_settings') {
+        const { effortLevel: effort, autoCompactWindow: window } = (request.settings ?? {}) as { effortLevel?: unknown; autoCompactWindow?: unknown }
+        const patch = {
+          ...(typeof effort === 'string' && EFFORT.test(effort) && { coordinator_effort: effort }),
+          ...(typeof window === 'number' && { coordinator_context_window: window }),
+          ...(window === 'auto' && { coordinator_context_window: null }),
+        }
+        if (Object.keys(patch).length) settingRequests.set(key, { projectId, patch })
       }
     },
     exit(sessionId) {
       sessionProviders.delete(sessionId)
-      for (const key of [...agentSends.keys(), ...agentQueued.keys(), ...sessionSettingRequests.keys()]) {
+      for (const key of [...agentSends.keys(), ...agentQueued.keys(), ...sessionSettingRequests.keys(), ...settingRequests.keys()]) {
         if (!key.startsWith(`${sessionId}:`)) continue
         agentSends.delete(key)
         agentQueued.delete(key)
         sessionSettingRequests.delete(key)
+        settingRequests.delete(key)
       }
       const projectId = coordinators.get(sessionId)
       if (!projectId) return
@@ -840,19 +973,76 @@ export function startWebServer(
     return page ? { ...task, tokens: transcriptTokens(page.messages) } : task
   }
 
+  let activeProjectTrees = 0
+  function treeRootTrusted(path: string): boolean {
+    return path === realOr(config.workspace) || (config.folderTrust?.isTrusted ?? isPathTrusted)(path)
+  }
+
+  async function handleWorkspaceTree(req: Request, url: URL, id: string, local: boolean, scope: 'project' | 'session'): Promise<Response> {
+    const uncached = (res: Response) => {
+      res.headers.set('Cache-Control', 'no-store')
+      return res
+    }
+    const unavailable = () => uncached(errorResponse(404, 'Workspace Files unavailable'))
+    if (!treeAvailable(local)) return unavailable()
+    if (req.method !== 'GET') return uncached(errorResponse(405, 'Method not allowed'))
+    if (!SESSION_ID.test(id)) return uncached(errorResponse(400, 'Invalid scope id'))
+    if (url.searchParams.getAll('dir').length > 1 || [...url.searchParams.keys()].some(key => key !== 'dir')) {
+      return uncached(errorResponse(400, 'Invalid directory'))
+    }
+    const parts = projectTreePath(url.searchParams.get('dir') ?? '')
+    if (!parts) return uncached(errorResponse(400, 'Invalid directory'))
+    if (activeProjectTrees >= 4) return uncached(errorResponse(503, 'Workspace Files busy'))
+    activeProjectTrees++
+    try {
+      const session = scope === 'session' ? sessionManager.get(id) : undefined
+      const binding = session && sessionTreeRoots.get(session)
+      const sessionRoot = binding?.root
+      const path = scope === 'project' ? projects().get(id)?.cwd : sessionRoot?.path
+      const authorized = () => {
+        if (scope === 'project') return projects().get(id)?.archived_at === null
+        if (!session || !binding || sessionManager.get(id) !== session ||
+          !session.process || session.process.killed || (session.status !== 'running' && session.status !== 'detached')) return false
+        if (binding.projectId && projects().get(binding.projectId)?.archived_at !== null) return false
+        const mark = db().query('SELECT archived_at FROM session_meta WHERE session_id = ?').get(id) as { archived_at: number | null } | null
+        return !mark || mark.archived_at === null
+      }
+      if (!path || !authorized() || !treeRootTrusted(path)) return unavailable()
+      const tree = await listProjectTree(path, parts, { configDir, uploadsDir: config.uploadsDir, defaultWorkspace, sessionRoot }, req.signal)
+      if (tree && !req.signal.aborted && authorized() && treeRootTrusted(path)) {
+        return uncached(Response.json(tree))
+      }
+      return unavailable()
+    } catch (err) {
+      if (req.signal.aborted) return unavailable()
+      const code = (err as NodeJS.ErrnoException).code
+      if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EACCES' || code === 'EPERM') return unavailable()
+      return uncached(errorResponse(500, 'Could not list directory'))
+    } finally {
+      activeProjectTrees--
+    }
+  }
+
   /**
-   *   GET    /api/projects                  → projects, newest change first
+   *   GET    /api/projects                  → projects, newest change first; ?archived=1 adds the archived ones
    *   POST   /api/projects                  → create; 409 { needs_trust } for an untrusted folder
-   *   PATCH  /api/projects/:id              → name, instructions, worker_model, worker_effort, permission_mode
+   *   PATCH  /api/projects/:id              → name, instructions, worker_model, worker_effort, permission_mode,
+   *                                           coordinator_profile_id
    *   DELETE /api/projects/:id              → archive and stop its coordinator
    *   DELETE /api/projects/:id?purge=1      → also delete it; its sessions go back to their folders
    *   POST   /api/projects/:id/coordinator  → { session_id, work_dir }: start or resume the coordinator
+   *   GET    /api/projects/:id/tree?dir=    → bounded names/types of one directory (local only)
+   *   POST   /api/projects/:id/unarchive    → the archived project, listed again
    */
-  async function handleProjects(req: Request, pathname: string): Promise<Response> {
+  async function handleProjects(req: Request, url: URL, local: boolean): Promise<Response> {
+    const { pathname } = url
+    const tree = /^\/api\/projects\/([^/]+)\/tree$/.exec(pathname)
+    if (tree) return handleWorkspaceTree(req, url, decodeURIComponent(tree[1]!), local, 'project')
     if (pathname === '/api/projects') {
       if (req.method === 'GET') {
         const counts = tasks().counts()
-        return Response.json(projects().list().map(p => projectJson(p, counts)))
+        const archived = new URL(req.url).searchParams.get('archived') === '1'
+        return Response.json(projects().list(archived).map(p => projectJson(p, counts)))
       }
       if (req.method !== 'POST') return errorResponse(405, 'Method not allowed')
       const parsed = createProjectBodySchema().safeParse(await readJson(req))
@@ -860,9 +1050,10 @@ export function startWebServer(
       const body = parsed.data
       const cwd = normalizeProjectDir(body.cwd)
       if (!cwd) return errorResponse(400, 'Not a directory')
+      if (unknownProfile(body.coordinator_profile_id)) return errorResponse(400, 'Unknown profile')
       const refused = checkTrust(cwd, body.trust)
       if (refused) return refused
-      const project = projects().create({
+      const created = projects().create({
         name: body.name,
         cwd,
         instructions: body.instructions ?? '',
@@ -870,11 +1061,19 @@ export function startWebServer(
         worker_effort: body.worker_effort ?? null,
         permission_mode: body.permission_mode ?? 'default',
       })
+      const project = body.coordinator_profile_id
+        ? projects().update(created.id, { coordinator_profile_id: body.coordinator_profile_id })!
+        : created
       return Response.json(projectJson(project), { status: 201 })
     }
     const match = PROJECT_PATH.exec(pathname)
     const id = match && decodeURIComponent(match[1]!)
     if (!id || !SESSION_ID.test(id)) return errorResponse(400, 'Invalid project id')
+    if (match![2] === 'unarchive') {
+      if (req.method !== 'POST') return errorResponse(405, 'Method not allowed')
+      const restored = projects().unarchive(id)
+      return restored ? Response.json(projectJson(restored)) : errorResponse(404, 'Project not found')
+    }
     const project = projects().get(id)
     if (!project || project.archived_at !== null) return errorResponse(404, 'Project not found')
     if (match![2] === 'coordinator') {
@@ -885,18 +1084,23 @@ export function startWebServer(
     if (req.method === 'PATCH') {
       const parsed = patchProjectBodySchema().safeParse(await readJson(req))
       if (!parsed.success) return errorResponse(400, 'Invalid request')
+      if (unknownProfile(parsed.data.coordinator_profile_id)) return errorResponse(400, 'Unknown profile')
       const updated = projects().update(id, parsed.data)!
       const changed =
         updated.instructions !== project.instructions ||
         updated.worker_model !== project.worker_model ||
-        updated.worker_effort !== project.worker_effort
-      // A running coordinator picks up new instructions or task model by restarting with --resume.
+        updated.worker_effort !== project.worker_effort ||
+        updated.coordinator_profile_id !== project.coordinator_profile_id
+      // A running coordinator picks up new instructions, task model or profile by restarting with --resume,
+      // with the model, effort and context window it had.
       if (changed && updated.coordinator_session_id) {
         sessionManager.restart(updated.coordinator_session_id, {
           permissionMode: updated.permission_mode,
           ...(updated.coordinator_model && { model: updated.coordinator_model }),
           ...(updated.coordinator_effort && { effort: updated.coordinator_effort }),
+          ...(updated.coordinator_context_window && { autoCompactWindow: updated.coordinator_context_window }),
           coordinator: coordinatorSpawn(updated),
+          config: coordinatorConfig(updated),
         })
       }
       return Response.json(projectJson(updated))
@@ -947,30 +1151,112 @@ export function startWebServer(
     return errorResponse(405, 'Method not allowed')
   }
 
-  /** The running coordinator, else its transcript resumed, else a new one recorded on the project. */
+  /**
+   * The running coordinator, else its transcript resumed, else a new one recorded on the project.
+   * A coordinator that never ran a turn has no transcript: the new one keeps its id, so a page
+   * attached to it reconnects, and a second open at the same time gets the same process.
+   */
   async function openCoordinator(project: Project): Promise<Response> {
     if (!isDirectory(project.cwd)) return errorResponse(400, 'Not a directory')
     const previous = project.coordinator_session_id
     const resume =
       previous && (sessionManager.get(previous) || (await resolveSessionFilePath(previous))) ? previous : undefined
     try {
+      const root = !resume && treeRootTrusted(project.cwd) ? identifyTreeRoot(project.cwd) : undefined
+      let fresh = false
       const session = sessionManager.create({
         cwd: project.cwd,
         permissionMode: project.permission_mode,
         ...(project.coordinator_model && { model: project.coordinator_model }),
         ...(project.coordinator_effort && { effort: project.coordinator_effort }),
+        ...(project.coordinator_context_window && { autoCompactWindow: project.coordinator_context_window }),
         resume,
-        channels: ext.readDefaultChannels(config.configDir ?? getClaudeConfigHomeDir()),
+        ...(!resume && previous && { sessionId: previous }),
+        ...coordinatorConfig(project),
         coordinator: coordinatorSpawn(project),
+        onCreated: session => {
+          fresh = !resume
+          if (root) sessionTreeRoots.set(session, { root, projectId: project.id })
+        },
       })
       coordinators.set(session.id, project.id)
       if (session.id !== previous) projects().update(project.id, { coordinator_session_id: session.id })
       // `fresh`: a new coordinator, with no transcript to load yet.
-      return Response.json({ session_id: session.id, work_dir: session.workDir, ...(!resume && { fresh: true }) })
+      return Response.json({ session_id: session.id, work_dir: session.workDir, ...(fresh ? { fresh: true } : {}) })
     } catch (err) {
       if (err instanceof SessionManagerError) return errorResponse(err.status, err.message)
       throw err
     }
+  }
+
+  /**
+   * Session profiles (#796): named session configs a new session or a coordinator starts with.
+   * An edit reaches a session the next time its process starts.
+   *
+   *   GET    /api/session-profiles          → profiles by name
+   *   POST   /api/session-profiles          → create { name, config }
+   *   PATCH  /api/session-profiles/:id      → { name?, config? }
+   *   DELETE /api/session-profiles/:id      → sessions and coordinators using it keep only their own entries
+   */
+  async function handleProfiles(req: Request, id: string | undefined): Promise<Response> {
+    if (id === undefined) {
+      if (req.method === 'GET') return Response.json(listSessionProfiles(db()))
+      if (req.method !== 'POST') return errorResponse(405, 'Method not allowed')
+      const parsed = profileBodySchema().safeParse(await readJson(req))
+      if (!parsed.success) return errorResponse(400, 'Invalid request')
+      return Response.json(createSessionProfile(db(), parsed.data.name, parsed.data.config), { status: 201 })
+    }
+    if (!PROFILE_ID.test(id)) return errorResponse(400, 'Invalid profile id')
+    if (req.method === 'PATCH') {
+      const parsed = patchProfileBodySchema().safeParse(await readJson(req))
+      if (!parsed.success) return errorResponse(400, 'Invalid request')
+      const profile = updateSessionProfile(db(), id, parsed.data)
+      return profile ? Response.json(profile) : errorResponse(404, 'Profile not found')
+    }
+    if (req.method === 'DELETE') {
+      return deleteSessionProfile(db(), id) ? new Response(null, { status: 204 }) : errorResponse(404, 'Profile not found')
+    }
+    return errorResponse(405, 'Method not allowed')
+  }
+
+  /**
+   *   GET /api/sessions/:id/config → { profile_id, overrides, effective }
+   *   PUT /api/sessions/:id/config { profile_id, overrides } → saved; a running session restarts with
+   *       --resume and the new config, keeping its model, effort, context window and permission mode
+   *
+   * A coordinator's config is its project's coordinator profile, so it has none of its own.
+   */
+  async function handleSessionConfig(req: Request, id: string): Promise<Response> {
+    if (!SESSION_ID.test(id)) return errorResponse(400, 'Invalid session id')
+    const json = (stored: StoredSessionConfig | undefined, extra: Record<string, unknown> = {}) =>
+      Response.json({
+        profile_id: stored?.profile_id ?? null,
+        overrides: stored?.overrides ?? {},
+        effective: effectiveSessionConfig(db(), stored),
+        ...extra,
+      })
+    if (req.method === 'GET') return json(readSessionConfig(db(), id))
+    if (req.method !== 'PUT') return errorResponse(405, 'Method not allowed')
+    if (coordinators.has(id) || coordinatorSessionIds(db()).has(id)) {
+      return errorResponse(400, "A coordinator runs with its project's coordinator profile")
+    }
+    const parsed = sessionConfigBodySchema().safeParse(await readJson(req))
+    if (!parsed.success) return errorResponse(400, 'Invalid request')
+    if (unknownProfile(parsed.data.profile_id)) return errorResponse(400, 'Unknown profile')
+    const stored: StoredSessionConfig = { profile_id: parsed.data.profile_id ?? null, overrides: parsed.data.overrides }
+    writeSessionConfig(db(), id, stored)
+    if (!sessionManager.get(id)) return json(stored, { restart: null })
+    // The model, effort, context window and permission mode the session runs with, as the page shows them.
+    const { provider, ...settings } = readSessionSettings(db(), id) ?? {}
+    const kept: Partial<Omit<SessionSettings, 'provider'>> = provider === (sessionProviders.get(id) ?? getAPIProvider()) ? settings : {}
+    const restart = sessionManager.restart(id, {
+      ...(kept.permission_mode && { permissionMode: kept.permission_mode }),
+      ...(kept.model && { model: kept.model }),
+      ...(kept.effort && { effort: kept.effort }),
+      ...(kept.context_window && { autoCompactWindow: kept.context_window }),
+      config: spawnConfig(effectiveSessionConfig(db(), stored)),
+    })
+    return json(stored, { restart: restart ?? null })
   }
 
   async function createSession(req: Request): Promise<Response> {
@@ -984,8 +1270,10 @@ export function startWebServer(
     if (!parsed.success) {
       return errorResponse(400, `Invalid request: ${parsed.error.message}`)
     }
-    const { cwd, temporary, resume, permission_mode: permissionMode, model, effort, trust } = parsed.data
+    const { cwd, temporary, resume, permission_mode: permissionMode, model, effort, trust, profile_id: profileId, config: overrides } = parsed.data
+    if (!resume && unknownProfile(profileId)) return errorResponse(400, 'Unknown profile')
     let workDir = config.workspace
+    let treeRoot: TreeRoot | undefined
     if (temporary && !cwd && !resume) {
       mkdirSync(tempRoot, { recursive: true })
       workDir = mkdtempSync(join(tempRoot, 'chat-'))
@@ -996,25 +1284,40 @@ export function startWebServer(
       // A folder other than the workspace needs the trust the TUI asks for;
       // `claude -p` skips that dialog, so the page asks instead.
       if (!resume) {
-        const refused = checkTrust(realpathSync(cwd), trust)
+        workDir = realpathSync(cwd)
+        const refused = checkTrust(workDir, trust)
         if (refused) return refused
-      }
-      workDir = cwd
+        treeRoot = identifyTreeRoot(workDir)
+      } else workDir = cwd
     } else {
       mkdirSync(workDir, { recursive: true })
+      if (!resume) {
+        workDir = realpathSync(workDir)
+        treeRoot = identifyTreeRoot(workDir)
+      }
     }
     try {
       const spawned = !resume || !sessionManager.get(resume)
+      // A session without a config row starts as every session did before #796.
+      const stored: StoredSessionConfig | undefined = resume
+        ? readSessionConfig(db(), resume)
+        : profileId || overrides
+          ? { profile_id: profileId ?? null, overrides: overrides ?? {} }
+          : undefined
       const session = sessionManager.create({
         cwd: workDir,
         permissionMode,
         model,
         effort,
         resume,
-        channels: ext.readDefaultChannels(config.configDir ?? getClaudeConfigHomeDir()),
+        ...spawnConfig(effectiveSessionConfig(db(), stored)),
+        onCreated: session => {
+          if (treeRoot) sessionTreeRoots.set(session, { root: treeRoot })
+        },
       })
       if (spawned) {
         sessionProviders.set(session.id, getAPIProvider())
+        if (!resume && stored) writeSessionConfig(db(), session.id, stored)
         if (model || effort || permissionMode) {
           saveSessionSettings(session.id, {
             ...(model && { model }),
@@ -1049,8 +1352,19 @@ export function startWebServer(
         temp_root: tempRoot,
         home: homedir(),
         version: MACRO.VERSION,
+        brand_icon: (await getBrandIcon())?.url,
         // The browser runs on this machine, so it may open files there.
         local,
+        workspace_tree: treeAvailable(local),
+        // Read each time: `/theme` in a session may have changed it.
+        theme: cliWebTheme(getGlobalConfig().theme),
+      }, { headers: { 'Cache-Control': 'no-store' } })
+    }
+    if (pathname === BRAND_ICON_PATH && (req.method === 'GET' || req.method === 'HEAD')) {
+      const icon = await getBrandIcon()
+      if (!icon) return errorResponse(404, 'Not found')
+      return new Response(req.method === 'HEAD' ? null : new Uint8Array(icon.body), {
+        headers: { 'Content-Type': 'image/png', 'Cross-Origin-Resource-Policy': 'same-origin' },
       })
     }
     if (pathname === '/api/models' && req.method === 'GET') {
@@ -1120,6 +1434,10 @@ export function startWebServer(
     if (pathname === '/api/sidebar' && req.method === 'GET') {
       return Response.json(await loadSidebar(db(), intParam(url, 'limit', 200, 2000) || 200))
     }
+    const profileMatch = PROFILE_PATH.exec(pathname)
+    if (profileMatch) return handleProfiles(req, profileMatch[1] && decodeURIComponent(profileMatch[1]))
+    const configMatch = SESSION_CONFIG_PATH.exec(pathname)
+    if (configMatch) return handleSessionConfig(req, decodeURIComponent(configMatch[1]!))
     const metaMatch = SESSION_META_PATH.exec(pathname)
     if (metaMatch && req.method === 'PATCH') {
       const id = decodeURIComponent(metaMatch[1]!)
@@ -1218,7 +1536,7 @@ export function startWebServer(
       if (!SESSION_ID.test(id) || typeof messageId !== 'string' || !/^[\w-]{1,128}$/.test(messageId)) {
         return errorResponse(400, 'Invalid id')
       }
-      const forkId = await forkSession(id, messageId)
+      const forkId = await forkSession(id, messageId, config.uploadsDir)
       return forkId ? Response.json({ session_id: forkId }) : errorResponse(404, 'Message not found')
     }
     const historyMatch = HISTORY_PATH.exec(pathname)
@@ -1232,10 +1550,14 @@ export function startWebServer(
         : errorResponse(404, 'Session not found')
     }
     if (pathname === '/api/projects' || pathname.startsWith('/api/projects/')) {
-      return handleProjects(req, pathname)
+      return handleProjects(req, url, local)
     }
     if (pathname.startsWith('/api/ext/')) {
-      return handleExtApi(req, url, config.configDir ?? getClaudeConfigHomeDir())
+      return handleExtApi(req, url, config.configDir ?? getClaudeConfigHomeDir(), {
+        desktop: !!config.stdio,
+        pluginsChanged: reloadPluginsEverywhere,
+        channelHolds: () => sessionManager.channelHolds(),
+      })
     }
     if (
       pathname.startsWith('/api/account') ||
@@ -1246,6 +1568,8 @@ export function startWebServer(
       const res = await handleAccount(req, url)
       if (res) return res
     }
+    const sessionTree = /^\/api\/sessions\/([^/]+)\/tree$/.exec(pathname)
+    if (sessionTree) return handleWorkspaceTree(req, url, decodeURIComponent(sessionTree[1]!), local, 'session')
     const filesMatch = FILES_PATH.exec(pathname)
     if (filesMatch) {
       return handleFiles(req, url, decodeURIComponent(filesMatch[1]!), filesMatch[2])
@@ -1268,6 +1592,8 @@ export function startWebServer(
       if (url.searchParams.get('transcript') === '1') {
         if (!SESSION_ID.test(id)) return errorResponse(400, 'Invalid session id')
         await sessionManager.destroy(id)
+        // Its uploads go too, also for a session that never wrote a transcript.
+        await rm(join(config.uploadsDir, id), { recursive: true, force: true })
         if (!(await deleteTranscript(id))) return errorResponse(404, 'Session not found')
         deleteSessionMeta(db(), id)
         return new Response(null, { status: 204 })
@@ -1280,6 +1606,129 @@ export function startWebServer(
     return errorResponse(404, 'Not found')
   }
 
+  type Srv = {
+    requestIP: (req: Request) => { address: string } | null
+    upgrade: (req: Request, opts: { data: SocketData }) => boolean
+  }
+  const handleRequest = async (req: Request, srv: Srv): Promise<Response | undefined> => {
+    // Before anything else: only loopback and LAN peers are served.
+    const peer = srv.requestIP(req)?.address
+    if (!isAllowedPeer(peer)) {
+      logger.warn(`rejected a connection from ${peer ?? 'an unknown address'}`)
+      return new Response(null, { status: 403 })
+    }
+    const url = new URL(req.url)
+    const { pathname } = url
+    const isApi = pathname === '/api' || pathname.startsWith('/api/')
+    // Same-origin GETs and page loads may omit Origin; anything that can
+    // change state (and every WebSocket handshake) must carry it.
+    const requireOrigin =
+      (req.method !== 'GET' && req.method !== 'HEAD') ||
+      req.headers.get('upgrade')?.toLowerCase() === 'websocket'
+    const reason = untrustedReason(req, hosts, { requireOrigin })
+    if (reason) {
+      logger.warn(`rejected ${req.method} ${pathname} (untrusted ${reason})`)
+      return withHeaders(errorResponse(403, 'Forbidden'))
+    }
+
+    if (pathname === '/' && url.searchParams.has('token')) {
+      if (!checkToken(config.token, url.searchParams.get('token'))) {
+        logger.warn('rejected an invalid token')
+        return withHeaders(errorResponse(401, 'Invalid token'))
+      }
+      return withHeaders(
+        new Response(null, {
+          status: 302,
+          headers: {
+            Location: '/',
+            'Set-Cookie': cookieHeader(
+              signCookie(config.cookieKey),
+              config.tls !== undefined,
+            ),
+          },
+        }),
+      )
+    }
+
+    if (!config.stdio && !verifyCookie(config.cookieKey, readCookie(req, COOKIE_NAME))) {
+      return withHeaders(
+        isApi
+          ? errorResponse(401, 'Unauthorized')
+          : new Response(
+              'Open the URL printed by `claude web` in the terminal to sign in.\n',
+              {
+                status: 401,
+                headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+              },
+            ),
+      )
+    }
+
+    if (isApi) {
+      let res: Response | undefined
+      try {
+        res = await handleApi(req, url, srv, addressKind(peer!) === 'loopback')
+      } catch (err) {
+        // A malformed %-escape in a path segment.
+        if (err instanceof URIError) return withHeaders(errorResponse(400, 'Malformed URL'))
+        throw err
+      }
+      return res && withHeaders(res)
+    }
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      return withHeaders(errorResponse(405, 'Method not allowed'))
+    }
+    if (pathname === MODS_FRAME_PATH) {
+      const res = new Response(MODS_FRAME_HTML, { headers: { 'Content-Type': 'text/html; charset=utf-8' } })
+      for (const [key, value] of Object.entries(SECURITY_HEADERS)) res.headers.set(key, value)
+      res.headers.set('Content-Security-Policy', MODS_FRAME_CSP)
+      return res
+    }
+    if (pathname === MCP_APP_FRAME_PATH) {
+      const res = new Response(MCP_APP_FRAME_HTML, { headers: { 'Content-Type': 'text/html; charset=utf-8' } })
+      for (const [key, value] of Object.entries(SECURITY_HEADERS)) res.headers.set(key, value)
+      res.headers.set('Content-Security-Policy', MCP_APP_FRAME_CSP)
+      return res
+    }
+    const asset = assets.get(pathname) ?? assets.get('/index.html')
+    if (!asset) return withHeaders(errorResponse(404, 'Not found'))
+    return withHeaders(
+      new Response(asset.body as BodyInit, { headers: { 'Content-Type': asset.type } }),
+    )
+  }
+
+  // Without this, Bun answers an uncaught error with its debug page (source lines and paths).
+  const error = (err: Error) => {
+    logger.warn(`request failed: ${err.message}`)
+    return withHeaders(errorResponse(500, 'Internal error'))
+  }
+  const websocket = {
+    open(ws: SessionSocket & { data: SocketData }) {
+      if (!sessionManager.attach(ws.data.sessionId, ws)) {
+        ws.close(1008, 'Session unavailable')
+      }
+    },
+    message(ws: SessionSocket & { data: SocketData }, message: string | Buffer) {
+      sessionManager.write(ws.data.sessionId, message.toString())
+    },
+    close(ws: SessionSocket & { data: SocketData }) {
+      sessionManager.detach(ws.data.sessionId, ws)
+    },
+  }
+
+  if (config.stdio) {
+    hosts = new Set([STDIO_HOST])
+    const stopStdio = serveStdio(config.stdio, { fetch: handleRequest, error, websocket }, logger)
+    logger.info('serving over stdio')
+    return {
+      port: 0,
+      stop: () => {
+        taskStore?.stopLive('restart')
+        stopStdio()
+      },
+    }
+  }
+
   const serve = (hostname: string, port: number) =>
     Bun.serve<SocketData, never>({
       hostname,
@@ -1288,110 +1737,9 @@ export function startWebServer(
         cert: Bun.file(config.tls.cert),
         key: Bun.file(config.tls.key),
       },
-      async fetch(req, srv) {
-        // Before anything else: only loopback and LAN peers are served.
-        const peer = srv.requestIP(req)?.address
-        if (!isAllowedPeer(peer)) {
-          logger.warn(`rejected a connection from ${peer ?? 'an unknown address'}`)
-          return new Response(null, { status: 403 })
-        }
-        const url = new URL(req.url)
-        const { pathname } = url
-        const isApi = pathname === '/api' || pathname.startsWith('/api/')
-        // Same-origin GETs and page loads may omit Origin; anything that can
-        // change state (and every WebSocket handshake) must carry it.
-        const requireOrigin =
-          req.method !== 'GET' ||
-          req.headers.get('upgrade')?.toLowerCase() === 'websocket'
-        const reason = untrustedReason(req, hosts, { requireOrigin })
-        if (reason) {
-          logger.warn(`rejected ${req.method} ${pathname} (untrusted ${reason})`)
-          return withHeaders(errorResponse(403, 'Forbidden'))
-        }
-
-        if (pathname === '/' && url.searchParams.has('token')) {
-          if (!checkToken(config.token, url.searchParams.get('token'))) {
-            logger.warn('rejected an invalid token')
-            return withHeaders(errorResponse(401, 'Invalid token'))
-          }
-          return withHeaders(
-            new Response(null, {
-              status: 302,
-              headers: {
-                Location: '/',
-                'Set-Cookie': cookieHeader(
-                  signCookie(config.cookieKey),
-                  config.tls !== undefined,
-                ),
-              },
-            }),
-          )
-        }
-
-        if (!verifyCookie(config.cookieKey, readCookie(req, COOKIE_NAME))) {
-          return withHeaders(
-            isApi
-              ? errorResponse(401, 'Unauthorized')
-              : new Response(
-                  'Open the URL printed by `claude web` in the terminal to sign in.\n',
-                  {
-                    status: 401,
-                    headers: { 'Content-Type': 'text/plain; charset=utf-8' },
-                  },
-                ),
-          )
-        }
-
-        if (isApi) {
-          let res: Response | undefined
-          try {
-            res = await handleApi(req, url, srv, addressKind(peer!) === 'loopback')
-          } catch (err) {
-            // A malformed %-escape in a path segment.
-            if (err instanceof URIError) return withHeaders(errorResponse(400, 'Malformed URL'))
-            throw err
-          }
-          return res && withHeaders(res)
-        }
-        if (req.method !== 'GET' && req.method !== 'HEAD') {
-          return withHeaders(errorResponse(405, 'Method not allowed'))
-        }
-        if (pathname === MODS_FRAME_PATH) {
-          const res = new Response(MODS_FRAME_HTML, { headers: { 'Content-Type': 'text/html; charset=utf-8' } })
-          for (const [key, value] of Object.entries(SECURITY_HEADERS)) res.headers.set(key, value)
-          res.headers.set('Content-Security-Policy', MODS_FRAME_CSP)
-          return res
-        }
-        if (pathname === MCP_APP_FRAME_PATH) {
-          const res = new Response(MCP_APP_FRAME_HTML, { headers: { 'Content-Type': 'text/html; charset=utf-8' } })
-          for (const [key, value] of Object.entries(SECURITY_HEADERS)) res.headers.set(key, value)
-          res.headers.set('Content-Security-Policy', MCP_APP_FRAME_CSP)
-          return res
-        }
-        const asset = assets.get(pathname) ?? assets.get('/index.html')
-        if (!asset) return withHeaders(errorResponse(404, 'Not found'))
-        return withHeaders(
-          new Response(asset.body as BodyInit, { headers: { 'Content-Type': asset.type } }),
-        )
-      },
-      // Without this, Bun answers an uncaught error with its debug page (source lines and paths).
-      error(err) {
-        logger.warn(`request failed: ${err.message}`)
-        return withHeaders(errorResponse(500, 'Internal error'))
-      },
-      websocket: {
-        open(ws) {
-          if (!sessionManager.attach(ws.data.sessionId, ws)) {
-            ws.close(1008, 'Session unavailable')
-          }
-        },
-        message(ws, message) {
-          sessionManager.write(ws.data.sessionId, message.toString())
-        },
-        close(ws) {
-          sessionManager.detach(ws.data.sessionId, ws)
-        },
-      },
+      fetch: handleRequest,
+      error,
+      websocket,
     })
 
   const servers = listen(config.host, config.port, serve)

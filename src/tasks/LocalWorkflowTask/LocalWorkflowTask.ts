@@ -1,6 +1,6 @@
 import { getTaskOutputPath } from '../../utils/task/diskOutput.js'
-import { PANEL_GRACE_MS } from '../../utils/task/framework.js'
-import { enqueueSdkEvent } from '../../utils/sdkEventQueue.js'
+import { PANEL_GRACE_MS, updateTaskState } from '../../utils/task/framework.js'
+import { emitTaskTerminatedSdk, enqueueSdkEvent, startTaskRun } from '../../utils/sdkEventQueue.js'
 import type {
   WorkflowArgs,
   WorkflowDryRunPhase,
@@ -13,6 +13,8 @@ import type { WorkflowUsageLimitWaitStatus } from '../../tools/WorkflowTool/work
 import type { AppState } from '../../state/AppStateStore.js'
 import { generateTaskId, type SetAppState, type Task, type TaskStateBase } from '../../Task.js'
 import { isTerminalTaskStatus } from '../../taskStatus.js'
+import { enqueueStopSweepNotices, enqueueWorkflowPauseNotice } from '../userStopNotice.js'
+import { endWorkflowProgressRows } from './workflowProgressRows.js'
 
 const MAX_RECENT_ACTIVITIES = 5
 // Progress events are UI/SDK deltas; keep the tail so long runs stay bounded.
@@ -281,6 +283,8 @@ export function registerWorkflowTask({
     events: [],
   }
 
+  // Before the task lands, so its background_tasks_changed entry has the run id.
+  startTaskRun(taskState.id)
   setAppState(prev => ({
     ...prev,
     tasks: {
@@ -1061,8 +1065,10 @@ export function completeWorkflowTask(
   taskId: string,
   setAppState: SetAppState,
 ): void {
-  withWorkflowTask(taskId, setAppState, task => {
-    if (isTerminalTaskStatus(task.status)) return task
+  // Through updateTaskState, so SDK hosts get the task_updated that says so.
+  updateTaskState<LocalWorkflowTaskState>(taskId, setAppState, task => {
+    if (task.type !== 'local_workflow' || isTerminalTaskStatus(task.status)) return task
+    endWorkflowProgressRows(taskId, 'completed')
     const endTime = Date.now()
     return {
       ...task,
@@ -1084,8 +1090,9 @@ export function failWorkflowTask(
   error: string,
   setAppState: SetAppState,
 ): void {
-  withWorkflowTask(taskId, setAppState, task => {
-    if (task.status !== 'running') return task
+  updateTaskState<LocalWorkflowTaskState>(taskId, setAppState, task => {
+    if (task.type !== 'local_workflow' || task.status !== 'running') return task
+    endWorkflowProgressRows(taskId, 'failed')
     abortWorkflowControllers(task, 'workflow-failed')
     const solidifiedTask = solidifyLiveAgentUsage(task, Object.keys(task.liveAgents ?? {}))
     const endTime = Date.now()
@@ -1119,27 +1126,37 @@ function endWorkflowTask(
       return prev
     }
 
-    abortWorkflowControllers(task, `workflow-${status}`)
-    const solidifiedTask = solidifyLiveAgentUsage(task, Object.keys(task.liveAgents ?? {}))
-    const endTime = Date.now()
     return {
       ...prev,
       tasks: {
         ...prev.tasks,
-        [taskId]: {
-          ...solidifiedTask,
-          status,
-          summary: `Workflow ${status}`,
-          endTime,
-          evictAfter: endTime + PANEL_GRACE_MS,
-          rateLimitWait: undefined,
-          abortController: undefined,
-          currentAgentId: undefined,
-          agentControllers: undefined,
-          liveAgents: undefined,
-        },
+        [taskId]: endedWorkflowTask(task, status),
       },
     }
+  }
+}
+
+function endedWorkflowTask(
+  task: LocalWorkflowTaskState,
+  status: LocalWorkflowTaskState['status'],
+): LocalWorkflowTaskState {
+  if (status === 'killed' || status === 'completed' || status === 'failed') {
+    endWorkflowProgressRows(task.id, status)
+  }
+  abortWorkflowControllers(task, `workflow-${status}`)
+  const solidifiedTask = solidifyLiveAgentUsage(task, Object.keys(task.liveAgents ?? {}))
+  const endTime = Date.now()
+  return {
+    ...solidifiedTask,
+    status,
+    summary: `Workflow ${status}`,
+    endTime,
+    evictAfter: endTime + PANEL_GRACE_MS,
+    rateLimitWait: undefined,
+    abortController: undefined,
+    currentAgentId: undefined,
+    agentControllers: undefined,
+    liveAgents: undefined,
   }
 }
 
@@ -1174,8 +1191,11 @@ export function pauseWorkflowTask(
   taskId: string,
   setAppState: SetAppState,
 ): void {
+  let paused: LocalWorkflowTaskState | undefined
   withWorkflowTask(taskId, setAppState, task => {
     if (task.status !== 'running') return task
+    paused = task
+    endWorkflowProgressRows(taskId, 'paused')
     abortWorkflowControllers(task, 'workflow-paused')
     const solidifiedTask = solidifyLiveAgentUsage(task, Object.keys(task.liveAgents ?? {}))
     const pausedTask = {
@@ -1191,13 +1211,85 @@ export function pauseWorkflowTask(
     }
     return appendEvent(pausedTask, progressEvent(pausedTask, 'paused'))
   })
+  // Like official 2.1.332, the model hears of the pause with the next prompt.
+  if (paused) enqueueWorkflowPauseNotice(paused)
 }
 
+/**
+ * The user stopping a workflow from the panel or /workflows. Like official
+ * 2.1.329, the model hears of it with its next prompt, which the stop doesn't
+ * start; the run's own stop notification is not queued.
+ */
 export function killWorkflowTask(
   taskId: string,
   setAppState: SetAppState,
 ): void {
-  setAppState(endWorkflowTask(taskId, 'killed'))
+  let stopped: LocalWorkflowTaskState | undefined
+  setAppState(prev => {
+    const task = prev.tasks?.[taskId]
+    if (task?.type !== 'local_workflow' || task.status !== 'running') return endWorkflowTask(taskId, 'killed')(prev)
+    stopped = task
+    // Notified before the run sees its abort, so its own stop notification is not queued.
+    return { ...prev, tasks: { ...prev.tasks, [taskId]: { ...endedWorkflowTask(task, 'killed'), notified: true } } }
+  })
+  if (!stopped) return
+  // The run's notification would have told SDK hosts; this says it instead.
+  emitTaskTerminatedSdk(stopped.id, 'stopped', { toolUseId: stopped.toolUseId, summary: stopped.description, outputFile: getTaskOutputPath(stopped.id) })
+  enqueueStopSweepNotices([stopped], 'user')
+}
+
+/**
+ * Drop a finished workflow from the panel at once, as official 2.1.329's
+ * footer `x` does (gge): no grace period, unlike timed eviction. Its finished
+ * agents go with it; the panel hides them only while the workflow is listed.
+ */
+export function dismissWorkflowTask(
+  taskId: string,
+  setAppState: SetAppState,
+): void {
+  setAppState(prev => {
+    const task = prev.tasks[taskId]
+    if (task?.type !== 'local_workflow' || !isTerminalTaskStatus(task.status)) {
+      return prev
+    }
+    const tasks = Object.fromEntries(
+      Object.entries(prev.tasks).filter(
+        ([id, t]) =>
+          id !== taskId &&
+          !(
+            task.toolUseId &&
+            t.type === 'local_agent' &&
+            t.toolUseId === task.toolUseId &&
+            isTerminalTaskStatus(t.status)
+          ),
+      ),
+    )
+    return { ...prev, tasks }
+  })
+}
+
+/**
+ * Stop the running workflows, as official 2.1.329 does on a print-mode
+ * interrupt: each ends stopped for SDK consumers, and the run's own stop
+ * notification is not queued for the model.
+ */
+export function stopRunningWorkflowTasks(
+  tasks: AppState['tasks'],
+  setAppState: SetAppState,
+): LocalWorkflowTaskState[] {
+  const stopped = Object.values(tasks).filter(
+    (task): task is LocalWorkflowTaskState => task.type === 'local_workflow' && task.status === 'running',
+  )
+  for (const task of stopped) {
+    // Through updateTaskState, so SDK hosts get the task_updated that says so.
+    updateTaskState<LocalWorkflowTaskState>(task.id, setAppState, current =>
+      isTerminalTaskStatus(current.status) ? current : endedWorkflowTask(current, 'killed'),
+    )
+    emitTaskTerminatedSdk(task.id, 'stopped', { toolUseId: task.toolUseId, summary: task.description, outputFile: getTaskOutputPath(task.id) })
+    // Notified before the run sees its abort, so its own stop notification is not queued for the model.
+    withWorkflowTask(task.id, setAppState, current => current.notified ? current : { ...current, notified: true })
+  }
+  return stopped
 }
 
 export function skipWorkflowAgent(

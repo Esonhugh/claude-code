@@ -53,6 +53,9 @@ export async function fetchUtilization(): Promise<Utilization | null> {
       ? fetchChatGPTUtilization()
       : null
   }
+  if (isEnvTruthy(process.env.CLAUDE_CODE_USE_GEMINI)) {
+    return null
+  }
 
   return fetchClaudeCodeUtilization()
 }

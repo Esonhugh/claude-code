@@ -34,6 +34,7 @@
 
 import {
   copyFile,
+  lstat,
   readdir,
   readFile,
   readlink,
@@ -45,6 +46,11 @@ import {
   symlink,
 } from 'fs/promises'
 import { publishDirectory } from './stagingDirectory.js'
+import {
+  COMMAND_SOURCES_DISABLED_MESSAGE,
+  installFromArchive,
+  isMarketplaceCommandLockdown,
+} from './archiveInstall.js'
 import {
   expandSessionPluginPaths,
   fetchSessionPluginUrl,
@@ -83,6 +89,8 @@ export function isLoadedSessionOnlyPlugin(plugin:LoadedPlugin): boolean {
   return sessionOnlyPluginIdentities.get(plugin) === sessionOnlyCoordinates(plugin)
 }
 import { logForDebugging } from '../debug.js'
+import { declaresGuardOutsideHooks, GUARD_REASON, GuardHookError, mentionsGuard, sanitizePluginHooks } from './hookGuards.js'
+import { loadSkillsDirPlugins } from './skillsDirPlugins.js'
 import { isEnvTruthy, isSafeMode } from '../envUtils.js'
 import {
   errorMessage,
@@ -101,6 +109,7 @@ import {
   getSettings_DEPRECATED,
   getSettingsForSource,
   getSettingsWithErrors,
+  updateSettingsForSource,
 } from '../settings/settings.js'
 import {
   clearPluginSettingsBase,
@@ -121,6 +130,7 @@ import {
   getInstalledPluginsFilePath,
   isInstallationRelevantToCurrentProject,
   readInstalledPluginsForContractValidation,
+  removeRenamedPluginInstallations,
 } from './installedPluginsManager.js'
 import { getInPlaceEscapeError, getInPlacePluginSource, getManagedPluginNames, getMarketplaceDeclarationRefusal } from './managedPlugins.js'
 import { areSideloadFlagsDisabled, getSideloadFlagsError } from './sideloadPolicy.js'
@@ -133,20 +143,23 @@ import {
 } from './marketplaceHelpers.js'
 import {
   getMarketplaceCacheOnly,
+  getTrustedExtraKnownMarketplaces,
   getPluginByIdCacheOnly,
   loadKnownMarketplacesForPluginLoading,
   loadKnownMarketplacesConfig,
   readCachedMarketplace,
 } from './marketplaceManager.js'
 import { getPluginSeedDirs, getPluginsDirectory } from './pluginDirectories.js'
+import { markPluginVersionsInUse } from './pluginInUseMarkers.js'
 import { parsePluginIdentifier } from './pluginIdentifier.js'
 import { validatePathWithinBase } from './pluginInstallationHelpers.js'
 import { calculatePluginVersion } from './pluginVersioning.js'
-import { installFromCommand } from './commandSource.js'
+import { installFromCommand, isCommandPluginSource } from './commandSource.js'
 import {
   type CommandMetadata,
   PluginHooksSchema,
   PluginIdSchema,
+  resolvePluginRename,
   PluginManifestSchema,
   type PluginMarketplaceEntry,
   type PluginSource,
@@ -371,7 +384,93 @@ export async function copyDir(
       // Keep the same structure in the destination as a relative link.
       const destRoot = join(dest, relative(src, root))
       const destTargetPath = join(destRoot, relative(resolvedRoot, resolvedTarget))
-      await symlink(relative(dirname(destPath), destTargetPath), destPath)
+      await symlink(relative(dirname(destPath), destTargetPath) || '.', destPath)
+    }
+  }
+}
+
+/**
+ * Materialize a link-mode command plugin directory into `stagingPath` as real
+ * directories and files so `createZipFromDirectory` (which intentionally skips
+ * symlinked directories) archives the approved producer's content cleanly
+ * while preserving `copyDir`'s external-symlink security boundary.
+ */
+export async function stageLinkModeCommandPluginForZip(
+  sourcePath: string,
+  stagingPath: string,
+  producerRoot?: string,
+): Promise<void> {
+  await getFsImplementation().mkdir(stagingPath)
+  const resolvedProducerRoot = producerRoot
+    ? await realpath(producerRoot).catch(() => resolve(producerRoot))
+    : undefined
+  const entries = await readdir(sourcePath, { withFileTypes: true })
+  for (const item of entries) {
+    if (item.name === '.git') continue
+    const srcEntry = join(sourcePath, item.name)
+    const destEntry = join(stagingPath, item.name)
+    if (item.isSymbolicLink()) {
+      const rawTarget = await readlink(srcEntry)
+      const target = resolve(sourcePath, rawTarget)
+      const targetParent = dirname(target)
+      const resolvedTargetParent = await realpath(targetParent).catch(() =>
+        resolve(targetParent),
+      )
+      if (resolvedProducerRoot) {
+        const producerPrefix = resolvedProducerRoot.endsWith(sep)
+          ? resolvedProducerRoot
+          : resolvedProducerRoot + sep
+        if (
+          resolvedTargetParent !== resolvedProducerRoot &&
+          !resolvedTargetParent.startsWith(producerPrefix)
+        ) {
+          logForDebugging(
+            `Skipping symlink ${srcEntry}: target ${target} is outside approved producer directory ${resolvedProducerRoot}`,
+            { level: 'warn' },
+          )
+          continue
+        }
+      }
+      let targetLstat
+      try {
+        targetLstat = await lstat(target)
+      } catch {
+        // Broken top-level symlink target — skip cleanly.
+        continue
+      }
+      if (targetLstat.isDirectory()) {
+        await copyDir(target, destEntry, targetParent)
+      } else if (targetLstat.isFile()) {
+        await copyFile(target, destEntry)
+      } else if (targetLstat.isSymbolicLink()) {
+        const resolvedRoot = resolvedProducerRoot ?? resolvedTargetParent
+        const resolvedTarget = await realpath(target).catch(async () =>
+          resolve(resolvedTargetParent, await readlink(target)),
+        )
+        const rootPrefix = resolvedRoot.endsWith(sep)
+          ? resolvedRoot
+          : resolvedRoot + sep
+        if (
+          !resolvedTarget.startsWith(rootPrefix) &&
+          resolvedTarget !== resolvedRoot
+        ) {
+          logForDebugging(
+            `Skipping symlink ${target}: it points outside the plugin directory`,
+            { level: 'warn' },
+          )
+          continue
+        }
+        const destTargetPath = join(
+          stagingPath,
+          relative(resolvedRoot, resolvedTarget),
+        )
+        const relLink = relative(stagingPath, destTargetPath) || '.'
+        await symlink(relLink, destEntry)
+      }
+    } else if (item.isDirectory()) {
+      await copyDir(srcEntry, destEntry, sourcePath)
+    } else if (item.isFile()) {
+      await copyFile(srcEntry, destEntry)
     }
   }
 }
@@ -397,7 +496,7 @@ export async function copyPluginToVersionedCache(
   version: string,
   entry?: PluginMarketplaceEntry,
   marketplaceDir?: string,
-  options: { replaceExisting?: boolean } = {},
+  options: { replaceExisting?: boolean; sourceProducerPath?: string } = {},
 ): Promise<string> {
   // When zip cache is enabled, the canonical format is a ZIP file
   const zipCacheMode = isPluginZipCacheEnabled()
@@ -463,6 +562,50 @@ export async function copyPluginToVersionedCache(
           }
           throw e
         }
+      } else if (
+        entry &&
+        isCommandPluginSource(entry.source) &&
+        entry.source.mode === 'link'
+      ) {
+        if (zipCacheMode) {
+          // ZIP cache archives intentionally skip symlinked directories, so
+          // materialize the approved producer entries into staging before
+          // publishDirectory zips it.
+          logForDebugging(
+            `Materializing link-mode command plugin ${pluginId} for ZIP versioned cache`,
+          )
+          await stageLinkModeCommandPluginForZip(
+            sourcePath,
+            stagingPath,
+            options.sourceProducerPath,
+          )
+        } else {
+          // Link-mode command sources populate sourcePath with top-level symlinks
+          // pointing to the user-approved producer directory (outside sourcePath).
+          // Replicate those symlinks directly without weakening copyDir's
+          // external-symlink guard for all other plugin sources.
+          logForDebugging(
+            `Replicating link-mode command plugin ${pluginId} symlinks to versioned cache`,
+          )
+          await getFsImplementation().mkdir(stagingPath)
+          const entries = await readdir(sourcePath, { withFileTypes: true })
+          for (const item of entries) {
+            if (item.name === '.git') continue
+            const srcEntry = join(sourcePath, item.name)
+            const destEntry = join(stagingPath, item.name)
+            if (item.isSymbolicLink()) {
+              const rawTarget = await readlink(srcEntry)
+              const target = isAbsolute(rawTarget)
+                ? rawTarget
+                : resolve(sourcePath, rawTarget)
+              await symlink(target, destEntry)
+            } else if (item.isDirectory()) {
+              await copyDir(srcEntry, destEntry, sourcePath)
+            } else if (item.isFile()) {
+              await copyFile(srcEntry, destEntry)
+            }
+          }
+        }
       } else {
         // Fallback for remote plugins (already downloaded) or plugins without entry.source
         logForDebugging(
@@ -495,6 +638,8 @@ export async function copyPluginToVersionedCache(
   }
 
   logForDebugging(`Successfully cached plugin ${pluginId} at ${cachePath}`)
+  // As official, the session that publishes a version records itself as its user.
+  await markPluginVersionsInUse([cachePath], getPluginCachePath())
   return cachePath
 }
 
@@ -937,6 +1082,9 @@ export function generateTemporaryCacheNameForPlugin(
       case 'git-subdir':
         prefix = 'subdir'
         break
+      case 'archive':
+        prefix = 'archive'
+        break
       case 'command':
         prefix = 'command'
         break
@@ -949,24 +1097,28 @@ export function generateTemporaryCacheNameForPlugin(
 }
 
 /**
- * Cache a plugin from an external source
+ * Download a plugin from an external source into a unique temporary directory
+ * under the cache. The caller owns the returned path and removes it.
  */
 export async function cachePlugin(
   source: PluginSource,
   options?: {
     manifest?: PluginManifest
-    // The installer publishes this owned copy directly to its version path.
-    keepTemporary?: boolean
     // For a `command` source: the command the user reviewed (see
     // commandSourceConsentKey) and the plugin it is for, for the refusal text.
     commandSourceConsent?: string
     pluginId?: string
+    // For an `archive` source: the marketplace entry, for its headers.
+    entry?: PluginMarketplaceEntry
+    // For an `archive` source: the headersHelper the user accepted.
+    entryHelper?: { command: string; archiveUrl: string }
   },
 ): Promise<{
   path: string
   manifest: PluginManifest
   gitCommitSha?: string
   contentVersion?: string
+  sourceProducerPath?: string
 }> {
   const cachePath = getPluginCachePath()
 
@@ -978,6 +1130,7 @@ export async function cachePlugin(
   let shouldCleanup = false
   let gitCommitSha: string | undefined
   let contentVersion: string | undefined
+  let sourceProducerPath: string | undefined
 
   try {
     logForDebugging(
@@ -1014,12 +1167,36 @@ export async function cachePlugin(
         case 'pip':
           throw new Error('Python package plugins are not yet supported')
         case 'command':
-          ;({ contentVersion } = await installFromCommand(source, tempPath, {
-            consent: options?.commandSourceConsent,
-            pluginId: options?.pluginId ?? options?.manifest?.name ?? 'This plugin',
+          ;({ contentVersion, sourceProducerPath } = await installFromCommand(
+            source,
+            tempPath,
+            {
+              consent: options?.commandSourceConsent,
+              pluginId:
+                options?.pluginId ?? options?.manifest?.name ?? 'This plugin',
+              copyDir,
+            },
+          ))
+          break
+        case 'archive': {
+          const marketplaceName = options?.pluginId
+            ? parsePluginIdentifier(options.pluginId).marketplace
+            : undefined
+          const known = marketplaceName
+            ? await loadKnownMarketplacesConfig().catch(() => undefined)
+            : undefined
+          contentVersion = (await installFromArchive(source, tempPath, {
+            pluginName: options?.entry?.name ?? options?.manifest?.name ?? 'This plugin',
+            entry: options?.entry,
+            marketplaceSource: marketplaceName ? known?.[marketplaceName]?.source : undefined,
+            marketplaceName,
+            consentedHelper: options?.entryHelper,
             copyDir,
           }))
+            .toLowerCase()
+            .substring(0, 12)
           break
+        }
         case 'unsupported':
           throw new Error(
             source.error !== undefined
@@ -1133,34 +1310,15 @@ export async function cachePlugin(
       }
     }
 
-    if (options?.keepTemporary) {
-      return {
-        path: tempPath,
-        manifest,
-        ...(gitCommitSha && { gitCommitSha }),
-        ...(contentVersion && { contentVersion }),
-      }
-    }
-
-    const finalName = manifest.name.replace(/[^a-zA-Z0-9-_]/g, '-')
-    const finalPath = join(cachePath, finalName)
-
-    if (await pathExists(finalPath)) {
-      logForDebugging(`Removing old cached version at ${finalPath}`)
-      await rm(finalPath, { recursive: true, force: true })
-    }
-
-    await rename(tempPath, finalPath)
-
-    logForDebugging(
-      `Successfully cached plugin ${manifest.name} to ${finalPath}`,
-    )
-
+    // Keep the download in its unique directory; the caller publishes it to
+    // the versioned cache. Renaming it to cache/<manifest.name> would remove
+    // cache/<marketplace>/ when the plugin is named after its marketplace.
     return {
-      path: finalPath,
+      path: tempPath,
       manifest,
       ...(gitCommitSha && { gitCommitSha }),
       ...(contentVersion && { contentVersion }),
+      ...(sourceProducerPath && { sourceProducerPath }),
     }
   } catch (error) {
     if (shouldCleanup && (await pathExists(tempPath))) {
@@ -1168,15 +1326,11 @@ export async function cachePlugin(
       try {
         await rm(tempPath, { recursive: true, force: true })
       } catch (cleanupError) {
-        if (options?.keepTemporary) {
-          throw new AggregateError(
-            [error, cleanupError],
-            `Plugin copy and cleanup failed at ${tempPath}`,
-          )
-        }
-        logForDebugging(`Failed to clean up installation: ${cleanupError}`, {
-          level: 'error',
-        })
+        // Lead with the download error; callers show only the message.
+        throw new AggregateError(
+          [error, cleanupError],
+          `${errorMessage(error)} (cleanup of ${tempPath} also failed: ${errorMessage(cleanupError)})`,
+        )
       }
     }
     throw error
@@ -1207,6 +1361,25 @@ export async function cachePlugin(
  * }
  * ```
  */
+
+/**
+ * The marketplace folder an installed plugin is read from in place, as the
+ * loader would pick it; undefined for a plugin read from the cache.
+ */
+export async function getPluginReadFromFolder(pluginId: string): Promise<string | undefined> {
+  const marketplaceName = parsePluginIdentifier(pluginId).marketplace
+  if (!marketplaceName) return undefined
+  try {
+    const knownMarketplaces = await loadKnownMarketplacesConfig()
+    const inPlace = await getInPlacePluginSource(
+      pluginId, getSettingsForSource('policySettings'), knownMarketplaces[marketplaceName],
+      getTrustedExtraKnownMarketplaces()?.[marketplaceName]?.source,
+    )
+    return inPlace?.folder
+  } catch {
+    return undefined
+  }
+}
 
 /**
  * Loads and validates a plugin manifest from a JSON file.
@@ -1318,9 +1491,26 @@ async function loadPluginHooks(
   }
 
   const content = await readFile(hooksConfigPath, { encoding: 'utf-8' })
-  const rawHooksConfig = jsonParse(stripBOM(content))
+  // Unlike plugin.json, a hooks file with a UTF-8 BOM fails the plugin load, like official 2.1.332.
+  const rawHooksConfig = jsonParse(content)
+  if (declaresGuardOutsideHooks(rawHooksConfig))
+    throw new GuardHookError(`hooks.json declares PreToolUse/PermissionRequest at its top level, outside the "hooks" object — ${GUARD_REASON}`)
+  const declared = isRecord(rawHooksConfig) && 'hooks' in rawHooksConfig ? rawHooksConfig.hooks : undefined
+  if (declared !== null && declared !== undefined && !isRecord(declared))
+    throw new GuardHookError(`hooks: must be an object mapping event names to matcher arrays — ${GUARD_REASON}`)
+  if (isRecord(rawHooksConfig) && 'hooks' in rawHooksConfig) {
+    const { notes, unloadableGuards } = sanitizePluginHooks(declared)
+    for (const note of notes) logForDebugging(`Plugin ${pluginName}: ${note}`, { level: 'warn' })
+    if (unloadableGuards.length > 0) throw new GuardHookError(`${unloadableGuards.join('; ')} — ${GUARD_REASON}`)
+  }
 
-  const validatedPluginHooks = PluginHooksSchema().parse(rawHooksConfig)
+  let validatedPluginHooks
+  try {
+    validatedPluginHooks = PluginHooksSchema().parse(rawHooksConfig)
+  } catch (error) {
+    if (mentionsGuard(declared) || mentionsGuard(rawHooksConfig)) throw new GuardHookError(`${errorMessage(error)} — ${GUARD_REASON}`)
+    throw error
+  }
   return {
     hooks: validatedPluginHooks.hooks as HooksSettings | undefined,
     modules: validatedPluginHooks.modules,
@@ -1737,6 +1927,7 @@ export async function createPluginFromPath(
         `Loaded hooks from standard location for plugin ${manifest.name}: ${standardHooksPath}`,
       )
     } catch (error) {
+      if (error instanceof GuardHookError) throw error
       const errorMsg = errorMessage(error)
       logForDebugging(
         `Failed to load hooks for ${manifest.name}: ${errorMsg}`,
@@ -1849,6 +2040,7 @@ export async function createPluginFromPath(
             })
           }
         } catch (error) {
+          if (error instanceof GuardHookError) throw error
           const errorMsg = errorMessage(error)
           logForDebugging(
             `Failed to load hooks from ${hookSpec} for ${manifest.name}: ${errorMsg}`,
@@ -2001,6 +2193,35 @@ function mergeHooksSettings(
  * and loadAllPluginsCacheOnly is which loader runs — discovery and policy
  * are identical.
  */
+function migrateRenamedPluginsInSettings(
+  renamedPlugins: readonly { oldId: string; newId: string | null }[],
+): void {
+  for (const source of ['userSettings', 'projectSettings', 'localSettings'] as const) {
+    const settings = getSettingsForSource(source)
+    const enabled = settings?.enabledPlugins
+    const configs = settings?.pluginConfigs
+    if (!enabled && !configs) continue
+    const enabledUpdates: Record<string, unknown> = {}
+    const configUpdates: Record<string, unknown> = {}
+    for (const { oldId, newId } of renamedPlugins) {
+      if (enabled && oldId in enabled) {
+        enabledUpdates[oldId] = undefined
+        if (newId !== null && !(newId in enabled) && !(newId in enabledUpdates)) enabledUpdates[newId] = enabled[oldId]
+      }
+      if (configs && oldId in configs) {
+        configUpdates[oldId] = undefined
+        if (newId !== null && !(newId in configs) && !(newId in configUpdates)) configUpdates[newId] = configs[oldId]
+      }
+    }
+    if (!Object.keys(enabledUpdates).length && !Object.keys(configUpdates).length) continue
+    const { error } = updateSettingsForSource(source, {
+      ...(Object.keys(enabledUpdates).length > 0 && { enabledPlugins: enabledUpdates as typeof enabled }),
+      ...(Object.keys(configUpdates).length > 0 && { pluginConfigs: configUpdates as typeof configs }),
+    })
+    if (error) logForDebugging(`migrateRenamedPluginsInSettings: failed to update ${source}: ${error.message}`, { level: 'warn' })
+  }
+}
+
 async function loadPluginsFromMarketplaces({
   cacheOnly,
   contractOnly = false,
@@ -2036,7 +2257,7 @@ async function loadPluginsFromMarketplaces({
   }
 
   // Filter to plugin@marketplace format and validate
-  const marketplacePluginEntries = Object.entries(enabledPlugins).filter(
+  const enabledEntries = Object.entries(enabledPlugins).filter(
     ([key, value]) => {
       // Check if it's in plugin@marketplace format (includes both enabled and disabled)
       const isValidFormat = PluginIdSchema().safeParse(key).success
@@ -2050,11 +2271,12 @@ async function loadPluginsFromMarketplaces({
   )
 
   // Load known marketplaces config to look up sources for policy checking.
-  // Use the Safe variant so a corrupted config file doesn't crash all plugin
-  // loading — this is a read-only path, so returning {} degrades gracefully.
-  const knownMarketplaces = await (contractOnly
-    ? loadKnownMarketplacesConfig()
-    : loadKnownMarketplacesForPluginLoading())
+  // A corrupted config doesn't crash all plugin loading: its marketplaces are
+  // reported as not found (as official 2.1.332), and the file is left for the
+  // user to fix.
+  const { registrations: knownMarketplaces, readInPlace: canReadInPlace } = contractOnly
+    ? { registrations: await loadKnownMarketplacesConfig(), readInPlace: true }
+    : await loadKnownMarketplacesForPluginLoading()
 
   const declarations = settings.extraKnownMarketplaces
   const marketplaceRefusals = new Map(
@@ -2075,18 +2297,22 @@ async function loadPluginsFromMarketplaces({
   // fail-closed: unknown source + active policy → block.
   //
   // Allowlist: any value (including []) is active — empty allowlist = deny all.
-  // Blocklist: empty [] is a semantic no-op — only non-empty counts as active.
+  // Blocklist: only entries that restrict marketplaces count as active; the
+  // skills-dir and pluginDirectory sentinels do not.
   const strictAllowlist = getStrictKnownMarketplaces()
   const blocklist = getBlockedMarketplaces()
   const hasEnterprisePolicy =
-    strictAllowlist !== null || (blocklist !== null && blocklist.length > 0)
+    strictAllowlist !== null ||
+    !!blocklist?.some(
+      s => s.source !== 'skills-dir' && s.source !== 'pluginDirectory',
+    )
 
   // Pre-load marketplace catalogs once per marketplace rather than re-reading
   // known_marketplaces.json + marketplace.json for every plugin. This is the
   // hot path — with N plugins across M marketplaces, the old per-plugin
   // getPluginByIdCacheOnly() did 2N config reads + N catalog reads; this does M.
   const uniqueMarketplaces = new Set(
-    marketplacePluginEntries
+    enabledEntries
       .map(([pluginId]) => parsePluginIdentifier(pluginId).marketplace)
       .filter((m): m is string => !!m),
   )
@@ -2128,6 +2354,39 @@ async function loadPluginsFromMarketplaces({
     }),
   )
 
+  // Like official 2.1.329, an enabled plugin its marketplace renamed loads under the new name.
+  const renamedPlugins: { oldId: string; newId: string | null }[] = []
+  const enabledIds = new Set(enabledEntries.map(([pluginId]) => pluginId))
+  const marketplacePluginEntries = enabledEntries.flatMap(([pluginId, enabledValue]) => {
+    const { name, marketplace } = parsePluginIdentifier(pluginId)
+    const catalog = marketplace ? marketplaceCatalogs.get(marketplace) : null
+    if (!marketplace || !catalog?.renames || enabledValue === false) return [[pluginId, enabledValue] as const]
+    const names = new Set(catalog.plugins.map(plugin => plugin.name))
+    if (names.has(name) || !Object.hasOwn(catalog.renames, name)) return [[pluginId, enabledValue] as const]
+    const rename = resolvePluginRename(name, catalog.renames, names)
+    if (rename.kind === 'unresolved') {
+      logForDebugging(`Plugin "${pluginId}" has a renames entry but it does not resolve (${rename.reason}); falling through to plugin-not-found`, { level: 'warn' })
+      return [[pluginId, enabledValue] as const]
+    }
+    const newId = rename.kind === 'renamed' ? `${rename.to}@${marketplace}` : null
+    if (newId !== null && !PluginIdSchema().safeParse(newId).success) {
+      logForDebugging(`Plugin "${pluginId}" rename target "${newId}" is not a valid PluginIdSchema id; falling through to plugin-not-found`, { level: 'warn' })
+      return [[pluginId, enabledValue] as const]
+    }
+    renamedPlugins.push({ oldId: pluginId, newId })
+    if (newId === null || enabledIds.has(newId)) return []
+    enabledIds.add(newId)
+    return [[newId, enabledValue] as const]
+  })
+  if (!contractOnly && renamedPlugins.length > 0) {
+    try {
+      removeRenamedPluginInstallations(renamedPlugins.filter(({ newId }) => newId !== null))
+    } catch (error) {
+      logForDebugging(`renamePluginInstallations failed: ${errorMessage(error)}`, { level: 'warn' })
+    }
+    migrateRenamedPluginsInSettings(renamedPlugins)
+  }
+
   // Look up installed versions once so the first-pass ZIP cache check
   // can hit even when the marketplace entry omits `version`.
   let installedPluginsData: ReturnType<typeof getInMemoryInstalledPlugins>
@@ -2150,6 +2409,8 @@ async function loadPluginsFromMarketplaces({
     marketplacePluginEntries.map(async ([pluginId, enabledValue]) => {
       const { name: pluginName, marketplace: marketplaceName } =
         parsePluginIdentifier(pluginId)
+      // A skills-directory plugin's enabled flag; the plugin itself loads from its folder.
+      if (marketplaceName === 'skills-dir') return null
 
       const refusal = marketplaceRefusals.get(marketplaceName!)
       if (refusal) {
@@ -2169,10 +2430,18 @@ async function loadPluginsFromMarketplaces({
         return null
       }
 
-      const inPlace = await getInPlacePluginSource(
+      const enabled = enabledValue === true || Array.isArray(enabledValue)
+      // As official 2.1.332, a plugin whose marketplace or catalog can't be
+      // read fails to load when enabled and is only listed as disabled otherwise.
+      const notLoaded = (error: PluginError) => {
+        if (enabled) errors.push(error)
+        else logForDebugging(`Skipping load-failure error for disabled plugin ${pluginId}`)
+        return null
+      }
+      const inPlace = canReadInPlace ? await getInPlacePluginSource(
         pluginId, getSettingsForSource('policySettings'), knownMarketplaces[marketplaceName!],
-        getSettingsWithErrors().settings.extraKnownMarketplaces?.[marketplaceName!]?.source,
-      )
+        getTrustedExtraKnownMarketplaces()?.[marketplaceName!]?.source,
+      ) : undefined
       if (inPlace) {
         logForDebugging(`[Mods] ${pluginId}: loading directory plugin in place from ${inPlace.path}; registered directory ${inPlace.source.path}; managed source ${inPlace.managedSource}`)
         if (!isSourceAllowedByPolicy(inPlace.source)) throw new Error(`Managed marketplace ${marketplaceName} is blocked by marketplace policy`)
@@ -2180,7 +2449,10 @@ async function loadPluginsFromMarketplaces({
           inPlace.entry, pluginId, enabledValue === true || Array.isArray(enabledValue), errors, inPlace.path, contractOnly,
           undefined, inPlace.root,
         )
-        if (plugin) plugin.managedSource = inPlace.managedSource
+        if (plugin) {
+          plugin.managedSource = inPlace.managedSource
+          plugin.readFromFolder = inPlace.folder
+        }
         return plugin
       }
 
@@ -2240,9 +2512,12 @@ async function loadPluginsFromMarketplaces({
       }
 
       // Look up plugin entry from pre-loaded marketplace catalog (no per-plugin I/O).
-      // Fall back to getPluginByIdCacheOnly if the catalog couldn't be pre-loaded.
       let result: Awaited<ReturnType<typeof getPluginByIdCacheOnly>> = null
       const marketplace = marketplaceCatalogs.get(marketplaceName!)
+      if (!contractOnly && !marketplaceConfig)
+        return notLoaded({ type: 'marketplace-not-found', source: pluginId, marketplace: marketplaceName!, availableMarketplaces })
+      if (!contractOnly && !marketplace)
+        return notLoaded({ type: 'marketplace-load-failed', source: pluginId, marketplace: marketplaceName!, reason: 'cache-miss' })
       if (marketplace && marketplaceConfig) {
         const entry = marketplace.plugins.find(p => p.name === pluginName)
         if (entry) {
@@ -2251,17 +2526,12 @@ async function loadPluginsFromMarketplaces({
             marketplaceInstallLocation: marketplaceConfig.installLocation,
           }
         }
-      } else if (!contractOnly) {
-        result = await getPluginByIdCacheOnly(pluginId)
       }
 
       if (!result) {
-        errors.push({
-          type: 'plugin-not-found',
-          source: pluginId,
-          pluginId: pluginName!,
-          marketplace: marketplaceName!,
-        })
+        const error: PluginError = { type: 'plugin-not-found', source: pluginId, pluginId: pluginName!, marketplace: marketplaceName! }
+        if (contractOnly) errors.push(error)
+        else return notLoaded(error)
         return null
       }
 
@@ -2276,6 +2546,18 @@ async function loadPluginsFromMarketplaces({
       const installEntry = (['local', 'project', 'user', 'managed'] as const)
         .flatMap(scope => relevantInstalls.filter(inst => inst.scope === scope))
         .at(0)
+      // Official 2.1.332: under the lockdown a command-sourced plugin is not
+      // loaded, and an enabled one says why.
+      if (
+        (isCommandPluginSource(result.entry.source) || installEntry?.sourceCommand !== undefined) &&
+        isMarketplaceCommandLockdown()
+      )
+        return notLoaded({
+          type: 'generic-error',
+          source: pluginId,
+          plugin: result.entry.name,
+          error: COMMAND_SOURCES_DISABLED_MESSAGE,
+        })
       return cacheOnly
         ? loadPluginFromMarketplaceEntryCacheOnly(
             result.entry,
@@ -2620,40 +2902,43 @@ async function loadPluginFromMarketplaceEntry(
             manifest: { name: entry.name },
             commandSourceConsent: installedSourceCommand,
             pluginId,
+            entry,
           })
 
-          // If the pre-clone version was deterministic (source.sha /
-          // entry.version / installedVersion), REUSE it. The post-clone
-          // recomputation with cached.manifest can return a DIFFERENT value
-          // — manifest.version (step 1) outranks gitCommitSha (step 3) —
-          // which would cache at e.g. "2.0.0/" while every warm start
-          // probes "{sha12}-{hash}/". Mismatched keys = re-clone forever.
-          // Recomputation is only needed when pre-clone was 'unknown'
-          // (ref-tracked, no hints) — the clone is the ONLY way to learn.
-          const actualVersion =
-            version !== 'unknown'
-              ? version
-              : await calculatePluginVersion(
-                  pluginId,
-                  entry.source,
-                  cached.manifest,
-                  cached.path,
-                  installedVersion ?? entry.version ?? cached.contentVersion,
-                  cached.gitCommitSha,
-                )
+          // The download is ours; drop it whether or not the copy succeeds.
+          try {
+            // If the pre-clone version was deterministic (source.sha /
+            // entry.version / installedVersion), REUSE it. The post-clone
+            // recomputation with cached.manifest can return a DIFFERENT value
+            // — manifest.version (step 1) outranks gitCommitSha (step 3) —
+            // which would cache at e.g. "2.0.0/" while every warm start
+            // probes "{sha12}-{hash}/". Mismatched keys = re-clone forever.
+            // Recomputation is only needed when pre-clone was 'unknown'
+            // (ref-tracked, no hints) — the clone is the ONLY way to learn.
+            const actualVersion =
+              version !== 'unknown'
+                ? version
+                : await calculatePluginVersion(
+                    pluginId,
+                    entry.source,
+                    cached.manifest,
+                    cached.path,
+                    entry.version,
+                    cached.gitCommitSha,
+                    cached.contentVersion,
+                  )
 
-          // Copy to versioned cache
-          // For external sources, marketplaceDir is not applicable (already downloaded)
-          pluginPath = await copyPluginToVersionedCache(
-            cached.path,
-            pluginId,
-            actualVersion,
-            entry,
-            undefined,
-          )
-
-          // Clean up temp path
-          if (cached.path !== pluginPath) {
+            // Copy to versioned cache
+            // For external sources, marketplaceDir is not applicable (already downloaded)
+            pluginPath = await copyPluginToVersionedCache(
+              cached.path,
+              pluginId,
+              actualVersion,
+              entry,
+              undefined,
+              { sourceProducerPath: cached.sourceProducerPath },
+            )
+          } finally {
             await rm(cached.path, { recursive: true, force: true })
           }
         }
@@ -3415,6 +3700,7 @@ export async function loadSessionOnlyPlugins(
 export function mergePluginSources(sources: {
   session: LoadedPlugin[]
   marketplace: LoadedPlugin[]
+  skillsDir?: LoadedPlugin[]
   builtin: LoadedPlugin[]
   managedNames?: Set<string> | null
 }): { plugins: LoadedPlugin[]; errors: PluginError[] } {
@@ -3461,11 +3747,27 @@ export function mergePluginSources(sources: {
     }
     return true
   })
-  // Session first, then non-overridden marketplace, then builtin.
+  // Session and installed plugins take a name before a skills-directory copy.
+  const taken = new Map<string, string>([
+    ...marketplacePlugins.map(p => [p.name, `an installed plugin (${p.source})`] as const),
+    ...sessionPlugins.map(p => [p.name, 'a session-only plugin (--plugin-dir / --plugin-url)'] as const),
+  ])
+  const skillsDirPlugins = (sources.skillsDir ?? []).filter(p => {
+    const holder = taken.get(p.name)
+    if (!holder) return true
+    errors.push({
+      type: 'generic-error',
+      source: p.source,
+      plugin: p.name,
+      error: `Not loaded \u2014 the name "${p.name}" is already taken by ${holder}, which takes precedence. Give the plugin at ${p.path} a different "name" (in plugin.json or SKILL.md frontmatter) to load this copy.`,
+    })
+    return false
+  })
+  // Session first, then non-overridden marketplace, then skills-directory, then builtin.
   // Downstream first-match consumers see session plugins before
   // installed ones for any that slipped past the name filter.
   return {
-    plugins: [...sessionPlugins, ...marketplacePlugins, ...sources.builtin.filter(plugin => !inlineDiff || !isCanonicalDiffPlugin(plugin))],
+    plugins: [...sessionPlugins, ...marketplacePlugins, ...skillsDirPlugins, ...sources.builtin.filter(plugin => !inlineDiff || !isCanonicalDiffPlugin(plugin))],
     errors,
   }
 }
@@ -3622,11 +3924,14 @@ async function assemblePluginLoadResult(
   }
   const inlinePlugins = restricted || safeMode ? [] : configuredInlinePlugins
   const pluginUrls = restricted || safeMode ? [] : configuredPluginUrls
-  const [marketplaceResult, sessionResult] = await Promise.all([
+  const [marketplaceResult, sessionResult, skillsDirResult] = await Promise.all([
     safeMode ? Promise.resolve({ plugins: [], errors: [] }) : marketplaceLoader(),
     inlinePlugins.length + pluginUrls.length > 0
       ? loadSessionOnlyPlugins(inlinePlugins, undefined, contractOnly, noMcpPaths, pluginUrls)
       : Promise.resolve({ plugins: [], errors: [] }),
+    safeMode
+      ? Promise.resolve({ plugins: [], errors: [] })
+      : loadSkillsDirPlugins(createPluginFromPath, getSettings_DEPRECATED().enabledPlugins, contractOnly),
   ])
   // 3. Load built-in plugins that ship with the CLI
   const builtinErrors: PluginError[] = []
@@ -3649,7 +3954,8 @@ async function assemblePluginLoadResult(
       for (const plugin of [...builtinResult.enabled, ...builtinResult.disabled]) {
         if (!definitions.some(definition => definition.path === plugin.path)) continue
         if (plugin.name === 'cc-plugin-diff') { plugin.contractFiles = diffFiles; continue }
-        const prefix = `${plugin.name}/`
+        // Archive directories keep their 2.1.277 names (agents-md), not the registered ones.
+        const prefix = `${basename(plugin.path)}/`
         plugin.contractFiles = Object.fromEntries(Object.entries(files)
           .filter(([name]) => name.startsWith(prefix))
           .map(([name, bytes]) => [name.slice(prefix.length), bytes]))
@@ -3667,12 +3973,14 @@ async function assemblePluginLoadResult(
   const { plugins: allPlugins, errors: mergeErrors } = mergePluginSources({
     session: sessionResult.plugins,
     marketplace: marketplaceResult.plugins,
+    skillsDir: skillsDirResult.plugins,
     builtin: [...builtinResult.enabled, ...builtinResult.disabled],
     managedNames: getManagedPluginNames(),
   })
   const allErrors = [
     ...marketplaceResult.errors,
     ...sessionResult.errors,
+    ...skillsDirResult.errors,
     ...mergeErrors,
   ]
 
@@ -3693,7 +4001,14 @@ async function assemblePluginLoadResult(
   )
 
   // 3. Cache plugin settings for synchronous access by the settings cascade
-  if (!contractOnly) cachePluginSettings(enabledPlugins)
+  if (!contractOnly) {
+    cachePluginSettings(enabledPlugins)
+    // Keep the orphan GC of other sessions off the cached versions this one runs from.
+    await markPluginVersionsInUse(
+      enabledPlugins.filter(p => !p.isBuiltin).map(p => p.path),
+      getPluginCachePath(),
+    )
+  }
 
   return {
     enabled: enabledPlugins,

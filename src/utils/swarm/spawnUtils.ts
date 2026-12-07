@@ -145,10 +145,12 @@ const TEAMMATE_ENV_VARS = [
   'CLAUDE_CODE_USE_VERTEX',
   'CLAUDE_CODE_USE_FOUNDRY',
   'CLAUDE_CODE_USE_OPENAI',
+  'CLAUDE_CODE_USE_GEMINI',
   'CLAUDE_CODE_EFFORT_LEVEL',
   // Custom API endpoints (credentials are never forwarded in shell commands)
   'ANTHROPIC_BASE_URL',
   'OPENAI_BASE_URL',
+  'GEMINI_BASE_URL',
   // Preserve role aliases for any children spawned by the teammate.
   'ANTHROPIC_DEFAULT_OPUS_MODEL',
   'ANTHROPIC_DEFAULT_SONNET_MODEL',

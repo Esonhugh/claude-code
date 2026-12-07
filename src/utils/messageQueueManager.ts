@@ -91,7 +91,7 @@ const commandQueue: QueuedCommand[] = []
 function settleRemovedCommands(commands: readonly QueuedCommand[]): void {
   for (const command of commands) {
     command.promptSubmitReceipt?.admit({drop:'the prompt was removed from the queue before it ran'})
-    command.commandRunReceipt?.cancel(new Error('Queued command removed before execution'))
+    command.commandRunReceipt?.cancel(Object.assign(new Error('the command was removed from the queue before it ran'), { name: 'HooksError' }))
   }
 }
 
@@ -148,7 +148,8 @@ export function getCommandQueueLength(): number {
  */
 export function countCommandsAwaitingTurn(): number {
   return commandQueue.filter(
-    cmd => cmd.mode !== 'poll-event' || (cmd.pollEvent !== undefined && pollEventWakes(cmd.pollEvent)),
+    cmd => cmd.passive !== true &&
+      (cmd.mode !== 'poll-event' || (cmd.pollEvent !== undefined && pollEventWakes(cmd.pollEvent))),
   ).length
 }
 
@@ -198,6 +199,16 @@ export function enqueue(command: QueuedCommand): void {
 /** Enqueue and return the stored object for identity-based cancellation. */
 export function enqueueTracked(command: QueuedCommand): QueuedCommand {
   return enqueueCommand(command)
+}
+
+/** Official `od`: a main-thread command that can start or join a turn by itself. */
+export function isDrainableMainThreadCommand(cmd: QueuedCommand): boolean {
+  return cmd.agentId === undefined && cmd.passive !== true
+}
+
+/** Official `xX`: a main-thread command the next turn's first request takes. */
+export function isPassiveMainThreadCommand(cmd: QueuedCommand): boolean {
+  return cmd.agentId === undefined && cmd.passive === true
 }
 
 /**
@@ -553,6 +564,19 @@ export function removeByFilter(
   }
 
   return removed
+}
+
+const STOP_DISCARDED_ORIGINS = new Set(['plugin', 'coordinator'])
+
+/**
+ * 2.1.329 Stop: main-thread input a plugin or the coordinator queued leaves
+ * the queue, so its prompt.submit or command.run settles at the Stop.
+ */
+export function removeInputDiscardedByStop(): QueuedCommand[] {
+  return removeByFilter(cmd => {
+    const kind = (cmd.origin ?? cmd.promptSubmitMetadata?.origin)?.kind
+    return cmd.agentId === undefined && kind !== undefined && STOP_DISCARDED_ORIGINS.has(kind)
+  })
 }
 
 /**

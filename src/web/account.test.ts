@@ -1,10 +1,11 @@
-import { afterEach, describe, expect, it } from 'bun:test'
+import { afterEach, describe, expect, it, spyOn } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { createServerLogger } from '../server/serverLog.js'
 import { SessionManager } from '../server/sessionManager.js'
-import type { AccountBackend, AccountStatus, AuthProvider, WebSettings } from './account.js'
+import * as usage from '../services/api/usage.js'
+import type { AccountBackend, AccountStatus, AuthProvider, OAuthProvider, WebSettings } from './account.js'
 import { isValidBaseUrl } from './account.js'
 import { setOauthTokenFromFd } from '../bootstrap/state.js'
 import { getGlobalConfig } from '../utils/config.js'
@@ -18,10 +19,10 @@ const SECRET = 'sk-ant-api03-THIS_IS_THE_SECRET_PART_0123456789abcdef'
 function fakeBackend() {
   const state = {
     stored: {} as Partial<Record<AuthProvider, string>>,
-    base: { anthropic: '', openai: '' } as Record<AuthProvider, string>,
+    base: { anthropic: '', openai: '', gemini: '' } as Record<AuthProvider, string>,
     provider: 'anthropic' as AuthProvider,
     kind: null as AccountStatus['kind'],
-    oauth: [] as AuthProvider[],
+    oauth: [] as OAuthProvider[],
     settings: {
       uiName: '',
       features: {
@@ -42,7 +43,7 @@ function fakeBackend() {
       kind: state.kind,
       provider: state.provider,
       source: state.kind === 'apikey' ? '/login managed key' : undefined,
-      keys: (['anthropic', 'openai'] as const).map(provider => ({
+      keys: (['anthropic', 'openai', 'gemini'] as const).map(provider => ({
         provider,
         base_url: state.base[provider],
         ...(state.stored[provider] && { source: 'stored', tail: keyTail(state.stored[provider]!) }),
@@ -110,7 +111,7 @@ afterEach(async () => {
   await Promise.all(stops.splice(0).map(stop => stop()))
 })
 
-async function start(allowLocalNetwork = false) {
+async function start(allowLocalNetwork = false, getUsage?: AccountBackend['usage']) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'web-account-')))
   const fake = fakeBackend()
   const manager = new SessionManager({ spawn: () => { throw new Error('no sessions here') } })
@@ -124,7 +125,7 @@ async function start(allowLocalNetwork = false) {
       uploadsDir: join(dir, 'uploads'),
       configDir: dir,
       allowLocalNetwork,
-      account: fake.backend,
+      account: getUsage ? { ...fake.backend, usage: getUsage } : fake.backend,
     },
     manager,
     new Map(),
@@ -207,6 +208,26 @@ describe('account endpoints', () => {
     const res = await call('/api/account/api-key', 'POST', { provider: 'anthropic', key: 'sk-ant-"; rm -rf /' })
     expect(res.status).toBe(400)
     expect(state.stored.anthropic).toBeUndefined()
+  })
+
+  it('serves the shared, read-only usage snapshot with optional ChatGPT fields', async () => {
+    const fetchUsage = spyOn(usage, 'fetchUtilization').mockResolvedValue({
+      source: 'chatgpt',
+      credits: { unlimited: true },
+      rate_limit_reset_credits: { available_count: 0 },
+    })
+    try {
+      const { call } = await start(false, localAccountBackend().usage)
+      const response = await call('/api/usage')
+      expect(response.status).toBe(200)
+      expect(response.headers.get('cache-control')).toBe('no-store')
+      expect(await response.json()).toMatchObject({
+        source: 'chatgpt', credits: { unlimited: true }, rate_limit_reset_credits: { available_count: 0 },
+      })
+      expect(fetchUsage).toHaveBeenCalledTimes(1)
+    } finally {
+      fetchUsage.mockRestore()
+    }
   })
 
   it('requires the session cookie', async () => {
@@ -298,6 +319,29 @@ describe('removing a key', () => {
     expect(body.kind).toBeNull()
     expect(body.keys[0]!.source).toBeUndefined()
     expect(state.stored.anthropic).toBeUndefined()
+
+    // Gemini API key save and delete work while OAuth remains rejected (400).
+    const geminiKey = 'AIzaSyTestGeminiKey0123456789abcd'
+    const saved = await call('/api/account/api-key', 'POST', {
+      provider: 'gemini',
+      key: geminiKey,
+      base_url: 'https://gemini-proxy.example',
+    })
+    expect(saved.status).toBe(200)
+    const savedBody = (await saved.json()) as AccountStatus
+    expect(savedBody.kind).toBe('apikey')
+    expect(savedBody.provider).toBe('gemini')
+    expect(savedBody.keys.find(k => k.provider === 'gemini')).toEqual({
+      provider: 'gemini',
+      base_url: 'https://gemini-proxy.example',
+      source: 'stored',
+      tail: 'abcd',
+    })
+    const removed = await call('/api/account/api-key', 'DELETE', { provider: 'gemini' })
+    expect(removed.status).toBe(200)
+    expect(((await removed.json()) as AccountStatus).kind).toBeNull()
+    expect(state.stored.gemini).toBeUndefined()
+
     expect((await call('/api/account/api-key', 'DELETE', { provider: 'x' })).status).toBe(400)
     expect((await call('/api/account/api-key', 'DELETE', { provider: 'openai' }, { origin: 'http://attacker.example' })).status).toBe(403)
   })
@@ -340,11 +384,14 @@ describe('local account status', () => {
     'CLAUDE_CODE_USE_VERTEX',
     'CLAUDE_CODE_USE_FOUNDRY',
     'CLAUDE_CODE_USE_OPENAI',
+    'CLAUDE_CODE_USE_GEMINI',
     'CLAUDE_CODE_REMOTE',
     'CLAUDE_CODE_ENTRYPOINT',
     'HOME',
     'OPENAI_API_KEY',
     'OPENAI_AUTH_TOKEN',
+    'GEMINI_API_KEY',
+    'GEMINI_BASE_URL',
   ]
   // Under NODE_ENV=test an active Anthropic key does not show in status; parked ones do.
   const prior = Object.fromEntries(NAMES.map(n => [n, process.env[n]]))
@@ -379,6 +426,12 @@ describe('local account status', () => {
     clean()
     process.env.CLAUDE_CODE_USE_BEDROCK = '1'
     expect(await status()).toMatchObject({ kind: 'apikey', source: 'bedrock' })
+
+    clean()
+    process.env.CLAUDE_CODE_USE_GEMINI = '1'
+    expect(await status()).toMatchObject({ kind: null, provider: 'gemini' })
+    process.env.GEMINI_API_KEY = 'AIzaSyEnvGeminiKey0123456789'
+    expect(await status()).toMatchObject({ kind: 'apikey', provider: 'gemini', source: 'GEMINI_API_KEY' })
   })
 
   // Status reads run on the OpenAI side: under NODE_ENV=test the Anthropic OAuth
@@ -481,5 +534,58 @@ describe('local account status', () => {
     await backend.logout()
     expect(codex()).toBeUndefined()
     expect((await view()).oauth).toEqual(['anthropic', 'openai'])
+  })
+
+  it('saves, switches, clears base URL, and handles malformed ~/.gemini/auth.json and settings.env flags safely', async () => {
+    clean()
+    const home = process.env.HOME!
+    const configDir = process.env.CLAUDE_CONFIG_DIR!
+    const geminiAuthPath = join(home, '.gemini', 'auth.json')
+    const settingsPath = join(configDir, 'settings.json')
+    const backend = localAccountBackend()
+
+    // Malformed ~/.gemini/auth.json must not crash status().
+    mkdirSync(join(home, '.gemini'), { recursive: true })
+    writeFileSync(geminiAuthPath, '{not valid json')
+    process.env.CLAUDE_CODE_USE_GEMINI = '1'
+    expect(await backend.status()).toMatchObject({ kind: null, provider: 'gemini' })
+
+    // Saving a Gemini key + custom base URL activates Gemini and persists ~/.gemini/auth.json.
+    await backend.useApiKey('gemini', 'AIzaSyLocalGeminiKey0123456789')
+    await backend.setBaseUrl('gemini', 'https://proxy.gemini.example')
+    expect(process.env.CLAUDE_CODE_USE_GEMINI).toBe('1')
+    expect(process.env.CLAUDE_CODE_USE_OPENAI).toBeUndefined()
+    expect(await backend.status()).toMatchObject({
+      kind: 'apikey',
+      provider: 'gemini',
+      source: '~/.gemini/auth.json',
+    })
+    expect((await backend.status()).keys.find(k => k.provider === 'gemini')).toEqual({
+      provider: 'gemini',
+      base_url: 'https://proxy.gemini.example',
+      source: '~/.gemini/auth.json',
+      tail: '6789',
+    })
+
+    // Clearing base URL resets both env and ~/.gemini/auth.json to the default endpoint (shown as '').
+    await backend.setBaseUrl('gemini', '')
+    expect(process.env.GEMINI_BASE_URL).toBeUndefined()
+    expect((await backend.status()).keys.find(k => k.provider === 'gemini')?.base_url).toBe('')
+
+    // Switching away clears CLAUDE_CODE_USE_GEMINI from both process.env and userSettings.env.
+    writeFileSync(settingsPath, JSON.stringify({ env: { CLAUDE_CODE_USE_GEMINI: '1' } }))
+    await backend.useApiKey('openai', 'sk-proj-switchkey0123456789')
+    expect(process.env.CLAUDE_CODE_USE_OPENAI).toBe('1')
+    expect(process.env.CLAUDE_CODE_USE_GEMINI).toBeUndefined()
+    expect(JSON.parse(readFileSync(settingsPath, 'utf8')).env?.CLAUDE_CODE_USE_GEMINI).toBeUndefined()
+
+    // Switching back to Gemini reuses ~/.gemini/auth.json without re-entering the key, and logout drops it.
+    await backend.useApiKey('gemini', undefined)
+    expect(process.env.CLAUDE_CODE_USE_GEMINI).toBe('1')
+    expect(process.env.CLAUDE_CODE_USE_OPENAI).toBeUndefined()
+    expect(await backend.status()).toMatchObject({ kind: 'apikey', provider: 'gemini' })
+    await backend.logout()
+    expect(existsSync(geminiAuthPath)).toBe(false)
+    expect(await backend.status()).toMatchObject({ kind: null, provider: 'gemini' })
   })
 })

@@ -1,6 +1,7 @@
 import * as React from 'react'
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import { useExitOnCtrlCDWithKeybindings } from 'src/hooks/useExitOnCtrlCDWithKeybindings.js'
+import { useSearchInput } from 'src/hooks/useSearchInput.js'
 import {
   type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
   logEvent,
@@ -11,7 +12,7 @@ import {
   isFastModeCooldown,
   isFastModeEnabled,
 } from 'src/utils/fastMode.js'
-import { Box, Text, useInput } from '../ink.js'
+import { Box, Text, useInput, useTerminalFocus } from '../ink.js'
 import { useKeybindings } from '../keybindings/useKeybinding.js'
 import { useAppState, useSetAppState } from '../state/AppState.js'
 import {
@@ -50,6 +51,7 @@ import { Byline } from './design-system/Byline.js'
 import { KeyboardShortcutHint } from './design-system/KeyboardShortcutHint.js'
 import { Pane } from './design-system/Pane.js'
 import { effortLevelToSymbol } from './EffortIndicator.js'
+import { SearchBox } from './SearchBox.js'
 
 export type Props = {
   initial: string | null
@@ -89,7 +91,36 @@ export function ModelPicker({
 }: Props): React.ReactNode {
   const setAppState = useSetAppState()
   const exitState = useExitOnCtrlCDWithKeybindings()
+  const isTerminalFocused = useTerminalFocus()
   const maxVisible = 10
+
+  const [isSearchMode, setIsSearchMode] = useState(false)
+  const isSearchModeRef = useRef(false)
+  isSearchModeRef.current = isSearchMode
+  const filteredCountRef = useRef(0)
+  const searchQueryRef = useRef('')
+  const handleExitSearch = useCallback(() => {
+    if (filteredCountRef.current === 0 && searchQueryRef.current.length > 0) {
+      return
+    }
+    isSearchModeRef.current = false
+    setIsSearchMode(false)
+  }, [])
+  const handleEscapeEmptySearch = useCallback(() => {
+    isSearchModeRef.current = false
+    setIsSearchMode(false)
+    onCancel?.()
+  }, [onCancel])
+  const {
+    query: searchQuery,
+    setQuery: setSearchQuery,
+    cursorOffset: searchCursorOffset,
+  } = useSearchInput({
+    isActive: isSearchMode,
+    onExit: handleExitSearch,
+    onEscapeEmpty: handleEscapeEmptySearch,
+  })
+  searchQueryRef.current = searchQuery
 
   const isFastMode = useAppState(s =>
     isFastModeEnabled() ? s.fastMode : false,
@@ -135,22 +166,38 @@ export function ModelPicker({
       })),
     [optionsWithInitial],
   )
+  const filteredOptions = useMemo(
+    () => filterModelOptions(selectOptions, searchQuery),
+    [selectOptions, searchQuery],
+  )
+  filteredCountRef.current = filteredOptions.length
+
   const initialFocusValue = useMemo(
     () =>
-      selectOptions.some(_ => _.value === initialValue)
+      filteredOptions.some(_ => _.value === initialValue)
         ? initialValue
-        : (selectOptions[0]?.value ?? undefined),
-    [selectOptions, initialValue],
+        : (filteredOptions[0]?.value ?? undefined),
+    [filteredOptions, initialValue],
   )
-  const visibleCount = Math.min(maxVisible, selectOptions.length)
+  const visibleCount = Math.min(maxVisible, filteredOptions.length)
   const [visibleToIndex, setVisibleToIndex] = useState(visibleCount)
-  const hiddenCount = getHiddenModelCount(selectOptions.length, visibleToIndex)
+  const hiddenCount = getHiddenModelCount(
+    filteredOptions.length,
+    Math.max(visibleToIndex, visibleCount),
+  )
 
-  const focusedModelName = selectOptions.find(
-    opt => opt.value === focusedValue,
-  )?.label
-  const focusedOption = selectOptions.find(opt => opt.value === focusedValue)
-  const focusedModel = resolveOptionModel(focusedValue)
+  const effectiveFocusedValue = useMemo(
+    () =>
+      filteredOptions.some(opt => opt.value === focusedValue)
+        ? focusedValue
+        : filteredOptions[0]?.value,
+    [filteredOptions, focusedValue],
+  )
+  const focusedOption = filteredOptions.find(
+    opt => opt.value === effectiveFocusedValue,
+  )
+  const focusedModelName = focusedOption?.label
+  const focusedModel = resolveOptionModel(effectiveFocusedValue)
   const focusedEffortOptions = focusedOption?.effortOptions
   const focusedSupportsEffort = focusedOption?.disabled
     ? false
@@ -164,7 +211,10 @@ export function ModelPicker({
     : focusedModel
       ? modelSupportsMaxEffort(focusedModel)
       : false
-  const focusedDefaultEffort = getDefaultEffortLevelForOption(focusedValue, focusedOption)
+  const focusedDefaultEffort = getDefaultEffortLevelForOption(
+    effectiveFocusedValue,
+    focusedOption,
+  )
   const displayEffort = effort
 
   const handleFocus = useCallback(
@@ -214,19 +264,84 @@ export function ModelPicker({
       'modelPicker:decreaseEffort': () => handleCycleEffort('left'),
       'modelPicker:increaseEffort': () => handleCycleEffort('right'),
     },
-    { context: 'ModelPicker' },
+    {
+      context: 'ModelPicker',
+      isActive: !isSearchMode && filteredOptions.length > 0,
+    },
   )
+
+  const handleCancel = useCallback(() => {
+    if (searchQuery) {
+      setSearchQuery('')
+      return
+    }
+    onCancel?.()
+  }, [searchQuery, setSearchQuery, onCancel])
+
+  const handleUpFromFirstItem = useCallback(() => {
+    isSearchModeRef.current = true
+    setIsSearchMode(true)
+  }, [])
 
   const canSelectForSession =
     isStandaloneCommand &&
     onSelectForSession !== undefined &&
-    focusedValue !== undefined &&
+    effectiveFocusedValue !== undefined &&
     !focusedOption?.disabled
-  useInput((input, key) => {
-    if (input === 's' && !key.ctrl && !key.meta && canSelectForSession) {
-      handleSelect(focusedValue!, true)
-    }
-  })
+  useInput(
+    (input, key) => {
+      // Handle rapid keystrokes arriving after '/' in the same tick before
+      // React commits isSearchMode=true and activates useSearchInput.
+      if (isSearchModeRef.current) {
+        if (key.escape) {
+          if (searchQueryRef.current.length > 0) {
+            searchQueryRef.current = ''
+            setSearchQuery('')
+          } else {
+            handleEscapeEmptySearch()
+          }
+          return
+        }
+        if (key.return || key.downArrow) {
+          handleExitSearch()
+          return
+        }
+        if (key.backspace || key.delete) {
+          const next = searchQueryRef.current.slice(0, -1)
+          searchQueryRef.current = next
+          setSearchQuery(next)
+          return
+        }
+        if (!key.ctrl && !key.meta && input.length > 0) {
+          const next = searchQueryRef.current + input
+          searchQueryRef.current = next
+          setSearchQuery(next)
+        }
+        return
+      }
+      if (input.startsWith('/') && !key.ctrl && !key.meta) {
+        const initialQuery = input.slice(1)
+        isSearchModeRef.current = true
+        searchQueryRef.current = initialQuery
+        setIsSearchMode(true)
+        setSearchQuery(initialQuery)
+        return
+      }
+      if (filteredOptions.length === 0) {
+        if (key.escape) {
+          handleCancel()
+        } else if (key.upArrow) {
+          isSearchModeRef.current = true
+          setIsSearchMode(true)
+        }
+        return
+      }
+      if (input === 's' && !key.ctrl && !key.meta && canSelectForSession) {
+        handleSelect(effectiveFocusedValue!, true)
+      }
+    },
+    { isActive: !isSearchMode },
+  )
 
   function handleSelect(value: string, forSession = false): void {
     logEvent('tengu_model_command_menu_effort', {
@@ -294,7 +409,9 @@ export function ModelPicker({
             {headerText ??
               (getAPIProvider() === 'openai'
                 ? 'Switch between OpenAI models. Your pick becomes the default for new sessions. For other model names, specify with --model.'
-                : 'Switch between Claude models. Your pick becomes the default for new sessions. For other/previous model names, specify with --model.')}
+                : getAPIProvider() === 'gemini'
+                  ? 'Switch between Gemini models. Your pick becomes the default for new sessions. For other model names, specify with --model.'
+                  : 'Switch between Claude models. Your pick becomes the default for new sessions. For other/previous model names, specify with --model.')}
           </Text>
           {sessionModel && (
             <Text dimColor>
@@ -305,27 +422,47 @@ export function ModelPicker({
           )}
         </Box>
 
-        <Box flexDirection="column" marginBottom={1}>
-          <Box flexDirection="column">
-            <Select
-              defaultValue={initialValue}
-              defaultFocusValue={initialFocusValue}
-              options={selectOptions}
-              onChange={handleSelect}
-              onFocus={handleFocus}
-              onVisibleRangeChange={handleVisibleRangeChange}
-              onCancel={onCancel ?? (() => {})}
-              visibleOptionCount={visibleCount}
-            />
-          </Box>
-          {hiddenCount > 0 && (
-            <Box paddingLeft={3}>
-              <Text dimColor>… +{hiddenCount} {plural(hiddenCount, 'model')}</Text>
-            </Box>
-          )}
+        <Box marginBottom={1}>
+          <SearchBox
+            query={searchQuery}
+            placeholder="Search models… (/)"
+            isFocused={isSearchMode}
+            isTerminalFocused={isTerminalFocused}
+            cursorOffset={searchCursorOffset}
+            width="100%"
+          />
         </Box>
 
-        {!focusedOption?.disabled && (
+        {filteredOptions.length === 0 ? (
+          <Box marginBottom={1}>
+            <Text dimColor>No models match &quot;{searchQuery}&quot;</Text>
+          </Box>
+        ) : (
+          <Box flexDirection="column" marginBottom={1}>
+            <Box flexDirection="column">
+              <Select
+                defaultValue={initialValue}
+                defaultFocusValue={initialFocusValue}
+                options={filteredOptions}
+                highlightText={searchQuery.trim() || undefined}
+                isDisabled={isSearchMode}
+                onUpFromFirstItem={handleUpFromFirstItem}
+                onChange={handleSelect}
+                onFocus={handleFocus}
+                onVisibleRangeChange={handleVisibleRangeChange}
+                onCancel={handleCancel}
+                visibleOptionCount={visibleCount}
+              />
+            </Box>
+            {hiddenCount > 0 && (
+              <Box paddingLeft={3}>
+                <Text dimColor>… +{hiddenCount} {plural(hiddenCount, 'model')}</Text>
+              </Box>
+            )}
+          </Box>
+        )}
+
+        {focusedOption && !focusedOption.disabled && (
           <Box marginBottom={1} flexDirection="column">
             {focusedSupportsEffort ? (
             <Text dimColor>
@@ -377,34 +514,44 @@ export function ModelPicker({
         <Text dimColor italic>
           {exitState.pending ? (
             <>Press {exitState.keyName} again to exit</>
-          ) : (
-            focusedOption?.disabled ? (
+          ) : isSearchMode ? (
+            <Byline>
+              <KeyboardShortcutHint shortcut="Enter/↓" action="select" />
+              <KeyboardShortcutHint
+                shortcut="Esc"
+                action={searchQuery ? 'clear' : 'cancel'}
+              />
+            </Byline>
+          ) : !focusedOption || focusedOption.disabled ? (
+            <Byline>
               <ConfigurableShortcutHint
                 action="select:cancel"
                 context="Select"
                 fallback="Esc"
-                description="cancel"
+                description={searchQuery ? 'clear search' : 'cancel'}
               />
-            ) : (
-              <Byline>
+              <KeyboardShortcutHint shortcut="/" action="search" />
+            </Byline>
+          ) : (
+            <Byline>
+              <KeyboardShortcutHint
+                shortcut="Enter"
+                action={onSelectForSession ? 'set as default' : 'confirm'}
+              />
+              {onSelectForSession && (
                 <KeyboardShortcutHint
-                  shortcut="Enter"
-                  action={onSelectForSession ? 'set as default' : 'confirm'}
+                  shortcut="s"
+                  action="use this session only"
                 />
-                {onSelectForSession && (
-                  <KeyboardShortcutHint
-                    shortcut="s"
-                    action="use this session only"
-                  />
-                )}
-                <ConfigurableShortcutHint
-                  action="select:cancel"
-                  context="Select"
-                  fallback="Esc"
-                  description="cancel"
-                />
-              </Byline>
-            )
+              )}
+              <ConfigurableShortcutHint
+                action="select:cancel"
+                context="Select"
+                fallback="Esc"
+                description={searchQuery ? 'clear search' : 'cancel'}
+              />
+              <KeyboardShortcutHint shortcut="/" action="search" />
+            </Byline>
           )}
         </Text>
       )}
@@ -466,6 +613,26 @@ export function resolveInitialPickerValue(
   if (options.some(option => option.value === initial)) return initial
   const resolved = parseUserSpecifiedModel(initial)
   return options.some(option => option.value === resolved) ? resolved : initial
+}
+
+export function filterModelOptions<
+  T extends Pick<ModelOption, 'label' | 'description'> & { value: string | null },
+>(options: T[], query: string): T[] {
+  const trimmed = query.trim().toLowerCase()
+  if (!trimmed) return options
+  const tokens = trimmed.split(/\s+/).filter(Boolean)
+  return options.filter(option => {
+    const haystack = [
+      option.label,
+      option.value === null || option.value === NO_PREFERENCE
+        ? ''
+        : option.value,
+      option.description,
+    ]
+      .join(' ')
+      .toLowerCase()
+    return tokens.every(token => haystack.includes(token))
+  })
 }
 
 export function getHiddenModelCount(totalCount: number, visibleToIndex: number): number {

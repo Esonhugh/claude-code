@@ -57,6 +57,9 @@ export function modelSupportsEffort(model: string): boolean {
   if (getAPIProvider() === 'openai') {
     return true
   }
+  if (getAPIProvider() === 'gemini') {
+    return !/^gemini-(?:1\.|2\.0)/i.test(m.replace(/^models\//i, ''))
+  }
   // Supported by current Claude effort-capable model families.
   if (
     m.includes('opus-5') ||
@@ -152,6 +155,11 @@ export function getSupportedEffortLevelsForModel(
       ...(modelSupportsMaxEffort(model) ? (['max'] as const) : []),
       'ultra',
     ]
+  }
+
+  if (getAPIProvider() === 'gemini') {
+    if (!modelSupportsEffort(model)) return []
+    return ['none', 'minimal', 'low', 'medium', 'high']
   }
 
   return [

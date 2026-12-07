@@ -175,6 +175,7 @@ export function resetSessionPluginCache(): void {
 export async function atomicWriteToZipCache(
   targetPath: string,
   data: string | Uint8Array,
+  mode?: number,
 ): Promise<void> {
   const dir = dirname(targetPath)
   await getFsImplementation().mkdir(dir)
@@ -184,9 +185,9 @@ export async function atomicWriteToZipCache(
 
   try {
     if (typeof data === 'string') {
-      await writeFile(tmpPath, data, { encoding: 'utf-8' })
+      await writeFile(tmpPath, data, { encoding: 'utf-8', mode })
     } else {
-      await writeFile(tmpPath, data)
+      await writeFile(tmpPath, data, { mode })
     }
     await rename(tmpPath, targetPath)
   } catch (error) {
@@ -332,7 +333,7 @@ export async function extractZipToDirectory(
   zipPath: string,
   targetDir: string,
   capturedBytes?: Buffer,
-): Promise<void> {
+): Promise<string[]> {
   const zipBuf = capturedBytes ?? await getFsImplementation().readFileBytes(zipPath)
   const files = await unzipFile(zipBuf)
   // fflate doesn't surface external_attr — parse the central directory so
@@ -362,6 +363,7 @@ export async function extractZipToDirectory(
   logForDebugging(
     `Extracted ZIP to ${targetDir}: ${Object.keys(files).length} entries`,
   )
+  return Object.keys(files).filter(relPath => !relPath.endsWith('/'))
 }
 
 /**

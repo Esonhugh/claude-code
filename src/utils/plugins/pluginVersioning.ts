@@ -13,6 +13,7 @@
 import { createHash } from 'crypto'
 import { logForDebugging } from '../debug.js'
 import { getHeadForDir } from '../git/gitFilesystem.js'
+import { isCommandPluginSource } from './commandSource.js'
 import type { PluginManifest, PluginSource } from './schemas.js'
 
 /**
@@ -24,6 +25,10 @@ import type { PluginManifest, PluginSource } from './schemas.js'
  * 3. Git commit SHA from install path
  * 4. 'unknown' as last resort
  *
+ * For `command` sources with a `contentVersion` digest, appends `-${contentVersion}`
+ * to the base version (idempotently) or uses bare `contentVersion` when no base
+ * version exists.
+ *
  * @param pluginId - Plugin identifier (e.g., "plugin@marketplace")
  * @param source - Plugin source configuration (used for git-subdir path hashing)
  * @param manifest - Optional plugin manifest with version field
@@ -31,6 +36,8 @@ import type { PluginManifest, PluginSource } from './schemas.js'
  * @param providedVersion - Optional version from marketplace entry or caller
  * @param gitCommitSha - Optional pre-resolved git SHA (for sources like
  *   git-subdir where the clone is discarded and the install path has no .git)
+ * @param contentVersion - Optional 12-char content digest (used as suffix for
+ *   command sources and fallback for unpinned archive sources)
  * @returns Version string (semver, short SHA, or 'unknown')
  */
 export async function calculatePluginVersion(
@@ -40,21 +47,42 @@ export async function calculatePluginVersion(
   installPath?: string,
   providedVersion?: string,
   gitCommitSha?: string,
+  contentVersion?: string,
 ): Promise<string> {
+  const isCommand = isCommandPluginSource(source)
+  const formatCommandVersion = (baseVersion: string): string => {
+    if (!isCommand || !contentVersion) {
+      return baseVersion
+    }
+    if (
+      baseVersion === contentVersion ||
+      baseVersion.endsWith(`-${contentVersion}`)
+    ) {
+      return baseVersion
+    }
+    return `${baseVersion}-${contentVersion}`
+  }
+
   // 1. Use explicit version from plugin.json if available
   if (manifest?.version) {
-    logForDebugging(
-      `Using manifest version for ${pluginId}: ${manifest.version}`,
-    )
-    return manifest.version
+    const version = formatCommandVersion(manifest.version)
+    logForDebugging(`Using manifest version for ${pluginId}: ${version}`)
+    return version
   }
 
   // 2. Use provided version (typically from marketplace entry)
   if (providedVersion) {
+    const version = formatCommandVersion(providedVersion)
+    logForDebugging(`Using provided version for ${pluginId}: ${version}`)
+    return version
+  }
+
+  // 2b. Command source without a base version uses its bare content digest
+  if (isCommand && contentVersion) {
     logForDebugging(
-      `Using provided version for ${pluginId}: ${providedVersion}`,
+      `Using command content version for ${pluginId}: ${contentVersion}`,
     )
-    return providedVersion
+    return contentVersion
   }
 
   // 3. Use pre-resolved git SHA if caller captured it before discarding the clone
@@ -88,6 +116,18 @@ export async function calculatePluginVersion(
     }
     logForDebugging(`Using pre-resolved git SHA for ${pluginId}: ${shortSha}`)
     return shortSha
+  }
+
+  if (typeof source === 'object' && source.source === 'archive' && source.sha256) {
+    const v = source.sha256.toLowerCase().substring(0, 12)
+    logForDebugging(`Using archive sha256 version for ${pluginId}: ${v} (pinned)`)
+    return v
+  }
+
+  // Fallback for unpinned archive sources with no manifest/entry version
+  if (!isCommand && contentVersion) {
+    logForDebugging(`Using content version for ${pluginId}: ${contentVersion}`)
+    return contentVersion
   }
 
   // 4. Try to get git SHA from install path

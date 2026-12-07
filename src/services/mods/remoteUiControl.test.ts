@@ -128,4 +128,22 @@ describe('SDK remote UI transport roster', () => {
     expect(send({subtype:'unknown'})).toEqual({handled:false,reply:undefined})
     expect(send({...valid,client_id:'a'.repeat(64),answers:[]}).reply?.value).toEqual({surfaces:['desktop']})
   })
+
+  test('in-flight ui_render returns an error instead of dropping the response when ui_detach races it', async () => {
+    const {runtime,control,replies}=await fixture()
+    const entered=Promise.withResolvers<void>(), release=Promise.withResolvers<void>()
+    runtime.registerHostCallback({tier:'user',registration:{id:1,event:'ui.render',hasCatch:false}},async(_$,e,next)=>{
+      entered.resolve()
+      await release.promise
+      return next(e)
+    })
+    control.handleRequest({type:'control_request',request_id:'attach-1',request:{subtype:'ui_attach',surface:'desktop',client_id:'race'}})
+    control.handleRequest({type:'control_request',request_id:'render-1',request:{subtype:'ui_render',surface:'desktop',client_id:'race',component:'AbovePrompt',instance_id:'above-prompt',props:{}}})
+    await entered.promise
+    control.handleRequest({type:'control_request',request_id:'detach-1',request:{subtype:'ui_detach',client_id:'race'}})
+    release.resolve()
+    await control.settle()
+    const renderReply=replies.find(item=>item.id==='render-1')
+    expect(renderReply).toEqual({id:'render-1',error:'ui_render: client detached'})
+  })
 })

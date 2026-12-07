@@ -8,11 +8,13 @@ import {
 import type { LocalJSXCommandContext } from '../../commands.js'
 import { ConfigurableShortcutHint } from '../../components/ConfigurableShortcutHint.js'
 import { ConsoleOAuthFlow } from '../../components/ConsoleOAuthFlow.js'
+import { GeminiAuthFlow } from '../../components/GeminiAuthFlow.js'
 import { OpenAIOAuthFlow } from '../../components/OpenAIOAuthFlow.js'
 import { Dialog } from '../../components/design-system/Dialog.js'
 import { useMainLoopModel } from '../../hooks/useMainLoopModel.js'
 import { Text } from '../../ink.js'
 import { refreshGrowthBookAfterAuthChange } from '../../services/analytics/growthbook.js'
+import { fetchBootstrapData } from '../../services/api/bootstrap.js'
 import { refreshPolicyLimits } from '../../services/policyLimits/index.js'
 import { refreshRemoteManagedSettings } from '../../services/remoteManagedSettings/index.js'
 import type { LocalJSXCommandOnDone } from '../../types/command.js'
@@ -34,11 +36,13 @@ export async function call(
   onDone: LocalJSXCommandOnDone,
   context: LocalJSXCommandContext,
 ): Promise<React.ReactNode> {
-  const isOpenAIProvider = isEnvTruthy(process.env.CLAUDE_CODE_USE_OPENAI)
+  const wasGeminiProvider = isEnvTruthy(process.env.CLAUDE_CODE_USE_GEMINI)
 
   return (
     <Login
       onDone={async success => {
+        const isOpenAIProvider = isEnvTruthy(process.env.CLAUDE_CODE_USE_OPENAI)
+        const isGeminiProvider = isEnvTruthy(process.env.CLAUDE_CODE_USE_GEMINI)
         if (shouldRunLoginSuccessSideEffects(success)) {
           context.onChangeAPIKey()
           // Signature-bearing blocks (thinking, connector_text) are bound to the API key —
@@ -55,7 +59,12 @@ export async function call(
             authVersion: prev.authVersion + 1,
           }))
 
-          if (!isOpenAIProvider) {
+          if (isGeminiProvider) {
+            // Refresh Gemini model discovery with the newly configured key/base URL
+            void fetchBootstrapData()
+          }
+
+          if (!isOpenAIProvider && !isGeminiProvider) {
             // Refresh remotely managed settings after login (non-blocking)
             void refreshRemoteManagedSettings()
             // Refresh policy limits after login (non-blocking)
@@ -85,7 +94,12 @@ export async function call(
             }
           }
         }
-        onDone(success ? 'Login successful' : 'Login interrupted')
+        const message = !success
+          ? 'Login interrupted'
+          : isGeminiProvider && !wasGeminiProvider
+            ? 'Gemini API key saved to ~/.gemini/auth.json and activated for this session (set CLAUDE_CODE_USE_GEMINI=1 for future sessions)'
+            : 'Login successful'
+        onDone(message)
       }}
     />
   )
@@ -97,12 +111,18 @@ export function Login(props: {
 }): React.ReactNode {
   const mainLoopModel = useMainLoopModel()
   const isOpenAIProvider = isEnvTruthy(process.env.CLAUDE_CODE_USE_OPENAI)
+  const isGeminiProvider = isEnvTruthy(process.env.CLAUDE_CODE_USE_GEMINI)
+  const [consoleFlowOwnsEsc, setConsoleFlowOwnsEsc] = React.useState(false)
+  const childOwnsEsc =
+    isOpenAIProvider || isGeminiProvider || consoleFlowOwnsEsc
 
   return (
     <Dialog
       title="Login"
       onCancel={() => props.onDone(false, mainLoopModel)}
       color="permission"
+      isCancelActive={!childOwnsEsc}
+      hideInputGuide={childOwnsEsc}
       inputGuide={exitState =>
         exitState.pending ? (
           <Text>Press {exitState.keyName} again to exit</Text>
@@ -121,9 +141,16 @@ export function Login(props: {
           onDone={() => props.onDone(true, mainLoopModel)}
           onExit={() => props.onDone(false, mainLoopModel)}
         />
+      ) : isGeminiProvider ? (
+        <GeminiAuthFlow
+          onDone={() => props.onDone(true, mainLoopModel)}
+          onExit={() => props.onDone(false, mainLoopModel)}
+        />
       ) : (
         <ConsoleOAuthFlow
           onDone={() => props.onDone(true, mainLoopModel)}
+          onCancel={() => props.onDone(false, mainLoopModel)}
+          onOwnsEscChange={setConsoleFlowOwnsEsc}
           startingMessage={props.startingMessage}
         />
       )}

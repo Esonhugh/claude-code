@@ -288,7 +288,7 @@ const recoveryResolver = embedSharpNative => ({
     }));
 
     // Left for `bun build --compile` to resolve natively; the Node build
-    // never loads it (SearchMemory is disabled outside Bun).
+    // never loads it (Recall is disabled outside Bun).
     pluginBuild.onResolve({ filter: /^bun:sqlite$/ }, args => ({
       path: args.path,
       external: true,

@@ -17,8 +17,13 @@ import {
   getInlinePlugins,
   getOriginalCwd,
 } from '../../bootstrap/state.js'
-import { isBuiltinPluginId } from '../../plugins/builtinPlugins.js'
-import type { LoadedPlugin, PluginManifest } from '../../types/plugin.js'
+import {
+  builtinPluginSetting,
+  canonicalBuiltinPluginId,
+  isBuiltinPluginId,
+  legacyBuiltinPluginIds,
+} from '../../plugins/builtinPlugins.js'
+import type { LoadedPlugin, PluginError, PluginManifest } from '../../types/plugin.js'
 import { isENOENT, toError } from '../../utils/errors.js'
 import { getFsImplementation } from '../../utils/fsOperations.js'
 import { logError } from '../../utils/log.js'
@@ -27,12 +32,20 @@ import {
   markPluginVersionOrphaned,
 } from '../../utils/plugins/cacheUtils.js'
 import {
+  findOrphanedAutoDependencies,
   findReverseDependents,
+  findTransitiveReverseDependents,
+  formatDependencyCountSuffix,
   formatReverseDependentsSuffix,
+  formatUnresolvedDependencySuffix,
+  getEnabledPluginIdsForScope,
+  resolveEnableClosure,
 } from '../../utils/plugins/dependencyResolver.js'
 import {
+  isInstallationRelevantToCurrentProject,
   loadInstalledPluginsFromDisk,
   loadInstalledPluginsV2,
+  markPluginInstallationManual,
   removePluginInstallation,
   updateInstallationPathOnDisk,
 } from '../../utils/plugins/installedPluginsManager.js'
@@ -40,15 +53,24 @@ import {
   getMarketplace,
   getPluginById,
   loadKnownMarketplacesConfig,
+  loadKnownMarketplacesConfigSafe,
 } from '../../utils/plugins/marketplaceManager.js'
+import {
+  COMMAND_SOURCES_DISABLED_MESSAGE,
+  isEntryHelperDisabledByPolicy,
+  isMarketplaceCommandLockdown,
+} from '../../utils/plugins/archiveInstall.js'
+import { waitForRemoteManagedSettingsToLoad } from '../remoteManagedSettings/index.js'
 import { deletePluginDataDir } from '../../utils/plugins/pluginDirectories.js'
 import { getPluginIdsForDataCleanup } from '../../utils/plugins/pluginFolderCollision.js'
 import {
   parsePluginIdentifier,
+  pluginCliCommand,
   scopeToSettingSource,
 } from '../../utils/plugins/pluginIdentifier.js'
 import {
   formatResolutionError,
+  installMissingDependencies,
   installResolvedPlugin,
   validatePathWithinBase,
 } from '../../utils/plugins/pluginInstallationHelpers.js'
@@ -58,6 +80,7 @@ import {
   getVersionedCachePath,
   getVersionedZipCachePath,
   loadAllPlugins,
+  getPluginReadFromFolder,
   loadAllPluginsCacheOnly,
   loadPluginManifest,
 } from '../../utils/plugins/pluginLoader.js'
@@ -66,14 +89,22 @@ import { getPluginEditableScopes } from '../../utils/plugins/pluginStartupCheck.
 import { calculatePluginVersion } from '../../utils/plugins/pluginVersioning.js'
 import type {
   CommandPluginSource,
+  PluginInstallationEntry,
   PluginMarketplaceEntry,
   PluginScope,
 } from '../../utils/plugins/schemas.js'
-import { commandSourceConsentKey, isCommandPluginSource } from '../../utils/plugins/commandSource.js'
+import {
+  changedCommandSourceMessage,
+  commandSourceConsentKey,
+  isCommandPluginSource,
+  unreviewedCommandSourceMessage,
+} from '../../utils/plugins/commandSource.js'
 import {
   getSettingsForSource,
+  removeFromOtherAppUserSettings,
   updateSettingsForSource,
 } from '../../utils/settings/settings.js'
+import { logForDebugging } from '../../utils/debug.js'
 import { plural } from '../../utils/stringUtils.js'
 
 /** Valid installable scopes (excludes 'managed' which can only be installed from managed-settings.json) */
@@ -154,6 +185,16 @@ export type PluginOperationResult = {
   scope?: PluginScope
   /** Plugins that declare this plugin as a dependency (warning on uninstall/disable) */
   reverseDependents?: string[]
+  disableFirst?: string[]
+  dependencies?: string[]
+  installedVersion?: string
+  availableVersion?: string
+  installedScope?: PluginScope
+  alreadyInGoalState?: boolean
+  // The user did not accept a command, so nothing was run.
+  aborted?: boolean
+  // Official 2.1.332's code for a failure, reported by `--json`.
+  failureCode?: string
 }
 
 /**
@@ -167,6 +208,11 @@ export type PluginUpdateResult = {
   oldVersion?: string
   alreadyUpToDate?: boolean
   scope?: PluginScope
+  // A command was refused or not accepted, so nothing was run; the CLI
+  // prints the message as is.
+  aborted?: boolean
+  // Official 2.1.332's code for a failure, reported by `--json`.
+  failureCode?: string
 }
 
 // ============================================================================
@@ -222,6 +268,24 @@ function findPluginInSettings(plugin: string): {
     }
   }
   return null
+}
+
+function findAmbiguousPluginIdsInSettings(plugin: string): string[] {
+  if (plugin.includes('@')) return []
+  const matches = new Set<string>()
+  const searchOrder: InstallableScope[] = ['local', 'project', 'user']
+  for (const scope of searchOrder) {
+    const enabledPlugins = getSettingsForSource(
+      scopeToSettingSource(scope),
+    )?.enabledPlugins
+    if (!enabledPlugins) continue
+    for (const key of Object.keys(enabledPlugins)) {
+      if (key.startsWith(`${plugin}@`)) {
+        matches.add(key)
+      }
+    }
+  }
+  return [...matches]
 }
 
 /**
@@ -344,29 +408,132 @@ export function getPluginInstallationFromV2(pluginId: string): {
  */
 type CommandSourceConfirmation = {
   // Shows a `command` source to the user and returns whether they accept
-  // running it. Callers that cannot show it leave this out.
+  // running it. Callers that cannot show it leave this out. An update passes
+  // the command accepted at install, which this one replaces.
   confirmCommandSource?: (
     pluginId: string,
     source: CommandPluginSource,
+    acceptedCommand?: string,
   ) => Promise<boolean>
+  // Shows an `archive` entry's headersHelper and returns whether they accept
+  // running it. Without it the helper is not run.
+  confirmEntryHelper?: (pluginId: string, helper: EntryHelper) => Promise<boolean>
 }
 
-export async function installPluginOp(
-  plugin: string,
-  scope: InstallableScope = 'user',
-  { confirmCommandSource }: CommandSourceConfirmation = {},
-): Promise<PluginOperationResult> {
-  assertInstallableScope(scope)
+type EntryHelper = { command: string; archiveUrl: string }
 
+// Official 2.1.329 xur: an archive entry's headersHelper that would run for
+// this install; a non-settings entry must also be strict:false.
+async function entryHelperOf(
+  entry: PluginMarketplaceEntry,
+  marketplaceName: string,
+): Promise<EntryHelper | undefined> {
+  const command = (entry as { headersHelper?: unknown }).headersHelper
+  if (
+    typeof entry.source !== 'object' ||
+    entry.source.source !== 'archive' ||
+    typeof command !== 'string' ||
+    command === ''
+  )
+    return undefined
+  const known = await loadKnownMarketplacesConfigSafe()
+  if (entry.strict !== false && known[marketplaceName]?.source.source !== 'settings') return undefined
+  await waitForRemoteManagedSettingsToLoad()
+  if (isEntryHelperDisabledByPolicy(known[marketplaceName]?.source, marketplaceName)) return undefined
+  return { command, archiveUrl: entry.source.url }
+}
+
+type DependencyError = Extract<PluginError, { type: 'dependency-unsatisfied' }>
+
+/**
+ * Official 2.1.329 `OBs`: the installation that leaves installing `pluginId`
+ * at `scope` nothing to do but fetch missing dependencies. The scope's
+ * settings enable it, its record there points at files that exist, and the
+ * load reports no dependency of it that is anything but not installed.
+ * Returns the record and those dependency errors.
+ */
+async function findInstallationAtScope(
+  pluginId: string,
+  entry: PluginMarketplaceEntry,
+  scope: InstallableScope,
+): Promise<{ record: PluginInstallationEntry; dependencyErrors: DependencyError[] } | undefined> {
+  const enabled = getEnabledPluginIdsForScope(scopeToSettingSource(scope))
+  if (!enabled.has(pluginId)) return undefined
+  const projectPath = scope === 'user' ? undefined : getOriginalCwd()
+  const record = loadInstalledPluginsFromDisk().plugins[pluginId]?.find(
+    inst => inst.scope === scope && inst.projectPath === projectPath,
+  )
+  if (!record || !getFsImplementation().existsSync(record.installPath)) return undefined
+  if (!(await readManifest(record.installPath, entry))) return undefined
+  const dependencyErrors = (await loadAllPluginsCacheOnly()).errors.filter(
+    (error): error is DependencyError =>
+      error.type === 'dependency-unsatisfied' && error.source === pluginId,
+  )
+  return dependencyErrors.every(error => error.reason === 'not-found')
+    ? { record, dependencyErrors }
+    : undefined
+}
+
+/** Official 2.1.329 `xPt`: install the missing dependencies, and say what was installed and what is still missing. */
+async function installMissingDependenciesNote(errors: readonly DependencyError[]): Promise<string> {
+  if (errors.length === 0) return ''
+  const missing = errors.map(error => error.dependency)
+  const installed = await installMissingDependencies(errors)
+  const unresolved = missing.filter(dep => !installed.includes(dep))
+  const known = unresolved.length > 0 ? await loadKnownMarketplacesConfigSafe() : {}
+  const marketplaceMissing = unresolved.filter(dep => {
+    const marketplace = parsePluginIdentifier(dep).marketplace
+    return marketplace === undefined || !known[marketplace]
+  })
+  return `${formatDependencyCountSuffix(installed)}${formatUnresolvedDependencySuffix(unresolved, marketplaceMissing)}`
+}
+
+async function readManifest(
+  pluginPath: string,
+  entry: PluginMarketplaceEntry,
+): Promise<PluginManifest | undefined> {
+  try {
+    return await loadPluginManifest(
+      join(pluginPath, '.claude-plugin', 'plugin.json'),
+      entry.name,
+      typeof entry.source === 'string' ? entry.source : 'marketplace',
+    )
+  } catch {
+    return undefined
+  }
+}
+
+/** Official 2.1.329's suffix for an already-installed plugin read in place from its marketplace folder. */
+function inPlaceNote(
+  pluginId: string,
+  scope: InstallableScope,
+  installedVersion: string | undefined,
+  folder: string | undefined,
+  folderVersion: string | undefined,
+): string {
+  if (folder === undefined) return ''
+  const update = pluginCliCommand('update', pluginId)
+  const command = update && (scope === 'user' ? update : `${update} --scope ${scope}`)
+  const rerecord =
+    command && folderVersion !== undefined && installedVersion !== undefined && folderVersion !== installedVersion
+      ? `; \`${command}\` re-records its version, ${installedVersion} to ${folderVersion}`
+      : ''
+  return ` \u2014 it loads in place from ${folder}, so edits there take effect at the next session start or /reload-plugins${rerecord}`
+}
+
+async function findMarketplacePlugin(plugin: string): Promise<
+  | { entry: PluginMarketplaceEntry; marketplace: string; installLocation?: string }
+  | undefined
+> {
   const { name: pluginName, marketplace: marketplaceName } =
     parsePluginIdentifier(plugin)
-
-  // ── Search materialized marketplaces for the plugin ──
   let foundPlugin: PluginMarketplaceEntry | undefined
   let foundMarketplace: string | undefined
   let marketplaceInstallLocation: string | undefined
 
   if (marketplaceName) {
+    // As official 2.1.329 G_n/z_n: a full id reads the registry first, so a corrupted one fails the install.
+    await loadKnownMarketplacesConfig()
     const pluginInfo = await getPluginById(plugin)
     if (pluginInfo) {
       foundPlugin = pluginInfo.entry
@@ -392,26 +559,120 @@ export async function installPluginOp(
     }
   }
 
+  return foundPlugin && foundMarketplace
+    ? { entry: foundPlugin, marketplace: foundMarketplace, installLocation: marketplaceInstallLocation }
+    : undefined
+}
+
+/**
+ * Official 2.1.329 z_n: the headersHelper an explicit install of `plugin`
+ * would run, so the CLI can show it before installing. None when the plugin
+ * is already installed at `scope`.
+ */
+export async function findEntryHelperForInstall(
+  plugin: string,
+  scope: InstallableScope,
+): Promise<(EntryHelper & { pluginId: string }) | undefined> {
+  const found = await findMarketplacePlugin(plugin)
+  if (!found) return undefined
+  const pluginId = `${found.entry.name}@${found.marketplace}`
+  const helper = await entryHelperOf(found.entry, found.marketplace)
+  if (!helper || (await findInstallationAtScope(pluginId, found.entry, scope))) return undefined
+  return { ...helper, pluginId }
+}
+
+export async function findCommandSourceForInstall(
+  plugin: string,
+  scope: InstallableScope,
+): Promise<{ pluginId: string; source: CommandPluginSource } | undefined> {
+  if (isMarketplaceCommandLockdown()) return undefined
+  const found = await findMarketplacePlugin(plugin)
+  if (!found || !isCommandPluginSource(found.entry.source)) return undefined
+  const pluginId = `${found.entry.name}@${found.marketplace}`
+  if (await findInstallationAtScope(pluginId, found.entry, scope)) return undefined
+  return { pluginId, source: found.entry.source }
+}
+
+export async function installPluginOp(
+  plugin: string,
+  scope: InstallableScope = 'user',
+  {
+    confirmCommandSource,
+    commandSourceApproved,
+    entryHelper,
+  }: CommandSourceConfirmation & {
+    commandSourceApproved?: boolean
+    entryHelper?: EntryHelper
+  } = {},
+): Promise<PluginOperationResult> {
+  assertInstallableScope(scope)
+
+  const { name: pluginName, marketplace: marketplaceName } =
+    parsePluginIdentifier(plugin)
+
+  const found = await findMarketplacePlugin(plugin)
+  const foundPlugin = found?.entry
+  const foundMarketplace = found?.marketplace
+  const marketplaceInstallLocation = found?.installLocation
+
   if (!foundPlugin || !foundMarketplace) {
     const location = marketplaceName
       ? `marketplace "${marketplaceName}"`
       : 'any configured marketplace'
+    // As official 2.1.329: a named marketplace's copy may predate the plugin.
+    const update = marketplaceName && pluginCliCommand('marketplace update', marketplaceName)
+    const stale = marketplaceName
+      ? `. Your local copy may be out of date${update ? ` \u2014 try \`${update}\`` : ' \u2014 update it from /plugin > Marketplaces'}.`
+      : ''
     return {
       success: false,
-      message: `Plugin "${pluginName}" not found in ${location}`,
+      message: `Plugin "${pluginName}" not found in ${location}${stale}`,
+      failureCode: 'not_found',
     }
   }
 
   const entry = foundPlugin
   const pluginId = `${entry.name}@${foundMarketplace}`
 
-  let commandSourceReviewed = false
-  if (isCommandPluginSource(entry.source) && confirmCommandSource) {
+  // As official 2.1.329: a plugin already in place at this scope is left as
+  // it is, apart from an auto-installed one becoming a manual install.
+  const current = await findInstallationAtScope(pluginId, entry, scope)
+  if (current) {
+    const projectPath = scope === 'user' ? undefined : getOriginalCwd()
+    const madeManual = markPluginInstallationManual(pluginId, scope, projectPath)
+    const dependencies = await installMissingDependenciesNote(current.dependencyErrors)
+    const installedVersion = current.record.version || 'unknown'
+    const folder = await getPluginReadFromFolder(pluginId)
+    const folderVersion =
+      folder !== undefined ? (await readManifest(folder, entry))?.version : undefined
+    const availableVersion =
+      folder !== undefined && !isCommandPluginSource(entry.source) ? folderVersion : undefined
+    return {
+      success: true,
+      message: `Plugin "${pluginId}" is already installed (scope: ${scope})${madeManual ? ' \u2014 marked as manually installed' : ''}${inPlaceNote(pluginId, scope, current.record.version, folder, folderVersion)}${dependencies}`,
+      pluginId,
+      pluginName: entry.name,
+      scope,
+      installedVersion,
+      ...(availableVersion !== undefined ? { availableVersion } : {}),
+    }
+  }
+
+  let commandSourceReviewed = commandSourceApproved === true
+  // Under the lockdown the command is not offered; the install refuses it.
+  if (
+    !commandSourceReviewed &&
+    isCommandPluginSource(entry.source) &&
+    confirmCommandSource &&
+    !isMarketplaceCommandLockdown()
+  ) {
     commandSourceReviewed = await confirmCommandSource(pluginId, entry.source)
     if (!commandSourceReviewed) {
       return {
         success: false,
-        message: `${pluginId} is installed by running a command on this machine (\`${commandSourceConsentKey(entry.source)}\`) that was not accepted, so it was not run.`,
+        aborted: true,
+        message: unreviewedCommandSourceMessage(pluginId, entry.source),
+        failureCode: 'command_source_refused',
       }
     }
   }
@@ -422,6 +683,7 @@ export async function installPluginOp(
     scope,
     marketplaceInstallLocation,
     commandSourceReviewed,
+    entryHelper,
   })
 
   if (!result.ok) {
@@ -432,30 +694,35 @@ export async function installPluginOp(
           success: false,
           // @ts-ignore - recovered code
           message: `Cannot install local plugin "${result.pluginName}" without marketplace install location`,
+          failureCode: 'local_source_no_location',
         }
       case 'settings-write-failed':
         return {
           success: false,
           // @ts-ignore - recovered code
           message: `Failed to update settings: ${result.message}`,
+          failureCode: 'settings_write_failed',
         }
       case 'resolution-failed':
         return {
           success: false,
           // @ts-ignore - recovered code
           message: formatResolutionError(result.resolution),
+          failureCode: 'resolution_failed',
         }
       case 'blocked-by-policy':
         return {
           success: false,
           // @ts-ignore - recovered code
           message: `Plugin "${result.pluginName}" is blocked by your organization's policy and cannot be installed`,
+          failureCode: 'blocked_by_policy',
         }
       case 'dependency-blocked-by-policy':
         return {
           success: false,
           // @ts-ignore - recovered code
           message: `Plugin "${result.pluginName}" depends on "${result.blockedDependency}", which is blocked by your organization's policy`,
+          failureCode: 'dependency_blocked_by_policy',
         }
     }
   }
@@ -488,8 +755,8 @@ export async function uninstallPluginOp(
   const { enabled, disabled } = await loadAllPlugins()
   const allPlugins = [...enabled, ...disabled]
 
-  // Find the plugin
-  const foundPlugin = findPluginByIdentifier(plugin, allPlugins)
+  // Find the plugin. A built-in has no install record to remove.
+  const foundPlugin = findPluginByIdentifier(plugin, allPlugins.filter(p => !p.isBuiltin))
 
   const settingSource = scopeToSettingSource(scope)
   const settings = getSettingsForSource(settingSource)
@@ -517,6 +784,7 @@ export async function uninstallPluginOp(
       return {
         success: false,
         message: `Plugin "${plugin}" not found in installed plugins`,
+        failureCode: 'not_installed',
       }
     }
     pluginId = resolved.pluginId
@@ -541,16 +809,21 @@ export async function uninstallPluginOp(
         return {
           success: false,
           message: `Plugin "${plugin}" is enabled at project scope (.claude/settings.json, shared with your team). To disable just for you: claude plugin disable ${plugin} --scope local`,
+          failureCode: 'enabled_at_project_scope',
+          installedScope: 'project',
         }
       }
       return {
         success: false,
         message: `Plugin "${plugin}" is installed in ${actualScope} scope, not ${scope}. Use --scope ${actualScope} to uninstall.`,
+        failureCode: 'not_installed_at_scope',
+        installedScope: actualScope,
       }
     }
     return {
       success: false,
       message: `Plugin "${plugin}" is not installed in ${scope} scope. Use --scope to specify the correct scope.`,
+      failureCode: 'not_installed_at_scope',
     }
   }
 
@@ -565,6 +838,7 @@ export async function uninstallPluginOp(
     return {
       success: false,
       message: `Failed to uninstall plugin: ${error.message}`,
+      failureCode: 'settings_write_failed',
     }
   }
 
@@ -589,6 +863,16 @@ export async function uninstallPluginOp(
   // pluginConfigs.mcpServers is written ungated so its cleanup must run
   // ungated too.
   if (isLastScope) {
+    // Enabled state is kept per app (CLI, web, desktop): a key left in any of
+    // them would install the plugin again on that app's next start.
+    if (scope !== 'user') {
+      updateSettingsForSource('userSettings', existing =>
+        existing.enabledPlugins && Object.hasOwn(existing.enabledPlugins, pluginId)
+          ? { enabledPlugins: { [pluginId]: undefined } }
+          : null,
+      )
+    }
+    removeFromOtherAppUserSettings({ enabledPlugins: key => key === pluginId })
     deletePluginOptions(pluginId)
     if (deleteDataDir) {
       await deletePluginDataDir(pluginId, getPluginIdsForDataCleanup())
@@ -613,6 +897,74 @@ export async function uninstallPluginOp(
 }
 
 /**
+ * Auto-installed dependencies at `scope` that no manually installed plugin
+ * there still needs.
+ */
+export async function findPrunablePlugins(scope: InstallableScope) {
+  const { enabled, disabled } = await loadAllPlugins()
+  return findOrphanedAutoDependencies(
+    loadInstalledPluginsFromDisk().plugins,
+    [...enabled, ...disabled],
+    scope,
+    getProjectPathForScope(scope),
+  )
+}
+
+/**
+ * Remove the auto-installed dependencies `findPrunablePlugins` reports.
+ * Returns the text to show. Without `yes` it asks through `confirm`, and
+ * only describes what it would remove when there is no terminal to ask on.
+ */
+export async function prunePluginsOp(
+  scope: InstallableScope = 'user',
+  {
+    dryRun = false,
+    yes = false,
+    deleteDataDir = true,
+    confirm,
+  }: {
+    dryRun?: boolean
+    yes?: boolean
+    deleteDataDir?: boolean
+    confirm?: (listing: string) => Promise<boolean>
+  } = {},
+): Promise<string> {
+  const { orphans, unloadable, autoCount } = await findPrunablePlugins(scope)
+  if (unloadable.length > 0) {
+    return `Skipped \u2014 cannot determine orphans: ${unloadable.join(', ')} failed to load. Fix or uninstall, then retry.`
+  }
+  if (orphans.length === 0) {
+    return autoCount === 0
+      ? `Nothing to prune (no auto-installed plugins at ${scope} scope).`
+      : `Nothing to prune (${autoCount} auto-installed ${plural(autoCount, 'plugin')} at ${scope} scope, all still needed).`
+  }
+  const installed = loadInstalledPluginsFromDisk().plugins
+  const projectPath = getProjectPathForScope(scope)
+  const listing = `${orphans.length} auto-installed ${plural(orphans.length, 'plugin')} no longer needed at ${scope} scope:\n${orphans
+    .map(id => {
+      const version = installed[id]?.find(
+        i => i.scope === scope && i.projectPath === projectPath,
+      )?.version
+      return `  ${id}${version ? ` (${version})` : ''}`
+    })
+    .join('\n')}`
+  if (dryRun) return `${listing}\n(dry run \u2014 nothing removed)`
+  if (!yes) {
+    if (!confirm || !process.stdin.isTTY || !process.stdout.isTTY) {
+      return `${listing}\nNot a TTY \u2014 run \`claude plugin prune${scope === 'user' ? '' : ` --scope ${scope}`} -y\` to remove.`
+    }
+    if (!(await confirm(listing))) return 'Aborted.'
+  }
+  const removed: string[] = []
+  for (const id of orphans) {
+    const result = await uninstallPluginOp(id, scope, deleteDataDir)
+    if (result.success) removed.push(id)
+    else logForDebugging(`plugin prune: ${id} was kept: ${result.message}`)
+  }
+  return `Removed ${removed.length} auto-installed ${plural(removed.length, 'plugin')}: ${removed.map(id => parsePluginIdentifier(id).name).join(', ')}`
+}
+
+/**
  * Set plugin enabled/disabled status (settings-first).
  *
  * Resolves the plugin ID and scope from settings — does NOT pre-gate on
@@ -629,6 +981,7 @@ export async function setPluginEnabledOp(
   plugin: string,
   enabled: boolean,
   scope?: InstallableScope,
+  options?: { bypassDependentsBlock?: boolean },
 ): Promise<PluginOperationResult> {
   const operation = enabled ? 'enable' : 'disable'
 
@@ -636,11 +989,30 @@ export async function setPluginEnabledOp(
   // record. A higher-precedence source still wins, so don't report a user write
   // as successful when it cannot change the effective state.
   if (isBuiltinPluginId(plugin)) {
-    const readOnlyControl = getReadOnlyPluginControl(plugin)
-    if (readOnlyControl) {
+    // A legacy id (agents-md@builtin) names its cc-plugin-* successor; the
+    // write lands on the canonical key and drops that plugin's legacy keys.
+    const pluginId = canonicalBuiltinPluginId(plugin)
+    if (!pluginId) {
       return {
         success: false,
-        message: `Built-in plugin "${plugin}" is controlled by ${readOnlyControl.label} and cannot be ${operation}d in user settings`,
+        message: `Plugin "${plugin}" is not a built-in plugin. To see them, run \`claude plugin list\`, or /plugin in a session.`,
+        failureCode: 'not_found',
+      }
+    }
+    const { name: pluginName } = parsePluginIdentifier(pluginId)
+    for (const [source, label] of [
+      ['policySettings', 'organization policy'],
+      ['flagSettings', 'command-line settings'],
+    ] as const) {
+      if (builtinPluginSetting(getSettingsForSource(source)?.enabledPlugins, pluginName) !== undefined) {
+        return {
+          success: false,
+          message: `Built-in plugin "${pluginId}" is controlled by ${label} and cannot be ${operation}d in user settings`,
+          failureCode:
+            source === 'policySettings'
+              ? 'controlled_by_policy'
+              : 'controlled_by_flags',
+        }
       }
     }
     const editableOverride = [
@@ -649,29 +1021,33 @@ export async function setPluginEnabledOp(
     ] as const
     const override = editableOverride.find(
       ([source]) =>
-        getSettingsForSource(source)?.enabledPlugins?.[plugin] !== undefined,
+        builtinPluginSetting(getSettingsForSource(source)?.enabledPlugins, pluginName) !== undefined,
     )
     if (override) {
       return {
         success: false,
-        message: `Built-in plugin "${plugin}" is controlled by ${override[1]}; change that setting instead of user settings`,
+        message: `Built-in plugin "${pluginId}" is controlled by ${override[1]}; change that setting instead of user settings`,
+        failureCode: 'controlled_by_override',
       }
     }
     const { error } = updateSettingsForSource('userSettings', {
-      enabledPlugins: { [plugin]: enabled },
+      enabledPlugins: {
+        [pluginId]: enabled,
+        ...Object.fromEntries(legacyBuiltinPluginIds(pluginName).map(id => [id, undefined])),
+      },
     })
     if (error) {
       return {
         success: false,
         message: `Failed to ${operation} built-in plugin: ${error.message}`,
+        failureCode: 'settings_write_failed',
       }
     }
     clearAllCaches()
-    const { name: pluginName } = parsePluginIdentifier(plugin)
     return {
       success: true,
-      message: `Successfully ${operation}d built-in plugin: ${pluginName}`,
-      pluginId: plugin,
+      message: `Successfully ${operation}d plugin: ${pluginName}`,
+      pluginId,
       pluginName,
       scope: 'user',
     }
@@ -695,6 +1071,21 @@ export async function setPluginEnabledOp(
         (candidate.source === plugin || candidate.name === plugin),
     )
   }
+  // A skills-directory plugin is named by its full id, like an installed one.
+  if (!inlinePlugin && plugin.endsWith('@skills-dir')) {
+    const loaded = await loadAllPluginsCacheOnly()
+    inlinePlugin = [...loaded.enabled, ...loaded.disabled].find(candidate => candidate.source === plugin)
+  }
+  if (!inlinePlugin && !plugin.includes('@')) {
+    const matchingIds = findAmbiguousPluginIdsInSettings(plugin)
+    if (matchingIds.length > 1) {
+      return {
+        success: false,
+        message: `Plugin "${plugin}" matches multiple marketplaces (${matchingIds.join(', ')}). Specify plugin@marketplace.`,
+        failureCode: 'ambiguous_marketplace',
+      }
+    }
+  }
   const found = findPluginInSettings(inlinePlugin?.source ?? plugin)
 
   if (scope) {
@@ -711,6 +1102,7 @@ export async function setPluginEnabledOp(
       return {
         success: false,
         message: `Plugin "${plugin}" not found in settings. Use plugin@marketplace format.`,
+        failureCode: 'not_found',
       }
     }
   } else if (found) {
@@ -731,6 +1123,7 @@ export async function setPluginEnabledOp(
     return {
       success: false,
       message: `Plugin "${plugin}" not found in any editable settings scope. Use plugin@marketplace format.`,
+      failureCode: 'not_found',
     }
   }
 
@@ -743,6 +1136,10 @@ export async function setPluginEnabledOp(
     return {
       success: false,
       message: `Plugin "${pluginId}" is controlled by ${readOnlyControl.label} and cannot be ${operation}d in editable settings`,
+      failureCode:
+        readOnlyControl.label === 'organization policy'
+          ? 'controlled_by_policy'
+          : 'controlled_by_flags',
     }
   }
 
@@ -773,6 +1170,8 @@ export async function setPluginEnabledOp(
     return {
       success: false,
       message: `Plugin "${plugin}" is installed at ${found.scope} scope, not ${scope}. Use --scope ${found.scope} or omit --scope to auto-detect.`,
+      failureCode: 'not_installed_at_scope',
+      installedScope: found.scope,
     }
   }
 
@@ -794,41 +1193,121 @@ export async function setPluginEnabledOp(
     return {
       success: false,
       message: `Plugin "${plugin}" is already ${enabled ? 'enabled' : 'disabled'}${scope ? ` at ${scope} scope` : ''}`,
+      failureCode: 'already_in_goal_state',
+      alreadyInGoalState: true,
     }
   }
 
-  // On disable: capture reverse dependents from the PRE-disable snapshot,
-  // before we write settings and clear the memoized plugin cache.
+  const { name: pluginName } = parsePluginIdentifier(pluginId)
+  const loaded = await loadAllPlugins()
+  const allPlugins = [...loaded.enabled, ...loaded.disabled]
+
+  // On disable: reverse dependents come from the PRE-disable snapshot, before
+  // we write settings and clear the memoized plugin cache. A plugin that
+  // enabled plugins still need is not disabled on its own.
   let reverseDependents: string[] | undefined
+  const alsoEnabled: string[] = []
   if (!enabled) {
-    const { enabled: loadedEnabled, disabled } = await loadAllPlugins()
-    const rdeps = findReverseDependents(pluginId, [
-      ...loadedEnabled,
-      ...disabled,
-    ])
+    const rdeps = findReverseDependents(pluginId, allPlugins)
+    if (rdeps.length > 0 && !options?.bypassDependentsBlock) {
+      const disableFirst = findTransitiveReverseDependents(pluginId, allPlugins)
+      const commands = [...disableFirst, pluginId].map(id =>
+        pluginCliCommand('disable', id),
+      )
+      return {
+        success: false,
+        message: `${pluginName} is still required by ${rdeps.join(', ')}. Disable ${plural(rdeps.length, 'that plugin', 'those plugins')} first${
+          commands.every(command => command !== null)
+            ? `, or disable everything together: ${commands.join(' && ')}`
+            : ', or disable them together in /plugin.'
+        }`,
+        reverseDependents: rdeps,
+        disableFirst,
+        failureCode: 'required_by_dependents',
+      }
+    }
     if (rdeps.length > 0) reverseDependents = rdeps
+  } else {
+    // On enable: the plugin does not load without its dependencies, so the
+    // installed ones are enabled with it.
+    const { closure, missing } = resolveEnableClosure(pluginId, allPlugins)
+    if (missing.length > 0) {
+      const commands = missing.map(id => pluginCliCommand('install', id))
+      return {
+        success: false,
+        message: `${pluginName} depends on ${missing.join(', ')}, which ${plural(missing.length, 'is', 'are')} not installed. Install ${plural(missing.length, 'it', 'them')} first${
+          commands.every(command => command !== null)
+            ? `: ${commands.join(' && ')}`
+            : ' from /plugin.'
+        }`,
+        failureCode: 'dependency_missing',
+        dependencies: missing,
+      }
+    }
+    const disabledInHigherScope = closure.flatMap(dep => {
+      for (const candidateScope of ['local', 'project', 'user'] as const) {
+        const val = getSettingsForSource(scopeToSettingSource(candidateScope))
+          ?.enabledPlugins?.[dep]
+        if (val !== undefined) {
+          if (
+            val === false &&
+            SCOPE_PRECEDENCE[candidateScope] > SCOPE_PRECEDENCE[resolvedScope]
+          ) {
+            return [{ dep, scope: candidateScope }]
+          }
+          break
+        }
+      }
+      return []
+    })
+    if (disabledInHigherScope.length > 0) {
+      const blockingScope = disabledInHigherScope[0]!.scope
+      const blockedDeps = disabledInHigherScope
+        .filter(d => d.scope === blockingScope)
+        .map(d => d.dep)
+      return {
+        success: false,
+        message: `${pluginName} depends on ${blockedDeps.join(', ')} (${blockingScope} scope), which is disabled there. Enable it at that scope, or use --scope ${blockingScope} to write where the override lives.`,
+        failureCode: 'dependency_disabled',
+        dependencies: blockedDeps,
+      }
+    }
+    const enabledAtScope = getEnabledPluginIdsForScope(settingSource)
+    alsoEnabled.push(
+      ...closure.filter(
+        id => !id.endsWith('@inline') && !enabledAtScope.has(id),
+      ),
+    )
   }
 
   // ── ACTION: write settings ──
-  // Only this plugin's key: the write merges it onto the file as it is on
-  // disk, keeping what other processes changed since this one read it.
+  // Only the keys this operation changes: the write merges them onto the file
+  // as it is on disk, keeping what other processes changed since this one
+  // read it.
   const { error } = updateSettingsForSource(settingSource, {
-    enabledPlugins: { [pluginId]: enabled },
+    enabledPlugins: {
+      [pluginId]: enabled,
+      ...Object.fromEntries(alsoEnabled.map(id => [id, true])),
+    },
   })
   if (error) {
     return {
       success: false,
       message: `Failed to ${operation} plugin: ${error.message}`,
+      failureCode: 'settings_write_failed',
     }
   }
 
   clearAllCaches()
 
-  const { name: pluginName } = parsePluginIdentifier(pluginId)
   const depWarn = formatReverseDependentsSuffix(reverseDependents)
+  const alsoNote =
+    alsoEnabled.length > 0
+      ? ` (also enabled ${alsoEnabled.length} ${plural(alsoEnabled.length, 'dependency', 'dependencies')}: ${alsoEnabled.map(id => parsePluginIdentifier(id).name).join(', ')})`
+      : ''
   return {
     success: true,
-    message: `Successfully ${operation}d plugin: ${pluginName} (scope: ${resolvedScope})${depWarn}`,
+    message: `Successfully ${operation}d plugin: ${pluginName}${pluginId.endsWith('@skills-dir') ? '' : ` (scope: ${resolvedScope})`}${depWarn}${alsoNote}`,
     pluginId,
     pluginName,
     scope: resolvedScope,
@@ -880,7 +1359,9 @@ export async function disableAllPluginsOp(): Promise<PluginOperationResult> {
   const errors: string[] = []
 
   for (const [pluginId] of enabledPlugins) {
-    const result = await setPluginEnabledOp(pluginId, false)
+    const result = await setPluginEnabledOp(pluginId, false, undefined, {
+      bypassDependentsBlock: true,
+    })
     if (result.success) {
       disabled.push(pluginId)
     } else {
@@ -918,9 +1399,9 @@ export async function disableAllPluginsOp(): Promise<PluginOperationResult> {
  */
 export async function updatePluginOp(
   plugin: string,
-  scope: PluginScope,
+  scope: PluginScope | undefined,
   // Without a confirmation, only the command recorded at install is re-run.
-  { confirmCommandSource }: CommandSourceConfirmation = {},
+  { confirmCommandSource, confirmEntryHelper }: CommandSourceConfirmation = {},
 ): Promise<PluginUpdateResult> {
   // A bare name resolves to the installed plugin@marketplace it names
   const identifier = parsePluginIdentifier(plugin).marketplace
@@ -941,6 +1422,7 @@ export async function updatePluginOp(
       message: `Plugin "${pluginName}" not found`,
       pluginId,
       scope,
+      failureCode: 'not_found',
     }
   }
 
@@ -956,7 +1438,17 @@ export async function updatePluginOp(
       message: `Plugin "${pluginName}" is not installed`,
       pluginId,
       scope,
+      failureCode: 'not_installed',
     }
+  }
+
+  if (scope === undefined) {
+    const relevant = installations.filter(isInstallationRelevantToCurrentProject)
+    const pool = relevant.length > 0 ? relevant : installations
+    scope =
+      (['local', 'project', 'user'] as const).find(s =>
+        pool.some(inst => inst.scope === s),
+      ) ?? 'managed'
   }
 
   // Determine projectPath based on scope
@@ -973,6 +1465,19 @@ export async function updatePluginOp(
       message: `Plugin "${pluginName}" is not installed at scope ${scopeDesc}`,
       pluginId,
       scope,
+      failureCode: 'not_installed_at_scope',
+    }
+  }
+
+  // Official 2.1.332: under the lockdown a command-sourced plugin is not updated.
+  if (isCommandPluginSource(entry.source) && isMarketplaceCommandLockdown()) {
+    return {
+      success: false,
+      message: COMMAND_SOURCES_DISABLED_MESSAGE,
+      aborted: true,
+      pluginId,
+      scope,
+      failureCode: 'command_source_inactive',
     }
   }
 
@@ -982,19 +1487,34 @@ export async function updatePluginOp(
     commandSourceConsentKey(entry.source) !== commandSourceConsent &&
     confirmCommandSource
   ) {
-    if (!(await confirmCommandSource(pluginId, entry.source))) {
+    if (!(await confirmCommandSource(pluginId, entry.source, installation.sourceCommand))) {
       return {
         success: false,
-        message: `${pluginId}'s marketplace now installs it by running \`${commandSourceConsentKey(entry.source)}\`, which was not accepted, so it was not run.`,
+        aborted: true,
+        message: changedCommandSourceMessage(pluginId, entry.source),
         pluginId,
         scope,
+        failureCode: 'command_source_refused',
       }
     }
     commandSourceConsent = commandSourceConsentKey(entry.source)
   }
 
+  const entryHelper =
+    confirmEntryHelper && marketplaceName ? await entryHelperOf(entry, marketplaceName) : undefined
+  if (entryHelper && !(await confirmEntryHelper!(pluginId, entryHelper))) {
+    return {
+      success: false,
+      message: 'Aborted \u2014 the headersHelper command was not confirmed, so it was not run.',
+      aborted: true,
+      pluginId,
+      scope,
+    }
+  }
+
   return performPluginUpdate({
     commandSourceConsent,
+    entryHelper,
     pluginId,
     pluginName,
     entry,
@@ -1018,12 +1538,19 @@ async function performPluginUpdate({
   scope,
   projectPath,
   commandSourceConsent,
+  entryHelper,
 }: {
+  entryHelper?: EntryHelper
   pluginId: string
   pluginName: string
   entry: PluginMarketplaceEntry
   marketplaceInstallLocation: string
-  installation: { version?: string; installPath: string; sourceCommand?: string }
+  installation: {
+    version?: string
+    installPath: string
+    sourceCommand?: string
+    sourceProducerPath?: string
+  }
   scope: PluginScope
   projectPath: string | undefined
   commandSourceConsent: string | undefined
@@ -1035,6 +1562,7 @@ async function performPluginUpdate({
   let newVersion: string
   let shouldCleanupSource = false
   let gitCommitSha: string | undefined
+  let sourceProducerPath: string | undefined
 
   // Handle remote vs local plugins
   if (typeof entry.source !== 'string') {
@@ -1043,23 +1571,38 @@ async function performPluginUpdate({
       manifest: { name: entry.name },
       commandSourceConsent,
       pluginId,
+      entry,
+      entryHelper,
     })
     sourcePath = cacheResult.path
     shouldCleanupSource = true
     gitCommitSha = cacheResult.gitCommitSha
+    sourceProducerPath = cacheResult.sourceProducerPath
 
     // Calculate version from downloaded plugin. For git-subdir sources,
     // cachePlugin captured the commit SHA before discarding the ephemeral
     // clone (the extracted subdir has no .git, so the installPath-based
     // fallback in calculatePluginVersion can't recover it).
-    newVersion = await calculatePluginVersion(
-      pluginId,
-      entry.source,
-      cacheResult.manifest,
-      cacheResult.path,
-      entry.version ?? cacheResult.contentVersion,
-      cacheResult.gitCommitSha,
-    )
+    try {
+      newVersion = await calculatePluginVersion(
+        pluginId,
+        entry.source,
+        cacheResult.manifest,
+        cacheResult.path,
+        entry.version,
+        cacheResult.gitCommitSha,
+        cacheResult.contentVersion,
+      )
+    } catch (error) {
+      // The cleanup in the finally below has not been reached yet. Keep the
+      // versioning error; the startup sweep removes a download left behind.
+      await fs
+        .rm(sourcePath, { recursive: true, force: true })
+        .catch(cleanupError =>
+          logForDebugging(`Failed to remove ${sourcePath}: ${cleanupError}`),
+        )
+      throw error
+    }
   } else {
     // Local plugin: use path from marketplace
     // Stat directly — handle ENOENT inline rather than pre-checking existence
@@ -1160,13 +1703,19 @@ async function performPluginUpdate({
           pluginId,
           newVersion,
           entry,
+          undefined,
+          { sourceProducerPath },
         )
       }
-      // A newly accepted command must be recorded even when its output is
-      // unchanged, or the next update asks for it again.
+      // A newly accepted command, resolved producer path, or normalized version
+      // must be recorded even when the output is unchanged (heals/backfills
+      // legacy records and avoids re-prompting on the next update).
       if (
         isCommandPluginSource(entry.source) &&
-        commandSourceConsent !== installation.sourceCommand
+        (installation.version !== newVersion ||
+          commandSourceConsent !== installation.sourceCommand ||
+          (sourceProducerPath !== undefined &&
+            sourceProducerPath !== installation.sourceProducerPath))
       ) {
         updateInstallationPathOnDisk(
           pluginId,
@@ -1176,6 +1725,7 @@ async function performPluginUpdate({
           newVersion,
           undefined,
           commandSourceConsent,
+          sourceProducerPath,
         )
       }
       return {
@@ -1196,7 +1746,7 @@ async function performPluginUpdate({
       newVersion,
       entry,
       undefined,
-      { replaceExisting: true },
+      { replaceExisting: true, sourceProducerPath },
     )
 
     // Store old version path for potential cleanup
@@ -1214,6 +1764,7 @@ async function performPluginUpdate({
       isCommandPluginSource(entry.source)
         ? commandSourceConsentKey(entry.source)
         : undefined,
+      isCommandPluginSource(entry.source) ? sourceProducerPath : undefined,
     )
 
     if (oldVersionPath && oldVersionPath !== versionedPath) {

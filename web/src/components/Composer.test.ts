@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'bun:test'
+import * as react from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { translate } from '../i18n'
-import { contextWindowChoices, decoratedRuns, effortChoices, formatWindow, matchApps, matchTargets, modelButtonLabel, pinText, shownModels } from './Composer'
+import { contextWindowChoices, decoratedRuns, effectiveEffort, effortChoices, filterWebModels, formatWindow, InputBox, matchApps, matchTargets, ModeButton, modelButtonLabel, ModelMenu, pinText, PlusMenu, shownModels } from './Composer'
 import { nextMode, offeredModes, type T } from './ui'
 
+;(globalThis as { React?: unknown }).React ??= react
 const t: T = (key, vars) => translate('en', key, vars)
+const tZh: T = (key, vars) => translate('zh-Hans', key, vars)
 
 describe('pinText', () => {
   it('names the running todo, else the next one, and says all done only when every todo is', () => {
@@ -70,6 +74,24 @@ describe('shownModels', () => {
   })
 })
 
+describe('filterWebModels', () => {
+  const models = [
+    { value: 'default', displayName: 'Default', resolvedModel: 'claude-opus-5-5', description: 'Most capable' },
+    { value: 'gemini-3.8-flash', displayName: 'Gemini 3.8 Flash', description: 'High-speed agentic workhorse' },
+    { value: 'gemini-2.5-pro', displayName: 'Gemini 2.5 Pro', description: 'Stable thinking model' },
+    { value: 'sonnet', displayName: 'Sonnet 5.5', resolvedModel: 'claude-sonnet-5-5', description: 'Everyday coding' },
+  ]
+  it('matches case-insensitively across displayName, value, resolvedModel, and description with multi-token queries', () => {
+    expect(filterWebModels(models, '')).toBe(models)
+    expect(filterWebModels(models, '   ')).toBe(models)
+    expect(filterWebModels(models, 'gemini flash').map(m => m.value)).toEqual(['gemini-3.8-flash'])
+    expect(filterWebModels(models, 'claude-sonnet').map(m => m.value)).toEqual(['sonnet'])
+    expect(filterWebModels(models, 'workhorse').map(m => m.value)).toEqual(['gemini-3.8-flash'])
+    expect(filterWebModels(models, 'opus-5-5').map(m => m.value)).toEqual(['default'])
+    expect(filterWebModels(models, 'no-such-model')).toEqual([])
+  })
+})
+
 describe('matchTargets', () => {
   const tasks = [
     { id: 'a', name: 'Fix Safari export', detail: 'Running', tag: 'task' },
@@ -125,5 +147,102 @@ describe('context window choices', () => {
   })
   it('labels windows like the TUI', () => {
     expect([128_000, 272_000, 872_000, 1_000_000].map(formatWindow)).toEqual(['128k', '272k', '872k', '1M'])
+  })
+})
+
+describe('effectiveEffort and ModelMenu highlighting', () => {
+  const models = [
+    { value: 'default', displayName: 'Default', effortLevels: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] },
+  ]
+  it('picks explicit effort, else fallback, else medium or first level', () => {
+    expect(effectiveEffort('high', ['low', 'medium', 'high'])).toBe('high')
+    expect(effectiveEffort(undefined, ['low', 'medium', 'high'])).toBe('medium')
+    expect(effectiveEffort(undefined, ['low', 'medium', 'high'], 'low')).toBe('low')
+    expect(effectiveEffort(undefined, ['low', 'high'])).toBe('high')
+    expect(effectiveEffort(undefined, ['minimal', 'low'])).toBe('minimal')
+  })
+
+  it('highlights the effective effort level when ModelMenu opens with effort unset', () => {
+    const html = renderToStaticMarkup(
+      react.createElement(ModelMenu, {
+        t,
+        model: 'default',
+        effort: undefined,
+        models,
+        onModel: () => {},
+        onEffort: () => {},
+        close: () => {},
+      }),
+    )
+    expect(html).toMatch(/role="radio"[^>]*aria-checked="true"[^>]*>medium</)
+  })
+})
+
+describe('InputBox busy stop + send buttons', () => {
+  const renderBox = (busy: boolean, draft: string) => {
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'window')
+    try {
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        value: { matchMedia: () => ({ matches: false }) },
+      })
+      return renderToStaticMarkup(
+        react.createElement(InputBox, {
+          t,
+          busy,
+          draft,
+          setDraft: () => {},
+          onSend: () => {},
+          onStop: () => {},
+          files: [],
+          setFiles: () => {},
+        }),
+      )
+    } finally {
+      if (original) Object.defineProperty(globalThis, 'window', original)
+      else Reflect.deleteProperty(globalThis, 'window')
+    }
+  }
+
+  it('keeps the stop button visible alongside the send button when busy and user types a draft', () => {
+    const idleHtml = renderBox(false, 'hello')
+    expect(idleHtml).toContain('aria-label="Send"')
+    expect(idleHtml).not.toContain('aria-label="Stop"')
+
+    const busyEmpty = renderBox(true, '')
+    expect(busyEmpty).toContain('aria-label="Stop"')
+    expect(busyEmpty).not.toContain('aria-label="Send"')
+
+    const busyWithDraft = renderBox(true, 'follow-up')
+    expect(busyWithDraft).toContain('class="send-acts"')
+    expect(busyWithDraft).toContain('aria-label="Stop"')
+    expect(busyWithDraft).toContain('aria-label="Send"')
+  })
+})
+
+describe('ModeButton and PlusMenu i18n', () => {
+  it('renders both full and short localized permission mode labels so narrow containers stay readable', () => {
+    const enHtml = renderToStaticMarkup(
+      react.createElement(ModeButton, { t, mode: 'bypassPermissions', onMode: () => {} }),
+    )
+    expect(enHtml).toContain('class="plabel-full">bypass permissions on<')
+    expect(enHtml).toContain('class="plabel-short" aria-hidden="true">Bypass<')
+
+    const zhHtml = renderToStaticMarkup(
+      react.createElement(ModeButton, { t: tZh, mode: 'default', onMode: () => {} }),
+    )
+    expect(zhHtml).toContain('class="plabel-full">手动确认模式<')
+    expect(zhHtml).toContain('class="plabel-short" aria-hidden="true">手动<')
+    expect(zhHtml).not.toContain('manual mode on')
+  })
+
+  it('uses locale-appropriate skill list separators in PlusMenu', () => {
+    const props = { className: '', onFiles: () => {}, onImages: () => {}, onSkill: () => {}, skills: ['commit', 'review', 'test', 'deploy'] }
+    const enHtml = renderToStaticMarkup(react.createElement(PlusMenu, { ...props, t }))
+    expect(enHtml).toContain('commit, review, test…')
+    expect(enHtml).not.toContain('、')
+
+    const zhHtml = renderToStaticMarkup(react.createElement(PlusMenu, { ...props, t: tZh }))
+    expect(zhHtml).toContain('commit、review、test…')
   })
 })

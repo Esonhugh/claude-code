@@ -304,7 +304,7 @@ export const COMPACT_CELLS: Cell[] = [
   claudeCell('fork-openai-ac-keep16', 'fork', 'chatgpt', { env: AC_ENV, settings: { compact: { keepRecentRatio: 0.16 } } }),
 ]
 
-// Memory A/B: the fork's SQLite FTS5 recall (SearchMemory) instead of MEMORY.md in context.
+// Memory A/B: the fork's SQLite FTS5 recall (Recall) instead of MEMORY.md in context.
 const SQLITE_MEMORY = { memory: { sqlite: { enabled: true } } }
 export const MEMORY_CELLS: Cell[] = [
   claudeCell('fork-claude-key-sqlite', 'fork', 'claude-key', { settings: SQLITE_MEMORY }),

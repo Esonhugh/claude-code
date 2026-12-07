@@ -109,7 +109,7 @@ export function SystemTextMessage({
         <Box minWidth={2}>
           <Text color="error">{BLACK_CIRCLE}</Text>
         </Box>
-        <Text dimColor>All background agents stopped</Text>
+        <Text dimColor>Background agents stopped</Text>
       </Box>
     )
   }
@@ -151,6 +151,11 @@ export function SystemTextMessage({
   const isStopHookSummary = message.subtype === 'stop_hook_summary'
 
   if (!isStopHookSummary && !verbose && message.level === 'info') {
+    return null
+  }
+
+  // The contentless line that announces a refusal to SDK hosts.
+  if (message.subtype === 'informational' && message.modelRefusalNoFallback) {
     return null
   }
 

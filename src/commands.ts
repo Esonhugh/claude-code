@@ -7,7 +7,6 @@ import btw from './commands/btw/index.js'
 import goal, { goalNonInteractive } from './commands/goal.js'
 import goodClaude from './commands/good-claude/index.js'
 import issue from './commands/issue/index.js'
-import feedback from './commands/feedback/index.js'
 import cd from './commands/cd/index.js'
 import clear from './commands/clear/index.js'
 import color, { colorNonInteractive } from './commands/color/index.js'
@@ -125,7 +124,7 @@ const listAgentsCmd = feature('UDS_INBOX')
       require('./commands/peers/index.js') as typeof import('./commands/peers/index.js')
     ).default
   : null
-const forkCmd = feature('FORK_SUBAGENT')
+const forkCmd = feature('BG_SESSIONS')
   ? (
       require('./commands/fork/index.js') as typeof import('./commands/fork/index.js')
     ).default
@@ -357,7 +356,6 @@ const COMMANDS = memoize((): Command[] => [
   tag,
   theme,
   tui,
-  feedback,
   ultrareview,
   rewind,
   securityReview,
@@ -387,7 +385,9 @@ const COMMANDS = memoize((): Command[] => [
   exportCommand,
   sandboxToggle,
   yolo,
-  ...(!isUsing3PServices() || isEnvTruthy(process.env.CLAUDE_CODE_USE_OPENAI)
+  ...(!isUsing3PServices() ||
+  isEnvTruthy(process.env.CLAUDE_CODE_USE_OPENAI) ||
+  isEnvTruthy(process.env.CLAUDE_CODE_USE_GEMINI)
     ? [logout, login()]
     : []),
   passes,
@@ -584,6 +584,8 @@ export async function getCommands(cwd: string): Promise<Command[]> {
  * Use this when dynamic skills are added to invalidate cached command lists.
  */
 export function clearCommandMemoizationCaches(): void {
+  COMMANDS.cache?.clear?.()
+  builtInCommandNames.cache?.clear?.()
   loadAllCommands.cache?.clear?.()
   getSkillToolCommands.cache?.clear?.()
   getSlashCommandToolSkills.cache?.clear?.()
@@ -692,7 +694,6 @@ const REMOTE_SAFE_COMMAND_LIST: readonly Command[] = [
   usage, // Show usage info
   copy, // Copy last message
   btw, // Quick note
-  feedback, // Send feedback
   plan, // Plan mode toggle
   keybindings, // Keybinding management
   statusline, // Status line toggle

@@ -25,6 +25,7 @@ import { type AdvisorBlock, isAdvisorBlock } from '../utils/advisor.js'
 import { logError } from '../utils/log.js'
 import type { buildMessageLookups } from '../utils/messages.js'
 import { CompactSummary } from './CompactSummary.js'
+import { ModsRender } from './ModsRender.js'
 import { AdvisorMessage } from './messages/AdvisorMessage.js'
 import { AssistantRedactedThinkingMessage } from './messages/AssistantRedactedThinkingMessage.js'
 import { AssistantTextMessage } from './messages/AssistantTextMessage.js'
@@ -54,6 +55,7 @@ export type Props = {
   commands: Command[]
   verbose: boolean
   inProgressToolUseIDs: Set<string>
+  pendingPermissionToolUseIDs?: ReadonlySet<string>
   progressMessagesForMessage: ProgressMessage[]
   shouldAnimate: boolean
   shouldShowDot: boolean
@@ -79,6 +81,7 @@ function MessageImpl({
   commands,
   verbose,
   inProgressToolUseIDs,
+  pendingPermissionToolUseIDs,
   progressMessagesForMessage,
   shouldAnimate,
   shouldShowDot,
@@ -113,6 +116,7 @@ function MessageImpl({
               commands={commands}
               verbose={verbose}
               inProgressToolUseIDs={inProgressToolUseIDs}
+              pendingPermissionToolUseIDs={pendingPermissionToolUseIDs}
               progressMessagesForMessage={progressMessagesForMessage}
               shouldAnimate={shouldAnimate}
               shouldShowDot={shouldShowDot}
@@ -185,6 +189,8 @@ function MessageImpl({
       )
     }
     case 'system':
+      if (message.subtype === 'placed') return <ModsRender input={{surface:'terminal',component:'Placed',requestId:message.uuid,
+        props:{plugin:message.plugin,id:message.id}}}>{() => null}</ModsRender>
       if (message.subtype === 'compact_boundary') {
         return <CompactBoundaryMessage />
       }
@@ -346,6 +352,7 @@ function AssistantMessageBlock({
   commands,
   verbose,
   inProgressToolUseIDs,
+  pendingPermissionToolUseIDs,
   progressMessagesForMessage,
   shouldAnimate,
   shouldShowDot,
@@ -374,6 +381,7 @@ function AssistantMessageBlock({
   commands: Command[]
   verbose: boolean
   inProgressToolUseIDs: Set<string>
+  pendingPermissionToolUseIDs?: ReadonlySet<string>
   progressMessagesForMessage: ProgressMessage[]
   shouldAnimate: boolean
   shouldShowDot: boolean
@@ -415,6 +423,7 @@ function AssistantMessageBlock({
           commands={commands}
           verbose={verbose}
           inProgressToolUseIDs={inProgressToolUseIDs}
+          pendingPermissionToolUseIDs={pendingPermissionToolUseIDs}
           progressMessagesForMessage={progressMessagesForMessage}
           shouldAnimate={shouldAnimate}
           shouldShowDot={shouldShowDot}

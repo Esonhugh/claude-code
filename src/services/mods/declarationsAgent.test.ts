@@ -15,7 +15,7 @@ test('C17 strict author AgentStatus AgentSpec and real spawn input contracts', a
     declare const $:EngineInterface
     const status:AgentStatus[]=['pending','running','waiting','idle','completed','failed','killed']
     const agents:Promise<AgentInfo[]>=$.agent.list()
-    async function inspect(){const rows=await agents; for(const row of rows){const state:AgentStatus=row.status; const identity:string|undefined=row.teammateId; void [state,identity,row.parentId,row.spawnedBy,row.name]} rows.push({id:'child',description:'Review',type:'Explore',status:'waiting'})}
+    async function inspect(){const rows=await agents; for(const row of rows){const state:AgentStatus=row.status; const identity:string|undefined=row.teammateId; void [state,identity,row.parentId,row.spawnedBy,row.name]} rows.push({id:'child',description:'Review',type:'Explore',status:'waiting',kind:'local_agent',taskStatus:'running',label:'Review',startTime:1,cwd:'/tmp',tokenCount:0,tokenSamples:[0],hasRow:true})}
     const spec:AgentSpec={name:'review',description:'Reviews',prompt:'Review',tools:['Read'],disallowedTools:['Bash'],effort:100,permissionMode:'plan',mcpServers:['fixture',{fixture:{command:'true'}}],hooks:{},maxTurns:5,skills:['review'],initialPrompt:'Begin',memory:'project',background:true,omitClaudeMd:true,isolation:'remote'}
     $.agent.register(spec)
     // @ts-expect-error Required prompt is not Fields.

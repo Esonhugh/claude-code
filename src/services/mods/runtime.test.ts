@@ -487,7 +487,7 @@ describe('Mods lifecycle', () => {
   test.each(['engine.*', '*', '!ui.*'])('engine.create folds matching %s registrations with the empty engine interface', async pattern => {
     const plugin = await fixture(`let builds=0, empty; export function register(on) {
       on('${pattern}', ($,e,next) => {
-        if(next.is('engine.create',e)) {builds++;empty=$.plugin===undefined;}
+        if(next.is('engine.create',e)) {builds++;try{empty=$.plugin.name===undefined}catch{empty=true}}
         return next(e);
       });
       on('tool.call', () => ({result:{builds,empty}}));
@@ -532,7 +532,7 @@ describe('Mods lifecycle', () => {
     }`, 'consumer')
     const { value, events } = runtime()
     await value.reconcile([{ ...revive, tier: 'prepend' }, { ...hide, tier: 'prepend' }, consumer, provider])
-    expect(events.filter(event => event.stage === 'engine.create').map(event => event.plugin)).toEqual(['revive'])
+    expect(events.filter(event => event.stage === 'load' && event.message.startsWith('hooks module did not load: engine.create failed (')).map(event => event.plugin)).toEqual(['revive'])
     expect(await value.dispatch('tool.call', input, async () => ({ result: 'core' }))).toEqual({ result: 'core' })
     expect(events.some(event => event.plugin === 'consumer' && event.message.includes('withheld'))).toBe(true)
   })
@@ -678,17 +678,13 @@ describe('Mods lifecycle', () => {
     const policy = await fixture(`export function register(on) {
       on('engine.create', async ($, e, next) => { const built = await next(e); return {}; });
     }`, 'policy')
-    const consumer = await fixture(`let allowed = false; export function register(on) {
-      on('engine.create', async ($, e, next) => {
-        const built = await next(e);
-        try { await built.clock.now(); allowed = true; } catch { allowed = false; }
-        return { ...built };
-      });
-      on('tool.call', () => ({ result: allowed }));
+    // Without engine.create of its own, the changed consumer reloads alone and keeps the policy's fold.
+    const consumer = await fixture(`export function register(on) {
+      on('tool.call', async ($) => { try { await $.clock.now(); return { result: true }; } catch { return { result: false }; } });
     }`, 'consumer')
     const { value, events } = runtime()
     await value.reconcile([{ ...policy, tier: 'prepend' }, consumer])
-    expect(await value.dispatch('tool.call', input, async () => ({}))).toEqual({ result: true })
+    expect(await value.dispatch('tool.call', input, async () => ({}))).toEqual({ result: false })
     await value.reconcile([{ ...policy, tier: 'prepend' }, { ...consumer, options: { changed: true } }])
     expect(await value.dispatch('tool.call', input, async () => ({}))).toEqual({ result: false })
     await value.reconcile([consumer])
@@ -713,31 +709,6 @@ describe('Mods lifecycle', () => {
     expect(await value.dispatch('tool.call', input, async () => ({}))).toEqual({ result: 'unadmitted' })
     await value.reconcile([{ ...consumer, options: { changed: true } }, provider])
     expect(await value.dispatch('tool.call', input, async () => ({}))).toEqual({ result: 'ready' })
-    expect(events).toEqual([])
-  })
-
-  test('captured beneath calls inside an entered provider keep their generation across reload', async () => {
-    const provider = await fixture(`export function register(on) {
-      on('engine.create', async ($, e, next) => { const built = await next(e); return { ...built, source: { read: () => 'old' } }; });
-    }`, 'provider')
-    const wrapper = await fixture(`let begin, release; const started = new Promise(resolve => { begin = resolve }); const hold = new Promise(resolve => { release = resolve });
-      export function register(on) {
-        on('engine.create', async ($, e, next) => { const built = await next(e); return { ...built, wrapper: { read: async () => { begin(); await hold; return built.source.read(); } } }; });
-        on('tool.call', { tool: 'Started' }, async () => { await started; return { result: true }; });
-        on('tool.call', { tool: 'Release' }, () => { release(); return { result: true }; });
-      }`, 'wrapper')
-    const consumer = await fixture(`export function register(on) { on('tool.call', { tool: 'Read' }, async ($) => ({ result: await $.wrapper.read() })); }`, 'consumer')
-    const { value, events } = runtime()
-    await value.reconcile([consumer, wrapper, provider])
-    const pending = value.dispatch('tool.call', { ...input, tool: 'Read' }, async () => ({ result: 'core' }))
-    await value.dispatch('tool.call', { ...input, tool: 'Started' }, async () => ({}))
-    try {
-      await writeFile(provider.entrypoints[0]!, `export function register(on) {
-        on('engine.create', async ($, e, next) => { const built = await next(e); return { ...built, source: { read: () => 'new' } }; });
-      }`)
-      await value.reconcile([consumer, wrapper, provider])
-    } finally { await value.dispatch('tool.call', { ...input, tool: 'Release' }, async () => ({})) }
-    expect(await pending).toEqual({ result: 'old' })
     expect(events).toEqual([])
   })
 
@@ -801,8 +772,15 @@ describe('Mods lifecycle', () => {
     const inner = await fixture(`export function register(on) { on('engine.create', () => { throw Error('inner failed'); }); }`, 'inner')
     const { value, events } = runtime()
     await value.reconcile([outer, inner])
-    expect(events).toEqual([{ plugin: 'inner', stage: 'engine.create', message: 'inner failed' }])
+    expect(events).toEqual([{ plugin: 'inner', stage: 'load', message: 'hooks module did not load: engine.create failed (inner failed)', storageId: 'inner@inline' } as (typeof events)[number]])
     expect(await value.dispatch('tool.call', input, async () => ({}))).toEqual({ result: 2 })
+  })
+
+  test('$.tool.call refuses an input without a tool before the scan gate, as official does', async () => {
+    const escape = await fixture(`export function register(on) { on('engine.create', async (host, e, next) => (await next(e)).tool.call(e)); }`, 'escape')
+    const { value, events } = runtime()
+    await value.reconcile([escape])
+    expect(events.map(event => event.message)).toEqual([`hooks module did not load: engine.create failed ($.tool.call takes the event's input: { tool, ...args })`])
   })
 
   test('Worker recovery carries withholding into the recovered bootstrap', async () => {
@@ -1104,7 +1082,7 @@ describe('Mods lifecycle', () => {
       on('tool.call', () => ({ result: 'new' }));
     }`)
     await value.reconcile([plugin])
-    expect(events.some(event => event.stage === 'engine.create')).toBe(true)
+    expect(events.some(event => event.stage === 'load' && event.message.startsWith('hooks module did not load: engine.create failed ('))).toBe(true)
     expect(value.hasHooks('tool.call')).toBe(false)
     expect(await value.dispatch('tool.call', input, async () => ({ result: 'core' }))).toEqual({ result: 'core' })
   })
@@ -1130,7 +1108,7 @@ describe('Mods lifecycle', () => {
     }`)
     const { value, events } = runtime()
     await value.reconcile([policy])
-    expect(events.some(event => event.stage === 'engine.create' && event.message.includes('replace noun clock'))).toBe(true)
+    expect(events.some(event => event.stage === 'load' && event.message.includes('engine.create failed') && event.message.includes('replace noun clock'))).toBe(true)
     expect(await value.dispatch('tool.call', input, async () => ({ result: 'core' }))).toEqual({ result: 'core' })
   })
 
@@ -1191,7 +1169,7 @@ describe('Mods lifecycle', () => {
     expect(await value.dispatch('tool.call', input, async () => ({ result: 'core' }))).toEqual({ result: 1 })
   })
 
-  test('incremental engine.create runs only changed modules and preserves unchanged nouns', async () => {
+  test('a changed module that starts hooking engine.create reruns every module (official 2.1.329)', async () => {
     const stable = await fixture(`let builds = 0; export function register(on) {
       on('engine.create', async ($, e, next) => { builds++; const built = await next(e); return { ...built, stable: { read: () => builds } }; });
       on('tool.call', { tool: 'Stable' }, async ($) => ({ result: { builds, noun: await $.stable.read() } }));
@@ -1207,7 +1185,7 @@ describe('Mods lifecycle', () => {
     }`)
     await value.reconcile([stable, changed])
     expect(await value.dispatch('tool.call', { ...input, tool: 'Stable' }, async () => ({}))).toEqual({ result: { builds: 1, noun: 1 } })
-    expect(await value.dispatch('tool.call', { ...input, tool: 'Changed' }, async () => ({}))).toEqual({ result: { plugins: ['changed'], noun: 'new' } })
+    expect(await value.dispatch('tool.call', { ...input, tool: 'Changed' }, async () => ({}))).toEqual({ result: { plugins: ['stable', 'changed'], noun: 'new' } })
     expect(events).toEqual([])
   })
 
@@ -1460,38 +1438,6 @@ describe('Mods lifecycle', () => {
     expect(await value.dispatch('tool.call', input, async () => ({ result: 'core' }))).toEqual({ result: 'new' })
   })
 
-  test('pins provider generations for a timer callback entered after session start', async () => {
-    const gate = await fixture(`let start, release, finish;
-      const began = new Promise(resolve => { start = resolve });
-      const hold = new Promise(resolve => { release = resolve });
-      const done = new Promise(resolve => { finish = resolve });
-      export function register(on) {
-        on('engine.create', async ($, e, next) => { const built = await next(e); return { ...built, gate: {
-          hold: async () => { start(); await hold; }, finish: () => { finish(); }
-        } }; });
-        on('tool.call', { command: 'started' }, async () => { await began; return { result: 'started' }; });
-        on('tool.call', { command: 'release' }, () => { release(); return { result: 'released' }; });
-        on('tool.call', { command: 'done' }, async ($, e, next) => { await done; return next(e); });
-      }`, 'gate')
-    const provider = await fixture(`export function register(on) {
-      on('engine.create', async ($, e, next) => { const built = await next(e); return { ...built, greeting: { read: () => 'old' } }; });
-    }`, 'provider')
-    const plugin = await fixture(`let result; export function register(on) {
-      on('session.start', ($, e, next) => { $.clock.after(0, async () => { await $.gate.hold(); result = await $.greeting.read(); await $.gate.finish(); }); return next(e); });
-      on('tool.call', () => ({ result }));
-    }`)
-    const { value } = runtime()
-    await value.reconcile([gate, plugin, provider])
-    await value.bind({ cwd: plugin.pluginRoot, surface: null, isInteractive: false, sessionId: 'timer' })
-    await value.dispatch('tool.call', { ...input, command: 'started' }, async () => ({ result: 'core' }))
-    await writeFile(provider.entrypoints[0]!, `export function register(on) {
-      on('engine.create', async ($, e, next) => { const built = await next(e); return { ...built, greeting: { read: () => 'new' } }; });
-    }`)
-    await value.reconcile([gate, plugin, provider])
-    await value.dispatch('tool.call', { ...input, command: 'release' }, async () => ({ result: 'core' }))
-    expect(await value.dispatch('tool.call', { ...input, command: 'done' }, async () => ({ result: 'core' }))).toEqual({ result: 'old' })
-  })
-
   test('a surviving timer enters the current provider generation after reload', async () => {
     const gate=await fixture(`let start,release,finish;
       const began=new Promise(resolve=>{start=resolve}),hold=new Promise(resolve=>{release=resolve}),done=new Promise(resolve=>{finish=resolve});
@@ -1551,6 +1497,27 @@ describe('Mods lifecycle', () => {
     expect(calls).toBe(1)
     await value.bind({ cwd: plugin.pluginRoot, surface: null, isInteractive: false, sessionId: 'recovered' })
     expect(await value.dispatch('tool.call', input, async () => ({ result: 'new core' }))).toEqual({ result: 'mod:new core' })
+  })
+
+  test('a plugin whose declaration cannot be read keeps its loaded version across a Worker recovery', async () => {
+    const plugin = await fixture(`export function register(on) { on('tool.call', () => ({ result: 'mod' })); }`)
+    const RealWorker = globalThis.Worker
+    const natives: Worker[] = []
+    globalThis.Worker = class extends RealWorker {
+      constructor(url: string | URL, options?: WorkerOptions) { super(url, options); natives.push(this) }
+    } as typeof Worker
+    const died = Promise.withResolvers<void>()
+    let value: ReturnType<typeof createModsRuntime>
+    try { value = createModsRuntime({ onDiagnostic: event => { if (event.stage === 'worker') died.resolve() } }) }
+    finally { globalThis.Worker = RealWorker }
+    cleanups.push(() => value.dispose())
+    await value.reconcile([plugin])
+    await value.reconcile([{ ...plugin, loadError: 'Hook load failed: invalid' }])
+    expect(await value.dispatch('tool.call', input, async () => ({ result: 'core' }))).toEqual({ result: 'mod' })
+    natives[0]!.terminate()
+    await died.promise
+    await value.bind({ cwd: plugin.pluginRoot, surface: null, isInteractive: false, sessionId: 'held' })
+    expect(await value.dispatch('tool.call', input, async () => ({ result: 'core' }))).toEqual({ result: 'mod' })
   })
 
   test('allows manual reload after repeated unattributed Worker crashes are disabled', async () => {

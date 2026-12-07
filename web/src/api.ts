@@ -37,6 +37,8 @@ export async function createSession(body: {
   temporary?: boolean
   /** The user accepted the trust confirmation for `cwd`. */
   trust?: boolean
+  /** A new session's profile (#796); a resumed session keeps the config it has. */
+  profile_id?: string
 }): Promise<CreatedSession> {
   const res = await fetch('/api/sessions', {
     method: 'POST',
@@ -51,8 +53,8 @@ export async function createSession(body: {
   return (await res.json()) as CreatedSession
 }
 
-async function getJson<T>(path: string): Promise<T> {
-  const res = await fetch(path)
+async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const res = await fetch(path, signal ? { signal } : undefined)
   if (!res.ok) throw new ApiError(await errorText(res), res.status)
   return (await res.json()) as T
 }
@@ -123,6 +125,9 @@ export const openLocal = (id: string, path?: string, reveal?: boolean) =>
 export const removeProject = (id: string, purge: boolean) =>
   sendJson(`/api/projects/${encodeURIComponent(id)}${purge ? '?purge=1' : ''}`, 'DELETE')
 
+export const unarchiveProject = (id: string) =>
+  sendJson(`/api/projects/${encodeURIComponent(id)}/unarchive`, 'POST') as Promise<Project>
+
 export type TranscriptPage = {
   messages: unknown[]
   start: number
@@ -164,7 +169,18 @@ export const listRunning = () =>
   getJson<{ id: string; work_dir: string; attached: boolean }[]>('/api/sessions')
 
 export const getInfo = () =>
-  getJson<{ workspace: string; preview_origins?: string[]; temp_root?: string; home?: string; version?: string; local?: boolean }>('/api/info')
+  getJson<{
+    workspace: string
+    preview_origins?: string[]
+    temp_root?: string
+    home?: string
+    version?: string
+    local?: boolean
+    brand_icon?: string
+    workspace_tree?: boolean
+    // The CLI's theme as the page's, for a page whose own theme was never picked.
+    theme?: 'system' | 'light' | 'dark'
+  }>('/api/info')
 
 /** Files under the session's working directory matching an `@` query, relative to it. */
 export const listWorkspaceFiles = (sessionId: string, query: string) =>
@@ -192,14 +208,59 @@ export const loadModels = (): Promise<{ models: ModelOption[]; model?: string }>
 export const loadSnippet = (sessionId: string) =>
   getJson<{ snippet: string }>(`/api/history/${encodeURIComponent(sessionId)}/snippet`).then(r => r.snippet)
 
+/**
+ * What the desktop app's preload exposes. Its page is served over a pipe, which carries no
+ * WebSocket, so the session socket is relayed by the app instead.
+ */
+type DesktopBridge = {
+  socket: (
+    path: string,
+    onEvent: (type: 'open' | 'message' | 'close', data?: string, code?: number, reason?: string) => void,
+  ) => { send: (data: string) => void; close: (code?: number, reason?: string) => void }
+}
+
+/** The parts of a WebSocket the page uses, over the desktop app's relay. */
+class DesktopSocket extends EventTarget {
+  readyState: number = WebSocket.CONNECTING
+  private channel: ReturnType<DesktopBridge['socket']>
+
+  constructor(bridge: DesktopBridge, path: string) {
+    super()
+    this.channel = bridge.socket(path, (type, data, code, reason) => {
+      if (type === 'open') {
+        this.readyState = WebSocket.OPEN
+        this.dispatchEvent(new Event('open'))
+      } else if (type === 'message') {
+        this.dispatchEvent(new MessageEvent('message', { data }))
+      } else {
+        this.readyState = WebSocket.CLOSED
+        this.dispatchEvent(new CloseEvent('close', { code, reason }))
+      }
+    })
+  }
+
+  send(data: string) {
+    if (this.readyState === WebSocket.OPEN) this.channel.send(data)
+  }
+
+  close(code?: number, reason?: string) {
+    if (this.readyState >= WebSocket.CLOSING) return
+    this.readyState = WebSocket.CLOSING
+    this.channel.close(code, reason)
+  }
+}
+
 /** Opens the session's stream-json socket; resolves once it is open. */
 export function openSessionSocket(
   id: string,
   onMessage: (msg: unknown) => void,
 ): Promise<WebSocket> {
+  const desktop = (window as { claudeDesktop?: DesktopBridge }).claudeDesktop
   const url = new URL(`/api/sessions/${encodeURIComponent(id)}/ws`, location.href)
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
-  const socket = new WebSocket(url)
+  const socket = desktop
+    ? (new DesktopSocket(desktop, url.pathname) as unknown as WebSocket)
+    : new WebSocket(url)
   let buffer = ''
   socket.addEventListener('message', event => {
     buffer += String(event.data)
@@ -230,7 +291,8 @@ export function openSessionSocket(
 
 export class SocketRefusedError extends Error {}
 
-export type AuthProvider = 'anthropic' | 'openai'
+export type AuthProvider = 'anthropic' | 'openai' | 'gemini'
+export type OAuthProvider = 'anthropic' | 'openai'
 
 /** `/api/account`: of a key the page only ever gets its last four characters. */
 export type Account = {
@@ -242,8 +304,8 @@ export type Account = {
   /** `source` is set when the provider has a key configured. */
   keys: { provider: AuthProvider; base_url: string; source?: string; tail?: string }[]
   /** Providers with a saved OAuth sign-in the page can switch to without a new login. */
-  oauth: AuthProvider[]
-  pending?: { provider: AuthProvider; url: string; manual_url: string }
+  oauth: OAuthProvider[]
+  pending?: { provider: OAuthProvider; url: string; manual_url: string }
   error?: string
 }
 
@@ -273,11 +335,11 @@ export const removeApiKey = (provider: AuthProvider) =>
 export const useSavedKey = (provider: AuthProvider) =>
   sendJson('/api/account/api-key', 'POST', { provider }) as Promise<Account>
 
-export const startOAuth = (provider: AuthProvider) =>
+export const startOAuth = (provider: OAuthProvider) =>
   sendJson('/api/account/oauth', 'POST', { provider }) as Promise<{ url: string; manual_url: string }>
 
 /** Switches to the provider's saved OAuth sign-in. */
-export const useSavedOAuth = (provider: AuthProvider) =>
+export const useSavedOAuth = (provider: OAuthProvider) =>
   sendJson('/api/account/oauth/use', 'POST', { provider }) as Promise<Account>
 
 export const submitOAuthCode = (code: string) => sendJson('/api/account/oauth/code', 'POST', { code })
@@ -301,10 +363,13 @@ export const getSettings = () => getJson<WebSettings>('/api/settings')
 export const patchSettings = (patch: { uiName?: string; features?: Partial<Record<FeatureKey, boolean>>; daybreak?: Daybreak }) =>
   sendJson('/api/settings', 'PATCH', patch) as Promise<WebSettings>
 
-export type UsageWindow = { utilization: number; resets_at?: string | null }
+export type UsageWindow = { utilization: number | null; resets_at?: string | null }
 
 /** The `get_usage` control response (src/cli/hostControlRequests.ts); `/api/usage` answers the same shape. */
 export type Usage = {
+  source?: 'claude' | 'chatgpt'
+  credits?: { balance?: number | string; unlimited?: true }
+  rate_limit_reset_credits?: { available_count: number }
   session?: {
     total_cost_usd?: number
     total_api_duration_ms?: number
@@ -328,9 +393,10 @@ export type Usage = {
   rate_limits?: {
     five_hour?: UsageWindow | null
     seven_day?: UsageWindow | null
+    seven_day_oauth_apps?: UsageWindow | null
     seven_day_opus?: UsageWindow | null
     seven_day_sonnet?: UsageWindow | null
-    model_scoped?: { display_name: string; utilization: number; resets_at?: string | null }[]
+    model_scoped?: (UsageWindow & { display_name: string; model_name?: string })[]
     extra_usage?: { is_enabled?: boolean } | null
   } | null
 }
@@ -351,8 +417,11 @@ export type Project = {
   coordinator_session_id: string | null
   coordinator_model?: string | null
   coordinator_effort?: string | null
+  coordinator_profile_id?: string | null
   created_at: number
   updated_at: number
+  /** Set while the project is archived: listed only in a sidebar search. */
+  archived_at?: number | null
   running: boolean
   /** From the tasks table: all, still running (blocked included), and waiting on the user. */
   task_count?: number
@@ -366,9 +435,19 @@ export type ProjectFields = {
   worker_model?: string | null
   worker_effort?: string | null
   permission_mode?: string
+  /** The session profile its coordinator starts with; null: none. */
+  coordinator_profile_id?: string | null
 }
 
-export const listProjects = () => getJson<Project[]>('/api/projects')
+/** Every project, the archived ones included. */
+export type ProjectTree = { entries: { name: string; type: 'directory' | 'file' }[]; truncated: boolean }
+
+export type FileTreeScope = { kind: 'project' | 'session'; id: string }
+
+export const listWorkspaceTree = (scope: FileTreeScope, dir: string, signal: AbortSignal) =>
+  getJson<ProjectTree>(`/api/${scope.kind === 'project' ? 'projects' : 'sessions'}/${encodeURIComponent(scope.id)}/tree?dir=${encodeURIComponent(dir)}`, signal)
+
+export const listProjects = () => getJson<Project[]>('/api/projects?archived=1')
 
 export async function createProject(body: ProjectFields & { name: string; cwd: string; trust?: boolean }): Promise<Project> {
   const res = await fetch('/api/projects', {
@@ -433,3 +512,47 @@ export const loadTaskTranscript = (projectId: string, taskId: string, after: num
 
 export const reviewTask = (projectId: string, taskId: string) =>
   sendJson(`${tasksPath(projectId, taskId)}/review`, 'POST') as Promise<ProjectTask>
+
+/** What one session loads over the global settings (src/web/sessionConfig.ts); a missing field keeps the global one. */
+export type SessionConfig = {
+  /** `plugin@marketplace` → on/off; mods go with their plugin. */
+  plugins?: Record<string, boolean>
+  /** MCP server name → on/off. */
+  mcp?: Record<string, boolean>
+  /** `plugin:<name>@<marketplace>`; set, they replace the new-session default channels. */
+  channels?: string[]
+  /** false: hooks and mods off; true: as the global settings. */
+  hooks?: boolean
+}
+
+export type SessionProfile = { id: string; name: string; config: SessionConfig; created_at: number; updated_at: number }
+
+/** A session's profile and its own entries over it; `effective` is what its process loads. */
+export type SessionConfigState = {
+  profile_id: string | null
+  overrides: SessionConfig
+  effective: SessionConfig
+  /** After a save: the running process restarted (or will once its turn ends); null when none runs. */
+  restart?: 'restarted' | 'pending' | null
+}
+
+async function sendJsonResult<R>(path: string, method: string, body?: unknown): Promise<R> {
+  const res = await fetch(path, {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    ...(body !== undefined && { body: JSON.stringify(body) }),
+  })
+  if (!res.ok) throw new Error(await errorText(res))
+  return (res.status === 204 ? undefined : await res.json()) as R
+}
+
+export const listProfiles = () => getJson<SessionProfile[]>('/api/session-profiles')
+export const createProfile = (name: string, config: SessionConfig) =>
+  sendJsonResult<SessionProfile>('/api/session-profiles', 'POST', { name, config })
+export const updateProfile = (id: string, patch: { name?: string; config?: SessionConfig }) =>
+  sendJsonResult<SessionProfile>(`/api/session-profiles/${encodeURIComponent(id)}`, 'PATCH', patch)
+export const deleteProfile = (id: string) =>
+  sendJsonResult<void>(`/api/session-profiles/${encodeURIComponent(id)}`, 'DELETE')
+export const getSessionConfig = (id: string) => getJson<SessionConfigState>(`/api/sessions/${encodeURIComponent(id)}/config`)
+export const saveSessionConfig = (id: string, body: { profile_id: string | null; overrides: SessionConfig }) =>
+  sendJsonResult<SessionConfigState>(`/api/sessions/${encodeURIComponent(id)}/config`, 'PUT', body)

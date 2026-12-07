@@ -188,6 +188,93 @@ describe('REPL executor', () => {
     expect((await run('await new Promise(r => setTimeout(() => r(7), 10))')).value).toBe('7')
   })
 
+  test('a script that returned with a call still running hears its answer, and what it then logs is late output', async () => {
+    const late: string[] = []
+    const { run } = setup({
+      callTool: async () => {
+        await sleep(60)
+        return 'slow'
+      },
+      onLateLog: text => late.push(text),
+    })
+    const result = await run("void Read({}).then(v => self.log('late:' + v)); 'early'")
+    expect(result.output).toBe('<repl-output>\n<result>early</result>\n</repl-output>')
+    expect(late).toEqual([])
+    await result.leftRunning
+    expect(late).toEqual(['late:slow'])
+    expect((await run("await Read({}); 'awaited'")).leftRunning).toBeUndefined()
+    // A script that failed has no late output.
+    expect((await run("void Read({}); throw new Error('bad')")).leftRunning).toBeUndefined()
+    // Without a place for late output the answer is dropped, as before.
+    expect((await run("void Read({}); 'sync'", { onLateLog: undefined })).leftRunning).toBeUndefined()
+  })
+
+  test('late output still arrives when a later script keeps the context busy past the globals reply', async () => {
+    const late: string[] = []
+    const { run } = setup({
+      callTool: async () => {
+        await sleep(30)
+        return 'slow'
+      },
+      onLateLog: text => late.push(text),
+    })
+    const first = await run("void Read({}).then(v => self.log('late:' + v)); 'early'")
+    const busy = run("const until = Date.now() + 1500; while (Date.now() < until) {}; 'busy'")
+    await first.leftRunning
+    expect(late).toEqual(['late:slow'])
+    expect((await busy).value).toBe('busy')
+  }, 10_000)
+
+  test('a late callback busy past the globals reply alone still logs', async () => {
+    const late: string[] = []
+    const { run } = setup({
+      callTool: async () => {
+        await sleep(20)
+        return 'slow'
+      },
+      onLateLog: text => late.push(text),
+    })
+    const first = await run("void Read({}).then(v => { const until = Date.now() + 1500; while (Date.now() < until) {}; self.log('late:' + v) }); 'early'")
+    await first.leftRunning
+    expect(late).toEqual(['late:slow'])
+  }, 10_000)
+
+  test('a late callback stuck in a loop still ends the late phase', async () => {
+    const tool = Promise.withResolvers<string>()
+    const { run } = setup({ callTool: () => tool.promise, onLateLog: () => {} })
+    const first = await run("void Read({}).then(() => { while (true) {} }); 'early'", { timeoutMs: 500 })
+    expect(first.leftRunning).toBeDefined()
+    tool.resolve('done')
+    const ended = await Promise.race([first.leftRunning!.then(() => true), sleep(3500).then(() => false)])
+    expect(ended).toBe(true)
+  }, 8_000)
+
+  test('a timer a late callback sets never fires: the loop ends at it', async () => {
+    const { run } = setup({
+      callTool: async () => {
+        await sleep(20)
+        return 'slow'
+      },
+      onLateLog: () => {},
+    })
+    const first = await run("globalThis.ticks = 0; void Read({}).then(() => setInterval(() => ticks++, 5)); 'early'")
+    await first.leftRunning
+    expect((await run('await new Promise(r => setTimeout(r, 60)); ticks')).value).toBe('0')
+  })
+
+  test('a script that ends with timers still waiting is told they were cancelled (official 2.1.329 gh)', async () => {
+    const { run } = setup()
+    const warning = (n: number) =>
+      `\u26a0 ${n} sleep() or timer(s) were still waiting at script end and were cancelled. Ignore this if they were only timeouts. A loop that waited on one goes no further: to run it, await it inside one script (set the timeout parameter if it is long).`
+    const left = await run("setInterval(() => {}, 500); setTimeout(() => {}, 500); 'set'")
+    expect(left.stderr).toBe(warning(2))
+    expect(left.output).toBe(`<repl-output>\n<log>[stderr] ${warning(2)}</log>\n<result>set</result>\n</repl-output>`)
+    // Timers that fired or were cleared are not waiting; a failed script gets no warning.
+    const clean = await run("const t = setInterval(() => {}, 5); await new Promise(r => setTimeout(r, 20)); clearInterval(t); 'clean'")
+    expect(clean.output).toBe('<repl-output>\n<result>clean</result>\n</repl-output>')
+    expect((await run("setInterval(() => {}, 500); throw new Error('bad')")).stderr).toBe('')
+  })
+
   test('self.log output is escaped and uncaught timer errors go to stderr', async () => {
     const { run } = setup()
     const result = await run('self.log("<b>&</b>", {x: 1})\nsetTimeout(() => { throw new Error("bad") }, 0)\nawait new Promise(r => setTimeout(r, 10))\n"<ok>"')
@@ -268,9 +355,11 @@ describe('REPL executor, async lane', () => {
     const { run } = setup()
     const detached: string[] = []
     const slow = run('await new Promise(r => setTimeout(r, 200)); 1', { detachAfterMs: 30, onDetach: () => detached.push('slow') })
-    const quick = run('2', { detachAfterMs: 30, onDetach: () => detached.push('quick') })
+    // Room for '2' to end before its timer on a slow runner (30 ms was not);
+    // its timer started before it ended, so it has fired once 200 ms more pass.
+    const quick = run('2', { detachAfterMs: 200, onDetach: () => detached.push('quick') })
     await Promise.all([slow, quick])
-    await new Promise(r => setTimeout(r, 60))
+    await new Promise(r => setTimeout(r, 200))
     expect(detached).toEqual(['slow'])
   })
 

@@ -60,7 +60,8 @@ describe('startup model precedence', () => {
       'migrateSonnet1mToSonnet45', 'migrateLegacyOpusToCurrent',
       'migrateSonnet45ToSonnet46', 'migrateOpusToOpus1m',
       'migrateReplBridgeEnabledToRemoteControlAtStartup', 'resetAutoModeOptInForDefaultOffer',
-      'migrateFennecToOpus', 'migrateOpenAIModelToOwnSetting', 'syncUiPrefsFromUserSettings',
+      'migrateFennecToOpus', 'migrateOpenAIModelToOwnSetting', 'migrateBuiltinPluginIds',
+      'syncUiPrefsFromUserSettings',
     ]
     const rewriteNames = new Set([
       'migrateSonnet1mToSonnet45', 'migrateLegacyOpusToCurrent',
@@ -71,7 +72,7 @@ describe('startup model precedence', () => {
       ...migrationNames, `${migrations}\nrunMigrations()`,
     )
     expect(() => execute(
-      13, () => ({ migrationVersion: 0 }), () => {}, () => false, () => false,
+      14, () => ({ migrationVersion: 0 }), () => {}, () => false, () => false,
       ...migrationNames.map(name => rewriteNames.has(name) ? rewrite : () => {}),
     )).not.toThrow()
   })

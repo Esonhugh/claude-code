@@ -1,11 +1,21 @@
 import isEqual from 'lodash-es/isEqual.js'
 import { toError } from '../errors.js'
+import { getDisplayPath } from '../file.js'
 import { logError } from '../log.js'
-import { getSettingsForSource } from '../settings/settings.js'
+import type { SettingSource } from '../settings/constants.js'
+import {
+  getSettingsFilePathForSource,
+  getSettingsForSource,
+} from '../settings/settings.js'
 import { plural } from '../stringUtils.js'
 import { checkGitAvailable } from './gitAvailability.js'
 import { getMarketplace } from './marketplaceManager.js'
-import type { KnownMarketplace, MarketplaceSource } from './schemas.js'
+import {
+  isLocalMarketplaceSource,
+  type KnownMarketplace,
+  type MarketplaceSource,
+} from './schemas.js'
+import { formatSourceUrlForDisplay } from './sourceUrlRedaction.js'
 
 /**
  * Format plugin failure details for user display
@@ -40,9 +50,9 @@ export function getMarketplaceSourceDisplay(source: MarketplaceSource): string {
     case 'github':
       return source.repo
     case 'url':
-      return source.url
+      return formatSourceUrlForDisplay(source.url)
     case 'git':
-      return source.url
+      return formatSourceUrlForDisplay(source.url)
     case 'directory':
       return source.path
     case 'file':
@@ -188,7 +198,7 @@ export function getPluginTrustMessage(): string | undefined {
  * Compare two MarketplaceSource objects for equality.
  * Sources are equal if they have the same type and all relevant fields match.
  */
-function areSourcesEqual(a: MarketplaceSource, b: MarketplaceSource): boolean {
+export function areSourcesEqual(a: MarketplaceSource, b: MarketplaceSource): boolean {
   if (a.source !== b.source) return false
 
   switch (a.source) {
@@ -512,9 +522,9 @@ export function formatSourceForDisplay(source: MarketplaceSource): string {
     case 'github':
       return `github:${source.repo}${source.ref ? `@${source.ref}` : ''}`
     case 'url':
-      return source.url
+      return formatSourceUrlForDisplay(source.url)
     case 'git':
-      return `git:${source.url}${source.ref ? `@${source.ref}` : ''}`
+      return `git:${formatSourceUrlForDisplay(source.url)}${source.ref ? `@${source.ref}` : ''}`
     case 'npm':
       return `npm:${source.package}`
     case 'file':
@@ -525,11 +535,70 @@ export function formatSourceForDisplay(source: MarketplaceSource): string {
       return `hostPattern:${source.hostPattern}`
     case 'pathPattern':
       return `pathPattern:${source.pathPattern}`
+    case 'skills-dir':
+      return 'skills-dir'
     case 'settings':
       return `settings:${source.name} (${source.plugins.length} ${plural(source.plugins.length, 'plugin')})`
     default:
       return 'unknown source'
   }
+}
+
+/** Control and format characters would break the notice's line; show them as spaces. */
+function singleLine(text: string): string {
+  // Zero-width joiners are kept so emoji sequences stay whole.
+  return text.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, char =>
+    char === '\u200D' ? char : ' ',
+  )
+}
+
+const SCOPE_NAMES: Partial<Record<SettingSource, string>> = {
+  userSettings: 'user',
+  projectSettings: 'project',
+  localSettings: 'local',
+}
+
+/**
+ * Lines printed after `marketplace add` re-points a known marketplace name at a
+ * new source, like official 2.1.332: what changed, and how to undo it. A local
+ * previous source is undone by adding it again; a remote one is also declared
+ * in the settings file just written, so that entry has to go first.
+ */
+export function marketplaceRepointNotice({
+  name,
+  replacedSource,
+  resolvedSource,
+  settingSource,
+}: {
+  name: string
+  replacedSource: MarketplaceSource | undefined
+  resolvedSource: MarketplaceSource
+  settingSource: SettingSource
+}): string[] {
+  if (replacedSource === undefined) return []
+  const previous = singleLine(formatSourceForDisplay(replacedSource))
+  const current = singleLine(formatSourceForDisplay(resolvedSource))
+  let undo = ''
+  if (isLocalMarketplaceSource(replacedSource)) {
+    undo = ' To undo, add the previous source again.'
+  } else if (
+    replacedSource.source === 'github' ||
+    replacedSource.source === 'git' ||
+    replacedSource.source === 'url'
+  ) {
+    const path = getSettingsFilePathForSource(settingSource)
+    const file =
+      path === undefined
+        ? `${SCOPE_NAMES[settingSource]} settings`
+        : singleLine(getDisplayPath(path))
+    undo = ` To undo, remove '${name}' from extraKnownMarketplaces in ${file}, then add the previous source again.`
+  }
+  return [
+    previous === current
+      ? `Marketplace '${name}' was already added from a different source and now points at the new one.`
+      : `Marketplace '${name}' was already added from ${previous} and now points at ${current}.`,
+    `Plugins already installed from it now update from the new source.${undo}`,
+  ]
 }
 
 /**
@@ -589,4 +658,93 @@ export async function detectEmptyMarketplaceReason({
   // Marketplaces are configured and loaded, but no plugins available
   // This typically means all plugins are already installed
   return 'all-plugins-installed'
+}
+
+const SSH_URL_SCHEME_RE = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//
+const WINDOWS_DRIVE_PATH_RE = /^[a-zA-Z]:[/\\]/
+const VALID_SCP_GIT_URL_RE =
+  /^[^/:\\@[\]\s]+@(?:\[[^[/\\@\]\s]+\]|[^/:\\@[\]\s]+):/
+const PASSWORDED_SCP_GIT_URL_RE =
+  /^[^/:\\@[\]\s]*:[^/]*@(?:\[[^[/\\@\]\s]+\]|[^/:\\@[\]\s]+):/
+
+/**
+ * Returns true if a git source URL embeds a password (a `:` in userinfo before
+ * `@`) in an `ssh://` (or `git+ssh://` / `ssh+git://`) URL or an scp-style git
+ * URL (`user:pass@host:path`).
+ *
+ * Inspects raw authority userinfo rather than `new URL(url).password` because
+ * WHATWG URL normalizes away empty passwords (e.g. `ssh://user:@host/...` ->
+ * `password === ''`) and throws on malformed ports.
+ */
+export function isPasswordedSshOrScpGitUrl(url: string): boolean {
+  const trimmed = url.trim()
+  if (!trimmed) {
+    return false
+  }
+
+  // 1. Explicit scheme:// URLs (RFC 3986). Only SSH transport schemes apply;
+  //    http://, https://, file://, git://, etc. MUST return false here so they
+  //    never fall through to scp-style detection.
+  const schemeMatch = SSH_URL_SCHEME_RE.exec(trimmed)
+  if (schemeMatch) {
+    const scheme = schemeMatch[1]!.toLowerCase()
+    if (scheme !== 'ssh' && scheme !== 'git+ssh' && scheme !== 'ssh+git') {
+      return false
+    }
+    const rest = trimmed.slice(schemeMatch[0].length)
+    // RFC 3986 Section 3.2: authority ends at first '/', '?', '#', or end.
+    const authorityEnd = rest.search(/[/?#]/)
+    const authority = authorityEnd === -1 ? rest : rest.slice(0, authorityEnd)
+    // Userinfo ends at the LAST '@' in authority (handles passwords containing '@').
+    const atIndex = authority.lastIndexOf('@')
+    if (atIndex === -1) {
+      return false
+    }
+    return authority.slice(0, atIndex).includes(':')
+  }
+
+  // 2. Local / Windows filesystem paths (including UNC paths) are never
+  //    scp-style git URLs.
+  if (
+    trimmed.startsWith('/') ||
+    trimmed.startsWith('./') ||
+    trimmed.startsWith('../') ||
+    trimmed.startsWith('~') ||
+    trimmed.startsWith('\\\\') ||
+    trimmed.startsWith('.\\') ||
+    trimmed.startsWith('..\\') ||
+    WINDOWS_DRIVE_PATH_RE.test(trimmed)
+  ) {
+    return false
+  }
+
+  // 3. Valid non-passworded scp-style URL (`user@host:path`, no `:` in user)
+  //    MUST short-circuit to false so `@` and `:` inside the repo path
+  //    (e.g. `git@example.com:org/repo@v1.git` or `git@example.com:repo@v1:2.git`)
+  //    can never trigger a false positive.
+  if (VALID_SCP_GIT_URL_RE.test(trimmed)) {
+    return false
+  }
+
+  // 4. Passworded scp-style URL: `[user]:[pass]@host:path` (supports IPv6
+  //    `[::1]`, empty user `:pw@`, empty pass `user:@`, URL-encoded `p%40w`,
+  //    and passwords containing literal `@` like `user:p@ss@host:path`).
+  return PASSWORDED_SCP_GIT_URL_RE.test(trimmed)
+}
+
+/**
+ * Returns true if a value is a `git` marketplace source whose URL is a
+ * passworded `ssh://` or scp-style git URL (Issue #1685).
+ * Non-`git` sources (`url`, `github`, `directory`, `file`, etc.) always return false.
+ */
+export function isPasswordedSshOrScpGitSource(source: unknown): boolean {
+  if (typeof source !== 'object' || source === null) {
+    return false
+  }
+  const candidate = source as { source?: unknown; url?: unknown }
+  return (
+    candidate.source === 'git' &&
+    typeof candidate.url === 'string' &&
+    isPasswordedSshOrScpGitUrl(candidate.url)
+  )
 }

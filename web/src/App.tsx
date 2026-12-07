@@ -1,8 +1,9 @@
-import { type CSSProperties, type DragEvent, Fragment, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
-import { flushSync } from 'react-dom'
+import { type CSSProperties, type DragEvent, Fragment, type MouseEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { createPortal, flushSync } from 'react-dom'
 import {
   type AuthProvider,
   createSession,
+  deleteTranscript,
   forkSession,
   getInfo,
   getSettings as getWebSettings,
@@ -30,18 +31,20 @@ import { buildTeam, canChat, isFinished, taskName } from './agents'
 import { AccountCard, ApiKeyDialog, LoginGate, useAccount } from './components/Account'
 import { type AgentsView, agentTasks } from './components/Agents'
 import { AskDock, ChatComposer, chatTools, ContextChip, GoalMenu, type MentionTarget, Pins } from './components/Composer'
-import { AppDialog, type Palette, type Theme } from './components/Dialogs'
+import { Dialog } from './components/Dialog'
+import { AppDialog, type Motion, type Palette, type Theme } from './components/Dialogs'
 import type { ContextUsage } from './components/Settings'
 import { AgentsContext, ChatContext, FilesContext, joinTurns, Message, modelOption, QuoteContext, QuoteOnSelect, replyPrompt, TeamBar } from './components/Message'
 import { canvasTabMods, closeCanvasTab, MOD_CLIENT, MOD_LAYOUT, MOD_SURFACE, ModCanvas, ModSite, ModSitesProvider, ModToasts, ModView } from './components/Mods'
 import { Preview } from './components/Preview'
 import { ProjectDialog } from './components/ProjectDialog'
+import { SessionConfigDialog } from './components/SessionConfig'
 import { ProjectView } from './components/ProjectView'
 import { type DialogKind, Sidebar, type SidebarProject } from './components/Sidebar'
-import { SidePanel, type SideTab } from './components/SidePanel'
+import { ProjectWorkspacePanel, SidePanel, type SideTab } from './components/SidePanel'
 import { StartPage } from './components/StartPage'
 import { ColumnDrag, type Columns, columnVars } from './components/ColumnDrag'
-import { FootMenu, followScroll, formatElapsed, readStored, type T, writeStored } from './components/ui'
+import { FootMenu, followScroll, formatElapsed, readStored, scrollToEnd, type T, writeStored } from './components/ui'
 import { WebPreview } from './components/WebPreview'
 import { chatMarkdown, exportFileName } from './exportChat'
 import { baseName, dataUrlFile, filesBase, IMAGE_TYPES, mentionPath, readAsDataUrl, sessionFiles, setHome, tilde, uploadFile } from './files'
@@ -52,6 +55,7 @@ import {
   controlRequest,
   currentTodos,
   MOD_ANSWERS,
+  mergeTaskNotes,
   type ModelOption,
   type ModPane,
   type PromptDecoration,
@@ -69,10 +73,11 @@ import {
   userMessage,
   usesTaskList,
 } from './protocol'
-import { agentInputs, messageTarget, notesByItem, taskNoteText } from './projects'
+import { agentInputs, finishCoordinatorOpen, messageTarget, notesByItem, taskNoteText, workspaceTreeScope } from './projects'
 import { turnSources } from './sources'
 import { appReducer, type HistoryEntry, initialAppState, type SessionChat } from './store'
 import { nativeCommand, type SlashCommand, withPageCommands } from './commands'
+import type { TmuxSelection } from './tmux'
 import { previewTarget, WebPreviewContext } from './webPreview'
 
 const HISTORY_PAGE = 200
@@ -88,12 +93,17 @@ const COMMANDS_KEY = 'claude-web-commands'
 const COLUMNS_KEY = 'claude-web-columns'
 const ENV_KEY = 'claude-web-env'
 const THEME_KEY = 'claude-web-theme'
+// The CLI's theme as last seen, the page's theme until one is picked in settings (also read by public/theme-init.js).
+const CLI_THEME_KEY = 'claude-web-cli-theme'
 const PALETTE_KEY = 'claude-web-palette'
+const MOTION_KEY = 'claude-web-motion'
 const DEFAULT_UI_NAME = 'EsonClaw'
 const VERBS = ['Cogitating', 'Pondering', 'Brewing', 'Crunching']
 const GLYPHS = ['·', '✢', '✳', '✶', '✻', '✽']
 // The Messages API rejects larger inline images; those are uploaded instead.
 const INLINE_IMAGE_BYTES = 5 * 1024 * 1024
+// A pointer click on an upload also has a single-click action (open Artifact).
+const IMAGE_DOUBLE_CLICK_MS = 500
 
 /** Images go inline as image blocks; other files are uploaded and @-mentioned. */
 async function prepareContent(
@@ -176,8 +186,9 @@ function useTurnStart(busy: boolean | undefined, view: string | null): number | 
 export function App() {
   const [state, dispatch] = useReducer(appReducer, initialAppState)
   const [lang, setLangState] = useState<Lang>(initialLang)
-  const [theme, setThemeState] = useState<Theme>(() => readStored(THEME_KEY, 'system'))
+  const [theme, setThemeState] = useState<Theme>(() => readStored(THEME_KEY, readStored<Theme>(CLI_THEME_KEY, 'system')))
   const [palette, setPaletteState] = useState<Palette>(() => readStored(PALETTE_KEY, 'clay'))
+  const [motion, setMotionState] = useState<Motion>(() => readStored(MOTION_KEY, 'system'))
   const [columns, setColumnsState] = useState<Columns>(() => readStored(COLUMNS_KEY, {}))
   const setColumns = (next: Columns) => {
     setColumnsState(next)
@@ -189,15 +200,51 @@ export function App() {
   const [agentTargets, setAgentTargets] = useState<Record<string, MentionTarget[]>>({})
   const [attachments, setAttachments] = useState<Record<string, File[]>>({})
   const [preview, setPreview] = useState<Canvas>()
+  const [chatImage, setChatImage] = useState<{
+    sessionId: string; src: string; alt: string; opener: HTMLElement; menu?: { x: number; y: number }
+  }>()
+  const imageMenuRef = useRef<HTMLDivElement>(null)
+  const imageClick = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   // Per session: the Mod panes put on the canvas (tabs beside the file shown there), and that file.
   const [canvasMods, setCanvasMods] = useState<Record<string, string[]>>({})
   const [canvasFile, setCanvasFile] = useState<Record<string, Exclude<Canvas, { mod: string }>>>({})
-  const [info, setInfo] = useState<{ workspace?: string; tempRoot?: string; previewOrigins: string[]; version?: string; local?: boolean }>({
+  const [info, setInfo] = useState<{ workspace?: string; tempRoot?: string; previewOrigins: string[]; version?: string; local?: boolean; brandIcon?: string; workspaceTree?: boolean }>({
     previewOrigins: [],
   })
+  const [brandIcon, setBrandIcon] = useState<string>()
   const [dragging, setDragging] = useState(false)
   const [sideTab, setSideTab] = useState<SideTab>('status')
+  const [tmuxSelection, setTmuxSelection] = useState<TmuxSelection>()
+  const selectSideTab = useCallback((tab: SideTab) => {
+    setTmuxSelection(undefined)
+    setSideTab(tab)
+  }, [])
   const [sheetOpen, setSheetOpen] = useState(false)
+  const [sideOpen, setSideOpen] = useState(() => !isNarrow(1080))
+  const sideManual = useRef(false)
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 1080px)')
+    const onChange = () => {
+      if (!sideManual.current) setSideOpen(!mq.matches)
+    }
+    mq.addEventListener('change', onChange)
+    return () => mq.removeEventListener('change', onChange)
+  }, [])
+  const openPanel = useCallback(() => {
+    setPreview(undefined)
+    if (isNarrow(760)) setSheetOpen(true)
+    else {
+      sideManual.current = true
+      setSideOpen(true)
+    }
+  }, [])
+  const closePanel = useCallback(() => {
+    if (isNarrow(760)) setSheetOpen(false)
+    else {
+      sideManual.current = true
+      setSideOpen(false)
+    }
+  }, [])
   const [agentsView, setAgentsView] = useState<AgentsView>({ kind: 'tree' })
   const [workflowId, setWorkflowId] = useState<string>()
   const [dialog, setDialog] = useState<DialogKind>()
@@ -209,11 +256,20 @@ export function App() {
   const [keyDialog, setKeyDialog] = useState<AuthProvider>()
   const [webSettings, setWebSettings] = useState<WebSettings>()
   const [projects, setProjects] = useState<Project[]>([])
+  const [archivedProjects, setArchivedProjects] = useState<Project[]>([])
   const projectsRef = useRef(projects)
   projectsRef.current = projects
   // The project shown in place of the chat; its coordinator is `state.view`.
   const [projectId, setProjectId] = useState<string>()
+  const navigation = useRef<{ sequence: number; projectId?: string }>({ sequence: 0 })
+  const locationTarget = () => /^#([sp])=([\w-]+)$/.exec(location.hash)
+  const restoreTo = useRef(locationTarget())
+  const beginNavigation = (projectId?: string) => {
+    restoreTo.current = null
+    return (navigation.current = { sequence: navigation.current.sequence + 1, projectId })
+  }
   const [projectDialog, setProjectDialog] = useState<'new' | Project>()
+  const [sessionConfigFor, setSessionConfigFor] = useState<HistoryEntry>()
   const pendingRequests = useRef(new Map<string, { id: string; settle: (response: Record<string, unknown>) => void }>())
   // The last session's models, with the provider they came from: another provider's list is stale.
   const [knownModels, setKnownModels] = useState<{ provider?: string; models: ModelOption[] }>(() => {
@@ -229,6 +285,7 @@ export function App() {
   const menuRef = useRef<HTMLButtonElement>(null)
   const stickToBottom = useRef(true)
   const feedTop = useRef(0)
+  const [scrollTick, setScrollTick] = useState(0)
   const stateRef = useRef(state)
   stateRef.current = state
 
@@ -247,6 +304,10 @@ export function App() {
     setPaletteState(next)
     writeStored(PALETTE_KEY, next)
   }
+  const setMotion = (next: Motion) => {
+    setMotionState(next)
+    writeStored(MOTION_KEY, next)
+  }
 
   const chat: SessionChat | undefined = state.view ? state.chats[state.view] : undefined
   // The session's own chat opens the page commands too (a project's boxes send everything to the session).
@@ -258,6 +319,42 @@ export function App() {
   const project = projects.find(p => p.id === projectId)
   const inProject = !!project && !!chat && project.coordinator_session_id === state.view
   const view = state.view
+  useLayoutEffect(() => {
+    setChatImage(undefined)
+    return () => clearTimeout(imageClick.current)
+  }, [view, inProject])
+  const imageMenu = chatImage?.menu
+  useLayoutEffect(() => {
+    const el = imageMenuRef.current
+    if (!el || !imageMenu) return
+    el.style.left = `${Math.max(0, Math.min(imageMenu.x, innerWidth - el.offsetWidth - 8))}px`
+    el.style.top = `${Math.max(0, Math.min(imageMenu.y, innerHeight - el.offsetHeight - 8))}px`
+    el.querySelector('button')?.focus({ preventScroll: true })
+    const dismiss = (e: PointerEvent) => {
+      if (!e.composedPath().includes(el)) setChatImage(undefined)
+    }
+    document.addEventListener('pointerdown', dismiss, true)
+    return () => document.removeEventListener('pointerdown', dismiss, true)
+  }, [imageMenu])
+
+  const showChatImage = (e: MouseEvent<HTMLDivElement>) => {
+    const img = e.target
+    if (!view || e.defaultPrevented || !(img instanceof HTMLImageElement) || !img.hasAttribute('data-chat-image') || !img.complete || !img.naturalWidth) return
+    const src = img.getAttribute('src')
+    if (!src) return
+    const link = img.closest<HTMLAnchorElement>('a[href]')
+    const rightClick = e.type === 'contextmenu'
+    if (!rightClick && (link || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey)) return
+    e.preventDefault()
+    e.stopPropagation()
+    clearTimeout(imageClick.current)
+    const opener = link ?? img.closest('button') ?? img
+    if (opener === img) img.tabIndex = -1
+    if (!rightClick) opener.focus({ preventScroll: true })
+    setChatImage({ sessionId: view, src, alt: img.alt, opener, menu: rightClick ? { x: e.clientX, y: e.clientY } : undefined })
+  }
+  const treeScope = info.workspaceTree ? workspaceTreeScope(project?.id, view) : undefined
+  const projectWorkspace = treeScope?.kind === 'project' ? treeScope.id : undefined
   const draftKey = view ?? ''
   const draft = drafts[draftKey] ?? ''
   const setDraft = (value: string) => setDrafts(d => ({ ...d, [draftKey]: value }))
@@ -324,20 +421,24 @@ export function App() {
       view
         ? {
             open: openFile,
-            openImage: (src: string, n: number, target: string) => {
-              setPreview({ sessionId: view, path: t('chatImage', { n: String(n) }), image: { src, target } })
-              setSheetOpen(false)
+            openImage: (src: string, n: number, target: string, clickCount: number) => {
+              clearTimeout(imageClick.current)
+              const open = () => {
+                setPreview({ sessionId: view, path: t('chatImage', { n: String(n) }), image: { src, target } })
+                setSheetOpen(false)
+              }
+              if (inProject || clickCount === 0) open()
+              else if (clickCount === 1) imageClick.current = setTimeout(open, IMAGE_DOUBLE_CLICK_MS)
             },
             base: filesBase(view),
             cwd: chatCwd,
             showFiles: () => {
-              setPreview(undefined)
-              setSideTab('files')
-              if (isNarrow(760)) setSheetOpen(true)
+              selectSideTab('files')
+              openPanel()
             },
           }
         : {},
-    [view, openFile, chatCwd, t],
+    [view, openFile, chatCwd, selectSideTab, openPanel, t, inProject],
   )
   const webPreviewValue = useMemo(() => {
     const target = (href: string) => previewTarget(href, { uiOrigin: location.origin, origins: info.previewOrigins })
@@ -401,30 +502,30 @@ export function App() {
         return target && (tasks?.[target.to] ?? (target.toolUseId ? byToolUse.get(target.toolUseId) : undefined))
       },
       open: (taskId: string) => {
-        setPreview(undefined)
         const task = tasks?.[taskId]
         if (task?.type === 'local_workflow') {
           setWorkflowId(taskId)
-          setSideTab('workflow')
+          selectSideTab('workflow')
         } else {
-          setSideTab('agents')
+          selectSideTab('agents')
           setAgentsView({ kind: 'task', id: taskId })
         }
-        if (isNarrow(760)) setSheetOpen(true)
+        openPanel()
       },
     }
-  }, [tasks, agentNames])
+  }, [tasks, agentNames, selectSideTab, openPanel])
   useEffect(() => {
     setAgentsView({ kind: 'tree' })
     setWorkflowId(undefined)
+    setTmuxSelection(undefined)
     setSheetOpen(false)
-  }, [view])
+  }, [view, inProject, projectWorkspace])
   const items = chat?.items
   // An agent the main conversation started that handed back its report or ended, under the turn it ended in.
   const agentNotes = useMemo(
     () =>
       notesByItem(
-        (chat?.taskNotes ?? []).filter(note => {
+        mergeTaskNotes(chat?.taskNotes ?? []).filter(note => {
           const task = tasks?.[note.taskId]
           return task !== undefined && (canChat(task) || task.type === 'local_bash' || task.type === 'local_workflow') && task.depth <= 1
         }),
@@ -477,10 +578,15 @@ export function App() {
   const historyLimit = useRef(HISTORY_PAGE)
   const [sidebarLoaded, setSidebarLoaded] = useState(false)
   const untitledRetries = useRef({ ids: '', count: 0 })
+  // Bumped by each sidebar change made here (archive, pin, delete…): a listing
+  // read before one would put the row back as it was, so it is read again.
+  const sidebarEdits = useRef(0)
   const refreshHistory = useCallback(async (more = false) => {
     if (more) historyLimit.current += HISTORY_PAGE
     try {
+      const edits = sidebarEdits.current
       const [data, running] = await Promise.all([loadSidebar(historyLimit.current), listRunning()])
+      if (edits !== sidebarEdits.current) return void refreshHistory()
       dispatch({ type: 'history', entries: data.sessions, folders: data.folders, more: data.more })
       dispatch({ type: 'running', ids: running.map(r => r.id) })
       // A running session listed by its id has no turn in its transcript yet. A page that is not
@@ -497,7 +603,9 @@ export function App() {
       if (untitled && untitledRetries.current.count < 5) {
         setTimeout(() => void refreshHistory(), 500 * 2 ** untitledRetries.current.count++)
       }
-      setProjects(await listProjects())
+      const all = await listProjects()
+      setProjects(all.filter(p => !p.archived_at))
+      setArchivedProjects(all.filter(p => p.archived_at))
       setSidebarLoaded(true)
     } catch {
       // The sidebar keeps what it has; the next refresh retries.
@@ -513,15 +621,23 @@ export function App() {
     else root.dataset.theme = theme
     if (palette === 'default') delete root.dataset.palette
     else root.dataset.palette = palette
-  }, [theme, palette])
+    if (motion === 'reduce') root.dataset.motion = motion
+    else delete root.dataset.motion
+  }, [theme, palette, motion])
+  useEffect(() => {
+    // In the desktop app, its window's native appearance (title bar, menus, scroll bars) follows.
+    const desktop = (window as { claudeDesktop?: { setTheme?: (mode: Theme) => void } }).claudeDesktop
+    desktop?.setTheme?.(theme)
+  }, [theme])
   useEffect(() => {
     document.title = uiName
   }, [uiName])
   useEffect(() => {
-    document.body.classList.toggle('nosess', !chat)
+    document.body.classList.toggle('nosess', !chat && !projectWorkspace)
     document.body.classList.toggle('art', previewing)
     document.body.classList.toggle('proj', inProject)
-  }, [chat, previewing, inProject])
+    document.body.classList.toggle('side-closed', !sideOpen)
+  }, [chat, previewing, inProject, projectWorkspace, sideOpen])
 
   useEffect(() => {
     void refreshHistory()
@@ -529,7 +645,11 @@ export function App() {
     getInfo().then(
       res => {
         setHome(res.home)
-        setInfo({ workspace: res.workspace, tempRoot: res.temp_root, previewOrigins: res.preview_origins ?? [], version: res.version, local: res.local })
+        if (res.theme) {
+          writeStored(CLI_THEME_KEY, res.theme)
+          if (readStored<Theme | undefined>(THEME_KEY, undefined) === undefined) setThemeState(res.theme)
+        }
+        setInfo({ workspace: res.workspace, tempRoot: res.temp_root, previewOrigins: res.preview_origins ?? [], version: res.version, local: res.local, brandIcon: res.brand_icon, workspaceTree: res.workspace_tree })
       },
       () => {},
     )
@@ -539,45 +659,91 @@ export function App() {
     }
   }, [refreshHistory])
 
+  useEffect(() => {
+    const url = info.brandIcon
+    if (!url) return
+    let active = true
+    const image = new Image()
+    image.src = url
+    // Switch both marks only once the replacement is usable in this renderer.
+    image.decode().then(() => { if (active) setBrandIcon(url) }, () => {})
+    return () => { active = false }
+  }, [info.brandIcon])
+
+  useEffect(() => {
+    const link = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
+    if (!link || !brandIcon) return
+    const { href, type } = link
+    link.type = 'image/png'
+    link.href = brandIcon
+    return () => {
+      link.type = type
+      link.href = href
+    }
+  }, [brandIcon])
+
   // Messages that arrived while the reader was scrolled up, for the "↓ N new messages" button.
   const [newBelow, setNewBelow] = useState(0)
   const shownTurns = useRef<{ view?: string | null; n: number }>({ n: 0 })
-  useEffect(() => {
+  // An earlier page lands above the reader; keep what they were looking at in place.
+  const fromBottom = useRef<number>(undefined)
+  const pinToBottom = useCallback(() => {
+    stickToBottom.current = true
+    setNewBelow(0)
+    const feed = feedRef.current
+    if (feed) {
+      feed.style.overflowAnchor = 'none'
+      scrollToEnd(feed, feedTop)
+    }
+    setScrollTick(n => n + 1)
+  }, [])
+  useLayoutEffect(() => {
+    const feed = feedRef.current
+    if (!feed || fromBottom.current === undefined) return
+    feed.scrollTop = feed.scrollHeight - fromBottom.current
+    feedTop.current = feed.scrollTop
+    fromBottom.current = undefined
+  }, [chat?.items])
+  useLayoutEffect(() => {
     const feed = feedRef.current
     const n = chat?.items.length ?? 0
     const seen = shownTurns.current
+    if (seen.view !== view) feedTop.current = 0
     if (seen.view === view && n > seen.n && !stickToBottom.current) setNewBelow(k => k + n - seen.n)
     if (seen.view !== view || stickToBottom.current) setNewBelow(0)
     shownTurns.current = { view, n }
-    if (!feed || !stickToBottom.current) return
+    if (!feed || !stickToBottom.current || fromBottom.current !== undefined) return
     // Pinned to the bottom, the page follows the end itself; scroll anchoring would instead move
     // the view up when a reply laid out late is shorter than its estimate, which reads as the
     // reader scrolling up. A reader who scrolled up gets anchoring back (onScroll below).
     feed.style.overflowAnchor = 'none'
-    feed.scrollTop = feed.scrollHeight
-    // Replies off screen are laid out only when scrolled to (content-visibility), so the
-    // ones landed on take their real height in a later frame; follow until the height
-    // holds for two frames (a frame lays them out after its rAF callbacks).
+    scrollToEnd(feed, feedTop)
+    // Replies off screen are laid out only when scrolled to (content-visibility), and queued
+    // bubbles + Send now render on the next paint; follow until the height holds for two frames.
     let height = feed.scrollHeight
     let same = 0
     let frames = 0
     let frame = requestAnimationFrame(function settle() {
       if (!stickToBottom.current) return
-      feed.scrollTop = feed.scrollHeight
+      scrollToEnd(feed, feedTop)
       same = feed.scrollHeight === height ? same + 1 : 0
       height = feed.scrollHeight
       if (same < 2 && ++frames < 20) frame = requestAnimationFrame(settle)
     })
     return () => cancelAnimationFrame(frame)
-  }, [chat?.items, chat?.approvals, view])
-  // An earlier page lands above the reader; keep what they were looking at in place.
-  const fromBottom = useRef<number>(undefined)
-  useLayoutEffect(() => {
+  }, [chat?.items, chat?.queued, chat?.approvals, chat?.busy, chat?.taskNotes, view, scrollTick])
+  const hasFeed = Boolean(chat && !inProject)
+  useEffect(() => {
     const feed = feedRef.current
-    if (!feed || fromBottom.current === undefined) return
-    feed.scrollTop = feed.scrollHeight - fromBottom.current
-    fromBottom.current = undefined
-  }, [chat?.items])
+    if (!feed || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => {
+      if (!stickToBottom.current) return
+      feed.style.overflowAnchor = 'none'
+      scrollToEnd(feed, feedTop)
+    })
+    ro.observe(feed)
+    return () => ro.disconnect()
+  }, [view, hasFeed])
 
   // The server's own list, so a new browser or the first session already has the discovered models.
   const provider = account.account?.provider
@@ -676,7 +842,7 @@ export function App() {
 
   const getSettings = (id: string) => request(id, REQUEST_PREFIX.settings, { subtype: 'get_settings' })
 
-  const attach = async (id: string): Promise<void> => {
+  const attach = async (id: string, current = () => true): Promise<void> => {
     // Stream deltas come many times a frame; they are drawn once per frame.
     // Anything else draws the deltas before it first, so the order holds.
     let deltas: unknown[] = []
@@ -689,7 +855,9 @@ export function App() {
       deltas = []
       dispatch({ type: 'chat', id, action: { type: 'messages', raws } })
     }
+    let accepted = false
     const socket = await openSessionSocket(id, raw => {
+      if (!accepted && !current()) return
       if ((raw as { type?: string }).type === 'stream_event') {
         deltas.push(raw)
         frame ||= requestAnimationFrame(flush)
@@ -722,6 +890,11 @@ export function App() {
         setTimeout(() => void refreshHistory(), 500)
       }
     })
+    if (!current()) {
+      socket.close()
+      return
+    }
+    accepted = true
     socket.addEventListener('close', event => {
       flush()
       if (sockets.current.get(id) !== socket) return
@@ -788,8 +961,9 @@ export function App() {
     void refreshHistory()
   }
 
-  const loadInto = async (id: string, before?: number) => {
+  const loadInto = async (id: string, before?: number, current = () => true) => {
     const page = await loadTranscript(id, before)
+    if (!current()) return
     dispatch({
       type: 'loaded',
       id,
@@ -815,8 +989,10 @@ export function App() {
   }
 
   const openSession = (entry: HistoryEntry): Promise<void> => {
+    beginNavigation()
     setProjectId(undefined)
     stickToBottom.current = true
+    feedTop.current = 0
     dispatch({ type: 'view', id: entry.id })
     return openOnce(`s:${entry.id}`, () => loadSession(entry))
   }
@@ -877,69 +1053,88 @@ export function App() {
 
   /** Shows a project: starts or resumes its coordinator and attaches to it. */
   const openProject = (p: Project): Promise<void> => {
+    const previous = navigation.current
+    const pending = previous.projectId === p.id && opening.current.get(`p:${previous.sequence}`)
+    if (pending) return pending
+    const target = beginNavigation(p.id)
+    const current = () => navigation.current === target
     setSidebarOpen(false)
     setPreview(undefined)
     setStartError(undefined)
     setProjectId(p.id)
-    return openOnce(`p:${p.id}`, () => connectProject(p))
-  }
-  const connectProject = async (p: Project) => {
-    try {
-      const wasRunning = !!p.coordinator_session_id && (await listRunning().catch(() => [])).some(r => r.id === p.coordinator_session_id)
-      const created = await openCoordinator(p.id)
-      const id = created.session_id
-      setProjects(list => list.map(x => (x.id === p.id ? { ...x, coordinator_session_id: id, running: true } : x)))
-      dispatch({ type: 'view', id })
-      if (!stateRef.current.chats[id]) {
+    // Reselecting the open project keeps its view (and the task drafts in it) mounted.
+    if (previous.projectId !== p.id) dispatch({ type: 'view', id: null })
+    let selected: string | undefined
+    return openOnce(`p:${target.sequence}`, () => finishCoordinatorOpen(current, {
+      open: () => openCoordinator(p.id),
+      select: created => {
+        selected = created.session_id
+        const id = selected
+        setProjects(list => list.map(x => (x.id === p.id ? { ...x, coordinator_session_id: id, running: true } : x)))
+        dispatch({ type: 'view', id })
+      },
+      prepare: async created => {
+        const id = created.session_id
+        const existing = stateRef.current.chats[id]
+        if (existing && existing.mode !== 'connecting') return
         dispatch({ type: 'mode', id, mode: 'connecting' })
-        const empty = () => dispatch({ type: 'loaded', id, messages: [], start: 0, workDir: created.work_dir })
-        // A new coordinator has no transcript yet.
+        const empty = () => {
+          if (current()) dispatch({ type: 'loaded', id, messages: [], start: 0, workDir: created.work_dir })
+        }
         if (created.fresh) empty()
-        else await loadInto(id).catch(empty)
-      }
-      if (sockets.current.has(id)) return
-      const running = await listRunning().catch(() => [])
-      if (running.find(r => r.id === id)?.attached) {
-        dispatch({ type: 'mode', id, mode: 'elsewhere' })
-        return
-      }
-      // A coordinator just started again begins at auto; the context window it last had goes back to it.
-      const contextWindow = wasRunning ? undefined : stateRef.current.chats[id]?.contextWindow
-      await attach(id)
-      if (typeof contextWindow === 'number') changeContextWindow(id, contextWindow)
-    } catch (err) {
-      setProjectId(undefined)
-      dispatch({ type: 'view', id: null })
-      setStartError(t('connectFailed', { error: err instanceof Error ? err.message : String(err) }))
-    }
+        else await loadInto(id, undefined, current).catch(empty)
+      },
+      attach: async ({ session_id: id }) => {
+        if (sockets.current.has(id)) return
+        const running = await listRunning().catch(() => [])
+        if (!current()) return
+        if (running.find(r => r.id === id)?.attached) {
+          dispatch({ type: 'mode', id, mode: 'elsewhere' })
+          return
+        }
+        await attach(id, current)
+      },
+      fail: err => {
+        // Keep the selected session, even if it has no verified tree root.
+        if (selected) dispatch({ type: 'mode', id: selected, mode: 'readonly' })
+        setStartError(t('connectFailed', { error: err instanceof Error ? err.message : String(err) }))
+      },
+    }))
   }
 
-  // The open session or project is kept in the address (`#s=<id>`, `#p=<id>`), so a reload reopens it.
-  const restoreTo = useRef(/^#([sp])=([\w-]+)$/.exec(location.hash))
-  const hashTarget = inProject && projectId ? `#p=${projectId}` : view ? `#s=${view}` : ''
+  // Reload and browser navigation use the same selection paths as the sidebar.
+  const hashTarget = projectId ? `#p=${projectId}` : view ? `#s=${view}` : ''
   useEffect(() => {
     if (restoreTo.current) return
     if (location.hash !== hashTarget) history.replaceState(null, '', hashTarget || location.pathname + location.search)
   }, [hashTarget])
   useEffect(() => {
-    const want = restoreTo.current
-    if (!want) return
-    if (!sidebarLoaded) return
-    restoreTo.current = null
-    const [, kind, id] = want
-    const p = kind === 'p' ? projects.find(x => x.id === id) : undefined
-    const entry = kind === 's' ? state.history.find(h => h.id === id) : undefined
-    if (p) void openProject(p)
-    else if (entry) void openSession(entry)
-    // Older than the sidebar's first page: open it if its transcript is still there.
-    else if (kind === 's') {
-      void loadTranscript(id).then(
-        page => openSession({ id, title: page.title ?? id, cwd: page.cwd, lastModified: 0 }),
-        () => history.replaceState(null, '', location.pathname + location.search),
-      )
+    const restore = (want: RegExpExecArray) => {
+      const [, kind, id] = want
+      const p = kind === 'p' ? projectsRef.current.find(x => x.id === id) : undefined
+      const entry = kind === 's' ? stateRef.current.history.find(h => h.id === id) : undefined
+      if (p) void openProject(p)
+      else if (entry) void openSession(entry)
+      // Older than the sidebar's first page: keep the selected ID, even if its transcript fails.
+      else if (kind === 's') void openSession({ id, title: id, lastModified: 0 })
+      else {
+        newChat()
+        history.replaceState(null, '', location.pathname + location.search)
+      }
     }
-    // Gone (deleted, archived): the start page, without the stale address.
-    else history.replaceState(null, '', location.pathname + location.search)
+    if (!sidebarLoaded) return
+    if (restoreTo.current) {
+      const want = restoreTo.current
+      restoreTo.current = null
+      restore(want)
+    }
+    const onHashChange = () => {
+      const want = locationTarget()
+      if (want) restore(want)
+      else newChat()
+    }
+    window.addEventListener('hashchange', onHashChange)
+    return () => window.removeEventListener('hashchange', onHashChange)
   }, [sidebarLoaded])
 
   /** The project keeps a permission mode only once the live coordinator accepted it. */
@@ -1001,7 +1196,9 @@ export function App() {
       // The model and effort shown go to a new process, unless they belong to the other provider (an account switch since).
       const chatProvider = current.env.account?.apiProvider
       const provider = account.account?.provider
-      const carry = !chatProvider || !provider || (chatProvider === 'openai') === (provider === 'openai')
+      const chatAuthProvider =
+        chatProvider === 'openai' || chatProvider === 'gemini' ? chatProvider : 'anthropic'
+      const carry = !chatProvider || !provider || chatAuthProvider === provider
       const spawned = !running && !owner
       if (owner) await openCoordinator(owner.id)
       else {
@@ -1022,8 +1219,8 @@ export function App() {
         if (picks.effort) changeEffort(id, picks.effort)
         if (picks.mode && !owner) changeMode(id, picks.mode)
       }
-      // A new process starts at auto; a running one keeps its own unless a pick was made.
-      const contextWindow = running ? picks?.contextWindow : current.contextWindow
+      // A new process starts at auto (a coordinator's starts at its project's); a running one keeps its own unless a pick was made.
+      const contextWindow = running ? picks?.contextWindow : owner ? undefined : current.contextWindow
       if (contextWindow !== undefined && (running || contextWindow !== null)) changeContextWindow(id, contextWindow)
       return true
     } catch (err) {
@@ -1045,7 +1242,7 @@ export function App() {
     const current = stateRef.current.chats[id]
     if (!current || current.busy || current.mode === 'elsewhere') return
     if (current.mode !== 'live' && !(await resume(id))) return
-    stickToBottom.current = true
+    pinToBottom()
     const uuid = newUuid()
     dispatch({ type: 'chat', id, action: recap ? { type: 'recap', away: recap.away } : { type: 'user', text, images, uuid } })
     send(id, userMessage(text, images, uuid))
@@ -1056,7 +1253,7 @@ export function App() {
     const current = stateRef.current.chats[id]
     if (!current || current.mode === 'elsewhere') return
     if (current.mode !== 'live' && !(await resume(id))) return
-    stickToBottom.current = true
+    pinToBottom()
     const done = (output: string, isError?: boolean) =>
       dispatch({ type: 'chat', id, action: { type: 'pageCommand', text, output, isError } })
     try {
@@ -1086,9 +1283,8 @@ export function App() {
       return true
     }
     if ('panel' in native) {
-      setPreview(undefined)
-      setSideTab(native.panel)
-      if (isNarrow(760)) setSheetOpen(true)
+      selectSideTab(native.panel)
+      openPanel()
       return true
     }
     if ('search' in native) {
@@ -1195,7 +1391,7 @@ export function App() {
         })
         return
       }
-      stickToBottom.current = true
+      pinToBottom()
       if (chat.notice) dispatch({ type: 'chat', id, action: { type: 'local', patch: { notice: undefined } } })
       const uuid = newUuid()
       // The turn may have started or ended while the content was prepared: read busy now.
@@ -1213,7 +1409,7 @@ export function App() {
     const current = stateRef.current.chats[id]
     if (!current || current.mode === 'elsewhere') return
     if (current.mode !== 'live' && !(await resume(id))) return
-    stickToBottom.current = true
+    pinToBottom()
     const uuid = newUuid()
     dispatch({ type: 'chat', id, action: { type: stateRef.current.chats[id]?.busy ? 'queue' : 'user', text, uuid } })
     send(id, userMessage(text, undefined, uuid))
@@ -1224,7 +1420,9 @@ export function App() {
     const pending = attachments[''] ?? []
     if (!text && !pending.length) return
     if (!pending.length && openNative(text, '')) return
-    const { cwd, mode, model, temporary, effort, contextWindow } = state.start
+    const target = beginNavigation()
+    const current = () => navigation.current === target
+    const { cwd, mode, model, temporary, effort, contextWindow, profileId } = state.start
     setTrustDir(undefined)
     let createdId: string | undefined
     try {
@@ -1232,13 +1430,24 @@ export function App() {
         ...(temporary ? { temporary: true } : cwd && { cwd, ...(trust && { trust }) }),
         ...(mode !== 'default' && { permission_mode: mode }),
         ...(model && { model }),
+        ...(profileId && { profile_id: profileId }),
       })
       const id = created.session_id
       createdId = id
+      if (!current()) {
+        void deleteTranscript(id).catch(() => {})
+        return
+      }
       const content = await prepareContent(id, text, pending)
+      if (!current()) {
+        void deleteTranscript(id).catch(() => {})
+        return
+      }
+      setProjectId(undefined)
       setDrafts(d => ({ ...d, '': '' }))
       setAttachments(a => ({ ...a, '': [] }))
-      stickToBottom.current = true
+      feedTop.current = 0
+      pinToBottom()
       dispatch({
         type: 'created',
         id,
@@ -1254,13 +1463,18 @@ export function App() {
       dispatch({ type: 'chat', id, action: { type: 'user', ...content, uuid } })
       send(id, userMessage(content.text, content.images, uuid))
     } catch (err) {
-      if (err instanceof NeedsTrustError) setTrustDir(err.directory)
-      else setStartError(t('connectFailed', { error: err instanceof Error ? err.message : String(err) }))
+      if (current()) {
+        if (err instanceof NeedsTrustError) setTrustDir(err.directory)
+        else setStartError(t('connectFailed', { error: err instanceof Error ? err.message : String(err) }))
+      }
       // The session was created but its socket never opened: a chat left 'connecting' can be
       // neither sent to nor resumed, so let the user resume it from read-only.
       if (createdId && stateRef.current.chats[createdId]?.mode === 'connecting') {
         dispatch({ type: 'mode', id: createdId, mode: 'readonly' })
       }
+      // Its files could not be prepared, so the session never reached the page: stop it,
+      // or it keeps running where nothing lists it.
+      if (createdId && !stateRef.current.chats[createdId]) void deleteTranscript(createdId).catch(() => {})
     }
   }
 
@@ -1353,9 +1567,11 @@ export function App() {
   const forkTurn = async (id: string, firstId: string) => {
     const { last } = turnOf(id, firstId)
     if (!last) return
+    const target = navigation.current
     try {
       const { session_id: forkId } = await forkSession(id, last)
       await refreshHistory()
+      if (navigation.current !== target) return
       await openSession(stateRef.current.history.find(h => h.id === forkId) ?? { ...stateRef.current.history.find(h => h.id === id)!, id: forkId })
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err)
@@ -1393,7 +1609,7 @@ export function App() {
   // The phone's bottom sheet likewise takes focus and returns it to the panel button.
   useEffect(() => {
     if (!sheetOpen) return
-    document.querySelector<HTMLElement>('.side [role=tab][aria-selected=true]')?.focus()
+    document.querySelector<HTMLElement>('.side [role=tab][aria-selected=true], .side [data-workspace-summary]')?.focus()
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setSheetOpen(false)
     }
@@ -1408,9 +1624,8 @@ export function App() {
   }, [sheetOpen])
 
   const openStatus = () => {
-    setPreview(undefined)
-    setSideTab('status')
-    if (isNarrow(760)) setSheetOpen(true)
+    selectSideTab('status')
+    openPanel()
   }
   // Page shortcuts: Ctrl+K search, Ctrl+Shift+O new session, Ctrl+. Status, ? help.
   useEffect(() => {
@@ -1437,6 +1652,7 @@ export function App() {
 
   /** ctrl+enter on an empty box or "Send now": queued messages interrupt the turn and run now. */
   const sendQueuedNow = (id: string) => {
+    pinToBottom()
     for (const q of stateRef.current.chats[id]?.queued ?? []) {
       void requestAsync(id, REQUEST_PREFIX.cancelQueued, { subtype: 'cancel_async_message', message_uuid: q.id }).then(
         r => {
@@ -1530,6 +1746,7 @@ export function App() {
   }
 
   function newChat({ cwd, temporary = false }: { cwd?: string; temporary?: boolean } = {}) {
+    beginNavigation()
     setProjectId(undefined)
     setStartError(undefined)
     setSidebarOpen(false)
@@ -1810,8 +2027,14 @@ export function App() {
             }
           : undefined,
       control,
+      openTmux: view && !inProject
+        ? (toolUseId: string) => {
+            setTmuxSelection({ sessionId: view, toolUseId })
+            openPanel()
+          }
+        : undefined,
     }),
-    [decisions, canRewind, view, rewindTarget, rewindPoints, control],
+    [decisions, canRewind, inProject, view, rewindTarget, rewindPoints, control, openPanel],
   )
 
   const withChat = (node: ReactNode) => (
@@ -1822,6 +2045,34 @@ export function App() {
         </ChatContext.Provider>
       </FilesContext.Provider>
     </AgentsContext.Provider>
+  )
+
+  const panelShown = isNarrow(760) ? sheetOpen : sideOpen && !previewing
+  const togglePanel = () => {
+    if (isNarrow(760)) {
+      if (!sheetOpen) setPreview(undefined)
+      setSheetOpen(v => !v)
+    } else if (previewing) {
+      setPreview(undefined)
+      sideManual.current = true
+      setSideOpen(true)
+    } else {
+      sideManual.current = true
+      setSideOpen(v => !v)
+    }
+  }
+  const panelButton = (
+    <button
+      type="button"
+      className="menu-btn panel-btn"
+      id="panel-btn"
+      aria-label={t(panelShown ? 'closePanel' : 'openPanel')}
+      title={t(panelShown ? 'closePanel' : 'openPanel')}
+      aria-expanded={panelShown}
+      onClick={togglePanel}
+    >
+      ▤
+    </button>
   )
 
   const main = inProject ? null : !chat ? (
@@ -1848,7 +2099,7 @@ export function App() {
       onStart={() => void startChat()}
       onOpen={entry => void openSession(entry)}
       onViewAll={focusSearch}
-      menuButton={menuButton}
+      menuButton={projectWorkspace ? <>{menuButton}{panelButton}</> : menuButton}
       gate={<LoginGate t={t} api={account} onKeyDialog={setKeyDialog} />}
       signedOut={signedOut}
     />
@@ -1865,7 +2116,7 @@ export function App() {
               <button
                 type="button"
                 className="chip mono cwd"
-                title={t('openFolder', { path: chatCwd ?? '' })}
+                title={t('openInFileManager', { path: chatCwd ?? '' })}
                 onClick={() => view && openOnMachine(view, chatCwd)}
               >
                 {tilde(chatCwd ?? '')}
@@ -1885,6 +2136,21 @@ export function App() {
               />
             )}
             <span className="sp" />
+            {view && (
+              <button
+                type="button"
+                className="chip session-cfg-btn"
+                aria-label={t('sessionConfig')}
+                title={t('sessionConfig')}
+                onClick={() => {
+                  const entry = state.history.find(h => h.id === view) ?? { id: view, title: chatTitle, lastModified: Date.now() }
+                  setSessionConfigFor(entry)
+                }}
+              >
+                <span aria-hidden="true">⚙</span>
+                <span className="cfg-lbl">{t('sessionConfig')}</span>
+              </button>
+            )}
             {chat.items.length > 0 && (
               <div className="export">
                 <FootMenu button={t('export')}>
@@ -1915,19 +2181,7 @@ export function App() {
                 </FootMenu>
               </div>
             )}
-            <button
-              type="button"
-              className="menu-btn panel-btn"
-              id="panel-btn"
-              aria-label={t('openPanel')}
-              aria-expanded={sheetOpen}
-              onClick={() => {
-                setPreview(undefined)
-                setSheetOpen(true)
-              }}
-            >
-              ▤
-            </button>
+            {panelButton}
           </div>
           {team && <TeamBar t={t} team={team} name={teamName(chat.items)} onOpen={agentsValue.open} />}
           <QuoteOnSelect t={t} feed={feedRef} onQuote={quoteInChat} />
@@ -1936,6 +2190,8 @@ export function App() {
             className="feed"
             ref={feedRef}
             aria-busy={chat.busy}
+            onDoubleClick={showChatImage}
+            onContextMenu={showChatImage}
             onScroll={e => {
               stickToBottom.current = followScroll(e.currentTarget, stickToBottom.current, feedTop)
               e.currentTarget.style.overflowAnchor = stickToBottom.current ? 'none' : ''
@@ -1996,7 +2252,11 @@ export function App() {
                   const feed = feedRef.current
                   stickToBottom.current = true
                   setNewBelow(0)
-                  feed?.scrollTo({ top: feed.scrollHeight, behavior: 'smooth' })
+                  if (feed) {
+                    feed.style.overflowAnchor = 'none'
+                    feed.scrollTo({ top: feed.scrollHeight, behavior: 'smooth' })
+                    feedTop.current = feed.scrollTop
+                  }
                 }}
               >
                 ↓ {t('newMessages', { n: String(newBelow) })}
@@ -2130,6 +2390,8 @@ export function App() {
         lang={lang}
         open={sidebarOpen}
         uiName={uiName}
+        brandIcon={brandIcon}
+        onBrandIconError={() => setBrandIcon(undefined)}
         env={env}
         history={projectSessions.size ? state.history.filter(h => !projectSessions.has(h.id)) : state.history}
         historyMore={state.historyMore}
@@ -2143,8 +2405,12 @@ export function App() {
           setSidebarOpen(false)
           void openSession(entry)
         }}
-        onPatched={(id, patch) => dispatch({ type: 'meta', id, patch })}
+        onPatched={(id, patch) => {
+          sidebarEdits.current++
+          dispatch({ type: 'meta', id, patch })
+        }}
         onDeleted={id => {
+          sidebarEdits.current++
           sockets.current.get(id)?.close()
           sockets.current.delete(id)
           dispatch({ type: 'removed', id })
@@ -2155,8 +2421,12 @@ export function App() {
           setSidebarOpen(false)
           setDialog(kind)
         }}
+        onSessionConfig={entry => {
+          setSidebarOpen(false)
+          setSessionConfigFor(entry)
+        }}
         projects={sidebarProjects}
-        projectId={inProject ? projectId : undefined}
+        projectId={project?.id}
         onProject={p => void openProject(p)}
         onNewProject={() => {
           setSidebarOpen(false)
@@ -2165,6 +2435,11 @@ export function App() {
         onProjectSettings={p => {
           setSidebarOpen(false)
           setProjectDialog(p)
+        }}
+        archivedProjects={archivedProjects}
+        onProjectRestored={restored => {
+          setArchivedProjects(list => list.filter(x => x.id !== restored.id))
+          setProjects(list => [restored, ...list])
         }}
         onProjectChanged={(id, changed) => {
           setProjects(list => (changed ? list.map(x => (x.id === id ? changed : x)) : list.filter(x => x.id !== id)))
@@ -2253,6 +2528,7 @@ export function App() {
             t={t}
             project={project}
             chat={chat}
+            workspaceTreeSupported={info.workspaceTree}
             models={models}
             menuButton={menuButton}
             signedOut={signedOut}
@@ -2311,8 +2587,10 @@ export function App() {
         <SidePanel
           t={t}
           open={sheetOpen}
+          desktopOpen={sideOpen}
           tab={sideTab}
-          setTab={setSideTab}
+          setTab={selectSideTab}
+          workspaceTreeSupported={info.workspaceTree}
           sessionId={view}
           chat={chat}
           title={chatTitle}
@@ -2340,19 +2618,54 @@ export function App() {
             signedOut,
           }}
           onRequest={body => requestAsync(view, REQUEST_PREFIX.background, body)}
-          onClose={() => setSheetOpen(false)}
+          tmuxSelection={tmuxSelection}
+          onCloseTmux={() => setTmuxSelection(undefined)}
+          onClose={closePanel}
         />
+      )}
+      {projectWorkspace && (
+        <ProjectWorkspacePanel key={projectWorkspace} projectId={projectWorkspace} t={t} open={sheetOpen} desktopOpen={sideOpen} onClose={closePanel} />
       )}
       {sidebarOpen && <div className="scrim" aria-hidden="true" onClick={() => setSidebarOpen(false)} />}
       {sheetOpen && (
-        <div className="scrim" style={{ zIndex: 26 }} aria-hidden="true" onClick={() => setSheetOpen(false)} />
+        <div className="scrim sheet-scrim" style={{ zIndex: 26 }} aria-hidden="true" onClick={() => setSheetOpen(false)} />
       )}
+      {chatImage && chatImage.sessionId === view && !inProject && (chatImage.menu ? (
+        createPortal(
+          <div className="pop ctxmenu chat-image-menu" ref={imageMenuRef} role="menu" aria-label={t('enlargeImage')}>
+            <button
+              className="mi"
+              type="button"
+              role="menuitem"
+              onKeyDown={e => {
+                if (e.key !== 'Escape' && e.key !== 'Tab') return
+                e.stopPropagation()
+                chatImage.opener.focus({ preventScroll: true })
+                setChatImage(undefined)
+              }}
+              onClick={() => {
+                chatImage.opener.focus({ preventScroll: true })
+                setChatImage({ ...chatImage, menu: undefined })
+              }}
+            >
+              {t('enlargeImage')}
+            </button>
+          </div>,
+          document.body,
+        )
+      ) : (
+        <Dialog t={t} xl title={t('enlargeImage')} onClose={() => setChatImage(undefined)}>
+          <img className="chat-image-preview" src={chatImage.src} alt={chatImage.alt} />
+        </Dialog>
+      ))}
       {dialog && (
         <AppDialog
           kind={dialog}
           t={t}
           lang={lang}
           control={control}
+          sessionId={state.view ?? undefined}
+          sessionTitle={id => state.history.find(h => h.id === id)?.title}
           onClose={() => {
             setDialog(undefined)
             setSettingsTab(undefined)
@@ -2371,6 +2684,8 @@ export function App() {
             setTheme,
             palette,
             setPalette,
+            motion,
+            setMotion,
             initialTab: settingsTab,
             workspace: info.workspace,
             settings: webSettings,
@@ -2381,6 +2696,16 @@ export function App() {
             usage: usageSource,
             models,
           }}
+        />
+      )}
+      {sessionConfigFor && (
+        <SessionConfigDialog
+          t={t}
+          sessionId={sessionConfigFor.id}
+          title={sessionConfigFor.title}
+          running={!!state.running[sessionConfigFor.id]}
+          mcpServers={state.chats[sessionConfigFor.id]?.env.mcpServers ?? env.mcpServers}
+          onClose={() => setSessionConfigFor(undefined)}
         />
       )}
       {projectDialog && (
@@ -2399,10 +2724,13 @@ export function App() {
             setProjectDialog(undefined)
             setProjects(list => [saved, ...list.filter(x => x.id !== saved.id)])
             // A new project starts with the coordinator's input box focused.
-            if (projectDialog === 'new')
-              void openProject(saved).then(() =>
-                requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('#projview .pv-chat textarea')?.focus()),
-              )
+            if (projectDialog === 'new') {
+              const opened = openProject(saved)
+              const target = navigation.current
+              void opened.then(() => requestAnimationFrame(() => {
+                if (navigation.current === target) document.querySelector<HTMLTextAreaElement>('#projview .pv-chat textarea')?.focus()
+              }))
+            }
           }}
         />
       )}

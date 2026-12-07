@@ -68,7 +68,9 @@ function getDeprecatedModelInfo(modelId: string): DeprecationInfo {
   const lowercaseModelId = modelId.toLowerCase()
   const apiProvider = getAPIProvider()
   const provider: ModelConfigProvider =
-    apiProvider === 'openai' ? 'firstParty' : apiProvider
+    apiProvider === 'openai' || apiProvider === 'gemini'
+      ? 'firstParty'
+      : apiProvider
 
   for (const [key, value] of Object.entries(DEPRECATED_MODELS)) {
     const retirementDate = value.retirementDates[provider]

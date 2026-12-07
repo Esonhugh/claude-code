@@ -5,7 +5,15 @@ import { isEnvTruthy } from '../utils/envUtils.js'
 import { gte } from '../utils/semver.js'
 import { getClearTerminalSequence } from './clearTerminal.js'
 import type { Diff } from './frame.js'
-import { cursorMove, cursorTo, eraseLines } from './termio/csi.js'
+import {
+  CURSOR_HOME,
+  csi,
+  cursorDown,
+  cursorMove,
+  cursorTo,
+  ERASE_LINE,
+  eraseLines,
+} from './termio/csi.js'
 import { BSU, ESU, HIDE_CURSOR, SHOW_CURSOR } from './termio/dec.js'
 import { setEvidenceCursorVisible } from './terminalEvidence.js'
 import { link } from './termio/osc.js'
@@ -219,6 +227,20 @@ export type Terminal = {
   stderr: Writable
 }
 
+// Erase the rows on screen and leave the scrollback, as official 2.1.329 does.
+// Ghostty keeps an erased row joined to the next unless it is erased to its end.
+function eraseViewport(rows: number): string {
+  if (process.env.TERM === 'xterm-ghostty') {
+    return (
+      CURSOR_HOME +
+      ERASE_LINE +
+      (csi('K') + cursorDown(1)).repeat(rows) +
+      CURSOR_HOME
+    )
+  }
+  return CURSOR_HOME + (ERASE_LINE + cursorDown(1)).repeat(rows) + CURSOR_HOME
+}
+
 export function writeDiffToTerminal(
   terminal: Terminal,
   diff: Diff,
@@ -250,7 +272,9 @@ export function writeDiffToTerminal(
         }
         break
       case 'clearTerminal':
-        buffer += getClearTerminalSequence()
+        buffer += patch.altScreen
+          ? getClearTerminalSequence()
+          : eraseViewport(patch.viewportRows)
         break
       case 'cursorHide':
         buffer += HIDE_CURSOR

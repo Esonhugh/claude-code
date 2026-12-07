@@ -37,7 +37,7 @@ if (!process.env.PLUGIN_OPS_LIFECYCLE_TEST_CHILD) {
         new Response(child.stderr).text(),
       ])
       console.log(stdout, stderr)
-      expect(stderr).toMatch(/(?:^|\n) 8 pass(?:\n|$)/)
+      expect(stderr).toMatch(/(?:^|\n) 10 pass(?:\n|$)/)
       expect(code).toBe(0)
     } finally {
       rmSync(home, { recursive: true, force: true })
@@ -143,6 +143,16 @@ if (!process.env.PLUGIN_OPS_LIFECYCLE_TEST_CHILD) {
     })
   })
 
+  test('update without a scope picks the most specific installed scope like official Li', async () => {
+    expect((await ops.installPluginOp('p@mkt', 'project')).success).toBe(true)
+    expect(await ops.updatePluginOp('p@mkt', undefined)).toMatchObject({
+      success: true,
+      alreadyUpToDate: true,
+      scope: 'project',
+    })
+    expect((await ops.uninstallPluginOp('p@mkt', 'project')).success).toBe(true)
+  })
+
   test('installing an installed version at another scope reuses its directory', async () => {
     const installPath = records().find(r => r.scope === 'user')!.installPath
     const inode = statSync(installPath).ino
@@ -226,5 +236,21 @@ if (!process.env.PLUGIN_OPS_LIFECYCLE_TEST_CHILD) {
       state.setCwdState(project)
     }
     expect((await ops.uninstallPluginOp('p@mkt', 'local')).success).toBe(true)
+  })
+  test('install by full id refuses a corrupted marketplace registry like official G_n', async () => {
+    const known = join(process.env.CLAUDE_CONFIG_DIR!, 'plugins', 'known_marketplaces.json')
+    const original = readFileSync(known, 'utf-8')
+    const registry = JSON.parse(original)
+    writeFileSync(known, JSON.stringify({ ...registry, broken: { source: { source: 'github' } } }))
+    try {
+      await expect(ops.installPluginOp('p@mkt', 'local')).rejects.toThrow(
+        'Marketplace configuration file is corrupted: broken.source.repo:',
+      )
+      await expect(ops.findEntryHelperForInstall('p@mkt', 'local')).rejects.toThrow(
+        'Marketplace configuration file is corrupted: broken.source.repo:',
+      )
+    } finally {
+      writeFileSync(known, original)
+    }
   })
 }

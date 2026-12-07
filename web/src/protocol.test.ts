@@ -101,6 +101,39 @@ describe('reduce', () => {
     expect(state.items.at(-1)).toMatchObject({ kind: 'user', text: 'what does <channel source="x"> mean?' })
   })
 
+  it('takes back the messages still queued on the server after a reload, once', () => {
+    const waiting = (uuid: string, text: string) => ({
+      type: 'user',
+      uuid,
+      isQueued: true,
+      message: { role: 'user', content: [{ type: 'text', text }] },
+    })
+    let state = [waiting('u2', 'B'), waiting('u3', 'C'), waiting('u2', 'B')].reduce(reduce, initialState)
+    expect(state.queued.map(q => [q.id, q.text])).toEqual([['u2', 'B'], ['u3', 'C']])
+    expect(state.items).toEqual([])
+    // The engine runs both as one prompt: the first echo is one message, the second holds both.
+    const echo = (uuid: string, text: string) => ({ type: 'user', uuid, isReplay: true, message: { role: 'user', content: text } })
+    state = [echo('u2', 'B'), echo('u3', 'B\nC')].reduce(reduce, state)
+    expect(state.queued).toEqual([])
+    expect(state.items.map(i => i.kind === 'user' && i.text)).toEqual(['B', 'C'])
+    // One already shown is not queued again.
+    expect(reduce(state, waiting('u3', 'C')).queued).toEqual([])
+  })
+
+  it('shows the teammate messages of a prompt once when the server sends it again after a reload', () => {
+    const delivered = {
+      type: 'user',
+      isReplay: true,
+      uuid: 't1',
+      message: {
+        role: 'user',
+        content: '<teammate-message teammate_id="alice">\none\n</teammate-message>\n<teammate-message teammate_id="bob">\ntwo\n</teammate-message>',
+      },
+    }
+    const state = [delivered, delivered].reduce(reduce, initialState)
+    expect(state.items.map(i => i.id)).toEqual(['t1-0', 't1-1'])
+  })
+
   it('runs a queued message the turn did not take as the next turn', () => {
     let state = addUserMessage(initialState, 'first', [], 'u1')
     state = queueUserMessage(state, 'later', 'u2')
@@ -461,6 +494,12 @@ describe('reduce', () => {
     })
     const state = fold([ask('r1'), ask('r2', 'a1'), { type: 'result', subtype: 'success', is_error: false }])
     expect(state.approvals.map(a => [a.requestId, a.agentId])).toEqual([['r2', 'a1']])
+  })
+
+  it('takes a withdrawn request\'s dialog down', () => {
+    const ask = (id: string) => ({ type: 'control_request', request_id: id, request: { subtype: 'can_use_tool', tool_name: 'Bash', input: {} } })
+    const state = fold([ask('r1'), ask('r2'), { type: 'control_cancel_request', request_id: 'r1' }])
+    expect(state.approvals.map(a => a.requestId)).toEqual(['r2'])
   })
 
   it('sends the offered rules with "always allow"', () => {
@@ -929,6 +968,42 @@ describe('i18n', () => {
     const keys = Object.keys(en).sort()
     expect(Object.keys(zhHans).sort()).toEqual(keys)
     expect(Object.keys(zhHant).sort()).toEqual(keys)
+  })
+
+  it('defines each key once per object in every locale file', async () => {
+    // JSON.parse keeps the last of two equal keys, so read the raw text.
+    const duplicateKeys = (source: string): string[] => {
+      const found: string[] = []
+      const stack: { keys: Set<string>; isObject: boolean; expectKey: boolean }[] = []
+      for (let i = 0; i < source.length; i++) {
+        const c = source[i]
+        if (c === '"') {
+          let j = i + 1
+          while (source[j] !== '"') j += source[j] === '\\' ? 2 : 1
+          const top = stack.at(-1)
+          if (top?.isObject && top.expectKey) {
+            const key = JSON.parse(source.slice(i, j + 1)) as string
+            if (top.keys.has(key)) found.push(key)
+            top.keys.add(key)
+            top.expectKey = false
+          }
+          i = j
+        } else if (c === '{' || c === '[') {
+          stack.push({ keys: new Set(), isObject: c === '{', expectKey: c === '{' })
+        } else if (c === '}' || c === ']') {
+          stack.pop()
+        } else if (c === ',') {
+          const top = stack.at(-1)
+          if (top?.isObject) top.expectKey = true
+        }
+      }
+      return found
+    }
+    expect(duplicateKeys('{"a": 1, "b": {"a": [{"c": 2}, {"c": 3}]}, "a": "x"}')).toEqual(['a'])
+    for (const lang of ['en', 'zh-Hans', 'zh-Hant']) {
+      const source = await Bun.file(new URL(`./locales/${lang}.json`, import.meta.url)).text()
+      expect({ lang, duplicates: duplicateKeys(source) }).toEqual({ lang, duplicates: [] })
+    }
   })
 
   it('fills placeholders', () => {

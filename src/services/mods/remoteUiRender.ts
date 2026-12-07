@@ -34,6 +34,7 @@ const transcript = new Set([
   'CommandOutput',
   'TurnDuration',
   'InfoNotice',
+  'Placed',
 ])
 export function normalizeModRemoteRender(
   request: SDKControlUIRenderRequest,
@@ -57,7 +58,7 @@ export function normalizeModRemoteRender(
   }
   return {
     surface: request.surface,
-    component: request.component,
+    component: request.component === 'Theme' ? 'Backdrop' : request.component,
     requestId: request.instance_id,
     props,
     ...(request.viewport === undefined
@@ -136,14 +137,13 @@ export function createModRemoteRenderer(
   const siteVersion = (component: string, id: string) =>
     `${runtime.renderHooks.getSnapshot()}/${versions.get(`desktop\0${component}\0${id}`) ?? 0}`
   const invalidate = (instance: SDKUIInvalidateInstance) => {
-    const key = `${instance.surface}\0${instance.component}\0${instance.instance_id}`
+    const component = instance.component === 'Theme' ? 'Backdrop' : instance.component
+    const key = `${instance.surface}\0${component}\0${instance.instance_id}`
     const next = (versions.get(key) ?? 0) + 1
     versions.delete(key)
     versions.set(key, next)
     if (versions.size > 4096) versions.delete(versions.keys().next().value!)
-    const entry = sites.get(
-      `${instance.surface}\0${instance.component}\0${instance.instance_id}`,
-    )
+    const entry = sites.get(key)
     if (entry) entry.stale = true
     options.invalidate?.([instance])
   }
@@ -184,6 +184,37 @@ export function createModRemoteRenderer(
     ): Promise<SDKControlUIRenderResponse> {
       if (disposed) throw new Error('Remote UI renderer is disposed')
       const input = normalizeModRemoteRender(request)
+      const clientId = request.client_id ?? `${request.surface}:default`
+      const attachClient = (theme: boolean) => {
+        runtime.remoteClients.attach({
+          surface: request.surface,
+          clientId,
+          ...(request.viewport === undefined
+            ? {}
+            : { viewport: request.viewport }),
+          ...(theme && !runtime.remoteClients.has(clientId)
+            ? { draws: ['Theme'] }
+            : {}),
+        })
+      }
+      let attached = false
+      if (request.component === 'Theme') {
+        if (request.surface === 'vscode') throw new TypeError('Theme needs a desktop or mobile surface')
+        attachClient(true)
+        attached = true
+        input.props = runtime.theme.props(request.instance_id,request.surface)
+        if (request.instance_id !== 'backdrop' || !input.props.scene) {
+          const key = `${input.surface}\0${input.component}\0${input.requestId}`
+          const stale = sites.get(key)
+          if (stale) await remove(key,stale)
+          return {tree:{type:'engine',ref:0},props:input.props,rewritten:false,hooked:true}
+        }
+      } else if (request.component === 'Placed') {
+        const placed = runtime.placed.rows().find(row => row.request_id === request.instance_id)
+        if (!placed) return {tree:{type:'engine',ref:0},props:{},rewritten:false,hooked:false}
+        input.props = {plugin:placed.plugin,id:placed.id,...(input.props.onScreen !== undefined && {onScreen:input.props.onScreen})}
+      }
+      const pointer = input.component === 'Backdrop' && runtime.theme.hearsPointer(input.props.plugin)
       const clientGeneration =
         input.surface === 'desktop'
           ? clients.begin(
@@ -192,13 +223,7 @@ export function createModRemoteRenderer(
               siteVersion(input.component, input.requestId),
             )
           : undefined
-      runtime.remoteClients.attach({
-        surface: request.surface,
-        clientId: request.client_id ?? `${request.surface}:default`,
-        ...(request.viewport === undefined
-          ? {}
-          : { viewport: request.viewport }),
-      })
+      if (!attached) attachClient(false)
       runtime.remoteScroll.observe(request)
       runtime.remoteFocus.observeRequest(request)
       const key = `${input.surface}\0${input.component}\0${input.requestId}`
@@ -211,7 +236,7 @@ export function createModRemoteRenderer(
           clients.record(clientGeneration, { type: 'engine', ref: 0 })
         return {
           tree: { type: 'engine', ref: 0 },
-          props: input.props,
+          props: pointer ? {...input.props,isPointerHeard:true} : input.props,
           rewritten: false,
           hooked,
           ...(request.bench === undefined ? {} : { bench: request.bench }),
@@ -295,7 +320,7 @@ export function createModRemoteRenderer(
       )
       return {
         tree,
-        props,
+        props: pointer ? {...props,isPointerHeard:true} : props,
         rewritten,
         hooked,
         ...(Object.keys(modules).length ? { client_modules: modules } : {}),
@@ -419,6 +444,7 @@ export function createModRemoteRenderer(
     async clientMessage(
       request: SDKControlUIMessageRequest,
     ): Promise<SDKControlUIMessageResponse> {
+      if (request.component === 'Theme') return {handled:await runtime.themePointer(request.plugin,request.surface ?? 'desktop',request.data)}
       if (!clients.has(request)) {
         logForDebugging(
           `[ModsUIRemote] ui.message: no desktop Client ${request.plugin}/${request.client} (${request.module}) in ${request.component} ${JSON.stringify(request.instance_id)}`,

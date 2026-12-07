@@ -32,6 +32,10 @@ type Session = SessionInfo & {
   turnRunning?: boolean
   /** The stream events of the reply being streamed, and whether a client was sent each (replayTasks only). */
   streaming?: { line: string; sent: boolean }[]
+  /** The main thread's messages of the last few seconds, which the transcript may not have yet (replayTasks only). */
+  recent?: { line: string; at: number; prompt?: string }[]
+  /** Prompts written behind a running turn that the engine has not echoed yet, by uuid and marked `isQueued` (replayTasks only). */
+  waiting?: Map<string, string>
   idleTimer?: ReturnType<typeof setTimeout>
   exited: Promise<void>
   spawnOptions: SpawnSessionOptions
@@ -45,9 +49,17 @@ type Session = SessionInfo & {
   queued?: string[]
   /** When a channel was last turned on (`--channels` at spawn, or channel_enable). */
   channelSince?: number
-  /** channel_enable requests waiting for their response. */
-  channelRequests?: Set<string>
+  /** channel_enable requests waiting for their response, by request id, with the server they enable. */
+  channelRequests?: Map<string, string>
+  /**
+   * Each channel this process listens on and when it was turned on: `plugin:<name>@<marketplace>`
+   * entries of `--channels`, and the `serverName` of each successful channel_enable.
+   */
+  channelHolds?: Map<string, number>
 }
+
+/** A channel a running session listens on (`SessionManager.channelHolds`). */
+export type ChannelHold = { sessionId: string; channel: string; since: number }
 
 /** Sees every stream-json line of every session (claude web keeps a project's tasks from them). */
 export type SessionObserver = {
@@ -99,25 +111,38 @@ function closed(child: ChildProcess): Promise<void> {
   })
 }
 
+function spawnHolds(channels: string[]): Map<string, number> {
+  const now = Date.now()
+  return new Map(channels.map(channel => [channel, now]))
+}
+
 /** Keeps a task's lines in order, with only its latest progress snapshot. */
 /** Keeps a `can_use_tool` request until it is answered (`control_response`) or cancelled. */
 /** A channel_enable request (from the client) and its success (from the child) turn a channel on. */
 function recordChannelLine(session: Session, line: string): void {
-  let msg: { type?: string; request_id?: unknown; response?: { subtype?: unknown; request_id?: unknown } }
+  let msg: {
+    type?: string
+    request_id?: unknown
+    request?: { serverName?: unknown }
+    response?: { subtype?: unknown; request_id?: unknown }
+  }
   try {
     msg = JSON.parse(line)
   } catch {
     return
   }
   if (msg.type === 'control_request' && typeof msg.request_id === 'string') {
-    ;(session.channelRequests ??= new Set()).add(msg.request_id)
-  } else if (
-    msg.type === 'control_response' &&
-    typeof msg.response?.request_id === 'string' &&
-    session.channelRequests?.delete(msg.response.request_id) &&
-    msg.response.subtype === 'success'
-  ) {
-    session.channelSince = Date.now()
+    const server = typeof msg.request?.serverName === 'string' ? msg.request.serverName : ''
+    ;(session.channelRequests ??= new Map()).set(msg.request_id, server)
+  } else if (msg.type === 'control_response' && typeof msg.response?.request_id === 'string') {
+    const requestId = msg.response.request_id
+    const server = session.channelRequests?.get(requestId)
+    if (server === undefined) return
+    session.channelRequests!.delete(requestId)
+    if (msg.response.subtype !== 'success') return
+    const now = Date.now()
+    session.channelSince = now
+    if (server) (session.channelHolds ??= new Map()).set(server, now)
   }
 }
 
@@ -157,7 +182,27 @@ function recordInit(init: string | undefined, line: string): string | undefined 
   }
 }
 
+/**
+ * A message reaches the client up to 100 ms before the transcript, which a page reads before
+ * it attaches: one that reloads right then is given what came this recently again.
+ */
+const RECENT_MESSAGE_MS = 5000
+
 const TURN_RUNNING_LINE = JSON.stringify({ type: 'system', subtype: 'session_state_changed', state: 'running' })
+
+/** The text of a prompt the engine echoed. */
+function echoedPrompt(line: string): string | undefined {
+  try {
+    const content = (JSON.parse(line) as { message?: { content?: unknown } }).message?.content
+    if (typeof content === 'string') return content
+    if (!Array.isArray(content)) return undefined
+    return (content as { type?: unknown; text?: unknown }[])
+      .flatMap(block => (block.type === 'text' && typeof block.text === 'string' ? [block.text] : []))
+      .join('\n')
+  } catch {
+    return undefined
+  }
+}
 
 /**
  * Follows the turn and the main reply being streamed, for a client that attaches mid-turn:
@@ -172,6 +217,20 @@ function recordTurn(session: Session, line: string): void {
     if (line.includes('"type":"message_stop"')) session.streaming = undefined
     return
   }
+  if (
+    (line.startsWith('{"type":"user"') || line.startsWith('{"type":"assistant"')) &&
+    line.includes('"parent_tool_use_id":null')
+  ) {
+    const now = Date.now()
+    const recent = (session.recent ?? []).filter(r => now - r.at < RECENT_MESSAGE_MS)
+    const prompt = line.includes('"isReplay":true') ? echoedPrompt(line) : undefined
+    // Prompts run as one are each echoed, the last with the text of all: the transcript has that one only.
+    while (prompt !== undefined && recent.at(-1)?.prompt !== undefined && `\n${prompt}\n`.includes(`\n${recent.at(-1)!.prompt}\n`)) {
+      recent.pop()
+    }
+    session.recent = [...recent, { line, at: now, ...(prompt !== undefined && { prompt }) }]
+    return
+  }
   if (line.startsWith('{"type":"result"')) {
     session.turnRunning = false
     session.streaming = undefined
@@ -180,6 +239,33 @@ function recordTurn(session: Session, line: string): void {
   if (!line.startsWith('{"type":"system","subtype":"session_state_changed"')) return
   if (line.includes('"state":"running"')) session.turnRunning = true
   else if (line.includes('"state":"idle"')) session.turnRunning = false
+}
+
+/**
+ * Follows the prompts that wait behind a turn, for a client that attaches before they run: one
+ * the client `written` joins, and its cancel request or the engine's echo takes it out. Going
+ * idle means none is left.
+ */
+function recordWaiting(waiting: Map<string, string>, line: string, written: boolean): void {
+  if (!written && line.startsWith('{"type":"system","subtype":"session_state_changed"')) {
+    if (line.includes('"state":"idle"')) waiting.clear()
+    return
+  }
+  const cancel = written && line.includes('"subtype":"cancel_async_message"')
+  const prompt = line.includes('"type":"user"') && (written || line.includes('"isReplay":true'))
+  if (!cancel && !prompt) return
+  let msg: { type?: unknown; uuid?: unknown; request?: { message_uuid?: unknown } }
+  try {
+    msg = JSON.parse(line)
+  } catch {
+    return
+  }
+  if (cancel) {
+    if (typeof msg.request?.message_uuid === 'string') waiting.delete(msg.request.message_uuid)
+  } else if (msg.type === 'user' && typeof msg.uuid === 'string') {
+    if (written) waiting.set(msg.uuid, JSON.stringify({ ...msg, isQueued: true }))
+    else waiting.delete(msg.uuid)
+  }
 }
 
 function recordModStatus(modStatus: Map<string, string>, line: string): void {
@@ -262,25 +348,36 @@ export class SessionManager {
     permissionMode,
     model,
     effort,
+    autoCompactWindow,
     resume,
+    sessionId,
     sessionKey,
     channels,
+    settings,
     coordinator,
+    onCreated,
   }: {
     cwd: string
     permissionMode?: string
     model?: string
     effort?: string
+    autoCompactWindow?: number
     /** Transcript id to continue; reuses a running session with that id. */
     resume?: string
+    /** Id for a new session without a transcript (`--session-id`); reuses a running session with that id. */
+    sessionId?: string
     sessionKey?: string
     /** `--channels` entries for the new session's process. */
     channels?: string[]
+    /** Its own `--settings` JSON (claude web's session config). */
+    settings?: string
     /** Prompt flags and environment of a project's coordinator. */
     coordinator?: CoordinatorOptions
+    /** Called with the new manager entry, never when an existing session is reused. */
+    onCreated?: (session: SessionInfo) => void
   }): SessionInfo {
-    if (resume) {
-      const running = this.sessions.get(resume)
+    if (resume || sessionId) {
+      const running = this.sessions.get((resume ?? sessionId)!)
       if (running) return running
     }
     if (sessionKey) {
@@ -295,15 +392,17 @@ export class SessionManager {
       )
     }
 
-    const id = resume ?? randomUUID()
+    const id = resume ?? sessionId ?? randomUUID()
     const spawnOptions: SpawnSessionOptions = {
       sessionId: id,
       cwd,
       permissionMode,
       ...(model && { model }),
       ...(effort && { effort }),
+      ...(autoCompactWindow && { autoCompactWindow }),
       ...(resume && { resume: true }),
       ...(channels?.length && { channels }),
+      ...(settings && { settings }),
       ...coordinator,
     }
     const child = this.backend.spawn(spawnOptions)
@@ -317,11 +416,12 @@ export class SessionManager {
       socket: null,
       pending: [],
       asks: new Map(),
-      ...(this.replayTasks && { taskLines: new Map(), modStatus: new Map() }),
+      ...(this.replayTasks && { taskLines: new Map(), modStatus: new Map(), waiting: new Map() }),
       exited: closed(child),
       spawnOptions,
       busy: false,
       ...(channels?.length && { channelSince: Date.now() }),
+      ...(channels?.length && { channelHolds: spawnHolds(channels) }),
     }
     this.sessions.set(id, session)
     this.wire(session, child)
@@ -330,6 +430,7 @@ export class SessionManager {
       `session ${id} created in ${cwd}${permissionMode ? ` (permission mode ${permissionMode})` : ''}`,
     )
     this.startIdleTimer(session)
+    onCreated?.(session)
     return session
   }
 
@@ -340,19 +441,30 @@ export class SessionManager {
    */
   restart(
     id: string,
-    options: Pick<SpawnSessionOptions, 'permissionMode' | 'model' | 'effort'> & { coordinator: CoordinatorOptions },
+    options: Pick<SpawnSessionOptions, 'permissionMode' | 'model' | 'effort' | 'autoCompactWindow'> & {
+      /** New prompt flags and environment of a coordinator; unset keeps the ones it has. */
+      coordinator?: CoordinatorOptions
+      /** New `--channels` and `--settings` (a changed session config); unset keeps the ones it has. */
+      config?: Pick<SpawnSessionOptions, 'channels' | 'settings'>
+    },
   ): 'restarted' | 'pending' | undefined {
     const session = this.sessions.get(id)
     if (!session || session.status === 'stopping') return undefined
-    const { sessionId, cwd, channels } = session.spawnOptions
+    const { sessionId, cwd, systemPrompt, appendSystemPrompt, env } = session.spawnOptions
+    const { channels, settings } = options.config ?? session.spawnOptions
+    const coordinator = options.coordinator ?? { systemPrompt, appendSystemPrompt, env }
     session.restartWith = {
       sessionId,
       cwd,
-      ...(channels && { channels }),
+      ...(channels?.length && { channels }),
+      ...(settings && { settings }),
       ...(options.permissionMode && { permissionMode: options.permissionMode }),
       ...(options.model && { model: options.model }),
       ...(options.effort && { effort: options.effort }),
-      ...options.coordinator,
+      ...(options.autoCompactWindow && { autoCompactWindow: options.autoCompactWindow }),
+      ...(coordinator.systemPrompt && { systemPrompt: coordinator.systemPrompt }),
+      ...(coordinator.appendSystemPrompt && { appendSystemPrompt: coordinator.appendSystemPrompt }),
+      ...(coordinator.env && { env: coordinator.env }),
       ...((session.spawnOptions.resume || session.ran) && { resume: true }),
     }
     if (session.busy || session.queued) return 'pending'
@@ -383,6 +495,15 @@ export class SessionManager {
     session.exited = closed(child)
     session.spawnOptions = options
     session.busy = false
+    // Channels turned on in the old process went with it; the new one holds its `--channels`.
+    session.channelHolds = options.channels?.length ? spawnHolds(options.channels) : undefined
+    // The old process's permission requests die with it: the page takes their dialogs down, the tasks they blocked unblock.
+    for (const requestId of session.asks.keys()) {
+      const line = JSON.stringify({ type: 'control_cancel_request', request_id: requestId })
+      this.observer?.line?.(session.id, line, 'child')
+      if (session.socket) session.socket.send(line + '\n')
+      else session.pending.push(line)
+    }
     session.asks.clear()
     this.wire(session, child)
     this.write(session.id, queued.join('\n'))
@@ -398,6 +519,7 @@ export class SessionManager {
         if (session.modStatus) recordModStatus(session.modStatus, line)
         session.init = recordInit(session.init, line)
         recordTurn(session, line)
+        if (session.waiting?.size) recordWaiting(session.waiting, line, false)
       }
       if (line.includes('"can_use_tool"') || line.includes('"control_cancel_request"')) recordAsk(session.asks, line)
       if (session.channelRequests?.size && line.includes('"type":"control_response"')) recordChannelLine(session, line)
@@ -468,12 +590,12 @@ export class SessionManager {
 
   canAttach(id: string): boolean {
     const session = this.sessions.get(id)
-    return !!session && !session.socket
+    return !!session && session.status !== 'stopping' && !session.socket
   }
 
   attach(id: string, socket: SessionSocket): boolean {
     const session = this.sessions.get(id)
-    if (!session || session.socket) return false
+    if (!session || session.status === 'stopping' || session.socket) return false
     clearTimeout(session.idleTimer)
     session.socket = socket
     session.status = 'running'
@@ -491,11 +613,18 @@ export class SessionManager {
     }
     // Mid-turn: the turn is running, and the reply streamed so far precedes what was held back.
     if (session.turnRunning) socket.send(TURN_RUNNING_LINE + '\n')
+    // The page folds a message it already has from the transcript into the one shown.
+    const since = Date.now() - RECENT_MESSAGE_MS
+    session.recent = session.recent?.filter(r => r.at >= since)
+    for (const { line } of session.recent ?? []) {
+      if (!session.pending.includes(line)) socket.send(line + '\n')
+    }
     for (const entry of session.streaming ?? []) {
       if (entry.sent) socket.send(entry.line + '\n')
       entry.sent = true
     }
     for (const line of session.pending.splice(0)) socket.send(line + '\n')
+    for (const line of session.waiting?.values() ?? []) socket.send(line + '\n')
     this.logger?.info(`session ${id} attached`)
     return true
   }
@@ -504,6 +633,7 @@ export class SessionManager {
     const session = this.sessions.get(id)
     if (!session || session.socket !== socket) return
     session.socket = null
+    if (session.status === 'stopping') return
     session.status = 'detached'
     this.logger?.info(`session ${id} detached`)
     this.startIdleTimer(session)
@@ -520,12 +650,24 @@ export class SessionManager {
     const stdin = session.process.stdin
     if (!stdin || stdin.destroyed) return
     for (const line of lines) {
+      // A prompt behind a running turn waits its turn; the first one starts it.
+      if (session.waiting && (session.busy || session.waiting.size)) recordWaiting(session.waiting, line, true)
       if (line.includes('"type":"user"')) session.busy = true
       if (line.includes('"type":"control_response"')) recordAsk(session.asks, line)
       if (line.includes('"subtype":"channel_enable"')) recordChannelLine(session, line)
       this.observer?.line?.(id, line, 'client')
       stdin.write(line + '\n')
     }
+  }
+
+  /** Every channel each running session listens on. */
+  channelHolds(): ChannelHold[] {
+    const holds: ChannelHold[] = []
+    for (const session of this.sessions.values()) {
+      if (session.status === 'stopping') continue
+      for (const [channel, since] of session.channelHolds ?? []) holds.push({ sessionId: session.id, channel, since })
+    }
+    return holds
   }
 
   async destroy(id: string): Promise<boolean> {

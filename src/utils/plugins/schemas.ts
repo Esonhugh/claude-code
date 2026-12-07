@@ -1,8 +1,9 @@
 import { z } from 'zod/v4'
 import { posix, win32 } from 'path'
 import { HooksSchema } from '../../schemas/hooks.js'
-import { McpServerConfigSchema } from '../../services/mcp/types.js'
+import { PluginMcpServerConfigSchema, PluginNetworkSchema } from '../../services/mcp/types.js'
 import { lazySchema } from '../lazySchema.js'
+import { ARCHIVE_URL_POLICY, isAllowedArchiveUrl } from './archiveSource.js'
 
 /**
  * First-layer defense against official marketplace impersonation.
@@ -178,10 +179,9 @@ const RelativeJSONPath = lazySchema(() => RelativePath().endsWith('.json'))
  * Path to the plugin's TypeScript declaration contract.
  */
 const RelativeTypeContractPath = lazySchema(() =>
-  RelativePath().refine(
-    value => value.endsWith('.ts') || value.endsWith('.mts') || value.endsWith('.cts'),
-    'Types contract path must point to a TypeScript declaration file',
-  ),
+  RelativePath()
+    .refine(value => value.endsWith('.d.ts'), "types must name a TypeScript declaration file ending in '.d.ts'")
+    .refine(value => !value.split(/[\\/]/).includes('..'), "types must stay inside the plugin directory (no '..' segment)"),
 )
 
 /**
@@ -258,6 +258,9 @@ const MarketplaceNameSchema = lazySchema(() =>
       message:
         'Marketplace name "inline" is reserved for --plugin-dir session plugins',
     })
+    .refine(name => name.toLowerCase() !== 'skills-dir', {
+      message: 'Marketplace name "skills-dir" is reserved for .claude/skills/ plugins',
+    })
     .refine(name => name.toLowerCase() !== 'builtin', {
       message: 'Marketplace name "builtin" is reserved for built-in plugins',
     }),
@@ -291,6 +294,7 @@ export const PluginAuthorSchema = lazySchema(() =>
  */
 const PluginManifestMetadataSchema = lazySchema(() =>
   z.object({
+    $schema: z.string().optional(),
     name: z
       .string()
       .min(1, 'Plugin name cannot be empty')
@@ -328,6 +332,8 @@ const PluginManifestMetadataSchema = lazySchema(() =>
       .optional()
       .describe('Plugin homepage or documentation URL'),
     repository: z.string().optional().describe('Source code repository URL'),
+    // Official 2.1.329 accepts any value here; only the plugin directory checks read it.
+    privacyPolicyUrl: z.unknown().optional().describe('Privacy policy URL for the plugin directory listing'),
     license: z
       .string()
       .optional()
@@ -353,6 +359,9 @@ const PluginManifestMetadataSchema = lazySchema(() =>
       .describe(
         "Path to the plugin's types-only TypeScript contract, relative to the plugin root",
       ),
+    network: PluginNetworkSchema().describe(
+      "The network hosts any part of the plugin reaches, as its author states them, for `claude plugin validate` to list. Shown only: it is not checked, allows no host and limits nothing. In a marketplace entry it is read where the entry is the plugin's only manifest.",
+    ),
   }),
 )
 
@@ -364,6 +373,7 @@ const PluginManifestMetadataSchema = lazySchema(() =>
  */
 export const PluginHooksSchema = lazySchema(() =>
   z.object({
+    $schema: z.string().optional().catch(undefined),
     description: z
       .string()
       .optional()
@@ -374,9 +384,10 @@ export const PluginHooksSchema = lazySchema(() =>
       .describe(
         'The hooks provided by the plugin, in the same format as the one used for settings',
       ),
-    modules: z.array(z.string()).max(1, 'Hooks configuration supports at most one module').optional(),
-  }).refine(value => value.hooks !== undefined || value.modules !== undefined, {
-    message: 'Hooks configuration must declare hooks or modules',
+    modules: z.array(z.string()).max(1, 'hooks.json `modules` names one hooks module per plugin; a second entry is refused').optional(),
+    surface: z.never({ error: 'hooks.json `surface` is gone: name the module in the Client element, `Client({ module: "./board.tsx", key })`, a path relative to the file that builds it' }).optional(),
+  }).refine(value => value.hooks !== undefined || (value.modules?.length ?? 0) > 0, {
+    message: 'hooks.json must have `hooks` (the hook matchers) or `modules` (hooks modules), or both',
   }),
 )
 
@@ -591,7 +602,7 @@ const PluginManifestMcpServerSchema = lazySchema(() =>
         'Path or URL to MCPB file containing MCP server configuration',
       ),
       z
-        .record(z.string(), McpServerConfigSchema())
+        .record(z.string(), PluginMcpServerConfigSchema())
         .describe('MCP server configurations keyed by server name'),
       z
         .array(
@@ -601,7 +612,7 @@ const PluginManifestMcpServerSchema = lazySchema(() =>
             ),
             McpbPath().describe('Path or URL to MCPB file'),
             z
-              .record(z.string(), McpServerConfigSchema())
+              .record(z.string(), PluginMcpServerConfigSchema())
               .describe('Inline MCP server configurations'),
           ]),
         )
@@ -1049,6 +1060,16 @@ export const MarketplaceSourceSchema = lazySchema(() =>
         .string()
         .describe('Local directory containing .claude-plugin/marketplace.json'),
     }),
+    z
+      .object({ source: z.literal('skills-dir') })
+      .describe(
+        'Policy-list sentinel for the ~/.claude/skills/ auto-load (@skills-dir plugins). In strictKnownMarketplaces: opt the scan back in (any allowlist blocks it by default). In blockedMarketplaces: turn the scan off without otherwise restricting marketplaces.',
+      ),
+    z
+      .object({ source: z.literal('pluginDirectory') })
+      .describe(
+        'Policy-list sentinel for the built-in Directory marketplace, which this build never adds or fetches. Accepted so a policy list written for official keeps its other entries.',
+      ),
     z.object({
       source: z.literal('hostPattern'),
       hostPattern: z
@@ -1136,8 +1157,20 @@ const INSTALLABLE_PLUGIN_SOURCE_TYPES = new Set([
   'github',
   'git-subdir',
   'command',
+  'archive',
   UNSUPPORTED_PLUGIN_SOURCE,
 ])
+
+/** Official 2.1.329 hn: a headersHelper the install consent UI can show as is. */
+export function headersHelperSchema() {
+  return z
+    .string()
+    .max(500, 'headersHelper must not be longer than the install consent UI can display')
+    .refine(helper => !/[^\x20-\x7E]| {4,}/.test(helper), {
+      message:
+        'headersHelper must be printable ASCII (letters, digits, punctuation, single spaces) with no runs of 4 or more spaces',
+    })
+}
 
 function toUnsupportedPluginSource(value: {
   source: string
@@ -1288,6 +1321,31 @@ export const PluginSourceSchema = lazySchema(() =>
       .describe(
         'Plugin directory produced by a locally installed tool (e.g. an IDE that renders its plugin for the current SDK).',
       ),
+    z
+      .object({
+        source: z.literal('archive'),
+        url: z
+          .string()
+          .url()
+          .refine(isAllowedArchiveUrl, { message: ARCHIVE_URL_POLICY })
+          .describe(
+            'HTTPS URL of a zip archive containing the plugin. The plugin root (the directory holding .claude-plugin/) may be at the top of the archive ' +
+              'or nested one directory deep \u2014 a single wrapping directory is stripped.',
+          ),
+        sha256: z
+          .string()
+          .regex(/^[0-9a-fA-F]{64}$/, 'Must be a 64-character hex SHA-256 digest')
+          .optional()
+          .describe(
+            'SHA-256 digest of the archive. When set, every download is verified against it and the install is refused on mismatch. It also serves as the version identity when neither plugin.json nor the marketplace entry declares a `version`. Recommended. Note the update signal is the version string (plugin.json ' +
+              'version, else the entry version, else this digest) \u2014 changing only the digest ' +
+              'while a version is declared does not trigger an update.',
+          ),
+      })
+      .describe(
+        'Plugin distributed as a zip archive fetched over HTTPS \u2014 for hosting on any ' +
+          'static file server or artifact repository (S3, GitLab, nginx) with no git or npm on the client. Authentication: the entry\'s own `headers` / `headersHelper` (bound to this URL), overlaid on the enclosing url-source marketplace\'s headers (static or `headersHelper`-minted) when the archive shares its origin.',
+      ),
     // TODO (future work) gist
     // TODO (future work) single file?
     z
@@ -1340,6 +1398,15 @@ const SettingsMarketplacePluginSchema = lazySchema(() =>
       description: z.string().optional(),
       version: z.string().optional(),
       strict: z.boolean().optional(),
+      headers: z
+        .record(z.string(), z.string())
+        .optional()
+        .describe("HTTP headers sent when downloading this entry's `archive` source."),
+      headersHelper: headersHelperSchema()
+        .optional()
+        .describe(
+          "Command that prints a JSON object of HTTP headers for downloading this entry's `archive` source. Runs only when a user explicitly installs or updates this plugin. Unlike a catalog entry, an entry written here does not need `strict: false`: it is declared in a settings file, which has no manifest fields to inline. A declaration in project settings is not operator-authored, so request-routing and client-identity header names are still filtered there. Use an absolute path.",
+        ),
     })
     .refine(p => typeof p.source !== 'string', {
       message:
@@ -1419,6 +1486,17 @@ export const PluginMarketplaceEntrySchema = lazySchema(() =>
             .transform(value => toUnsupportedPluginSource(value)),
         ])
         .describe('Where to fetch the plugin from'),
+      headers: z
+        .record(z.string(), z.string())
+        .optional()
+        .describe(
+          "Custom HTTP headers for fetching this plugin's archive; overrides the marketplace's",
+        ),
+      headersHelper: headersHelperSchema()
+        .optional()
+        .describe(
+          "Command that prints a JSON object of HTTP headers for fetching this plugin's archive (e.g. a short-lived auth token); overrides this entry's `headers` and the marketplace's. Runs only when the user installs or updates this plugin, never during catalog browse. An entry that sets it must be `strict: false` with its manifest inlined here, so consent is informed from the entry alone before the command runs.",
+        ),
       category: z
         .string()
         .optional()
@@ -1509,10 +1587,72 @@ export const PluginMarketplaceSchema = lazySchema(() =>
       .optional()
       .catch(undefined)
       .describe(
-        'Append-only map of old plugin name to current name (or null when removed). Accepted for compatibility; this build does not follow it.',
+        'Append-only map of old plugin name to current name (or null when removed). Installed and enabled plugins under an old name move to the current one.',
       ),
   }),
 )
+
+// Follows a marketplace's renames chain for an old plugin name, as official 2.1.329 does.
+const MAX_RENAME_CHAIN = 16
+
+export function resolvePluginRename(
+  from: string,
+  renames: Record<string, string | null>,
+  names: Set<string>,
+): { kind: 'renamed'; to: string } | { kind: 'removed' } | { kind: 'unresolved'; reason: string } {
+  const seen = new Set<string>()
+  let name = from
+  for (let depth = 0; depth < MAX_RENAME_CHAIN; depth++) {
+    if (seen.has(name)) return { kind: 'unresolved', reason: 'cycle' }
+    seen.add(name)
+    const next = Object.hasOwn(renames, name) ? renames[name] : undefined
+    if (next === undefined) return names.has(name) ? { kind: 'renamed', to: name } : { kind: 'unresolved', reason: 'target-missing' }
+    if (next === null) return { kind: 'removed' }
+    name = next
+  }
+  return { kind: 'unresolved', reason: 'chain-too-deep' }
+}
+
+const BARE_SOURCE_NAME = /^[A-Za-z0-9][-A-Za-z0-9._]*$/
+
+const isObjectRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+export function isBareSourceName(source: unknown): source is string {
+  return typeof source === 'string' && BARE_SOURCE_NAME.test(source) && !source.includes('..')
+}
+
+/** metadata.pluginRoot as a normalized path inside the marketplace, or undefined. */
+export function resolvePluginRoot(pluginRoot: unknown): string | undefined {
+  if (
+    typeof pluginRoot !== 'string' ||
+    pluginRoot === '' ||
+    pluginRoot.startsWith('/') ||
+    pluginRoot.includes('\\') ||
+    pluginRoot.includes(':')
+  ) {
+    return undefined
+  }
+  const root = pluginRoot.replace(/^\.\//, '').replace(/\/+$/, '')
+  if (root === '' || root === '.') return '.'
+  if (root.split('/').some(segment => segment === '' || segment === '.' || segment === '..')) return undefined
+  return root
+}
+
+/** Rewrites bare plugin source names to "./<pluginRoot>/<name>" before schema parsing. */
+export function resolveBareSourceNames(marketplace: unknown): unknown {
+  if (!isObjectRecord(marketplace) || !Array.isArray(marketplace.plugins)) return marketplace
+  const root = isObjectRecord(marketplace.metadata) ? resolvePluginRoot(marketplace.metadata.pluginRoot) : undefined
+  if (root === undefined) return marketplace
+  return {
+    ...marketplace,
+    plugins: marketplace.plugins.map((entry: unknown) =>
+      isObjectRecord(entry) && isBareSourceName(entry.source)
+        ? { ...entry, source: root === '.' ? `./${entry.source}` : `./${root}/${entry.source}` }
+        : entry,
+    ),
+  }
+}
 
 /**
  * Schema for plugin ID format
@@ -1901,6 +2041,7 @@ export type MarketplaceSource = z.infer<
 export type PluginAuthor = z.infer<ReturnType<typeof PluginAuthorSchema>>
 export type PluginSource = z.infer<ReturnType<typeof PluginSourceSchema>>
 export type CommandPluginSource = Extract<PluginSource, { source: 'command' }>
+export type ArchivePluginSource = Extract<PluginSource, { source: 'archive' }>
 export type PluginManifest = z.infer<ReturnType<typeof PluginManifestSchema>>
 export type PluginManifestChannel = NonNullable<
   PluginManifest['channels']

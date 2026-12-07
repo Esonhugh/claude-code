@@ -28,6 +28,15 @@ export async function dispatchFastPath(
     return true
   }
 
+  if (args[0] === '--eval-mock-server' && args.length === 3) {
+    profileCheckpoint('cli_eval_mock_server_path')
+    const { runEvalMockServer } = await import(
+      '../utils/plugins/eval/mockServer.js'
+    )
+    await runEvalMockServer(args[1]!, args[2]!)
+    return true
+  }
+
   if (args[0] === '--chrome-native-host') {
     profileCheckpoint('cli_chrome_native_host_path')
     const { runChromeNativeHost } = await import(

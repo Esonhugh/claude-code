@@ -3,9 +3,11 @@ import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {createModsRuntime, type ModDiagnostic, type ModPluginInput} from './runtime.js'
+import {projectOfferedTools} from './toolCatalog.js'
 import type {ModRenderSite} from './ui.js'
+import type {Tool} from '../../Tool.js'
 
-const events = ['ui.render', 'prompt.section', 'prompt.context', 'prompt.attachment', 'tool.describe', 'command.describe', 'config.describe'] as const
+const events = ['ui.render', 'prompt.section', 'prompt.context', 'prompt.attachment', 'tool.describe', 'tool.list', 'command.describe', 'config.describe'] as const
 const environmentKeys = ['HOME', 'USERPROFILE', 'CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_PLUGIN_CACHE_DIR'] as const
 const previousEnvironment = new Map<string, string | undefined>()
 const runtimes: ReturnType<typeof createModsRuntime>[] = []
@@ -309,3 +311,29 @@ for (const unload of [false, true]) {
     }
   })
 }
+
+test('$.ui.invalidate("tool.list") clears cached tool.offer decisions on a live snapshot', async () => {
+  const diagnostics: ModDiagnostic[] = []
+  const runtime = createModsRuntime({ onDiagnostic: event => diagnostics.push(event) })
+  runtimes.push(runtime)
+  const mod = await plugin('offer-toggle', `let allowed = false;
+    export function register(on) {
+      on('tool.offer', { tool: 'DemoTool' }, () => ({ isOffered: allowed }));
+      on('command.run', { command: 'enable' }, ($) => {
+        allowed = true;
+        $.ui.invalidate('tool.list');
+        return { text: 'enabled' };
+      });
+    }`)
+  await runtime.bind({ cwd: root, surface: 'terminal', isInteractive: true, sessionId: 'invalidate-tool-list' })
+  await runtime.reconcile([mod])
+  const tool = { name: 'DemoTool' } as Tool
+  const snapshot = runtime.capture()
+  try {
+    expect((await projectOfferedTools([tool], snapshot)).map(t => t.name)).toEqual([])
+    await runtime.dispatch('command.run', { command: 'enable', args: '' }, async () => ({ text: 'missed' }))
+    await runtime.settle()
+    expect((await projectOfferedTools([tool], snapshot)).map(t => t.name)).toEqual(['DemoTool'])
+    expect(diagnostics).toEqual([])
+  } finally { snapshot.release() }
+})

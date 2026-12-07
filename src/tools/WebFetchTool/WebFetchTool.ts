@@ -1,8 +1,11 @@
 import { z } from 'zod/v4'
 import { buildTool, type ToolDef } from '../../Tool.js'
 import type { PermissionUpdate } from '../../types/permissions.js'
+import { logForDebugging } from '../../utils/debug.js'
+import { isEnvDefinedFalsy, isEnvTruthy } from '../../utils/envUtils.js'
 import { formatFileSize } from '../../utils/format.js'
 import { lazySchema } from '../../utils/lazySchema.js'
+import { getAPIProvider } from '../../utils/model/providers.js'
 import type { PermissionDecision } from '../../utils/permissions/PermissionResult.js'
 import type { PermissionRule } from '../../utils/permissions/PermissionRule.js'
 import { getRuleByContentsForTool } from '../../utils/permissions/permissions.js'
@@ -18,9 +21,12 @@ import {
 import {
   applyPromptToMarkdown,
   type FetchedContent,
+  fetchWithGeminiUrlContext,
   getURLMarkdownContent,
+  isNonRecoverableWebFetchError,
   isPreapprovedUrl,
   MAX_MARKDOWN_LENGTH,
+  validateURL,
 } from './utils.js'
 
 const inputSchema = lazySchema(() =>
@@ -266,8 +272,79 @@ export const WebFetchTool = buildTool({
     { abortController, options: { isNonInteractiveSession } },
   ) {
     const start = Date.now()
+    const isGemini = getAPIProvider() === 'gemini'
+    const preferGeminiUrlContext =
+      isGemini && isEnvTruthy(process.env.GEMINI_USE_URL_CONTEXT)
+    const allowGeminiUrlContextFallback =
+      isGemini &&
+      !preferGeminiUrlContext &&
+      !isEnvDefinedFalsy(process.env.GEMINI_USE_URL_CONTEXT)
 
-    const response = await getURLMarkdownContent(url, abortController)
+    if (preferGeminiUrlContext && validateURL(url)) {
+      try {
+        const urlContextResult = await fetchWithGeminiUrlContext(
+          url,
+          prompt,
+          abortController.signal,
+        )
+        if (urlContextResult) {
+          return {
+            data: {
+              ...urlContextResult,
+              durationMs: Date.now() - start,
+              url,
+            },
+          }
+        }
+      } catch (error) {
+        if (isNonRecoverableWebFetchError(error)) {
+          throw error
+        }
+        logForDebugging(
+          `[WebFetch] Gemini URL Context failed, falling back to local fetch: ${error instanceof Error ? error.message : String(error)}`,
+        )
+      }
+    }
+
+    let response
+    try {
+      response = await getURLMarkdownContent(url, abortController)
+    } catch (localError) {
+      if (
+        allowGeminiUrlContextFallback &&
+        validateURL(url) &&
+        !abortController.signal.aborted &&
+        !isNonRecoverableWebFetchError(localError)
+      ) {
+        logForDebugging(
+          `[WebFetch] Local fetch failed (${localError instanceof Error ? localError.message : String(localError)}), trying Gemini URL Context fallback`,
+        )
+        try {
+          const fallbackResult = await fetchWithGeminiUrlContext(
+            url,
+            prompt,
+            abortController.signal,
+          )
+          if (fallbackResult) {
+            return {
+              data: {
+                ...fallbackResult,
+                durationMs: Date.now() - start,
+                url,
+              },
+            }
+          }
+        } catch (fallbackError) {
+          if (isNonRecoverableWebFetchError(fallbackError)) {
+            throw fallbackError
+          }
+          logForDebugging(
+            `[WebFetch] Gemini URL Context fallback failed: ${fallbackError instanceof Error ? fallbackError.message : String(fallbackError)}`,
+          )
+        }
+      }
+      throw localError
+    }
 
     // Check if we got a redirect to a different host
     if ('type' in response && response.type === 'redirect') {

@@ -37,6 +37,7 @@ export type Props = {
   commands: Command[]
   verbose: boolean
   inProgressToolUseIDs: Set<string>
+  pendingPermissionToolUseIDs?: ReadonlySet<string>
   streamingToolUseIDs: Set<string>
   screen: Screen
   canAnimate: boolean
@@ -123,6 +124,7 @@ function MessageRowImpl({
   commands,
   verbose,
   inProgressToolUseIDs,
+  pendingPermissionToolUseIDs,
   streamingToolUseIDs,
   screen,
   canAnimate,
@@ -202,6 +204,7 @@ function MessageRowImpl({
       commands={commands}
       verbose={verbose}
       inProgressToolUseIDs={inProgressToolUseIDs}
+      pendingPermissionToolUseIDs={pendingPermissionToolUseIDs}
       progressMessagesForMessage={progressMessagesForMessage}
       shouldAnimate={shouldAnimate}
       shouldShowDot={true}

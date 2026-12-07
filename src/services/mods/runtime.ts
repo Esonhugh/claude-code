@@ -1,3 +1,4 @@
+import { modNotifyFrame, modSessionInfo, modSessionMachine, modProcessHookEnv, validateNotifyKey, validateNotifySchedule } from './hostInfo329.js'
 import { resolve } from 'node:path'
 import { modTelemetryArgs, modTelemetryCoreResult, modTelemetryResult, validateModTelemetryResult } from './telemetry.js'
 import type { ModCommandRequest } from './commandRunQueue.js'
@@ -8,6 +9,8 @@ import { modSessionSendArgs, resolveModSessionSendAddress, sessionSendToolResult
 import { unlistedModMcpServer, type ModMcpConnectResult } from './mcpConnect.js'
 import type { LoadedPlugin } from '../../types/plugin.js'
 import { createModToolNotices, type ModToolNotices } from './uiNotice.js'
+import {createModTheme,validateBackdropTree,validateTheme} from './theme.js'
+import {createModPlacedRows} from './placedRows.js'
 import { officialCoreCalls } from './coreCalls.js'
 import { createModRemoteFocus } from './remoteUiFocus.js'
 import { createModRemotePrompt } from './remoteUiPrompt.js'
@@ -36,6 +39,7 @@ import type { ModModelCompleteResult, ModModelForkRequest, ModModelForkResult, M
 import { createModAgents, listModAgents, restoreModAgentSpawnInput, validateModAgentSpawnInput } from './agents.js'
 import type { AppState } from '../../state/AppState.js'
 import { validateTurnStepInput, validateTurnStepChunk, validateTurnStepResult } from './turnStep.js'
+import { engineEventNouns } from './loader.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { isDeepStrictEqual } from 'node:util'
 import { isProxy } from 'node:util/types'
@@ -44,10 +48,12 @@ import { createModUiRealm } from './uiRealm.js'
 import type { Tool } from '../../Tool.js'
 import type { ExitReason } from '../../entrypoints/agentSdkTypes.js'
 import { createToolCatalogForContext, type ModToolDescription, type ToolCatalog } from './toolCatalog.js'
-import { createModToolHost } from './toolHost.js'
+import { createModToolHost, MOD_AGENT_CALL_CUT } from './toolHost.js'
 import { hasPermissionsToUseTool } from '../../utils/permissions/permissions.js'
 import { createCombinedAbortSignal } from '../../utils/combinedAbortSignal.js'
-import { createModMutableResultBridge, createModClockBridge, createModStreamBridge, createModEnvironmentHost, createModStateBridge, createModStoreBridge, createModModelBridge, createModUiBridge, createModUiCoreTable, createModInterfaceBridge, type ModEnvironment } from './environment.js'
+import { removeInputDiscardedByStop } from '../../utils/messageQueueManager.js'
+import { createModMutableResultBridge, createModClockBridge, createModStreamBridge, createModEnvironmentHost, createModStateBridge, createModStoreBridge, createModModelBridge, createModUiBridge, createModUiCoreTable, createModInterfaceBridge, createModSignalOptionBridge, createModWasmBridge, type ModEnvironment } from './environment.js'
+import { modWasmBase64Problem, readModWasmFile } from './wasm.js'
 import type { ModWorkerFault } from './protocol.js'
 import { createModClients, copyModClientData, findModClient } from './client.js'
 import { createModUi, type ModRenderComponent, type ModRenderSurface, type ModUiOwner, type ModUiOpenArgs, type ModUiOrigin, type ModUiPresentation } from './ui.js'
@@ -70,12 +76,13 @@ import { reconcilePromptContext, validatePromptContext, type PromptContext } fro
 import { validateModSessionUsageArgs, validateModSessionUsage, type ModUsageReader } from './sessionUsage.js'
 import { createModSessionMeasure } from './sessionMeasure.js'
 import type { Message } from '../../types/message.js'
-import { projectModApiMessages, projectModSessionMessages, validateModSessionMessagesArgs, type ModApiMessage, type ModSessionMessage } from './sessionMessages.js'
+import { rangedApiPage, readModSessionPage, projectModApiMessages, projectModSessionMessages, validateModSessionMessagesArgs, type ModApiMessage, type ModSessionMessage } from './sessionMessages.js'
 import { validateModCompactInput, validateModCompactResult } from './compactAdapter.js'
 import { validateSessionReceiveResult } from './receiveAdapter.js'
 import { logForDebugging } from '../../utils/debug.js'
 import { isEnvTruthy } from '../../utils/envUtils.js'
 import type { ModSessionIdentity } from './sessionIdentity.js'
+import { getMaxSubagentDepth } from '../../tools/AgentTool/subagentDepth.js'
 import { getMaxConcurrentSubagents } from '../../utils/subagentConcurrency.js'
 import { createModConfig, type ModConfigRowProvider, type ModConfigValue } from './config.js'
 import { createModState } from './state.js'
@@ -89,6 +96,7 @@ import {
   emptyPromptBox,
   validatePromptBox,
   validatePromptFillInput,
+  validatePromptPaint,
   type ModPromptHost,
   type PromptAttachment,
   type PromptFillInput,
@@ -107,6 +115,10 @@ export type ModPluginInput = {
   isNative?: boolean
   pluginRoot: string
   entrypoints: string[]
+  /** Why the host could not read this plugin's declaration; the version already loaded stays. */
+  loadError?: string
+  /** The plugin directory is gone for now; the version already loaded stays without being read again. */
+  keepLoaded?: boolean
   /** Host-only author project dependencies; not sent to the hook Worker. */
   authorTypeDependencies?: readonly ModTypeDependency[]
   options?: ModInput
@@ -131,8 +143,10 @@ export type ModRequestServices = {
   tools?(): readonly Tool[]
   toolHost?(): {
     tools?(): readonly Tool[]
+    /** False when `$.agent.call` naming `agentId` belongs to another agent's host. */
+    serves?(agentId: string | undefined): boolean
     spawn?(input: ModInput, snapshot: ModSnapshot, signal: AbortSignal, spawnedBy?: string, leftRunning?: (agentId: string) => void): Promise<{ model: string; agentId?: string; teammateId?: string } | { deny: string }>
-    call(input: ModInput, snapshot: ModSnapshot, signal: AbortSignal, spawnedBy?: string, entry?: 'ui.ask', person?: boolean): Promise<unknown>
+    call(input: ModInput, snapshot: ModSnapshot, signal: AbortSignal, spawnedBy?: string, entry?: 'ui.ask' | 'agent.call', person?: boolean, ownLifetime?: boolean): Promise<unknown>
     check(input: ModInput, signal: AbortSignal, author?: string): Promise<{ decision: 'allow' | 'ask' | 'deny'; reason?: string; rule?: string; hook?: string }>
   }
   toolCatalog?(): ToolCatalog
@@ -157,6 +171,7 @@ export type ModHostServices = ModRequestServices & ModHttpServices & {
   agentMessages?(agentId:string,sessionId:string): Promise<readonly Message[] | undefined>
   tasks?(): AppState['tasks']
   agentNames?(): AppState['agentNameRegistry']
+  viewingAgentTaskId?(): string | undefined
   configRows?(): readonly ModConfigRowProvider[] | Promise<readonly ModConfigRowProvider[]>
   pluginOrigin?(storageId: string): ModOrigin | undefined
   cwd?(): string
@@ -179,12 +194,17 @@ export type ModHostServices = ModRequestServices & ModHttpServices & {
   uiStatus?(plugin: string, text: string | undefined): void
   uiToast?(plugin: string, text: string, timeoutMs: number): void
   /** Sends a native notification through the person's channel; resolves the channel's method word. */
-  uiNotify?(notification: { message: string; title: string; notificationType: 'plugin_notification' }): Promise<string>
+  uiNotify?(notification: { message: string; title: string; notificationType: 'plugin_notification' }, frame?: ReturnType<typeof modNotifyFrame>): Promise<string>
+  uiCancelNotify?(notification: {plugin:string;source:string;key?:string}): boolean
   /** Answers $.session.identity() for a mod managed settings enable and load in place; undefined for any other. */
   sessionIdentity?(storageId: string): ModSessionIdentity | undefined
   prompt?(): ModPromptHost | undefined
 }
-export type ModDiagnostic = { plugin: string; stage: string; message: string; workerFault?: ModWorkerFault }
+export type ModDiagnostic = {
+  plugin: string; stage: string; message: string; workerFault?: ModWorkerFault; storageId?: string
+  /** Set for a failed hook: how it failed, as official 2.1.329 words it after "<event> hook skipped: ". */
+  hook?: { kind: string; why: string }
+}
 export type ModDispatchOptions = {
   /** Host-pinned caller identity, never read from the event's input. */
   origin?: ModOrigin
@@ -203,7 +223,9 @@ export type ModDispatchOptions = {
 export type ModPromptContext = { result: Promise<PromptContext>; signal: AbortSignal }
 export type ModPromptSection = { result: Promise<{text:string | null}>; signal: AbortSignal }
 export type ModSnapshot = {
+  readonly agentReportWarnings?: Map<string, string>
   readonly toolNotices?: ModToolNotices
+  readonly toolOffers?: WeakMap<Tool, Map<string | undefined, Promise<boolean>>>
   readonly toolDescriptions?: WeakMap<Tool, Map<string, Promise<ModToolDescription>>>
   readonly promptSections?: Map<string, ModPromptSection>
   readonly promptAttachments?: Map<string, ModPromptSection>
@@ -243,6 +265,8 @@ type Activation = {
   uiPublished?: boolean
   uiStatus?: { text: string | undefined }
   uiLogs?: { text: string; to: 'transcript' | 'debug' }[]
+  notifiedClient?: boolean
+  painted?: boolean
   suggestionOwner: string
   suggestionEligible: boolean
   uiRelease?: Promise<void>
@@ -268,6 +292,7 @@ export type ModRemoteClientInput = {
   clientId: string
   viewport?: { columns: number; rows: number; isFullscreen?: boolean }
   answers?: readonly SDKUIAnswer[]
+  draws?: readonly string[]
 }
 type AttachedClient = {
   surface: ModRenderSurface
@@ -276,9 +301,14 @@ type AttachedClient = {
   references: number
   transport: boolean
   answers?: ModRemoteClientInput['answers']
+  draws?: ModRemoteClientInput['draws']
 }
 const tierOrder: ModTier[] = ['prepend', 'user', 'append', 'builtin', 'core']
 // Identity-only entries; all calls, including beneath, use engineFor's bridge.
+// Official 2.1.329 keeps $ in this noun order; a noun it doesn't list follows, in the order it was added.
+const officialNounOrder = ['plugin', 'ui', 'theme', 'model', 'audio', 'mcp', 'session', 'prompt', 'turn', 'tool', 'command', 'config', 'telemetry', 'agent', 'fs', 'store', 'state', 'clock', 'http', 'process', 'settings', 'env', 'wasm']
+const nounRank = (noun: string) => { const index = officialNounOrder.indexOf(noun); return index === -1 ? officialNounOrder.length : index }
+const inOfficialNounOrder = <T>(entries: [string, T][]) => entries.sort(([left], [right]) => nounRank(left) - nounRank(right))
 const clockIdentity = () => { throw new Error('Clock calls must use the environment bridge') }
 const coreClock = Object.freeze({
   now: clockIdentity, sleep: clockIdentity, after: clockIdentity, every: clockIdentity,
@@ -286,28 +316,32 @@ const coreClock = Object.freeze({
 
 // Core noun identity is stable; the caller's activation selects its store and lifetime.
 const hostIdentity = () => { throw new Error('Host calls must use the environment bridge') }
-const invalidatableEvents = ['ui.render', 'prompt.section', 'prompt.context', 'prompt.attachment', 'tool.describe', 'command.describe', 'config.describe']
-const invalidationError = 'ui.invalidate takes "ui.render", "prompt.section", "prompt.context", "prompt.attachment", "tool.describe", "command.describe" or "config.describe"'
+/** Finished subagents whose tools `$.agent.call` can still reach. */
+const MAX_RESTING_AGENT_TOOL_HOSTS = 100
+const invalidatableEvents = ['ui.render', 'prompt.section', 'prompt.context', 'prompt.attachment', 'tool.describe', 'tool.list', 'command.describe', 'config.describe']
+const invalidationError = 'ui.invalidate takes "ui.render", "prompt.section", "prompt.context", "prompt.attachment", "tool.describe", "tool.list", "command.describe" or "config.describe"'
 const coreHost: Nouns = {
   telemetry: { log: hostIdentity, mark: hostIdentity },
   plugin: { name: hostIdentity, root: hostIdentity },
   fs: { read: hostIdentity, write: hostIdentity, list: hostIdentity, exists: hostIdentity, stat: hostIdentity, ancestors: hostIdentity },
-  process: { run: hostIdentity, spawn: hostIdentity },
+  process: { hookEnv: hostIdentity, run: hostIdentity, spawn: hostIdentity },
   settings: { read: hostIdentity },
   env: { get: hostIdentity, set: hostIdentity },
   store: { get: hostIdentity, set: hostIdentity, delete: hostIdentity, keys: hostIdentity },
   state: { get: hostIdentity, set: hostIdentity },
-  session: { compact: hostIdentity, send: hostIdentity, append: hostIdentity, identity: hostIdentity, cwd: hostIdentity, root: hostIdentity, model: hostIdentity, turns: hostIdentity, id: hostIdentity, repo: hostIdentity, surface: hostIdentity, surfaces: hostIdentity, messages: hostIdentity, usage: hostIdentity, version: hostIdentity, authorize: hostIdentity },
+  session: { info: hostIdentity, machine: hostIdentity, compact: hostIdentity, send: hostIdentity, append: hostIdentity, identity: hostIdentity, cwd: hostIdentity, root: hostIdentity, model: hostIdentity, turns: hostIdentity, id: hostIdentity, repo: hostIdentity, surface: hostIdentity, surfaces: hostIdentity, messages: hostIdentity, usage: hostIdentity, version: hostIdentity, authorize: hostIdentity },
   http: { fetch: hostIdentity },
-  agent: { spawn: hostIdentity, register: hostIdentity, list: hostIdentity },
+  agent: { call: hostIdentity, spawn: hostIdentity, register: hostIdentity, list: hostIdentity, limits: hostIdentity },
   command: { run: hostIdentity, register: hostIdentity, list: hostIdentity },
   config: { list: hostIdentity, set: hostIdentity },
+  theme: {set:hostIdentity,clear:hostIdentity},
   model: { complete: hostIdentity, classify: hostIdentity, fork: hostIdentity },
-  prompt: { compose: hostIdentity, read: hostIdentity, fill: hostIdentity, submit: hostIdentity, suggest: hostIdentity },
+  prompt: { paint: hostIdentity, compose: hostIdentity, read: hostIdentity, fill: hostIdentity, submit: hostIdentity, suggest: hostIdentity },
   mcp: { connect: hostIdentity, call: hostIdentity },
   turn: { step: hostIdentity, abort: hostIdentity },
   tool: { list: hostIdentity, check: hostIdentity, call: hostIdentity, register: hostIdentity },
-  ui: { ask: hostIdentity, notice: hostIdentity, open: hostIdentity, close: hostIdentity, panes: hostIdentity, blit: hostIdentity, scroll: hostIdentity, focus: hostIdentity, invalidate: hostIdentity, log: hostIdentity, status: hostIdentity, toast: hostIdentity, notify: hostIdentity, selection: hostIdentity, copy: hostIdentity, resolve: hostIdentity },
+  wasm: { compile: hostIdentity },
+  ui: { ask: hostIdentity, notice: hostIdentity, open: hostIdentity, close: hostIdentity, panes: hostIdentity, place: hostIdentity, blit: hostIdentity, scroll: hostIdentity, focus: hostIdentity, invalidate: hostIdentity, log: hostIdentity, status: hostIdentity, toast: hostIdentity, notify: hostIdentity, cancelNotify: hostIdentity, selection: hostIdentity, copy: hostIdentity, resolve: hostIdentity },
 }
 
 async function runCleanups(cleanups: (() => unknown)[]): Promise<void> {
@@ -335,7 +369,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
       (noun === 'clock' || Object.hasOwn(coreHost[noun!] ?? {}, method!))
   }
   const runningSpawns = new Map<string, number>()
-  async function observeSpawn(agentId: string, plugin: string) {
+  async function observeSpawn(agentId: string, plugin: string, owner?: Activation) {
     const started = Date.now()
     let taskId: string | undefined
     for (;;) {
@@ -347,8 +381,13 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
           logForDebugging(`[ModsAgent] spawn settled plugin=${plugin} agentId=${agentId} taskId=${taskId} status=${task.status}`)
           return
         }
-      } else if (taskId !== undefined || Date.now() - started >= 10 * 60 * 1000) {
-        logForDebugging(`[ModsAgent] spawn observer ended plugin=${plugin} agentId=${agentId} taskId=${taskId ?? 'missing'} reason=${taskId === undefined ? 'registration-timeout' : 'evicted'}`)
+      } else if (
+        taskId !== undefined ||
+        (owner !== undefined && owner.state === 'disposed') ||
+        Date.now() - started >= 30_000
+      ) {
+        const reason = taskId !== undefined ? 'evicted' : owner?.state === 'disposed' ? 'owner-disposed' : 'registration-timeout'
+        logForDebugging(`[ModsAgent] spawn observer ended plugin=${plugin} agentId=${agentId} taskId=${taskId ?? 'missing'} reason=${reason}`)
         return
       }
       // A launched child outlives its caller; only task settlement frees its slot.
@@ -358,6 +397,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
   const hostHooks = new Set<ModDispatchHook>()
   let active: Activation[] = []
   let nouns: Nouns = {}
+  let toolOfferCache = { value: new WeakMap<Tool, Map<string | undefined, Promise<boolean>>>() }
   let descriptionCache = { value: new WeakMap<Tool, Map<string, Promise<ModToolDescription>>>() }
   let sectionCache = new Map<string, ModPromptSection>()
   let attachmentCache = new Map<string, ModPromptSection>()
@@ -408,7 +448,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
       if (conversations.get(input.agentId) !== entry || !entry.messages) return
       try {
         const messages = entry.messages()
-        entry.rows = projectModSessionMessages(messages, 4096, trackedAgents())
+        entry.rows = projectModSessionMessages(messages, 4096, trackedAgents(), true)
         entry.api = projectModApiMessages(messages, [...(services.tools?.() ?? [])])
       } catch (error) {
         conversations.delete(input.agentId)
@@ -437,6 +477,15 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
   const attachedClients = new Map<string, AttachedClient>()
   const clientTransitions = new Map<string, Promise<void>>()
   let stopped = false
+  // Set by the person's Stop and cleared when they next send input; plugin input is refused meanwhile.
+  let stoppedSinceInput = false
+  // command.run rejects with the reason; prompt.submit settles { drop } with it (2.1.329).
+  const refusalAfterStop = (plugin: string, op: string): string | undefined => {
+    if (!stoppedSinceInput) return undefined
+    const reason = 'the session was stopped and nobody has sent input since'
+    logForDebugging(`[Mods] $.${op} (${plugin}): refused: ${reason}`)
+    return reason
+  }
   let queue = Promise.resolve()
   let declarations: ModPluginInput[] = []
   let recovering = false
@@ -470,6 +519,8 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
     renderHooksVersion++
     for (const listener of renderHooksListeners) notify(listener)
   }
+  const theme = createModTheme<Activation>()
+  const placed = createModPlacedRows()
   const renderHooks = {
     getSnapshot: () => renderHooksVersion,
     subscribe(listener: () => void) {
@@ -579,7 +630,10 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
     onAskedChange: updateOfficialShippedPaneRequest,
     notify,
     clients,
-    validateTree: (tree, input, refs) => { validateModRenderTree(tree, input?.surface, refs) },
+    validateTree: (tree, input, refs) => {
+      validateModRenderTree(tree, input?.surface, refs)
+      if (input?.component === 'Backdrop') validateBackdropTree(tree)
+    },
     attach: attachClient,
     remotePlacement: () => {
       const clients = [...attachedClients.values()].filter(client => client.viewport !== undefined)
@@ -686,12 +740,40 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
   const unloadedSteps = new Map<string, FailedBuildStep>()
   let unattributedCrashes = 0
   const controller = new AbortController()
-  const diagnostic = (plugin: string, stage: string, error: unknown, workerFault?: ModWorkerFault) => onDiagnostic?.({
-    plugin, stage, message: error instanceof Error ? error.message : String(error), ...(workerFault && {workerFault}),
+  // A load error names its plugin in front, as in official 2.1.329; the diagnostic names the plugin already.
+  const loadWords = (plugin: string, error: unknown) => {
+    const words = error instanceof Error ? error.message : String(error)
+    return words.startsWith(`${plugin}: `) ? words.slice(plugin.length + 2) : words
+  }
+  const diagnostic = (plugin: string, stage: string, error: unknown, workerFault?: ModWorkerFault, storageId?: string) => onDiagnostic?.({
+    plugin, stage, message: error instanceof Error ? error.message : String(error), ...(workerFault && {workerFault}), ...(storageId && {storageId}),
   })
+  // Official 2.1.329 words a failed hook by how it failed (its Wa and JSr): "threw <name>: <message>"
+  // (no name for a HooksError or a non-Error) or "returned the wrong shape (<shape>)", one line of 120 chars.
+  const hookFailed = (plugin: string, event: string, error: unknown) => {
+    const line = (text: string) => {
+      const first = (text.split(/\r?\n/u)[0] ?? '').trim()
+      return first.length <= 120 ? first : `${first.slice(0, 117)}...`
+    }
+    const failure = error && typeof error === 'object' ? error as { shape?: unknown; thrownName?: unknown } : {}
+    const name = 'thrownName' in failure ? failure.thrownName : error instanceof Error ? error.name : undefined
+    const hook = typeof failure.shape === 'string'
+      ? { kind: 'shape', why: `returned the wrong shape (${line(failure.shape)})` }
+      : { kind: 'threw', why: `threw ${line(`${typeof name === 'string' && name !== 'HooksError' ? `${name}: ` : ''}${error instanceof Error ? error.message : String(error)}`)}` }
+    const storageId = declarations.find(input => input.name === plugin)?.storageId
+    onDiagnostic?.({ plugin, stage: event, message: error instanceof Error ? error.message : String(error), hook, ...(storageId && {storageId}) })
+  }
+  const loadFailed = (input: { name: string; storageId: string }, error: unknown, old: boolean) => {
+    diagnostic(input.name, old ? 'reload' : 'load', old ? `The previous version stays loaded: ${loadWords(input.name, error)}` : loadWords(input.name, error), undefined, input.storageId)
+  }
   let host = createModEnvironmentHost({ onDied: workerDied, onError: asynchronousError })
   let activeHostCallbacks = 0
   const toolNotices = createModToolNotices()
+  let agentReportWarnings = new Map<string, string>()
+  // Each agent's tool hosts for `$.agent.call`, by agentId ('' is the main conversation):
+  // its outermost running query's, else the last one's once it rests. The oldest resting subagents are let go.
+  type AgentToolHost = (resting: boolean) => NonNullable<ReturnType<NonNullable<ModRequestServices['toolHost']>>>
+  const agentToolHosts = new Map<string, { live: AgentToolHost[]; resting?: AgentToolHost }>()
   const tools = createModTools({
     notify,
     pluginOf: owner => (owner as Activation).declaration.name,
@@ -896,6 +978,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
       existing.transport = true
       if (input.viewport !== undefined) existing.viewport = {...existing.viewport, ...structuredClone(input.viewport)}
       if (input.answers !== undefined) existing.answers = [...input.answers]
+      if (input.draws !== undefined) existing.draws = [...input.draws]
       ui.refreshRemotePlacement()
       return {attached:false, surfaces:attachedSurfaces(), settled:Promise.resolve()}
     }
@@ -938,6 +1021,9 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
     if (owner.uiRelease) return owner.uiRelease
     owner.uiRelease = Promise.resolve().then(() => runCleanups([
       () => services.prompt?.()?.clearSuggestion?.(owner.suggestionOwner),
+      async () => {if (owner.painted) await services.prompt?.()?.paint?.(owner.suggestionOwner,{decorations:[]})},
+      () => { if (owner.notifiedClient) services.uiCancelNotify?.({plugin:owner.declaration.name,source:owner.declaration.storageId}) },
+      () => theme.release(owner),
       () => ui.releaseCandidate(owner),
       () => {
         if (owner.uiPublished && owner.uiStatus && !active.some(item => item !== owner && item.declaration.name === owner.declaration.name && item.uiStatus))
@@ -1100,6 +1186,15 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
           throw new TypeError('tool.register takes a tool specification')
         return { ...input, inputSchema: (input as ModInput).inputSchema === undefined ? { type: 'object' } : (input as ModInput).inputSchema }
       }
+      case 'agent.call': {
+        const value = args[0] as ModInput | undefined
+        const signal = (args[1] as { signal?: unknown } | null | undefined)?.signal
+        if (signal !== undefined && !(signal instanceof AbortSignal))
+          throw Object.assign(new Error(`${plugin}: $.agent.call options.signal must be an AbortSignal`), {name:'HooksError'})
+        if (args.length > 2 || !value || typeof value.tool !== 'string' || !value.tool || !value.input || typeof value.input !== 'object' || Array.isArray(value.input) || value.agentId !== undefined && (typeof value.agentId !== 'string' || !value.agentId))
+          throw Object.assign(new Error(`${plugin === undefined ? '' : plugin + ': '}agent.call: takes { tool, input, agentId? } (the tool's name, its arguments, an object, and the id of the agent whose call it is) (host check)`), {name:'HooksError'})
+        return {tool:value.tool, input:value.input, ...(value.agentId !== undefined && {agentId:value.agentId})}
+      }
       case 'tool.call': {
         const input = args[0]
         if (args.length !== 1 || !input || typeof input !== 'object' || Array.isArray(input) ||
@@ -1115,24 +1210,39 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
         return {turnId: (input as ModInput).turnId}
       }
       case 'tool.check': {
-        const input = args[0]
-        if (args.length !== 1 || !input || typeof input !== 'object' || Array.isArray(input) ||
-            typeof (input as ModInput).tool !== 'string' || !(input as ModInput).tool ||
-            !Object.hasOwn(input, 'input') || Object.keys(input).some(key => key !== 'tool' && key !== 'input'))
-          throw new TypeError('tool.check takes { tool, input }')
-        return input as ModInput
+        // Official 2.1.329 reads only tool and input, so other keys pass and are dropped.
+        const input = args[0] as ModInput | undefined
+        const isObject = (value: unknown) => typeof value === 'object' && value !== null && !Array.isArray(value)
+        if (!isObject(input) || typeof input!.tool !== 'string' || input!.tool === '' || !isObject(input!.input))
+          throw Object.assign(new Error(`${plugin === undefined ? '' : plugin + ': '}$.tool.check takes { tool, input }: the tool's name and its arguments, an object`), {name:'HooksError'})
+        return {tool: input!.tool, input: input!.input}
       }
       case 'fs.read': case 'fs.stat': {
         const options = args[1] === undefined ? {} : args[1]
         if (!options || typeof options !== 'object' || Array.isArray(options)) throw new TypeError(`${op} options must be an object`)
-        return checkFsPath(op, op === 'fs.read'
-          ? { path: args[0], as: (options as ModInput).as === undefined ? 'text' : (options as ModInput).as }
-          : { path: args[0], resolve: (options as ModInput).resolve === undefined ? false : (options as ModInput).resolve }, plugin)
+        if (op === 'fs.read') {
+          const { as, offset, length } = options as ModInput
+          return checkFsPath(op, {
+            path: args[0],
+            as: as === undefined ? 'text' : as,
+            ...(offset === undefined ? {} : { offset }),
+            ...(length === undefined ? {} : { length }),
+          }, plugin)
+        }
+        return checkFsPath(op, { path: args[0], resolve: (options as ModInput).resolve === undefined ? false : (options as ModInput).resolve }, plugin)
       }
       case 'fs.exists': return checkFsPath(op, { path: args[0] }, plugin)
       case 'fs.list': return checkFsPath(op, { path: args[0] ?? '.' }, plugin)
       case 'fs.write': return checkFsPath(op, { path: args[0], text: args[1] }, plugin)
       case 'env.get': return { name: args[0] }
+      case 'wasm.compile': {
+        // The Worker sends the literal path, or the bytes it copied as base64.
+        const source = args[0] as { path?: unknown; base64?: unknown } | undefined
+        if (typeof source?.path === 'string' && source.base64 === undefined) return { path: source.path }
+        const problem = modWasmBase64Problem(source?.base64)
+        if (problem) throw Object.assign(new TypeError(`${plugin}: $.wasm.compile takes a path or bytes (got ${problem})`), {name:'HooksError'})
+        return { base64: source!.base64 }
+      }
       case 'env.set': return { name: args[0], value: args[1] }
       case 'store.get': case 'store.delete': return { key: args[0] }
       case 'store.set': return { key: args[0], value: args[1] }
@@ -1269,7 +1379,8 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
           throw Object.assign(new Error(`${plugin}: $.ui.notify takes a string text`), {name:'HooksError'})
         if (options !== undefined && (!options || typeof options !== 'object' || options.title !== undefined && typeof options.title !== 'string'))
           throw Object.assign(new Error(`${plugin}: $.ui.notify title is a string, when given`), {name:'HooksError'})
-        return { text: args[0], title: (options?.title as string | undefined) || plugin }
+        validateNotifySchedule(options ?? {})
+        return { text: args[0], title: (options?.title as string | undefined) || plugin, ...Object.fromEntries(['key','at','delayMs','untilBack'].filter(k => options?.[k] !== undefined).map(k => [k,options![k]])) }
       }
       case 'ui.toast': {
         const options = args[1] as ModInput | undefined
@@ -1287,6 +1398,10 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
       case 'ui.invalidate':
         if (!invalidatableEvents.includes(args[0] as string)) throw new TypeError(invalidationError)
         return { event: args[0] }
+      case 'ui.place': return {id:(args[0] as ModInput | undefined)?.id}
+      case 'prompt.paint': validatePromptPaint(args[0]); return args[0]
+      case 'theme.set': validateTheme(args[0]); return args[0]
+      case 'theme.clear': return {}
       case 'ui.selection': case 'ui.panes': return {}
       case 'ui.resolve': throw new Error('UI resolve requires an admitted terminal hook')
       case 'session.messages': {
@@ -1295,9 +1410,13 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
         validateModSessionMessagesArgs(input)
         return {...input}
       }
+      case 'session.info': case 'session.machine': case 'process.hookEnv':
+        if (args.length) throw new TypeError(`${op} takes no arguments`)
+        return {}
+      case 'ui.cancelNotify': validateNotifyKey(args[0]); return { key: args[0] }
       case 'session.version': return {}
       case 'session.identity': return {}
-      case 'agent.list': case 'tool.list': case 'command.list': case 'store.keys': case 'session.cwd': case 'session.root': case 'session.model': case 'session.turns': case 'session.id': case 'session.repo': case 'session.surface': case 'session.surfaces': case 'prompt.read': {
+      case 'agent.limits': case 'agent.list': case 'tool.list': case 'command.list': case 'store.keys': case 'session.cwd': case 'session.root': case 'session.model': case 'session.turns': case 'session.id': case 'session.repo': case 'session.surface': case 'session.surfaces': case 'prompt.read': {
         if (args.length) throw new TypeError(`${op} takes no arguments`)
         return {}
       }
@@ -1305,7 +1424,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
     }
   }
 
-  async function hostCall(owner: Activation, op: string, input: ModInput, signal: AbortSignal | undefined = invocationSignal.getStore()): Promise<unknown> {
+  async function hostCall(owner: Activation, op: string, input: ModInput, signal: AbortSignal | undefined = invocationSignal.getStore(), sentInput?: ModInput): Promise<unknown> {
     const { fs, process, store, settings } = owner.operations
     switch (op) {
       case 'settings.read': return settings.read(input)
@@ -1316,7 +1435,11 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
         const combined = createCombinedAbortSignal(signal, {signalB:owner.controller.signal})
         try {
           switch (op) {
-            case 'fs.read': return await fs.read(input.path as string, { as: input.as as 'text' | 'bytes' }, combined.signal)
+            case 'fs.read': return await fs.read(input.path as string, {
+              ...(input.as === undefined ? {} : { as: input.as as 'text' | 'bytes' }),
+              ...(input.offset === undefined ? {} : { offset: input.offset as number }),
+              ...(input.length === undefined ? {} : { length: input.length as number }),
+            }, combined.signal)
             case 'fs.ancestors': return await fs.ancestors(input as Parameters<typeof fs.ancestors>[0], combined.signal)
             case 'fs.list': return await fs.list(input.path as string, combined.signal)
             case 'fs.stat': return await fs.stat(input.path as string, { resolve: input.resolve as boolean }, combined.signal)
@@ -1451,6 +1574,10 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
           descriptionCache.value = new WeakMap()
           return undefined
         }
+        if (input.event === 'tool.list') {
+          toolOfferCache.value = new WeakMap()
+          return undefined
+        }
         if (input.event === 'prompt.section') {
           sectionCache = new Map()
           return undefined
@@ -1529,20 +1656,39 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
       case 'ui.notify': {
         const plugin = owner.declaration.name
         const text = input.text as string
-        const channel = binding && !stopped && !ending && services.uiNotify
-          ? await services.uiNotify({ message: text, title: (input.title as string | undefined) || plugin, notificationType: 'plugin_notification' })
+        const frame = attachedClients.size > 0 && !binding?.surface
+          ? modNotifyFrame(input, plugin, owner.declaration.storageId, sentInput !== undefined && !isDeepStrictEqual(input,sentInput)) : undefined
+        const channel = binding && !stopped && !ending && owner.state === 'active' && services.uiNotify
+          ? await services.uiNotify({ message: text, title: (input.title as string | undefined) || plugin, notificationType: 'plugin_notification' }, frame)
           : 'no_surface'
+        if (channel === 'client') owner.notifiedClient = true
         if (channel === 'error') throw Object.assign(new Error(`${plugin}: $.ui.notify: the channel's write failed`), {name:'HooksError'})
-        const result = ['iterm2', 'iterm2_with_bell', 'kitty', 'ghostty', 'terminal_bell'].includes(channel)
+        const result = ['iterm2', 'iterm2_with_bell', 'kitty', 'ghostty', 'terminal_bell','client'].includes(channel)
           ? { isSent: true, channel }
           : { isSent: false, reason: channel === 'disabled' ? 'disabled' : channel === 'no_surface' ? 'no-surface' : 'no-channel' }
         logForDebugging(`[Mods] $.ui.notify (${plugin}): ${text.length} chars: ${result.isSent ? `sent by ${channel}` : result.reason}`)
         return result
       }
+      case 'theme.set': {
+        if (owner.state !== 'active') throw new Error('theme.set belongs to a retired activation')
+        const drawn = [...attachedClients.values()].some(c => (c.surface === 'desktop' || c.surface === 'mobile') && c.draws?.includes('Theme'))
+        return theme.set(owner,owner.declaration.name,input,drawn)
+      }
+      case 'theme.clear': return theme.clear()
+      case 'ui.place': {
+        const surfaces = attachedSurfaces()
+        return placed.place(owner.declaration.name,input.id,services.rawMessages?.(),
+          surfaces.some(s => s === 'terminal' || s === 'desktop' || s === 'mobile') ? undefined :
+            surfaces.length ? 'no attached surface draws placed rows yet' : 'no-surface: no surface is attached ($.session.surfaces() is empty)')
+      }
       case 'ui.panes': return ui.panes(owner)
+      case 'agent.limits': return { concurrent: getMaxConcurrentSubagents(), depth: getMaxSubagentDepth(), isBackgroundEnabled: !isEnvTruthy(globalThis.process.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS) }
       case 'agent.list': {
         if (!services.tasks) throw new Error('Agent session state is unavailable on this host')
-        return listModAgents(services.tasks(), services.agentNames?.())
+        return listModAgents(services.tasks(), services.agentNames?.(), {
+          cwd: services.cwd?.() ?? binding?.cwd ?? globalThis.process.cwd(),
+          viewingAgentTaskId: services.viewingAgentTaskId?.(),
+        })
       }
       case 'agent.register': {
         if (!binding) throw new Error('agent.register requires a bound session')
@@ -1565,6 +1711,13 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
           ...(plugin === undefined ? {} : { plugin }),
         }
       })
+      case 'session.info': return modSessionInfo()
+      case 'session.machine': return modSessionMachine()
+      case 'process.hookEnv': {
+        if (!binding) throw new Error('process.hookEnv requires a bound session')
+        return modProcessHookEnv(binding, services.root?.() ?? binding.cwd, owner.declaration.pluginRoot, owner.declaration.storageId)
+      }
+      case 'ui.cancelNotify': return { isSent: Boolean(attachedClients.size && !binding?.surface && services.uiCancelNotify?.({plugin:owner.declaration.name,source:owner.declaration.storageId,key:input.key as string})) }
       case 'session.version': {
         const version = typeof MACRO !== 'undefined' ? MACRO.VERSION : '0.0.0-dev'
         // Match analytics' version_base and use the same embedded build stamp.
@@ -1601,6 +1754,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
       }
       case 'session.messages': {
         validateModSessionMessagesArgs(input)
+        const read = (rows: readonly Message[]) => readModSessionPage(rows, input, [...(services.tools?.() ?? [])], trackedAgents())
         if (input.agentId !== undefined) {
           const denied = {deny:`No readable conversation for agent ${input.agentId} in this session`}
           const entry = !excludedConversations.has(input.agentId) && conversations.get(input.agentId)
@@ -1609,18 +1763,25 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
             const current = binding
             const saved = await services.agentMessages?.(input.agentId,current.sessionId)
             if (!saved || binding !== current || ending || stopped) return denied
-            return input.as === 'api'
-              ? projectModApiMessages(saved,[...(services.tools?.() ?? [])])
-              : projectModSessionMessages(saved,4096,trackedAgents())
+            return read(saved)
           }
-          if (entry.messages) return input.as === 'api'
-            ? projectModApiMessages(entry.messages(),[...(services.tools?.() ?? [])])
-            : projectModSessionMessages(entry.messages(),4096,trackedAgents())
-          return structuredClone(input.as === 'api' ? entry.api ?? [] : entry.rows ?? [])
+          if (entry.messages) return read(entry.messages())
+          if (input.last !== undefined || input.after !== undefined) {
+            const current = binding
+            const saved = current && await services.agentMessages?.(input.agentId,current.sessionId)
+            if (binding !== current || conversations.get(input.agentId) !== entry || ending || stopped) return denied
+            if (saved) return read(saved)
+            if (input.as === 'api') return structuredClone(rangedApiPage(entry.api ?? [], input.last!, m =>
+              m.role === 'user' && !m.content.some(b => b.type === 'tool_result')))
+            const rows = entry.rows ?? []
+            const index = input.after === undefined ? -1 : rows.findIndex(row => row.uuid === input.after)
+            if (input.after !== undefined && index < 0) return {deny:`No readable anchor ${input.after} in this conversation`}
+            return structuredClone(input.after === undefined ? rows.slice(-input.last!) : rows.slice(index + 1))
+          }
+          return structuredClone(input.as === 'api' ? entry.api ?? [] : (entry.rows ?? []).map(({uuid: _uuid,...row}) => row))
         }
-        if (services.rawMessages) return input.as === 'api'
-          ? projectModApiMessages(services.rawMessages(),[...(services.tools?.() ?? [])])
-          : projectModSessionMessages(services.rawMessages(),4096,trackedAgents())
+        if (services.rawMessages) return read(services.rawMessages())
+        if (input.last !== undefined || input.after !== undefined) return {deny: `No readable raw conversation for ${input.after ?? 'the requested range'}`}
         if (input.as === 'api') throw new Error('Raw session messages are unavailable on this host')
         const messages = services.messages
         if (!messages) throw new Error('Session messages are unavailable on this host')
@@ -1804,6 +1965,14 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
       for (const [method, bound] of Object.entries(methods)) wrapped[method] = async (...args) => {
         const {snapshot,table,lease}=scope()
         const op = `${noun}.${method}`
+        // Official 2.1.329's $.tool.call checks its input before it reaches the host.
+        if (op === 'tool.call') {
+          const call = args[0] as ModInput | undefined
+          if (call === null || typeof call !== 'object' || Array.isArray(call))
+            throw Object.assign(new Error(`${owner.declaration.name}: $.tool.call: input must be an object`), {name:'HooksError'})
+          if (typeof call.tool !== 'string' || call.tool.length === 0)
+            throw Object.assign(new Error(`${owner.declaration.name}: $.tool.call takes the event's input: { tool, ...args }`), {name:'HooksError'})
+        }
         checkCall(owner, op, table, lease)
         const fn=noun === 'telemetry' ? hostIdentity : (dynamic ? table[noun]?.[method] : bound)!
         const ask = fn === hostIdentity && op === 'ui.ask' ? createModUiAskRequest(args, owner.declaration.name) : undefined
@@ -1855,6 +2024,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
           : undefined
         const coreSignal = modelOwned?.signal ?? modelInvocation?.signal ?? signal
         try {
+          if (fn === hostIdentity && op === 'wasm.compile') return await compileWasm(owner, input as ModInput, snapshot, table, signal, caller)
           // State and drawing belong to this runtime, not to production host providers.
           if (testTerminal(op)) {
             const result = await withReference(owner, () => dispatch(op, input as ModInput,
@@ -1948,6 +2118,8 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
             return { ...result, ...(await readPromptForCaller(owner, snapshot, table)) }
           }
           if (fn === hostIdentity && op === 'command.run') {
+            const refusal = refusalAfterStop(owner.declaration.name, op)
+            if (refusal !== undefined) throw Object.assign(new Error(`${owner.declaration.name}: $.command.run: ${refusal}`), { name: 'HooksError' })
             const event = context?.active ? context.next?.event : undefined
             // session.start and plugin.register run inside the load the host awaits before it runs queued input.
             const held = event && (['prompt.submit','command.run','classic.PreToolUse','tool.call','agent.spawn','session.send','prompt.section','prompt.context','prompt.attachment','prompt.mention','prompt.compose','tool.describe','command.describe','config.describe','config.set','turn.start','turn.step','session.start','plugin.register'].includes(event) || event.startsWith('classic.') && !['classic.SessionStart','classic.Setup','classic.SessionEnd'].includes(event)) ? event : undefined
@@ -1982,6 +2154,8 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
           if (fn === hostIdentity && op === 'prompt.submit') {
             const submit = requestServices.getStore()?.submitPrompt ?? services.submitPrompt
             if (!submit) throw new Error('Prompt submission host is unavailable on this host')
+            const refusal = refusalAfterStop(owner.declaration.name, op)
+            if (refusal !== undefined) return { drop: refusal }
             const held = context?.active ? context.next?.event : undefined
             const holdsTurn = held === 'prompt.submit' || (held !== undefined && (
               ['classic.PreToolUse', 'tool.call', 'agent.spawn', 'session.send', 'prompt.section', 'prompt.context',
@@ -2129,7 +2303,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
               return await withReference(owner, () => spawn(input as ModInput, callSnapshot, combined.signal, plugin, agentId => {
                 if (leftRunning) return
                 leftRunning = true
-                void observeSpawn(agentId, plugin).then(release, error => {
+                void observeSpawn(agentId, plugin, owner).then(release, error => {
                   logForDebugging(`[ModsAgent] spawn observer failed plugin=${plugin} agentId=${agentId}: ${String(error)}`)
                   release()
                 })
@@ -2140,12 +2314,17 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
               combined.cleanup()
             }
           }
-          if (fn === hostIdentity && (op === 'tool.call' || op === 'session.send' || op === 'ui.ask')) {
-            const host = (requestServices.getStore()?.toolHost ?? services.toolHost)?.()
+          if (fn === hostIdentity && (op === 'agent.call' || op === 'tool.call' || op === 'session.send' || op === 'ui.ask')) {
+            // The author's own signal cuts an agent call: it resolves as a refusal, and already aborted nothing runs.
+            const cut = op === 'agent.call' ? (args[1] as {signal?:AbortSignal} | undefined)?.signal : undefined
+            if (cut?.aborted) return {deny:MOD_AGENT_CALL_CUT}
+            const target = op === 'agent.call' ? (input as ModInput).agentId as string | undefined : undefined
+            const host = op === 'agent.call' ? agentCallHost(target) : (requestServices.getStore()?.toolHost ?? services.toolHost)?.()
             if (op === 'session.send' && !(host?.tools?.() ?? (requestServices.getStore()?.tools ?? services.tools)?.() ?? []).some(tool => tool.name === 'SendMessage'))
               return {isDelivered:false,reason:'this session has no SendMessage tool (messaging between sessions and agents is not on here)'}
             if (ask && (!binding?.isInteractive || !(host?.tools?.() ?? (requestServices.getStore()?.tools ?? services.tools)?.() ?? []).some(tool => tool.name === 'AskUserQuestion')))
               throw Object.assign(new Error(`${owner.declaration.name}: $.tool.call: no tool named \"AskUserQuestion\" in this session`), {name:'HooksError'})
+            if (!host && op === 'agent.call') return {deny:target === undefined ? 'No live tool context for the requested agent' : `$.agent.call: No transcript found for agent ID: ${target}`}
             if (!host) throw new Error('Tool execution host is unavailable on this host')
             let toolInput = input as ModInput
             if (op === 'session.send') {
@@ -2156,7 +2335,13 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
               }
               toolInput = {tool:'SendMessage',to:resolved.to,message:(input as ModInput).text}
             }
-            const combined = createCombinedAbortSignal(signal, { signalB: owner.controller.signal })
+            // Hooks beneath see the cut under the engine's reason, not the author's.
+            const cutting = new AbortController()
+            let isCut = false
+            const onCut = () => { isCut = true; cutting.abort(Object.assign(new Error('call-cut-by-plugin'), {name:'HooksError'})) }
+            cut?.addEventListener('abort', onCut, {once:true})
+            const callSignal = combineModModelSignals(signal, cut && cutting.signal)
+            const combined = createCombinedAbortSignal(callSignal.signal, { signalB: owner.controller.signal })
             let open = true
             const callSnapshot: ModSnapshot = {
               toolNotices,
@@ -2183,6 +2368,25 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
             }
             try {
               combined.signal.throwIfAborted()
+              if (op === 'agent.call') {
+                // A result the tool gave before the cut took hold is kept.
+                let kept: {value:unknown} | undefined
+                let result: {value?:unknown;deny?:string}
+                try {
+                  result = await callSnapshot.dispatch(op, toolInput, async (question, nextSignal) => {
+                    if (typeof question.tool !== 'string' || !question.input || typeof question.input !== 'object' || Array.isArray(question.input)) throw new TypeError('agent.call needs a tool and its input')
+                    // Official 2.1.329: a call made outside a hook is not cut by the turn that loop runs.
+                    const value = await host.call({...question.input, tool:question.tool, agentId:question.agentId}, callSnapshot, nextSignal ?? combined.signal, owner.declaration.name, 'agent.call', undefined, caller === undefined)
+                    if (!isCut) kept = {value}
+                    return {value}
+                  }, {signal:combined.signal, validateInput:value => { if (value.agentId !== toolInput.agentId) throw new Error('agent.call cannot rewrite agentId') }}) as {value?:unknown;deny?:string}
+                } catch (error) {
+                  if (isCut) return kept ? kept.value : {deny:MOD_AGENT_CALL_CUT}
+                  throw error
+                }
+                if (isCut && !kept) return {deny:MOD_AGENT_CALL_CUT}
+                return capabilityResult(op,result)
+              }
               // Only a call descending from the person's own interaction may speak consent for them.
               const uiOrigin = uiContext.getStore()
               const person = Boolean(uiOrigin?.person && uiOrigin.active !== false)
@@ -2196,7 +2400,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
               const sent = sessionSendToolResult(receipt as import('./toolAdapter.js').ToolCallResult)
               logForDebugging(`[ModsSend] plugin=${owner.declaration.name} to=${String(toolInput.to)} delivered=${sent.isDelivered}${sent.isDelivered ? '' : ` reason=${sent.reason}`}`)
               return sent
-            } finally { open = false; combined.cleanup() }
+            } finally { open = false; combined.cleanup(); callSignal.cleanup(); cut?.removeEventListener('abort', onCut) }
           }
           if (fn === hostIdentity && op === 'tool.check') {
             const host = (requestServices.getStore()?.toolHost ?? services.toolHost)?.()
@@ -2306,6 +2510,13 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
           if (fn === hostIdentity && op === 'session.usage' && !usage)
             throw new Error('Session usage is unavailable on this host')
           const result = await withReference(owner, () => dispatch(op, input as ModInput, async (rewritten, signal) => {
+            if (op === 'prompt.paint' && fn === hostIdentity) {
+              validatePromptPaint(rewritten)
+              const prompt = services.prompt?.()
+              const isPainted = owner.state === 'active' && composerBound() && Boolean(await prompt?.paint?.(owner.suggestionOwner, rewritten))
+              if (isPainted) owner.painted = rewritten.decorations.length > 0
+              return {value:{isPainted, ...emptyPromptBox()}}
+            }
             if (catalog) return { value: await catalog.list() }
             if (usage) {
               validateModSessionUsageArgs(rewritten)
@@ -2335,13 +2546,20 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
             const provider = { snapshot, table: entered?.active ? entered.table : lease.entries > 0 || lease.building ? table : nouns, active: true, callerChain }
             try {
               if (fn === hostIdentity)
-                return { value: await invocationSignal.run(signal ?? owner.controller.signal, () => capabilityContext.run(provider, () => hostCall(owner, op, rewritten, signal))) }
+                return { value: await invocationSignal.run(signal ?? owner.controller.signal, () => capabilityContext.run(provider, () => hostCall(owner, op, rewritten, signal, input as ModInput))) }
               return { value: await invocationSignal.run(signal ?? owner.controller.signal, () => capabilityContext.run(provider, () => fn(rewritten))) }
             } finally { provider.active = false }
           }, snapshot, table, {
             origin: { plugin: owner.declaration.name, tier: owner.declaration.tier },
             ...(fn === hostIdentity && coreSignal && !(op === 'ui.invalidate' && (input as ModInput).event === 'ui.render') ? { signal: coreSignal } : {}),
             reportDirectCoreFailure: fn === hostIdentity && ['store.get', 'store.set', 'store.delete'].includes(op),
+            ...(op === 'prompt.paint' ? {projectNext: async (plugin: string, result: unknown) => {
+              const receipt = result as {value?: {isPainted:boolean}; deny?:string}
+              if (!receipt.value) return receipt
+              const recipient = snapshot.find(item => item.declaration.name === plugin)
+              const box = recipient ? await readPromptForCaller(recipient,snapshot,table) : emptyPromptBox()
+              return {value:{isPainted:receipt.value.isPainted,...box}}
+            }} : {}),
             ...(catalog ? { validateResult: catalog.validateResult } : {}),
           })) as { value?: unknown; deny?: string }
           if (typeof result.deny === 'string') {
@@ -2349,6 +2567,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
               throw Object.assign(new Error(`${owner.declaration.name}: $.${op}: ${result.deny}`), {name:'HooksError'})
             throw new Error(result.deny)
           }
+          if (op === 'prompt.paint') return {isPainted:(result.value as {isPainted:boolean}).isPainted,...await readPromptForCaller(owner,snapshot,table)}
           return result.value
         } finally { modelOwned?.cleanup(); modelInvocation?.cleanup(); modelAbort?.cleanup(); resumeBudget?.() }
       }
@@ -2424,7 +2643,9 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
       if (step) wrapped.step = step
       if (noun === 'model') for (const method of ['complete','fork','classify'] as const)
         if (methods[method] === hostIdentity && wrapped[method]) createModModelBridge(wrapped[method],method)
+      if (noun === 'agent' && methods.call === hostIdentity && wrapped.call) createModSignalOptionBridge(wrapped.call, 'agent.call')
       if (noun === 'session' && methods.version === hostIdentity && wrapped.version) createModMutableResultBridge(wrapped.version)
+      if (noun === 'wasm' && methods.compile === hostIdentity && wrapped.compile) createModWasmBridge(wrapped.compile)
       if (noun === 'store') {
         for (const method of ['get', 'set', 'delete'] as const) {
           if (methods[method] === hostIdentity && wrapped[method])
@@ -2441,7 +2662,37 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
         ? createModUiBridge(wrapped)
         : Object.freeze(wrapped)
     }
-    return Object.freeze(result)
+    return Object.freeze(Object.fromEntries(inOfficialNounOrder(Object.entries(result))))
+  }
+
+  // The host reads only a file the scan listed under the spelling the call used, then
+  // hooks on wasm.compile see (and may replace) its bytes; the path is pinned.
+  async function compileWasm(owner: Activation, input: ModInput, snapshot: readonly Activation[], table: Nouns,
+    signal: AbortSignal | undefined, caller: { plugin: string; registrationId: number } | undefined) {
+    const name = owner.declaration.name
+    const refused = (reason: string) => Object.assign(new Error(`${name}: $.wasm.compile refused: ${reason}`), {name:'HooksError'})
+    const files = owner.declaration.wasm?.files ?? []
+    let path: string | undefined
+    let base64 = input.base64 as string | undefined
+    if (typeof input.path === 'string') {
+      const named = files.filter(file => file.spellings.includes(input.path as string))
+      if (named.length !== 1)
+        throw refused(`a path is a string literal in the call itself, and its hooks module names no such file that way (host rule; the scan lists ${files.map(file => file.path).join(', ') || 'nothing'})`)
+      path = named[0]!.path
+      base64 = await readModWasmFile(owner.declaration.pluginRoot, path, name, signal)
+    } else if (!owner.declaration.wasm?.isMadeAtRunTime) throw refused('its hooks module passes bytes in no $.wasm.compile call (host rule)')
+    if (stopped || owner.state === 'disposed')
+      throw refused('the hooks module that made the call is no longer loaded (it was reloaded or removed)')
+    const result = await withReference(owner, () => dispatch('wasm.compile', { ...(path ? { path } : {}), base64 }, async rewritten => {
+      const problem = modWasmBase64Problem(rewritten.base64)
+      if (problem) throw Object.assign(new TypeError(`${name}: $.wasm.compile: next() passed ${problem}`), {name:'HooksError'})
+      return { value: { base64: rewritten.base64 } }
+    }, snapshot, table, {
+      signal, origin: { plugin: name, tier: owner.declaration.tier },
+      ...(caller ? { caller } : {}),
+    })) as { value?: { base64: string }; deny?: string }
+    if (typeof result.deny === 'string') throw Object.assign(new Error(`${name}: $.wasm.compile: ${result.deny}`), {name:'HooksError'})
+    return result.value
   }
 
   function capabilityResult(op: string, result: { value?: unknown; deny?: string }) {
@@ -2585,7 +2836,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
         .some(name => name !== owner.declaration.name)
   }
 
-  function hooksFor(snapshot: readonly Activation[], table: Nouns, only?: Activation, drawing?: number, skipOwner?: Activation, callerChain?: ModCallerChain): ModDispatchHook[] {
+  function hooksFor(snapshot: readonly Activation[], table: Nouns, only?: Activation, drawing?: number, skipOwner?: Activation | readonly Activation[], callerChain?: ModCallerChain): ModDispatchHook[] {
     const trusted = [...hostHooks].map(hook => ({
       ...hook,
       ...(hook.invokeStream ? { invokeStream: (input: ModInput, next: ModStreamNext, catching: boolean) => {
@@ -2615,7 +2866,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
         } finally { entered.active = false }
       },
     }))
-    return [...trusted, ...snapshot.filter(owner => (!only || owner === only) && owner !== skipOwner).flatMap(owner => owner.environment.registrations.map(registration => ({
+    return [...trusted, ...snapshot.filter(owner => (!only || owner === only) && owner !== skipOwner && !(Array.isArray(skipOwner) && skipOwner.includes(owner))).flatMap(owner => owner.environment.registrations.map(registration => ({
       plugin: owner.declaration.name,
       tier: owner.declaration.tier,
       registration,
@@ -2677,6 +2928,38 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
   }
 
   function validateResult(event: string, result: unknown, input?: ModInput) {
+    if (event === 'wasm.compile') {
+      const envelope = result as { value?: { base64?: unknown } | null; deny?: unknown } | null
+      if (typeof envelope?.deny === 'string' && envelope.value === undefined) return
+      const problem = envelope?.value && typeof envelope.value === 'object' ? modWasmBase64Problem(envelope.value.base64) : 'no value'
+      if (problem) throw Object.assign(new TypeError(`wasm.compile must return { value: { base64 } } or { deny } (got ${problem})`), { shape: problem })
+      return
+    }
+    if (event === 'agent.report') {
+      const answer = result as {text?: unknown; consumed?: unknown} | null
+      if (!answer || !(typeof answer.text === 'string' && answer.consumed === undefined || typeof answer.consumed === 'string' && answer.text === undefined)) throw new TypeError('agent.report must return text or consumed')
+      return
+    }
+    if (event === 'theme.set' || event === 'theme.clear' || event === 'ui.place') {
+      const envelope = result as {value?: ModInput;deny?:unknown} | null
+      if (typeof envelope?.deny === 'string') return
+      const receipt = envelope?.value, key = event === 'ui.place' ? 'isPlaced' : 'isDrawn'
+      if (!receipt || (receipt[key] === true ? typeof receipt.requestId !== 'string' : receipt[key] !== false || typeof receipt.reason !== 'string') ||
+          (receipt.requestId !== undefined && typeof receipt.requestId !== 'string')) throw new TypeError(`${event} requires a ${key} receipt in value or deny`)
+      return
+    }
+    if (event === 'prompt.paint') {
+      const envelope = result as {value?: ModInput;deny?:unknown} | null
+      if (typeof envelope?.deny === 'string') return
+      if (typeof envelope?.value?.isPainted !== 'boolean') throw new TypeError('prompt.paint requires isPainted in value or deny')
+      validatePromptBox(envelope.value)
+      return
+    }
+    if (event === 'tool.judge') {
+      const verdict = result as {decision?: unknown; reason?: unknown} | undefined
+      if (!verdict || !['allow','ask','deny'].includes(String(verdict.decision)) || verdict.reason !== undefined && typeof verdict.reason !== 'string') throw new TypeError('tool.judge must return a decision and optional reason')
+      return
+    }
     if (event === 'telemetry.log' || event === 'telemetry.mark') return validateModTelemetryResult(event, result)
     if (event === 'session.identity') {
       const value = (result as { value?: { kind?: unknown; isVerified?: unknown; deny?: unknown } } | undefined)?.value
@@ -2685,12 +2968,17 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
         throw new TypeError('session.identity must return { kind, isVerified, ... } or { deny } in value')
       return
     }
+    if (event === 'ui.cancelNotify') {
+      const reply = result as { value?: { isSent?: unknown }; deny?: unknown } | undefined
+      if (typeof reply?.deny !== 'string' && typeof reply?.value?.isSent !== 'boolean') throw new TypeError('ui.cancelNotify must return { value: { isSent } } or deny')
+      return
+    }
     if (event === 'ui.notify') {
       if (!result || typeof result !== 'object' || Array.isArray(result)) throw new TypeError('ui.notify must return value or deny')
       if ('deny' in result && typeof result.deny === 'string') return
       const value = (result as { value?: { isSent?: unknown; channel?: unknown; reason?: unknown } }).value
       if (!value || typeof value !== 'object' || (value.isSent === true
-        ? !['iterm2', 'iterm2_with_bell', 'kitty', 'ghostty', 'terminal_bell'].includes(value.channel as string)
+        ? !['iterm2', 'iterm2_with_bell', 'kitty', 'ghostty', 'terminal_bell', 'client'].includes(value.channel as string)
         : value.isSent !== false || !['disabled', 'no-channel', 'no-surface', 'refused'].includes(value.reason as string)))
         throw new TypeError('ui.notify must return { isSent: true, channel } or { isSent: false, reason } in value, or deny')
       return
@@ -2830,6 +3118,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
     }
     if (event === 'ui.render') {
       validateModRenderTree(result, input?.surface as ModRenderSurface | undefined)
+      if (input?.component === 'Backdrop') validateBackdropTree(result)
       return
     }
     if (event === 'ui.resolve') {
@@ -2861,8 +3150,8 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
         throw new Error('tool.describe isDeferred must be boolean')
       return
     }
-    if (event === 'agent.offer') {
-      if (typeof value.isOffered !== 'boolean') throw new Error('agent.offer must return isOffered')
+    if (event === 'tool.offer' || event === 'agent.offer') {
+      if (typeof value.isOffered !== 'boolean') throw new Error(`${event} must return isOffered`)
       return
     }
     if (event === 'agent.spawn') {
@@ -2871,7 +3160,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
         : typeof value.model !== 'string') throw new Error('agent.spawn must return model or deny, never both')
       return
     }
-    if (event === 'tool.call') {
+    if (event === 'tool.call' || event === 'tool.run') {
       if (value.deny === undefined) {
         if (!Object.hasOwn(value, 'result')) throw new Error('tool.call must return result or deny')
       } else if (typeof value.deny !== 'string') throw new Error('tool.call deny must be a string')
@@ -2884,6 +3173,10 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
       return
     }
     if (event === 'session.start' && typeof value.cwd !== 'string') throw new Error('session.start must return cwd')
+    if (event === 'session.stop') {
+      if (typeof value.isTurnRunning !== 'boolean') throw new Error('session.stop must return isTurnRunning')
+      return
+    }
     if (event === 'session.end') {
       if (typeof value.sessionId !== 'string') throw new Error('session.end must return sessionId')
       return
@@ -2892,7 +3185,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
     if (event === 'turn.start' && typeof value.turnId !== 'string') throw new Error('turn.start must return turnId')
     if (event === 'turn.complete' && typeof value.text !== 'string') throw new Error('turn.complete must return text')
     if (event === 'prompt.submit' && typeof value.text !== 'string' && typeof value.drop !== 'string') throw new Error('prompt.submit must return text or drop')
-    if (!['tool.call', 'plugin.register', 'session.start', 'engine.create', 'command.run', 'turn.start', 'turn.complete', 'prompt.submit'].includes(event) && !('value' in value) && typeof value.deny !== 'string') {
+    if (!['tool.call', 'tool.run', 'plugin.register', 'session.start', 'engine.create', 'command.run', 'turn.start', 'turn.complete', 'prompt.submit'].includes(event) && !('value' in value) && typeof value.deny !== 'string') {
       throw new Error(`${event} must return value or deny`)
     }
   }
@@ -2984,7 +3277,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
             }
             options.validateResult?.(result, previous)
           },
-          onFailure: (plugin, error) => diagnostic(plugin, event, error),
+          onFailure: (plugin, error) => hookFailed(plugin, event, error),
         })
         let thrown: { error: unknown } | undefined
         for (;;) {
@@ -3034,7 +3327,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
     core: (input: ModInput, signal?: AbortSignal) => Promise<unknown>,
     snapshot: readonly Activation[] = active,
     table: Nouns = nouns,
-    options: ModDispatchOptions & { origin?: ModOrigin; only?: Activation; skipOwner?: Activation; drawing?: number; validateRenderTree?: (tree: unknown) => void; onFailure?: (error: unknown) => void } = {},
+    options: ModDispatchOptions & { origin?: ModOrigin; only?: Activation; skipOwner?: Activation | readonly Activation[]; drawing?: number; projectNext?: (plugin:string, result:unknown) => Promise<unknown>; validateRenderTree?: (tree: unknown) => void; onFailure?: (error: unknown) => void } = {},
   ) {
     if (stopped) throw new Error('Mods runtime disposed')
     // Official 2.1.292 raises filesystem entry paths against the invocation's cwd.
@@ -3046,7 +3339,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
     const combined = combineModModelSignals(options.signal, controller.signal)
     const callerChain = dispatchCallerChain(options, context, event === 'engine.create')
     const origin = dispatchCallerOrigin(callerChain, snapshot, options.origin)
-    const pinsProvider = ['tool.describe', 'command.describe', 'agent.offer', 'agent.spawn'].includes(event)
+    const pinsProvider = ['tool.describe', 'command.describe', 'tool.offer', 'agent.offer', 'agent.spawn'].includes(event)
     const provider = pinsProvider ? structuredClone(input.provider) : undefined
     for (const owner of snapshot) owner.references++
     const dispatchServices = requestServices.getStore() ?? {}
@@ -3062,6 +3355,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
         // host work (a tool, a subagent) that must not inherit the hook's snapshot.
         core: event.startsWith('state.') ? core : (value, coreSignal) => state.outside(() => core(value, coreSignal)),
         signal: combined.signal, origin, callerChain,
+        projectNext: options.projectNext,
         ...(event === 'prompt.edit' ? {budgetMs: promptEditBudgetMs} : {}),
         reportDirectCoreFailure: options.reportDirectCoreFailure,
         onHooks: options.onHooks,
@@ -3072,8 +3366,14 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
           options.validateResult?.(result, nextResults)
         },
         validateInput: (value, received) => {
+          if (event === 'theme.set') validateTheme(value)
+          if (event === 'prompt.paint') validatePromptPaint(value)
+          if (event === 'ui.render' && (input.component === 'Backdrop' || input.component === 'Placed') && !isDeepStrictEqual(value,input))
+            throw new TypeError(`${input.component} render facts cannot be changed`)
           if (event === 'prompt.autocomplete') validatePromptAutocompleteInput(value, received)
           if (event === 'ui.copy') validateModUiCopyArgs(value)
+          if (event === 'ui.cancelNotify') validateNotifyKey(value.key)
+          if (event === 'ui.notify') validateNotifySchedule(value)
           if (event === 'ui.notify' && (typeof value.text !== 'string' || value.title !== undefined && typeof value.title !== 'string'))
             throw new TypeError('ui.notify takes { text, title? } as strings')
           if (event === 'prompt.edit') validatePromptEditInput(value, received)
@@ -3142,7 +3442,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
                       return { decision: value.decision, ...Object.fromEntries(['reason', 'rule', 'hook', 'setting', 'decider'].filter(key => value[key] !== undefined).map(key => [key, value[key]])) }
                     }
                   : options.restoreResult,
-        onFailure: (plugin, error) => { diagnostic(plugin, event, error); options.onFailure?.(error) },
+        onFailure: (plugin, error) => { hookFailed(plugin, event, error); options.onFailure?.(error) },
       }))
       if (event === 'ui.render') {
         const instance = `${String(input.surface)}\0${String(input.component)}\0${String(input.requestId)}`
@@ -3158,11 +3458,28 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
     }
   }
 
+  /** Why the built $ has no event for one of the module's registrations, if so. */
+  function unprovidedEvent(owner: Activation, table: Nouns, owners: ReadonlyMap<string, string>): string | undefined {
+    for (const { event } of owner.environment.registrations) {
+      const negated = event.startsWith('!')
+      const [noun, method] = (negated ? event.slice(1) : event).split('.') as [string, string | undefined]
+      if (method === undefined || engineEventNouns.has(noun)) continue
+      const methods = Object.hasOwn(table, noun) ? table[noun]! : undefined
+      if (method === '*' ? methods && Object.keys(methods).length : methods && Object.hasOwn(methods, method)) continue
+      return negated || method === '*' ? `registered on("${event}"), ${negated ? 'whose negated pattern selects no event' : 'which selects no event'}`
+        : methods ? `registered ${event}, but $.${noun} (${owners.get(noun)}) has no method ${method}`
+        : `registered ${event}, but no loaded plugin provides $.${noun}`
+    }
+    return undefined
+  }
+
   async function build(
     snapshot: Activation[],
     replacements = new Map<Activation, Activation>(),
     refresh?: { previous: readonly Activation[]; changed: ReadonlySet<Activation>; table?: Nouns },
     order: readonly string[] = snapshot.map(owner => owner.declaration.storageId),
+    // A cold start builds $ before every plugin is loaded; a plugin still to come can provide the event.
+    checkRegistrations = true,
   ): Promise<{ modules: Activation[]; table: Nouns }> {
     const previousTable = refresh?.table ?? nouns
     const previousInterface = refresh?.table ? interfaceStates.get(refresh.table)! : lastInterface
@@ -3216,11 +3533,15 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
             to: { value: (input: ModInput, tier: ModTier) => descend(input, tier) },
           }) as ModNext
           const result = await hook.invoke(input, continuation, catching) as Nouns
-          if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Error('engine.create must return an interface')
+          if (!result || typeof result !== 'object')
+            throw Object.assign(new Error(`${owner.declaration.name}: engine.create must return $ ({ ...await next(e), <noun>: { <event>() {} } }), not ${typeof result}`), {name:'HooksError'})
+          if (Array.isArray(result)) throw new Error('engine.create must return an interface')
           if (!called) state.endedBy = owner.declaration.name
           const table: Nouns = Object.create(null)
           for (const [noun, methods] of Object.entries(result)) {
-            if (!methods || typeof methods !== 'object' || Array.isArray(methods)) throw new Error(`Invalid noun ${noun}`)
+            if (!methods || typeof methods !== 'object')
+              throw Object.assign(new Error(`${owner.declaration.name}: $.${noun} must be an object of methods, not ${typeof methods}`), {name:'HooksError'})
+            if (Array.isArray(methods)) throw new Error(`Invalid noun ${noun}`)
             // Ordinary noun objects are cloned across the Worker; their host
             // callable identities survive, while the clock has its own wire tag.
             const inherited = views.find(item => item.noun === noun && (item.view === methods ||
@@ -3229,7 +3550,9 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
             if (inherited) { table[noun] = inherited; continue }
             if (noun === 'plugin') throw new Error('engine.create may not replace plugin identity')
             const entries = Object.entries(methods)
-            if (!entries.every(([, fn]) => typeof fn === 'function')) throw new Error(`Noun ${noun} must contain callable methods`)
+            const [method] = entries.find(([, fn]) => typeof fn !== 'function') ?? []
+            if (method !== undefined)
+              throw Object.assign(new Error(`${owner.declaration.name}: $.${noun}.${method} is not a function; an interface is an object of methods (a value another plugin can call)`), {name:'HooksError'})
             const provider = state.owners.get(noun)
             const legacyTelemetry = noun === 'telemetry' && provider === 'engine' &&
               (owner.declaration.tier === 'builtin' || owner.declaration.tier === 'core')
@@ -3252,10 +3575,12 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
               return [method, wrapped]
             }))
           }
-          for (const [noun, methods] of Object.entries(before)) {
+          for (const [noun, methods] of inOfficialNounOrder(Object.entries(before))) {
             if (Object.hasOwn(result, noun)) continue
-            if (noun === 'telemetry' && owner.declaration.tier === 'user')
-              throw Object.assign(new Error(`${owner.declaration.name}: engine.create withheld $.telemetry, added by core; it runs in the user tier (no managed source vouches for the copy it loaded from), where a plugin adds nouns and withholds none`), {name:'HooksError'})
+            // Official 2.1.329 gives each plugin its own $.plugin outside the fold's table, so none withholds it.
+            if (noun === 'plugin') { table[noun] = methods; continue }
+            if (owner.declaration.tier === 'user')
+              throw Object.assign(new Error(`${owner.declaration.name}: engine.create withheld $.${noun}, added by ${state.owners.get(noun) === 'engine' ? 'core' : state.owners.get(noun)}; it runs in the user tier (no managed source vouches for the copy it loaded from), where a plugin adds nouns and withholds none`), {name:'HooksError'})
             const withholders = state.withheld.get(noun) ?? new Set<string>()
             withholders.add(owner.declaration.name)
             state.withheld.set(noun, withholders)
@@ -3276,9 +3601,24 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
             // Worker death instead abandons this fold and must never become a gate.
             if (failed && !hostDead && !controller.signal.aborted)
               unloadedSteps.set(failed.declaration.storageId, { declaration: failed.declaration, order: [...order] })
-            diagnostic(plugin, 'engine.create', error)
+            // Official 2.1.329 unloads the module and says so as a load failure, its message without the plugin prefix.
+            const message = error instanceof Error ? error.message : String(error)
+            const words = message.startsWith(`${plugin}: `) ? message.slice(plugin.length + 2) : message
+            if (failed && !hostDead) diagnostic(plugin, 'load', `hooks module did not load: engine.create failed (${words})`, undefined, failed.declaration.storageId)
+            else diagnostic(plugin, 'engine.create', error)
           },
         }) as Nouns
+        // Official 2.1.329 unloads a module that registers an event the built $ does not have.
+        for (const owner of failed || !checkRegistrations ? [] : modules) {
+          if (owner.declaration.isNative) continue
+          const reason = unprovidedEvent(owner, table, state.owners)
+          if (!reason) continue
+          failed = owner
+          if (!hostDead && !controller.signal.aborted)
+            unloadedSteps.set(owner.declaration.storageId, { declaration: owner.declaration, order: [...order] })
+          diagnostic(owner.declaration.name, 'load', `hooks module did not load: the $ build failed (${reason})`, undefined, owner.declaration.storageId)
+          break
+        }
         if (!failed) {
           for (const owner of modules) unloadedSteps.delete(owner.declaration.storageId)
           return { modules, table }
@@ -3291,7 +3631,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
   }
 
   const uiSurfaces: readonly ModRenderSurface[] = ['terminal', 'desktop', 'mobile', 'vscode']
-  const uiComponents: readonly ModRenderComponent[] = ['AskUserQuestion', 'UserMessage', 'AssistantMessage', 'ToolUse', 'ToolResult', 'ToolGroup', 'ToolProgress', 'CommandOutput', 'Spinner', 'TurnDuration', 'InfoNotice', 'SessionMode', 'PromptHint', 'AbovePrompt', 'Pane']
+  const uiComponents: readonly ModRenderComponent[] = ['AskUserQuestion', 'UserMessage', 'AssistantMessage', 'ToolUse', 'ToolResult', 'ToolGroup', 'ToolProgress', 'CommandOutput', 'Spinner', 'TurnDuration', 'InfoNotice', 'SessionMode', 'PromptHint', 'AbovePrompt', 'Pane', 'AbovePromptList', 'AgentRow', 'ContextMenu', 'Placed', 'Backdrop']
 
   async function composeUiTables(snapshot: readonly Activation[], table: Nouns) {
     const composed = new Map<ModEnvironment, ReadonlyMap<string, object>>()
@@ -3326,7 +3666,8 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
     return composed
   }
 
-  async function admit(candidate: ModDeclaration, judges: readonly Activation[], table: Nouns) {
+  // `asked` already let the candidate in: they are not asked again, but stay in the call's snapshot.
+  async function admit(candidate: ModDeclaration, judges: readonly Activation[], table: Nouns, asked?: readonly Activation[]) {
     const result = await dispatch('plugin.register', {
       name: candidate.name, tier: candidate.tier, root: candidate.pluginRoot, provenance: candidate.storageId,
       ...(candidate.version === undefined ? {} : { version: candidate.version }),
@@ -3335,14 +3676,15 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
         ...(candidate.env ? { env: candidate.env } : {}),
         ...(candidate.state ? { state: candidate.state } : {}),
       },
-    }, async () => ({ allow: true }), judges, table) as { allow?: true; refuse?: string }
+    }, async () => ({ allow: true }), judges, table, asked ? { skipOwner: asked } : {}) as { allow?: true; refuse?: string }
     return result.refuse
   }
 
-  function judgesFor(candidate: ModDeclaration, before: readonly Activation[], after: readonly Activation[]) {
-    const eligible = before.filter(judge => judge.state === 'active' && (candidate.tier === 'user' || judge.declaration.tier !== 'user'))
+  function judgesFor(candidate: ModDeclaration, before: readonly Activation[], after: readonly Activation[], unadmitted?: { has(owner: Activation): boolean }) {
+    const live = (judge: Activation) => judge.state === 'active' || unadmitted?.has(judge)
+    const eligible = before.filter(judge => live(judge) && (candidate.tier === 'user' || judge.declaration.tier !== 'user'))
     if (candidate.isNative) return eligible.filter(judge => judge.declaration.isNative)
-    return [...eligible, ...after.filter(judge => judge.state === 'active' && (candidate.tier === 'user' ? judge.declaration.tier !== 'user' : judge.declaration.isNative))]
+    return [...eligible, ...after.filter(judge => live(judge) && (candidate.tier === 'user' ? judge.declaration.tier !== 'user' : judge.declaration.isNative))]
   }
 
   async function publish(
@@ -3416,6 +3758,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
       for (const owner of active) owner.engineScope = { snapshot: active, table: built.table }
       const commandsChanged = nouns !== built.table
       if (nouns !== built.table) {
+        toolOfferCache = { value: new WeakMap() }
         descriptionCache = { value: new WeakMap() }
         sectionCache = new Map()
         attachmentCache = new Map()
@@ -3458,7 +3801,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
     if (staleDrawings && !stopped) await ui.render(services.uiPresentation?.())
   }
 
-  async function reconcile(inputs: ModPluginInput[], recoveringOwners?: ReadonlySet<string>) {
+  async function reconcile(inputs: ModPluginInput[], recoveringOwners?: ReadonlySet<string>, reloading?: ReadonlySet<string>) {
     if (recoveringOwners === undefined) unattributedCrashes = 0
     if (hostDead) {
       host = createModEnvironmentHost({ onDied: workerDied, onError: asynchronousError })
@@ -3508,7 +3851,8 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
     }
     for (const input of inputs.filter(input => !recoveringOwners || recoveringOwners.has(input.storageId))) {
       try {
-        const declaration = recoveringOwners
+        if (input.loadError && !recoveringOwners) throw new Error(input.loadError)
+        const declaration = recoveringOwners || (input.keepLoaded && knownArgs.has(input.storageId))
           ? knownArgs.get(input.storageId)
           : getNativeModDeclaration(input) ?? getShippedBuiltinModDeclaration(input) ?? await loadModDeclarationCached(input)
         if (!declaration) continue
@@ -3521,9 +3865,20 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
         ensureLive()
         const old = active.find(owner => owner.declaration.storageId === input.storageId)
         if (!old) failGuard(input)
-        diagnostic(input.name, old ? 'reload' : 'load', old ? `The previous version stays loaded: ${error instanceof Error ? error.message : error}` : error)
+        loadFailed(input, error, Boolean(old))
       }
     }
+    // Official 2.1.329 session.start: a reload runs changed modules only, all of them if a changed one hooks
+    // engine.create or plugin.register before or after the change (measured: an unchanged module's hooks do not count).
+    // A module whose folder is gone (keepLoaded) has nothing to load again and stays as it is.
+    const foldsEveryModule = (events: readonly string[]) =>
+      events.some(event => ['engine.create', 'plugin.register'].some(name => matchesModEventPattern(event, name)))
+    if (!recoveringOwners && active.some(owner => {
+      const next = [...scanned].find(([input]) => input.storageId === owner.declaration.storageId)?.[1]
+      return next !== undefined && (reloading?.has(owner.declaration.storageId) || !sameModDeclaration(owner.declaration, next)) &&
+        (foldsEveryModule(owner.environment.registrations.map(registration => registration.event)) || foldsEveryModule(next.events))
+    }))
+      reloading = new Set([...reloading ?? [], ...inputs.filter(input => !input.keepLoaded && active.some(owner => owner.declaration.storageId === input.storageId)).map(input => input.storageId)])
     const ordered = [...scanned.keys()].sort((a, b) => seatOrder({ declaration: scanned.get(a)! }, { declaration: scanned.get(b)! }))
     const foldOrder = ordered.map(input => input.storageId)
     const gated = new Set(ordered.flatMap(input => {
@@ -3535,7 +3890,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
     if (!recoveringOwners) {
       const pending = ordered.filter(input => !gated.has(input.storageId))
       const kept = active.filter(owner => !gated.has(owner.declaration.storageId))
-      const unchanged = !releasedWithholding && previouslyKnown.every(id => wanted.has(id)) &&
+      const unchanged = !releasedWithholding && !reloading?.size && previouslyKnown.every(id => wanted.has(id)) &&
         pending.length === kept.length && pending.every((input, index) =>
           input.storageId === kept[index]!.declaration.storageId && sameModDeclaration(kept[index]!.declaration, scanned.get(input)!))
       if (!unchanged) gated.clear()
@@ -3545,30 +3900,43 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
       const rank = (declaration: ModDeclaration) => declaration.isNative ? 0 : declaration.tier !== 'user' ? 1 : 2
       loading.sort((a, b) => rank(scanned.get(a)!) - rank(scanned.get(b)!) || seatOrder({ declaration: scanned.get(a)! }, { declaration: scanned.get(b)! }))
     }
-    async function buildBootstrap() {
+    // Loaded on a cold start before every judge could be asked; barred from the host until judged.
+    // The value lists the judges that already let the plugin in.
+    const unadmitted = new Map<Activation, readonly Activation[]>()
+    let registrationsChecked = false
+    async function buildBootstrap(isLast = false) {
       const changed = new Set(candidates.filter(owner => !bootstrap?.modules.includes(owner)))
-      if (bootstrap && !changed.size) return
+      const removed = bootstrap?.modules.some(owner => !candidates.includes(owner))
+      if (bootstrap && !changed.size && !removed && (!isLast || registrationsChecked)) return
       // Keep newly admitted providers barred during their own bootstrap fold.
       for (const owner of changed) owner.state = 'candidate'
       bootstrap = await build([...candidates].sort(seatOrder), replacements, bootstrap && {
         previous: bootstrap.modules, changed, table: bootstrap.table,
-      }, foldOrder)
+      }, foldOrder, isLast)
+      registrationsChecked = isLast
       ensureLive()
       candidates = [...bootstrap.modules]
-      for (const owner of candidates) owner.state = 'active'
+      for (const owner of candidates) owner.state = unadmitted.has(owner) ? 'candidate' : 'active'
     }
-    for (const input of loading) {
+    const judgesPlugins = (owner: Activation) => owner.environment.registrations.some(registration => matchesModEventPattern(registration.event, 'plugin.register'))
+    const refuse = (input: ModPluginInput, name: string, refusal: string) => {
+      failGuard(input)
+      knownArgs.delete(input.storageId)
+      unloadedSteps.delete(input.storageId)
+      diagnostic(name, 'admission', refusal)
+    }
+    const load = async (input: ModPluginInput) => {
       const old = candidates.find(owner => owner.declaration.storageId === input.storageId)
       if (guardFailed && (input.tier ?? 'user') === 'user') {
         if (old) withdraw(old)
         diagnostic(input.name, 'guard', 'Managed Mods protection is not loaded; this user Mod stands down')
-        continue
+        return
       }
       let suggestionSuspended = false
       try {
         const declaration = scanned.get(input) ?? getNativeModDeclaration(input) ?? getShippedBuiltinModDeclaration(input) ?? await loadModDeclarationCached(input)
         const refreshDeclarations = async () => {
-          if (declaration.isNative || declaration.tier === 'builtin') return
+          if (declaration.isNative || declaration.tier === 'builtin' || input.keepLoaded) return
           try {
             const project = await ensureModDeclarations(
               declaration.pluginRoot, typeof MACRO !== 'undefined' ? MACRO.VERSION : '0.0.0-dev',
@@ -3581,31 +3949,35 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
           }
         }
         ensureLive()
-        if (old && sameModDeclaration(old.declaration, declaration)) {
+        if (old && !reloading?.has(input.storageId) && sameModDeclaration(old.declaration, declaration)) {
           await refreshDeclarations()
           ensureLive()
-          continue
+          return
         }
         if (old) {
           old.suggestionEligible = false
           suggestionSuspended = true
         }
+        let unsettled: readonly Activation[] | undefined
         {
           const seats = [...(cold ? candidates : active).filter(owner => owner !== old), { declaration }].sort(seatOrder)
           const position = seats.findIndex(owner => owner.declaration === declaration)
-          let judges = judgesFor(declaration, seats.slice(0, position) as Activation[], seats.slice(position + 1) as Activation[])
-          if (cold && judges.some(owner => owner.environment.registrations.some(registration => matchesModEventPattern(registration.event, 'plugin.register')))) {
+          let judges = judgesFor(declaration, seats.slice(0, position) as Activation[], seats.slice(position + 1) as Activation[], unadmitted)
+          if (cold && judges.some(judgesPlugins)) {
             await buildBootstrap()
-            judges = judges.filter(owner => candidates.includes(owner))
+            // Official 2.1.329 judges plugins after it loaded all of them and validated every module's
+            // registrations. A judge that may still be unloaded for an unprovided event, or refused itself,
+            // cannot refuse this plugin yet: the plugin loads and is judged after the last build, below.
+            const settled = judges.filter(owner => candidates.includes(owner) && !unadmitted.has(owner) &&
+              !(judgesPlugins(owner) && unprovidedEvent(owner, bootstrap!.table, new Map())))
+            if (judges.some(owner => candidates.includes(owner) && !settled.includes(owner) && judgesPlugins(owner))) unsettled = settled
+            judges = settled
           }
           const refusal = await admit(declaration, judges, bootstrap?.table ?? nouns)
           if (refusal !== undefined) {
             if (old) withdraw(old)
-            failGuard(input)
-            knownArgs.delete(input.storageId)
-            unloadedSteps.delete(input.storageId)
-            diagnostic(declaration.name, 'admission', refusal)
-            continue
+            refuse(input, declaration.name, refusal)
+            return
           }
         }
         await refreshDeclarations()
@@ -3634,6 +4006,10 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
         }
         if (old) candidates.splice(candidates.indexOf(old), 1, candidate)
         else candidates.push(candidate)
+        if (unsettled) {
+          unadmitted.set(candidate, unsettled)
+          candidate.state = 'candidate'
+        }
         if (old) replacements.set(candidate, old)
       } catch (error) {
         if (suggestionSuspended && old && active.includes(old)) {
@@ -3642,8 +4018,29 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
         ensureLive()
         // A retained previous version still guards the user tier.
         if (!old) failGuard(input)
-        diagnostic(input.name, old ? 'reload' : 'load', old ? `The previous version stays loaded: ${error instanceof Error ? error.message : error}` : error)
+        loadFailed(input, error, Boolean(old))
       }
+    }
+    for (const input of loading) await load(input)
+    if (unadmitted.size) {
+      await buildBootstrap(true)
+      for (const input of loading) {
+        const owner = candidates.find(owner => owner.declaration.storageId === input.storageId)
+        const asked = owner && unadmitted.get(owner)
+        if (!owner || !asked) continue
+        unadmitted.delete(owner)
+        const seats = [...candidates].sort(seatOrder)
+        const position = seats.indexOf(owner)
+        const refusal = await admit(owner.declaration, judgesFor(owner.declaration, seats.slice(0, position), seats.slice(position + 1)), bootstrap!.table, asked)
+        ensureLive()
+        if (refusal === undefined) {
+          owner.state = 'active'
+          continue
+        }
+        withdraw(owner)
+        refuse(input, owner.declaration.name, refusal)
+      }
+      unadmitted.clear()
     }
     candidates.sort(seatOrder)
     if (!releasedWithholding && candidates.length === previous.length && candidates.every((owner, index) => owner === previous[index])) {
@@ -3653,7 +4050,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
     }
     const changed = new Set(candidates.filter(owner => !previous.includes(owner)))
     const refresh = previous.length ? { previous, changed } : undefined
-    if (cold) await buildBootstrap()
+    if (cold) await buildBootstrap(true)
     const built = cold ? bootstrap! : await build(candidates, replacements, refresh, foldOrder)
     ensureLive()
     for (const owner of built.modules) owner.state = 'active'
@@ -3681,6 +4078,10 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
     for (const [noun, owners] of lastInterface.withheld) crashedWithholders.set(noun, new Set(owners))
     for (const owner of activations) {
       owner.state = 'disposed'
+      clients.invalidatePlugin?.(owner.declaration.name)
+      for (const [id, entry] of clientOwners) {
+        if (entry.participant === owner) clientOwners.delete(id)
+      }
       void releaseUi(owner).catch(error => diagnostic(owner.declaration.name, 'ui.close', error))
       commands.release(owner)
       tools.release(owner)
@@ -3719,10 +4120,21 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
           catch (error) { if (stopped || !recoveryRequested) throw error }
           if (!recoveryRequested || stopped) break
         }
+        const staleDrawings = [...drawings.values()].some(lease =>
+          lease.snapshot.length !== active.length ||
+          lease.snapshot.some((owner, index) => owner !== active[index]))
+        if (staleDrawings && !stopped) await ui.render(services.uiPresentation?.())
       } finally { recovering = false; currentRecovery = undefined }
     })
     workerRecoveries.set(error, currentRecovery)
     void currentRecovery.catch(error => diagnostic('engine', 'recovery', error))
+  }
+
+  /** The request's own host when it is the target's, else the target's registered host, else the session's. */
+  function agentCallHost(agentId: string | undefined) {
+    const serving = (host: ReturnType<NonNullable<ModRequestServices['toolHost']>> | undefined) => host?.serves?.(agentId) === false ? undefined : host
+    const held = agentToolHosts.get(agentId ?? '')
+    return serving(requestServices.getStore()?.toolHost?.()) ?? held?.live[0]?.(false) ?? held?.resting?.(true) ?? serving(services.toolHost?.())
   }
 
   function capture(hostServices: ModRequestServices = {}): ModSnapshot {
@@ -3738,6 +4150,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
       const owner = tools.ownerOf(tool) as Activation
       return [tool, { plugin: owner.declaration.name, tier: owner.declaration.tier }] as const
     }))
+    const offers = toolOfferCache
     const descriptions = descriptionCache
     const sections = sectionCache
     const attachments = attachmentCache
@@ -3748,6 +4161,8 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
     return {
       toolNotices,
       toolOrigin: tool => toolOrigins.get(tool),
+      agentReportWarnings,
+      get toolOffers() { return offers.value },
       get toolDescriptions() { return descriptions.value },
       get promptSections() { return sections },
       get promptAttachments() { return attachments },
@@ -3974,12 +4389,44 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
     invalidatePromptContext,
     measure,
     endSession,
+    async notifySessionStop(isTurnRunning: boolean): Promise<void> {
+      stoppedSinceInput = true
+      // Before the turn's abort lets the queue drain them (2.1.329).
+      removeInputDiscardedByStop()
+      if (!runtime.hasHooks('session.stop')) return
+      const input = { isTurnRunning }
+      try {
+        await dispatch('session.stop', input, async () => input, active, nouns)
+      } catch (error) {
+        diagnostic('engine', 'session.stop', error)
+      }
+    },
+    /** The person sent input (composer, SDK or bridge): plugins may queue input again. */
+    notePersonInput(): void {
+      stoppedSinceInput = false
+    },
     tools,
     agents,
     commands,
     config,
     isDiffOwned,
     /** Trusted SDK transport roster; not an author capability. */
+    placed,
+    theme: {props:theme.props,subscribe:theme.subscribe,
+      drawingSurfaces:() => [...new Set([...attachedClients.values()].filter(c => c.draws?.includes('Theme')).map(c => c.surface)
+        .filter((s): s is 'desktop' | 'mobile' => s === 'desktop' || s === 'mobile'))],
+      hearsPointer:(plugin:unknown) => active.find(owner => owner.declaration.name === plugin)?.environment.registrations.some(r => matchesModEventPattern(r.event,'ui.pointer')) === true,
+    },
+    async themePointer(plugin:string, surface:string, data:unknown) {
+      const props = theme.props('backdrop'), point = data as ModInput | null
+      const owner = active.find(item => item.declaration.name === plugin)
+      if (!owner || props.plugin !== plugin || !['desktop','mobile'].includes(surface) || point?.type !== 'click' ||
+          ![point.x,point.y].every(v => typeof v === 'number' && v >= 0 && v <= 1)) return false
+      const input = {surface,component:'Backdrop',requestId:'backdrop',scene:props.scene,type:'click',x:Math.round(Number(point.x)*64)/64,y:Math.round(Number(point.y)*64)/64}
+      await dispatch('ui.pointer',input,async () => ({}),active,nouns,{only:owner,
+        origin:{plugin:'client',tier:owner.declaration.tier}, validateInput:value => {if (!isDeepStrictEqual(value,input)) throw new TypeError('ui.pointer fields cannot be changed')}})
+      return true
+    },
     remoteScroll,
     remoteFocus,
     remotePrompt,
@@ -4072,6 +4519,25 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
     renderHooks,
     get activePublicTurnId(): string | undefined { return publicTurn?.turnId },
     currentTurn: (agentId?: string) => turns.current(agentId),
+    /** Makes an agent's tools reachable by `$.agent.call` from any request; the release leaves it resting. */
+    registerAgentToolHost(agentId: string | undefined, host: AgentToolHost): () => void {
+      const key = agentId ?? ''
+      let held = agentToolHosts.get(key)
+      if (!held) agentToolHosts.set(key, held = { live: [] })
+      const hosts = held
+      hosts.live.push(host)
+      return () => {
+        const index = hosts.live.indexOf(host)
+        if (index < 0 || agentToolHosts.get(key) !== hosts) return
+        hosts.live.splice(index, 1)
+        if (hosts.live.length) return
+        hosts.resting = host
+        agentToolHosts.delete(key)
+        agentToolHosts.set(key, hosts)
+        const resting = [...agentToolHosts].filter(([id, held]) => id && !held.live.length)
+        for (const [id] of resting.slice(0, Math.max(0, resting.length - MAX_RESTING_AGENT_TOOL_HOSTS))) agentToolHosts.delete(id)
+      }
+    },
     /** Resolves once turns ended early by a turn.complete hook's queued input have finished their completion. */
     settleTurns: async (): Promise<void> => { await Promise.all([...settlingTurns]) },
     beginAgentTurn(agentId: string): ModRegisteredTurn | undefined {
@@ -4082,7 +4548,8 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
     beginPublicTurn(turnId: string, abort?: () => void): () => void {
       return beginRegisteredTurn(turnId, undefined, abort).release
     },
-    reconcile: (inputs: ModPluginInput[]) => enqueue(() => reconcile(inputs)).catch(error => {
+    /** `reloading` names the storage ids to load again even when their declaration is unchanged. */
+    reconcile: (inputs: ModPluginInput[], reloading?: ReadonlySet<string>) => enqueue(() => reconcile(inputs, undefined, reloading)).catch(error => {
       const recovery = error instanceof Error ? workerRecoveries.get(error) : undefined
       if (recovery) return recovery
       throw error
@@ -4092,7 +4559,11 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
         next[key as keyof ModBinding] === binding![key as keyof ModBinding],
       )) return
       if (ending || binding?.sessionId !== next.sessionId) {
+        agentReportWarnings = new Map()
+        agentToolHosts.clear()
         retireTurns()
+        theme.clear()
+        placed.reset()
         conversations.clear()
         excludedConversations.clear()
         forkSnapshot = null
@@ -4102,6 +4573,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
           for (const owner of active)
             services.prompt?.()?.clearSuggestion?.(owner.suggestionOwner)
         }
+        toolOfferCache = { value: new WeakMap() }
         await measurements.reset()
         ending = undefined
         commands.invalidateDescriptions()
@@ -4115,6 +4587,11 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
     }),
     stream: (event: 'turn.step' | 'process.spawn', input: ModInput, core: (input: ModInput, signal?: AbortSignal) => AsyncGenerator<unknown, unknown>, options?: ModDispatchOptions) => stream(event, input, core, active, nouns, options),
     dispatch: (event: string, input: ModInput, core: (input: ModInput, signal?: AbortSignal) => Promise<unknown>, options?: ModDispatchOptions) => dispatch(event, input, core, active, nouns, options),
+    /** The loaded activation of a plugin, its module files and the events it hooks, in registration order. */
+    loaded(storageId: string): { activation: string; modules: string[]; events: string[] } | undefined {
+      const owner = active.find(owner => owner.declaration.storageId === storageId)
+      return owner && { activation: owner.suggestionOwner, modules: owner.declaration.modules.map(module => module.path), events: [...new Set(owner.environment.registrations.map(registration => registration.event))] }
+    },
     hasHooks: (event: string, known?: Record<string, unknown>) => [...hostHooks].some(hook => matchesModEventPattern(hook.registration.event, event) && matchesModMatcherKeys(hook.registration.matcher, known)) || active.some(owner => owner.environment.registrations.some(registration => matchesModEventPattern(registration.event, event) && matchesModMatcherKeys(registration.matcher, known))),
     dispose(): Promise<void> {
       if (disposal) return disposal

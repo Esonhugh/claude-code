@@ -15,10 +15,11 @@ import { createModClientRealm, copyModClientData } from './clientRealm.js'
 import { isModBroadEventPattern, EMPTY_MOD_EVENT_PATTERN_ERROR, isModEventPattern, matchesModEventPattern, normalizeModMatcher } from './matcher.js'
 import { createModWebRealm } from './webRealm.js'
 import { modStateLibrarySource } from './stateLibrary.js'
+import { createModWasmSandbox, modWasmSharedMemoryReason } from './wasm.js'
 
 // This bootstrap runs in the VM realm. The bridge accepts and returns strings;
 // neither a host object nor a host function is returned to plugin code.
-const bootstrap = `((bridge, invokeUi, isProxy, isPromise, plugin, environment, readBudget, currentInvocation) => {
+const bootstrap = `((bridge, invokeUi, isProxy, isPromise, plugin, environment, readBudget, currentInvocation, debugLog, wasm) => {
   const normalizeStateValue = value => {
     let text;
     try { text = JSON.stringify(value); }
@@ -46,7 +47,10 @@ const bootstrap = `((bridge, invokeUi, isProxy, isPromise, plugin, environment, 
     if (value && typeof value === 'object') return {type:'object', entries:Object.entries(value).map(([key,item]) => [key,matcherWire(item)])};
     return {type:'value', value};
   };
-  Object.defineProperties(globalThis, { h: {value:uiRealm.h}, Fragment: {value:uiRealm.Fragment} });
+  Object.defineProperties(globalThis, {
+    h: {value:uiRealm.h}, Fragment: {value:uiRealm.Fragment},
+    console: {value:Object.freeze({error: (...args) => { debugLog(args.map(String).join(' ')); }})},
+  });
   const drawings = new Map();
   const drawingCallbacks = new WeakMap();
   const keepDrawingCallback = (callback, handles, allocated) => {
@@ -61,6 +65,8 @@ const bootstrap = `((bridge, invokeUi, isProxy, isPromise, plugin, environment, 
   let uiAllowed = true;
   let uiTables = new Map();
   let uiTablesText = '[]';
+  // Official 2.1.329 gives each method it hands a module a null prototype: $.clock.after(...).cancel.call is undefined.
+  const method = (fn, frozen = true) => { Object.setPrototypeOf(fn, null); return frozen ? Object.freeze(fn) : fn; };
   const functions = new Map();
   const wires = new WeakMap();
   const hostFunctions = new Map();
@@ -170,7 +176,10 @@ const bootstrap = `((bridge, invokeUi, isProxy, isPromise, plugin, environment, 
     if (wire.type === 'array') { const value = wire.values.map(v => decode(v, invocation, mutable)); return mutable ? value : Object.freeze(value); }
     if (wire.type === 'object') { const value = Object.fromEntries(wire.entries.map(([k,v]) => [k, decode(v, invocation, mutable)])); return mutable ? value : Object.freeze(value); }
     if (wire.type === 'engine') {
-      if (!engines.has(wire.id)) engines.set(wire.id, decode(wire.value, invocation));
+      // Official 2.1.329 gives $ and each noun a null prototype: $.clock.constructor is undefined, not Object.
+      const table = entries => Object.freeze(Object.assign(Object.create(null), Object.fromEntries(entries)));
+      const noun = value => value.type === 'object' ? table(value.entries.map(([k,v]) => [k, decode(v, invocation)])) : decode(value, invocation);
+      if (!engines.has(wire.id)) engines.set(wire.id, wire.value.type === 'object' ? table(wire.value.entries.map(([k,v]) => [k, noun(v)])) : decode(wire.value, invocation));
       return engines.get(wire.id);
     }
     if (wire.type === 'function') {
@@ -215,44 +224,44 @@ const bootstrap = `((bridge, invokeUi, isProxy, isPromise, plugin, environment, 
       const status = methods.status;
       const toast = methods.toast;
       const copy = methods.copy;
-      if (notice) methods.notice = Object.freeze((tool_use_id, text) => {
+      if (notice) methods.notice = method((tool_use_id, text) => {
         notice(tool_use_id, text).catch(error => report(error, 'ui.notice'));
       });
-      if (log) methods.log = Object.freeze((text, options = {}) => {
+      if (log) methods.log = method((text, options = {}) => {
         log(String(text), {to: options?.to ?? 'transcript'}).catch(error => report(error, 'ui.log'));
       });
-      if (status) methods.status = Object.freeze(text => {
+      if (status) methods.status = method(text => {
         status(text === undefined || text === null ? undefined : String(text)).catch(error => report(error, 'ui.status'));
       });
-      if (toast) methods.toast = Object.freeze((text, options = {}) => {
+      if (toast) methods.toast = method((text, options = {}) => {
         toast(String(text), {...typeof options.timeoutMs === 'number' && {timeoutMs: options.timeoutMs}}).catch(error => report(error, 'ui.toast'));
       });
-      if (copy) methods.copy = Object.freeze(input => copy({text:input?.text,...input?.surface !== undefined && {surface:input.surface}}));
-      if (panes) methods.panes = Object.freeze(async () =>
+      if (copy) methods.copy = method(input => copy({text:input?.text,...input?.surface !== undefined && {surface:input.surface}}));
+      if (panes) methods.panes = method(async () =>
         decode(encode(await panes()), invocation, true));
-      if (invalidate) methods.invalidate = Object.freeze(event => {
+      if (invalidate) methods.invalidate = method(event => {
         invalidate(event).catch(error => report(error, 'ui.invalidate'));
       });
-      if (scroll) methods.scroll = input => scroll({
+      if (scroll) methods.scroll = method(input => scroll({
         to: input?.to,
         ...(input?.in !== undefined && {in:input.in}),
         ...(input?.block !== undefined && {block:input.block}),
-      });
-      if (focus) methods.focus = input => focus({requestId:input?.requestId, key:input?.key});
-      if (blit) methods.blit = input => blit({
+      }), false);
+      if (focus) methods.focus = method(input => focus({requestId:input?.requestId, key:input?.key}), false);
+      if (blit) methods.blit = method(input => blit({
         requestId:input?.requestId,
         key:input?.key,
         ...(input?.cells !== undefined && {cells:input.cells}),
         ...(input?.source !== undefined && {source:input.source}),
         ...(input?.columns !== undefined && {columns:input.columns}),
         ...(input?.rows !== undefined && {rows:input.rows}),
-      });
-      const ui = Object.freeze({...methods, resolve: Object.freeze(input => {
+      }), false);
+      const ui = Object.freeze(Object.assign(Object.create(null), {...methods, resolve: method(input => {
         if (disposed) throw Error('Module environment unloaded');
         if (!uiAllowed) throw Error('Module capability ui.resolve was withdrawn');
         const key = input && typeof input === 'object' ? input.surface + ':' + input.component : '';
         return uiTables.get(key) ?? uiRealm.resolve(input);
-      })});
+      })}));
       wires.set(ui, wire);
       return ui;
     }
@@ -310,9 +319,9 @@ const bootstrap = `((bridge, invokeUi, isProxy, isPromise, plugin, environment, 
           });
         };
         timers.set(id, stop); run();
-        return Object.freeze({ cancel: stop });
+        return Object.freeze(Object.assign(Object.create(null), { cancel: method(stop, false) }));
       };
-      const clock = Object.freeze({ now, sleep: Object.freeze(sleep), after: Object.freeze((ms, callback) => schedule('after', ms, callback)), every: Object.freeze((ms, callback) => schedule('every', ms, callback)) });
+      const clock = Object.freeze(Object.assign(Object.create(null), { now, sleep: method(sleep), after: method((ms, callback) => schedule('after', ms, callback)), every: method((ms, callback) => schedule('every', ms, callback)) }));
       wires.set(clock, wire);
       return clock;
     }
@@ -340,18 +349,25 @@ const bootstrap = `((bridge, invokeUi, isProxy, isPromise, plugin, environment, 
           pending.set(call, { resolve, reject, invocation:currentInvocation() ?? invocation, modelMethod:wire.modelMethod, mutableResult:wire.mutableResult });
           try {
             if (wire.storeMethod === 'set') {
-              const text = JSON.stringify(args[1]);
-              if (text === undefined) throw TypeError('value must be JSON data');
-              if (text.length > 4194304) throw RangeError('Store value exceeds 4194304 characters');
+              const refuse = message => Object.assign(Error(plugin + ': $.store.set: ' + message), {name:'HooksError'});
+              let text;
+              try { text = JSON.stringify(args[1]); }
+              catch (error) { throw refuse('value is not JSON data (' + (error instanceof Error ? error.message : String(error)) + ')'); }
+              if (typeof text !== 'string') throw refuse('value is not JSON data (' + (args[1] === undefined ? 'undefined' : 'a ' + typeof args[1]) + ')');
+              if (text.length > 4194304) throw refuse('the value is ' + text.length + ' characters, over the 4194304 limit');
               args[1] = JSON.parse(text);
             }
             if (wire.storeMethod && (typeof args[0] !== 'string' || args[0] === ''))
-              throw TypeError('key must be a nonempty string');
+              throw Object.assign(Error(plugin + ': $.store.' + wire.storeMethod + ' takes a non-empty string key'), {name:'HooksError'});
             let modelAborted, modelAbortReason;
-            if (wire.modelMethod === 'complete') {
+            const signalled = wire.modelMethod === 'complete' || wire.signalOption !== undefined;
+            if (signalled) {
               const signal = args[1]?.signal;
-              if (signal !== undefined && signal !== null && (typeof signal !== 'object' || !('aborted' in signal) || typeof signal.addEventListener !== 'function' || typeof signal.removeEventListener !== 'function'))
-                throw Object.assign(Error(plugin + ': options.signal must be an AbortSignal'), {name:'HooksError'});
+              // Official 2.1.329 refuses a null signal on $.agent.call (measured); model.complete keeps passing over one.
+              const notSignal = signal === null ? wire.signalOption !== undefined
+                : signal !== undefined && (typeof signal !== 'object' || !('aborted' in signal) || typeof signal.addEventListener !== 'function' || typeof signal.removeEventListener !== 'function');
+              if (notSignal)
+                throw Object.assign(Error(plugin + ': ' + (wire.signalOption ? '$.' + wire.signalOption + ' ' : '') + 'options.signal must be an AbortSignal'), {name:'HooksError'});
               const reason = () => {
                 const value = signal?.reason;
                 return value instanceof Error ? {name:value.name,message:value.message}
@@ -364,7 +380,7 @@ const bootstrap = `((bridge, invokeUi, isProxy, isPromise, plugin, environment, 
               if (modelAborted) modelAbortReason = reason();
               args = [args[0]];
             }
-            bridge(JSON.stringify({ call, invocation, handle: wire.id, args: args.map(v => encode(v)), ...(wire.modelMethod === 'complete' ? {modelAborted,modelAbortReason} : {}) }));
+            bridge(JSON.stringify({ call, invocation, handle: wire.id, args: args.map(v => encode(v)), ...(signalled ? {modelAborted,modelAbortReason} : {}) }));
           } catch (error) { pending.delete(call); reject(error); }
         });
         return result.finally(() => cleanup?.());
@@ -394,9 +410,18 @@ const bootstrap = `((bridge, invokeUi, isProxy, isPromise, plugin, environment, 
         if (signal?.aborted === true) return abortedModelComplete;
         try { return await invokeHost(normalizeModelComplete(request), {signal}); }
         catch (error) { if (Boolean(signal?.aborted)) return abortedModelComplete; throw error; }
+      } : wire.wasmMethod === 'compile' ? async source => {
+        if (!wasm) throw Error('Module capability wasm.compile is absent from scan');
+        // Bytes are copied as the call is made; the module compiles in this environment.
+        const answer = await invokeHost(typeof source === 'string' ? {path:source} : {base64:wasm.encode(wasm.copyOf(source))});
+        if (typeof answer?.base64 !== 'string') throw Error('Invalid wasm.compile answer');
+        if (disposed) throw Error('Module environment unloaded');
+        const module = await wasm.compile(answer.base64);
+        if (disposed) throw Error('Module environment unloaded');
+        return module;
       } : invokeHost;
       hostFunctions.set(wire.id, proxy); wires.set(proxy, wire);
-      return Object.freeze(proxy);
+      return method(proxy);
     }
     throw Error('Invalid module wire value');
   };
@@ -408,26 +433,25 @@ const bootstrap = `((bridge, invokeUi, isProxy, isPromise, plugin, environment, 
     return value;
   };
   const asyncGeneratorPrototype = Object.getPrototypeOf(async function* () {});
-  const generatorPrototype = Object.getPrototypeOf(function* () {});
   const checkHandler = (event, handler) => {
     if (typeof handler !== 'function' || isProxy(handler)) throw Error('Invalid hook handler');
     const prototype = Object.getPrototypeOf(handler);
     if (event === 'turn.step' || event === 'process.spawn') {
       if (prototype !== asyncGeneratorPrototype) throw Error(event + ' handlers must be async generators');
-    } else if (prototype === asyncGeneratorPrototype || prototype === generatorPrototype) throw Error('Generator hooks require exact turn.step or process.spawn');
+    } else if (prototype === asyncGeneratorPrototype) throw Error('Generator hooks require exact turn.step or process.spawn');
   };
   function on(event, matcher, handler) {
     if (!registering) throw Error('on() is only available during register()');
     if (typeof matcher === 'function') { handler = matcher; matcher = undefined; }
     const reserved = new Set(['__proto__', 'prototype', 'constructor']);
-    const core = new Set(['engine', 'plugin', 'session', 'tool', 'clock', 'command', 'config', 'agent', 'mcp', 'prompt', 'model', 'turn', 'ui', 'fs', 'http', 'process', 'store', 'state', 'settings', 'env']);
-    const supported = new Set(['engine.create', 'plugin.register', 'session.start', 'session.end', 'session.receive', 'session.send', 'session.compact', 'session.append', 'session.attach', 'session.detach', 'session.measure', 'tool.call', 'tool.check', 'clock.now', 'clock.sleep', 'clock.after', 'clock.every',
+    const core = new Set(['engine', 'plugin', 'session', 'tool', 'clock', 'command', 'config', 'agent', 'mcp', 'prompt', 'model', 'turn', 'ui', 'fs', 'http', 'process', 'store', 'state', 'settings', 'env', 'wasm']);
+    const supported = new Set(['engine.create', 'plugin.register', 'session.start', 'session.end', 'session.stop', 'session.receive', 'session.send', 'session.compact', 'session.append', 'session.attach', 'session.detach', 'session.measure', 'tool.call', 'tool.check', 'clock.now', 'clock.sleep', 'clock.after', 'clock.every',
       'fs.read', 'fs.write', 'fs.list', 'fs.exists', 'fs.stat', 'fs.ancestors', 'process.run', 'process.spawn', 'store.get', 'store.set', 'store.delete', 'store.keys', 'state.get', 'state.set', 'env.get', 'env.set',
-      'session.cwd', 'session.root', 'session.model', 'session.turns', 'session.id', 'session.repo', 'session.surface', 'session.surfaces', 'session.messages', 'session.usage', 'session.version', 'session.identity', 'command.register', 'command.list', 'command.run', 'prompt.compose', 'prompt.autocomplete', 'prompt.edit', 'prompt.submit', 'prompt.mention', 'prompt.fill', 'prompt.read', 'prompt.suggest', 'model.complete', 'model.classify', 'model.fork', 'mcp.connect', 'mcp.call', 'turn.start', 'turn.step', 'turn.complete', 'turn.abort',
+      'session.cwd', 'session.root', 'session.model', 'session.turns', 'session.id', 'session.repo', 'session.surface', 'session.surfaces', 'session.messages', 'session.usage', 'session.version', 'session.info', 'session.machine', 'process.hookEnv', 'ui.cancelNotify', 'session.identity', 'command.register', 'command.list', 'command.run', 'prompt.compose', 'prompt.autocomplete', 'prompt.edit', 'prompt.submit', 'prompt.mention', 'prompt.fill', 'prompt.read', 'prompt.suggest', 'model.complete', 'model.classify', 'model.fork', 'mcp.connect', 'mcp.call', 'turn.start', 'turn.step', 'turn.complete', 'turn.abort',
       'ui.resolve', 'ui.render', 'ui.open', 'ui.close', 'ui.panes', 'ui.blit', 'ui.scroll', 'ui.focus', 'ui.invalidate', 'ui.notice', 'ui.log', 'ui.status', 'ui.toast', 'ui.notify', 'ui.selection', 'ui.copy',
-      'ui.press', 'ui.input', 'ui.select', 'ui.message', 'ui.fault', 'config.set', 'config.describe', 'session.authorize', 'http.fetch',
-      'prompt.section', 'prompt.context', 'prompt.attachment', 'skill.prompt', 'attribution.text', 'settings.read', 'tool.describe', 'command.describe', 'agent.offer',
-      'agent.spawn', 'agent.register', 'agent.list', 'tool.register', 'tool.list']);
+      'ui.place', 'prompt.paint', 'theme.set', 'theme.clear', 'ui.pointer', 'ui.press', 'ui.input', 'ui.select', 'ui.message', 'ui.fault', 'config.set', 'config.describe', 'session.authorize', 'http.fetch',
+      'prompt.section', 'prompt.context', 'prompt.attachment', 'skill.prompt', 'attribution.text', 'settings.read', 'tool.describe', 'command.describe', 'tool.judge', 'tool.run', 'tool.offer', 'agent.report', 'agent.offer',
+      'agent.spawn', 'agent.register', 'agent.list', 'agent.limits', 'agent.call', 'tool.register', 'tool.list', 'wasm.compile']);
     if (event === '!*') throw Error(emptyEventPatternError);
     if (!isModEventPattern(event) || typeof handler !== 'function' || isProxy(handler)) throw Error('Invalid hook registration event or handler');
     checkHandler(event, handler);
@@ -459,14 +483,14 @@ const bootstrap = `((bridge, invokeUi, isProxy, isPromise, plugin, environment, 
     const id = encode(handler).id;
     const registration = { id, event, matcher: checkedMatcher, hasCatch: false };
     registrations.push(registration);
-    return Object.freeze({ catch(handler) {
+    return Object.freeze(Object.assign(Object.create(null), { catch: method(function (handler) {
       if (!registering || registration.hasCatch || event === 'engine.create' || typeof handler !== 'function') {
         throw Error('Invalid hook catch registration');
       }
       checkHandler(event, handler);
       registration.hasCatch = true;
       registration.catchId = encode(handler).id;
-    } });
+    }, false) }));
   }
   // A realm-local cooperative signal subset, not the browser EventTarget API.
   function makeSignal(invocation) {
@@ -487,7 +511,7 @@ const bootstrap = `((bridge, invokeUi, isProxy, isPromise, plugin, environment, 
       for (const [listener, once] of listeners) {
         if (once) listeners.delete(listener);
         try {
-          if (typeof listener === 'function') listener.call(signal, event);
+          if (typeof listener === 'function') Reflect.apply(listener, signal, [event]);
           else if (typeof listener.handleEvent === 'function') listener.handleEvent(event);
         } catch (error) { report(error); }
       }
@@ -542,7 +566,7 @@ const bootstrap = `((bridge, invokeUi, isProxy, isPromise, plugin, environment, 
         const to = decode({type:'host-function', id: meta.to, stream:meta.event === 'turn.step' || meta.event === 'process.spawn'}, request.id);
         const next = (...args) => frame.active ? call(...args) : Promise.reject(Error('Module invocation already settled'));
         Object.defineProperties(next, {
-          to: { value: Object.freeze((...args) => frame.active ? to(...args) : Promise.reject(Error('Module invocation already settled'))) },
+          to: { value: method((...args) => frame.active ? to(...args) : Promise.reject(Error('Module invocation already settled'))) },
           signal: { value: makeSignal(request.id) },
           event: { value: meta.event }, origin: { value: decode(meta.origin, request.id) },
           trace: { get: () => frame.trace },
@@ -550,10 +574,10 @@ const bootstrap = `((bridge, invokeUi, isProxy, isPromise, plugin, environment, 
             ms: frame.budgetMs,
             get remainingMs() { return frame.remainingMs ?? readBudget(request.id, true); },
           }) },
-          is: { value: Object.freeze((event) => matchesModEventPattern(event, meta.event)) },
+          is: { value: method((event) => matchesModEventPattern(event, meta.event)) },
           ...(meta.error ? { error: { value: decode(meta.error, request.id) }, called: { value: meta.called } } : {}),
         });
-        args.push(Object.freeze(next));
+        args.push(method(next));
       }
       try {
         let drawingHandles;
@@ -775,17 +799,35 @@ process.on('unhandledRejection', (error, promise) => {
 })
 
 
-function createEnvironment(id: number, plugin: string): Environment {
+function createEnvironment(id: number, plugin: string, isWasmOn = false): Environment {
+  // Only a module whose scan calls $.wasm.compile may compile WebAssembly, in its own context.
   const context = vm.createContext(Object.create(null), {
-    codeGeneration: { strings: false, wasm: false },
+    codeGeneration: { strings: false, wasm: isWasmOn },
   })
+  const sandbox = isWasmOn ? vm.runInContext(`(${createModWasmSandbox.toString()})(WebAssembly)`, context)(
+    (bytes: Uint8Array) => modWasmSharedMemoryReason(bytes) !== undefined) as ReturnType<ReturnType<typeof createModWasmSandbox>> : undefined
+  const ModuleError = sandbox && vm.runInContext('Error', context) as ErrorConstructor
   vm.runInContext(`
-    for (const name of ['console', 'ShadowRealm', 'WebAssembly', 'FinalizationRegistry',
+    for (const name of ['console', 'ShadowRealm', ${isWasmOn ? '' : "'WebAssembly', "}'FinalizationRegistry',
       'WeakRef', 'Atomics', 'SharedArrayBuffer', 'queueMicrotask',
       '$vm', 'gc', 'edenGC', 'fullGC', 'print', 'readFile', 'Loader']) {
       delete globalThis[name];
     }
   `, context)
+  const wasm = sandbox && ModuleError && Object.freeze({
+    copyOf: sandbox.copyOf,
+    encode: (bytes: Uint8Array) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64'),
+    // Compiled first, as the official build does, then refused with a HooksError if it holds a shared memory.
+    compile: async (base64: string) => {
+      const bytes = new Uint8Array(Buffer.from(base64, 'base64'))
+      const module = await sandbox.compile(bytes)
+      const reason = modWasmSharedMemoryReason(bytes)
+      if (reason) throw Object.assign(new ModuleError(`${plugin}: $.wasm.compile: ${reason}`), { name: 'HooksError' })
+      return module
+    },
+  })
+  const lifetime = { id, disposed: false }
+  const abortTimers = new Set<ReturnType<typeof setTimeout>>()
   vm.runInContext(`(${createModWebRealm.toString()})`, context)({
     URL: HostURL,
     URLSearchParams: HostURLSearchParams,
@@ -796,7 +838,15 @@ function createEnvironment(id: number, plugin: string): Environment {
     btoa: hostBtoa,
     crypto: webcrypto,
     performance: hostPerformance,
-    schedule: (callback: () => void, milliseconds: number) => setTimeout(() => callbacks.run(true, () => stamped(id, invocations.getStore() ?? 0, callback, true)), milliseconds),
+    schedule: (callback: () => void, milliseconds: number) => {
+      if (lifetime.disposed) return
+      const handle = setTimeout(() => {
+        abortTimers.delete(handle)
+        if (lifetime.disposed) return
+        callbacks.run(true, () => stamped(id, invocations.getStore() ?? 0, callback, true))
+      }, milliseconds)
+      abortTimers.add(handle)
+    },
   })
   const timerRealm = vm.runInContext(`(${createModTimerRealm.toString()})`, context)({
     schedule: (callback: () => void, milliseconds: number, repeat: boolean) => {
@@ -861,10 +911,17 @@ function createEnvironment(id: number, plugin: string): Environment {
       const elapsed = started === 0n ? 0 : performance.timeOrigin + performance.now() - Number(started) / 1000
       return Math.max(0, Number(available) / 1000 - elapsed)
     }
-  }, () => invocations.getStore()) as Environment['api']
+  }, () => invocations.getStore(), (text: unknown) => {
+    if (typeof text === 'string') reply({type:'console-error',environment:id,text})
+  }, wasm) as Environment['api']
   const dispose = api.dispose
-  api.dispose = () => {timerRealm.dispose();dispose()}
-  const lifetime = { id, disposed: false }
+  api.dispose = () => {
+    lifetime.disposed = true
+    for (const handle of abortTimers) clearTimeout(handle)
+    abortTimers.clear()
+    timerRealm.dispose()
+    dispose()
+  }
   promiseRealms.set(vm.runInContext('Promise.prototype', context), lifetime)
   return { context, api, lifetime }
 }
@@ -1024,7 +1081,7 @@ self.onmessage = async (event: MessageEvent<ModWorkerRequest>) => {
       return
     }
     if (environments.has(request.environment)) throw new Error('Duplicate module environment')
-    const environment = createEnvironment(request.environment, request.declaration.name)
+    const environment = createEnvironment(request.environment, request.declaration.name, request.declaration.calls.includes('wasm.compile'))
     environments.set(request.environment, environment)
     const declaration = request.declaration
     const modules = new Map<string, vm.SourceTextModule>()
@@ -1087,8 +1144,9 @@ self.onmessage = async (event: MessageEvent<ModWorkerRequest>) => {
     reply({ type: 'result', id: request.id, registrations })
   } catch (error) {
     const clientFaultPhase = request.type === 'load-client' ? 'load' : request.type === 'client' ? 'run' : undefined
+    // The thrown name rides along for a client fault and for a hook's own throw ("threw TypeError: …").
     let errorName: string | undefined
-    if (clientFaultPhase) {
+    if (clientFaultPhase || request.type === 'invoke' || request.type === 'stream-pull') {
       let prototype = error
       for (let depth = 0; depth < 32 && prototype && (typeof prototype === 'object' || typeof prototype === 'function') && !isProxy(prototype); depth++) {
         const name = Object.getOwnPropertyDescriptor(prototype, 'name')?.value
@@ -1109,6 +1167,6 @@ self.onmessage = async (event: MessageEvent<ModWorkerRequest>) => {
       : undefined
     const errorRef = request.type === 'invoke' || request.type === 'stream-pull' ? environments.get(request.environment)?.api.errorReference(error) : undefined
     const aborted = request.type === 'stream-pull' && environments.get(request.environment)?.api.isAbortError(error)
-    reply({ type: 'result', id: request.id, ...(request.type === 'stream-pull' ? {invocation:request.invocation} : {}), error: typeof message === 'string' ? message : 'Module invocation failed', errorRef, ...(aborted ? {aborted:true} : {}), ...(clientFaultPhase ? {clientFaultPhase,errorName} : {}) })
+    reply({ type: 'result', id: request.id, ...(request.type === 'stream-pull' ? {invocation:request.invocation} : {}), error: typeof message === 'string' ? message : 'Module invocation failed', errorRef, ...(aborted ? {aborted:true} : {}), ...(clientFaultPhase ? {clientFaultPhase,errorName} : errorName === undefined ? {} : {errorName}) })
   }
 }

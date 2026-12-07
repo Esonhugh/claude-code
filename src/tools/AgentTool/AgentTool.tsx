@@ -73,7 +73,7 @@ import {
   isSyntheticMessage,
   normalizeMessages,
 } from '../../utils/messages.js'
-import { subagentResultText } from '../../utils/subagentHandback.js'
+import { frameSubagentHandback, isHandbackProvenanceEnabled } from '../../utils/subagentHandback.js'
 import {
   getAgentDefinitionModel,
   getAgentModel,
@@ -87,7 +87,7 @@ import {
 } from '../../utils/planModeV2.js'
 import type { PermissionResult } from '../../utils/permissions/PermissionResult.js'
 import { filterDeniedAgents } from '../../utils/permissions/permissions.js'
-import { enqueueSdkEvent } from '../../utils/sdkEventQueue.js'
+import { enqueueSdkEvent, reportTaskOnlyThroughWorkflow } from '../../utils/sdkEventQueue.js'
 import { clearAgentMetadataWorktree } from '../../utils/sessionStorage.js'
 import { sleep } from '../../utils/sleep.js'
 import { ensureSessionTeam } from '../../utils/swarm/sessionTeam.js'
@@ -117,16 +117,30 @@ import {
 } from '../WorkflowTool/workflowAgentToolPolicy.js'
 import { setAgentColor } from './agentColorManager.js'
 import {
+  agentReportOf,
+  type AgentReportTarget,
   agentToolResultSchema,
-  classifyHandoffIfNeeded,
+  applyAgentReport,
+  withSubagentToolsUsed,
+  agentResultReport,
+  backgroundHandoffReview,
   emitTaskProgress,
   extractPartialResult,
   finalizeAgentTool,
+  AgentApiError,
+  agentApiTerminationText,
   getAgentTerminalError,
   getLastToolUseName,
+  notifyAgentEnd,
+  parkedAgentEnd,
+  reportAgentEnd,
+  reportedAgentMessage,
   resolveAgentTools,
+  reviewAgentHandoff,
   runAsyncAgentLifecycle,
   reportObservedAgentProgress,
+  unreviewedAgentReport,
+  withAgentReportSnapshot,
 } from './agentToolUtils.js'
 import { GENERAL_PURPOSE_AGENT } from './built-in/generalPurposeAgent.js'
 import { normalizeAgentType, resolveAgentType } from './agentTypeResolver.js'
@@ -165,6 +179,7 @@ import {
   getCurrentSubagentDepth,
   getNextSubagentDepth,
 } from './subagentDepth.js'
+import { subagentStats, type SubagentRefusal } from './subagentStats.js'
 import {
   renderGroupedAgentToolUse,
   renderToolResultMessage,
@@ -594,7 +609,22 @@ export const AgentTool = buildTool({
     const parentMessage = assistantMessage as AssistantMessage | undefined
     const startTime = Date.now()
     description = normalizeAgentDescription(description)
-    let model = isCoordinatorMode() ? undefined : modelParam
+    // Like official 2.1.329: a coordinator's worker takes the model it asks for, unless the session forces inheritance.
+    let model =
+      isCoordinatorMode() && isEnvTruthy(process.env.CLAUDE_CODE_COORDINATOR_FORCE_WORKER_INHERIT_MODEL)
+        ? undefined
+        : modelParam
+    // result.subagent_stats counts the model's own Agent calls, not workflow agents.
+    const requestedBackground = run_in_background
+    const countsInSubagentStats = toolUseContext.workflowAgentSystemPrompt === undefined
+    const refusedFor = (reason: SubagentRefusal, check: () => void) => {
+      try {
+        check()
+      } catch (error) {
+        if (countsInSubagentStats) subagentStats().recordRefused(reason)
+        throw error
+      }
+    }
 
     // Get app state for permission mode and agent filtering.
     const appState = toolUseContext.getAppState()
@@ -653,7 +683,7 @@ export const AgentTool = buildTool({
     const isForkPath = requestedFork && forkAvailability.available
 
     if (!isForkPath) {
-      assertCanSpawnNestedSubagent(toolUseContext.options)
+      refusedFor('depth_limit', () => assertCanSpawnNestedSubagent(toolUseContext.options))
     }
 
     let selectedAgent: AgentDefinition
@@ -883,7 +913,7 @@ export const AgentTool = buildTool({
       throw new Error('cwd is mutually exclusive with isolation: "worktree"')
     }
 
-    if (effectiveIsolation !== 'remote') assertSubagentCapacity(toolUseContext)
+    if (effectiveIsolation !== 'remote') refusedFor('concurrency_limit', () => assertSubagentCapacity(toolUseContext))
 
     // Capture for type narrowing — `let selectedAgent` prevents TS from
     // narrowing property types across the if-else assignment above.
@@ -998,10 +1028,20 @@ export const AgentTool = buildTool({
       agent_depth: childSubagentDepth,
       agent_system_prompt_chars: agentSystemPromptChars,
     })
+    const recordSpawn = () =>
+      countsInSubagentStats
+        ? subagentStats().recordSpawn({
+            agentType: selectedAgent.agentType,
+            runInBackground: requestedBackground,
+            runsInBackground: shouldRunInBackground(),
+            depth: childSubagentDepth,
+          })
+        : undefined
 
     // Remote isolation: delegate to CCR. Gated ant-only — the guard enables
     // dead code elimination of the entire block for external builds.
     if (isAnt() && effectiveIsolation === 'remote') {
+      recordSpawn()
       const eligibility = await checkRemoteAgentEligibility()
       if (eligibility.eligible === false) {
         const reasons = eligibility.errors
@@ -1402,14 +1442,16 @@ export const AgentTool = buildTool({
     }
 
     try {
-      assertSubagentCapacity(toolUseContext)
+      refusedFor('concurrency_limit', () => assertSubagentCapacity(toolUseContext))
     } catch (error) {
       await cleanupWorktreeIfNeeded()
       throw error
     }
+    const spawnedSubagent = recordSpawn()
     const releaseSlot = takeSubagentConcurrencySlot(toolUseContext)
     let ownsSlot = true
     try {
+    if (toolUseContext.workflowAgentSystemPrompt !== undefined) reportTaskOnlyThroughWorkflow(earlyAgentId)
     if (shouldRunAsync) {
       const asyncAgentId = earlyAgentId
       const agentBackgroundTask = registerAsyncAgent({
@@ -1426,6 +1468,7 @@ export const AgentTool = buildTool({
         ownerAgentId: toolUseContext.agentId,
         spawnedBy: toolUseContext.modSpawnedBy,
         spawnDepth: childSubagentDepth,
+        spawnedSubagent,
       })
 
       // Register name → agentId for SendMessage routing. Post-registerAsyncAgent
@@ -1485,6 +1528,7 @@ export const AgentTool = buildTool({
             getWorktreeResult: cleanupWorktreeIfNeeded,
             onRunSettled: releaseSlot,
             resume: resumeOwner,
+            unreported: workflowFraming !== undefined,
           }),
         ),
       )
@@ -1598,6 +1642,7 @@ export const AgentTool = buildTool({
               parentAgentId,
               ownerAgentId: toolUseContext.agentId,
               spawnDepth: childSubagentDepth,
+              spawnedSubagent,
               autoBackgroundMs: getAutoBackgroundMs() || undefined,
             })
             foregroundTaskId = registration.taskId
@@ -1672,6 +1717,19 @@ export const AgentTool = buildTool({
           // Track if an error occurred during iteration
           let syncAgentError: Error | undefined
           let wasAborted = false
+          // A completed foreground run's SDK notification waits for its report.
+          let notifyForegroundEnd: ((report?: string) => void) | undefined
+          // A workflow's agent() raises no agent.report.
+          const reportTarget: AgentReportTarget | undefined = workflowFraming ? undefined : {
+            agent: selectedAgent,
+            ...(toolUseContext.agentId && { parentAgentId: toolUseContext.agentId }),
+          }
+          // An interrupted foreground run is reported stopped; the report may outlive the turn.
+          const reportStopped = () => {
+            if (wasBackgrounded) return
+            void withAgentReportSnapshot(toolUseContext, snapshot =>
+              reportAgentEnd(snapshot, reportTarget, syncAgentId, 'stopped', unreviewedAgentReport(extractPartialResult(agentMessages) ?? '', toolUseContext)))
+          }
           let worktreeResult: {
             worktreePath?: string
             worktreeBranch?: string
@@ -1856,56 +1914,32 @@ export const AgentTool = buildTool({
                       // the status transition (gh-20236).
                       releaseSlot()
                       completeAsyncAgent(agentResult, rootSetAppState)
+                      const review = backgroundHandoffReview({
+                        taskId: backgroundedTaskId,
+                        agentMessages,
+                        toolUseContext,
+                        abortSignal: task.abortController!.signal,
+                        subagentType: selectedAgent.agentType,
+                        totalToolUseCount: agentResult.totalToolUseCount,
+                        setAppState: rootSetAppState,
+                        failureWarning: postProcessingWarning,
+                      })
                       if (parkAgentForChildren({
                         taskId: backgroundedTaskId,
                         toolUseContext,
                         resume: resumeOwner,
                         getWorktreeResult: cleanupWorktreeIfNeeded,
+                        notifyEnd: parkedAgentEnd(toolUseContext, reportTarget, review),
                       })) return
                       logForDebugging(
                         `[AgentLifecycle] background_terminal agent_id=${syncAgentId} task_id=${backgroundedTaskId} status=completed tool_uses=${agentResult.totalToolUseCount}`,
                       )
 
-                      // Extract text from agent result content for the notification
-                      let finalMessage = subagentResultText(agentResult)
-
-                      if (
-                        feature('TRANSCRIPT_CLASSIFIER') &&
-                        agentResult.handback === undefined
-                      ) {
-                        try {
-                          const backgroundedAppState =
-                            toolUseContext.getAppState()
-                          const handoffWarning = await classifyHandoffIfNeeded({
-                            agentMessages,
-                            tools: toolUseContext.options.tools,
-                            toolPermissionContext:
-                              backgroundedAppState.toolPermissionContext,
-                            abortSignal: task.abortController!.signal,
-                            subagentType: selectedAgent.agentType,
-                            totalToolUseCount: agentResult.totalToolUseCount,
-                          })
-                          if (handoffWarning) {
-                            finalMessage = `${handoffWarning}\n\n${finalMessage}`
-                          }
-                        } catch (error) {
-                          logForDebugging(
-                            `Agent handoff classification failed after completion: ${errorMessage(error)}`,
-                            { level: 'warn' },
-                          )
-                          addAgentTaskWarning(
-                            backgroundedTaskId,
-                            postProcessingWarning,
-                            rootSetAppState,
-                          )
-                          finalMessage = `${postProcessingWarning}\n\n${finalMessage}`
-                        }
-                      }
-
                       // Clean up worktree before notification so we can include it
                       let worktreeResult: Awaited<
                         ReturnType<typeof cleanupWorktreeIfNeeded>
                       > = {}
+                      let worktreeWarning: string | undefined
                       try {
                         worktreeResult = await cleanupWorktreeIfNeeded()
                       } catch (error) {
@@ -1918,15 +1952,14 @@ export const AgentTool = buildTool({
                           postProcessingWarning,
                           rootSetAppState,
                         )
-                        finalMessage = `${postProcessingWarning}\n\n${finalMessage}`
+                        worktreeWarning = postProcessingWarning
                       }
 
-                      enqueueAgentNotification({
+                      await notifyAgentEnd(toolUseContext, reportTarget, {
                         taskId: backgroundedTaskId,
                         description,
                         status: 'completed',
                         setAppState: rootSetAppState,
-                        finalMessage,
                         turnLimit: agentResult.turnLimit,
                         usage: {
                           totalTokens: finalProgress.tokenCount,
@@ -1935,7 +1968,7 @@ export const AgentTool = buildTool({
                         },
                         toolUseId: toolUseContext.toolUseId,
                         ...worktreeResult,
-                      })
+                      }, agentReportOf(agentResult, review), answer => reportedAgentMessage(agentResult, answer, worktreeWarning))
                     } catch (error) {
                       releaseSlot()
                       const currentTask =
@@ -1972,7 +2005,8 @@ export const AgentTool = buildTool({
                       if (isAbortError(error)) {
                         // Transition status BEFORE worktree cleanup so
                         // TaskOutput unblocks even if git hangs (gh-20236).
-                        killAsyncAgent(backgroundedTaskId, rootSetAppState)
+                        // Official 2.1.329 counts an abort nothing else claimed as the user's.
+                        killAsyncAgent(backgroundedTaskId, rootSetAppState, 'system', 'user')
                         logForDebugging(
                           `[AgentLifecycle] background_terminal agent_id=${syncAgentId} task_id=${backgroundedTaskId} status=killed`,
                         )
@@ -1998,23 +2032,15 @@ export const AgentTool = buildTool({
                             { level: 'warn' },
                           )
                         }
-                        const partialResult =
-                          extractPartialResult(agentMessages)
-                        const progress = getProgressUpdate(tracker)
-                        enqueueAgentNotification({
+                        await notifyAgentEnd(toolUseContext, reportTarget, {
                           taskId: backgroundedTaskId,
                           description,
                           status: 'killed',
                           setAppState: rootSetAppState,
                           toolUseId: toolUseContext.toolUseId,
-                          finalMessage: partialResult,
-                          usage: {
-                            totalTokens: progress.tokenCount,
-                            toolUses: progress.toolUseCount,
-                            durationMs: Date.now() - metadata.startTime,
-                          },
+                          // Official 2.1.329 sends a stopped run's notice without <usage>.
                           ...worktreeResult,
-                        })
+                        }, unreviewedAgentReport(extractPartialResult(agentMessages) ?? '', toolUseContext), answer => answer.text || undefined)
                         return
                       }
                       const errMsg = errorMessage(error)
@@ -2037,21 +2063,16 @@ export const AgentTool = buildTool({
                           { level: 'warn' },
                         )
                       }
-                      const progress = getProgressUpdate(tracker)
-                      enqueueAgentNotification({
+                      await notifyAgentEnd(toolUseContext, reportTarget, {
                         taskId: backgroundedTaskId,
                         description,
                         status: 'failed',
                         error: errMsg,
                         setAppState: rootSetAppState,
                         toolUseId: toolUseContext.toolUseId,
-                        usage: {
-                          totalTokens: progress.tokenCount,
-                          toolUses: progress.toolUseCount,
-                          durationMs: Date.now() - metadata.startTime,
-                        },
+                        // Official 2.1.329 sends a failed run's notice without <usage>.
                         ...worktreeResult,
-                      })
+                      }, unreviewedAgentReport('', toolUseContext), answer => answer.text || undefined)
                     } finally {
                       releaseSlot()
                       if (stopForegroundSummarization) {
@@ -2221,6 +2242,7 @@ export const AgentTool = buildTool({
             // AbortError should be re-thrown for proper interruption handling
             if (error instanceof AbortError) {
               wasAborted = true
+              if (!wasBackgrounded) spawnedSubagent?.killed('user')
               logEvent('tengu_agent_tool_terminated', {
                 agent_type:
                   metadata.agentType as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
@@ -2232,6 +2254,7 @@ export const AgentTool = buildTool({
                 reason:
                   'user_cancel_sync' as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
               })
+              reportStopped()
               throw error
             }
 
@@ -2274,7 +2297,7 @@ export const AgentTool = buildTool({
               )
             }
 
-            const terminalAgentError = getAgentTerminalError(agentMessages)
+            const terminalAgentError = getAgentTerminalError(agentMessages, metadata.resolvedAgentModel)
             syncAgentError ??= terminalAgentError
 
             // Unregister foreground task if agent completed without being backgrounded
@@ -2290,8 +2313,10 @@ export const AgentTool = buildTool({
                   : wasAborted
                     ? 'stopped'
                     : 'completed'
-                // Like official 2.1.318, a foreground agent's end also arrives
-                // as task_updated, and a finished agent's summary is its result.
+                // Like official 2.1.329, a foreground agent's end also arrives
+                // as task_updated. The notification's summary is the report the
+                // parent reads (or the error it failed on, or the description
+                // when there is none), and output_file names its transcript.
                 enqueueSdkEvent({
                   type: 'system',
                   subtype: 'task_updated',
@@ -2302,23 +2327,26 @@ export const AgentTool = buildTool({
                     ...(syncAgentError && { error: syncAgentError.message }),
                   },
                 })
-                enqueueSdkEvent({
+                const endTime = Date.now()
+                const notify = (report?: string) => enqueueSdkEvent({
                   type: 'system',
                   subtype: 'task_notification',
                   task_id: foregroundTaskId,
                   tool_use_id: toolUseContext.toolUseId,
+                  parent_task_id: toolUseContext.agentId ?? null,
                   status,
-                  output_file: '',
-                  summary:
-                    (status === 'completed' &&
-                      extractPartialResult(agentMessages)) ||
-                    description,
-                  usage: {
-                    total_tokens: progress.tokenCount,
-                    tool_uses: progress.toolUseCount,
-                    duration_ms: Date.now() - agentStartTime,
-                  },
+                  output_file: getTaskOutputPath(foregroundTaskId),
+                  summary: syncAgentError?.message ?? (report || description),
+                  ...(status === 'completed' && {
+                    usage: {
+                      total_tokens: progress.tokenCount,
+                      tool_uses: progress.toolUseCount,
+                      duration_ms: endTime - agentStartTime,
+                    },
+                  }),
                 })
+                if (status === 'completed') notifyForegroundEnd = notify
+                else notify()
               }
             }
 
@@ -2340,6 +2368,7 @@ export const AgentTool = buildTool({
             }
           }
 
+          try {
           // Re-throw abort errors
           // TODO: Find a cleaner way to express this
           const lastMessage = agentMessages.findLast(
@@ -2357,6 +2386,8 @@ export const AgentTool = buildTool({
               reason:
                 'user_cancel_sync' as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
             })
+            spawnedSubagent?.cancelledAfterCompletion()
+            reportStopped()
             throw new AbortError()
           }
 
@@ -2369,9 +2400,18 @@ export const AgentTool = buildTool({
               msg => msg.type === 'assistant',
             )
 
-            if (!hasAssistantMessages) {
+            // A run that ended on an API error has nothing to report: official 2.1.329 reports it
+            // failed and the parent reads the API error, as with no messages at all.
+            const terminated = agentApiTerminationText(agentMessages, metadata.resolvedAgentModel)
+            if (!hasAssistantMessages || terminated !== undefined) {
               // No messages collected, re-throw the error
-              throw syncAgentError
+              spawnedSubagent?.failed()
+              const answer = await reportAgentEnd(toolUseContext.modsSnapshot, reportTarget, syncAgentId, 'failed', unreviewedAgentReport('', toolUseContext))
+              if ('consumed' in answer) throw new Error(answer.consumed)
+              throw terminated === undefined ? syncAgentError : Object.assign(new Error(terminated), {
+                name: 'AgentApiErrorTerminationError',
+                responseText: syncAgentError instanceof AgentApiError ? syncAgentError.responseText : undefined,
+              })
             }
 
             // We have some messages, try to finalize and return them
@@ -2386,36 +2426,34 @@ export const AgentTool = buildTool({
             syncAgentId,
             metadata,
           )
+          spawnedSubagent?.completed()
 
-          if (
-            feature('TRANSCRIPT_CLASSIFIER') &&
-            agentResult.handback === undefined
-          ) {
-            const currentAppState = toolUseContext.getAppState()
-            const handoffWarning = await classifyHandoffIfNeeded({
-              agentMessages,
-              tools: toolUseContext.options.tools,
-              toolPermissionContext: currentAppState.toolPermissionContext,
-              abortSignal: toolUseContext.abortController.signal,
-              subagentType: selectedAgent.agentType,
-              totalToolUseCount: agentResult.totalToolUseCount,
-            })
-            if (handoffWarning) {
-              agentResult.content = [
-                { type: 'text' as const, text: handoffWarning },
-                ...agentResult.content,
-              ]
-            }
-          }
+          // A partial result after an error is still what the parent reads, so it is reviewed too.
+          const report = agentReportOf(agentResult, () => reviewAgentHandoff({
+            agentMessages,
+            tools: toolUseContext.options.tools,
+            toolPermissionContext: toolUseContext.getAppState().toolPermissionContext,
+            abortSignal: toolUseContext.abortController.signal,
+            subagentType: selectedAgent.agentType,
+            totalToolUseCount: agentResult.totalToolUseCount,
+          }))
+          const answer = await reportAgentEnd(toolUseContext.modsSnapshot, reportTarget, syncAgentId, syncAgentError ? 'failed' : 'completed', report)
+          const reported = withSubagentToolsUsed(applyAgentReport(agentResult, report, answer), agentMessages, toolUseContext)
+          notifyForegroundEnd?.(agentResultReport(reported))
+          notifyForegroundEnd = undefined
 
           return {
             data: {
               status: 'completed' as const,
               prompt,
-              ...agentResult,
+              ...reported,
               ...worktreeResult,
               canContinueAgent: canContinueAgent(toolUseContext.options.tools),
             },
+          }
+          } finally {
+            // The result could not be built: consumers still learn the run ended.
+            notifyForegroundEnd?.()
           }
         }),
       )
@@ -2584,9 +2622,7 @@ The agent is now running and will receive instructions via mailbox. Its messages
       // Some models read that as "nothing to act on" and end their turn
       // immediately. Say so explicitly so the parent has something to react to.
       const contentOrMarker =
-        data.handback === 'send' || data.handback === 'flagged'
-          ? [{ type: 'text' as const, text: subagentResultText(data) }]
-          : data.content.length > 0
+        data.content.length > 0
           ? data.content
           : [
               {
@@ -2594,6 +2630,11 @@ The agent is now running and will receive instructions via mailbox. Its messages
                 text: '(Subagent completed but returned no output.)',
               },
             ]
+      // As official 2.1.329: every finished run reads as a hand-back, the
+      // harness notes above the frame and the report indented under it.
+      const framed = isHandbackProvenanceEnabled()
+        ? [{ type: 'text' as const, text: frameSubagentHandback(contentOrMarker, data.content.length > 0 ? data : undefined) }]
+        : undefined
       // One-shot built-ins (Explore, Plan) are never continued via SendMessage
       // — the agentId hint and <usage> block are dead weight (~135 chars ×
       // 34M Explore runs/week ≈ 1-2 Gtok/week). Telemetry doesn't parse this
@@ -2607,22 +2648,25 @@ The agent is now running and will receive instructions via mailbox. Its messages
         return {
           tool_use_id: toolUseID,
           type: 'tool_result',
-          content: contentOrMarker,
+          content: framed ?? contentOrMarker,
+        }
+      }
+      const trailer = `agentId: ${data.agentId}${data.canContinueAgent === false ? '' : ` (use ${SEND_MESSAGE_TOOL_NAME} with to: '${data.agentId}', summary: '<5-10 word recap>' to continue this agent)`}${worktreeInfoText}
+<usage>subagent_tokens: ${data.totalTokens}
+tool_uses: ${data.totalToolUseCount}
+duration_ms: ${data.totalDurationMs}</usage>`
+      // A framed report and its trailer are one text block.
+      if (framed) {
+        return {
+          tool_use_id: toolUseID,
+          type: 'tool_result',
+          content: [{ type: 'text', text: `${framed[0]!.text}\n${trailer}` }],
         }
       }
       return {
         tool_use_id: toolUseID,
         type: 'tool_result',
-        content: [
-          ...contentOrMarker,
-          {
-            type: 'text',
-            text: `agentId: ${data.agentId}${data.canContinueAgent === false ? '' : ` (use ${SEND_MESSAGE_TOOL_NAME} with to: '${data.agentId}', summary: '<5-10 word recap>' to continue this agent)`}${worktreeInfoText}
-<usage>subagent_tokens: ${data.totalTokens}
-tool_uses: ${data.totalToolUseCount}
-duration_ms: ${data.totalDurationMs}</usage>`,
-          },
-        ],
+        content: [...contentOrMarker, { type: 'text', text: trailer }],
       }
     }
     data satisfies never

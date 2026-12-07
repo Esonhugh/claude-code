@@ -3,16 +3,19 @@ import { type AgentTask, isFinished } from '../agents'
 import { getPeers, getUsage, type Peer } from '../api'
 import { type Groups, type Pane, usedPanes } from '../background'
 import { sessionFiles, tilde } from '../files'
-import type { ModelOption, ModPane, Todo } from '../protocol'
+import type { Block, ModelOption, ModPane, Todo } from '../protocol'
 import type { SessionChat } from '../store'
+import { selectedTmuxTool, tmuxCall, type TmuxSelection } from '../tmux'
 import { type AgentInput, type AgentPick, AgentsTab, type AgentsView, agentTasks, WorkflowTab } from './Agents'
 import { BackgroundPane, type HostRequest, MonitorPane, TerminalsPane, useBackground } from './BackgroundPanes'
 import { shortTokens } from './Composer'
-import { ModsTab } from './Mods'
+import { DetailTabs, useCompactDetailPanel } from './DetailTabs'
+import { ModPaneTab, ModsTab } from './Mods'
 import { modelName } from './Message'
 import { compactHint, formatElapsed, modeOf, type T } from './ui'
+import { WorkspaceFiles } from './WorkspaceFiles'
 
-export type SideTab = 'status' | 'files' | 'agents' | 'workflow' | 'terminals' | 'monitor' | 'bg' | 'mods'
+export type SideTab = 'status' | 'files' | 'workspace' | 'agents' | 'workflow' | 'terminals' | 'monitor' | 'bg' | 'mods' | `mod:${string}`
 
 const runningCount = (tasks: AgentTask[]) => tasks.filter(task => !isFinished(task)).length
 
@@ -231,7 +234,13 @@ export function usageRows(t: T, chat: SessionChat, usage: Json | undefined): { r
   return { rows, cost: costText }
 }
 
-const PROVIDER_NAMES: Record<string, string> = { bedrock: 'Amazon Bedrock', vertex: 'Google Vertex AI', foundry: 'Microsoft Foundry' }
+const PROVIDER_NAMES: Record<string, string> = {
+  bedrock: 'Amazon Bedrock',
+  vertex: 'Google Vertex AI',
+  foundry: 'Microsoft Foundry',
+  openai: 'OpenAI',
+  gemini: 'Google Gemini',
+}
 
 /** The account line: plan and email for a sign-in, else where the key comes from in words. */
 export function accountText(t: T, env: SessionChat['env']): string | undefined {
@@ -322,7 +331,7 @@ function StatusPane({
           <small>{roundsText}</small>
         </div>
         <div className="st-model">
-          {[modelName(chat.model, models) ?? '—', chat.effort, modeOf(chat.permissionMode).label].filter(Boolean).join(' · ')}
+          {[modelName(chat.model, models) ?? '—', chat.effort, t(modeOf(chat.permissionMode).labelKey)].filter(Boolean).join(' · ')}
         </div>
         <div className="usage">
           <div className="ulabel">
@@ -360,10 +369,10 @@ function StatusPane({
       <Section title={t('backgroundGroup')} summary={running ? t('nRunning', { n: String(running) }) : t('none')} open>
         <Kv
           rows={[
-            ['Agents', `${t('nRunning', { n: String(runningCount(agents)) })} / ${agents.length}`],
-            ['Terminals', `${t('nRunning', { n: String(runningCount(terminals)) })} / ${terminals.length}`],
-            ['Monitor', `${t('nRunning', { n: String(runningCount(monitors)) })} / ${monitors.length}`],
-            ['Background', `${t('nRunning', { n: String(runningCount(background)) })} / ${background.length}`],
+            [t('sideAgents'), `${t('nRunning', { n: String(runningCount(agents)) })} / ${agents.length}`],
+            [t('sideTerminals'), `${t('nRunning', { n: String(runningCount(terminals)) })} / ${terminals.length}`],
+            [t('sideMonitor'), `${t('nRunning', { n: String(runningCount(monitors)) })} / ${monitors.length}`],
+            [t('sideBgShort'), `${t('nRunning', { n: String(runningCount(background)) })} / ${background.length}`],
             [
               t('pendingLabel'),
               chat.approvals.length ? t('nRequests', { n: String(chat.approvals.length) }) : t('none'),
@@ -504,15 +513,55 @@ function FilesPane({
   )
 }
 
-/**
- * The right column: Status, Files and Agents always; Workflow, Terminals,
- * Monitor and Background Tasks once the session has used them (or one is open).
- */
+/** The right column on desktop and the existing bottom sheet on a phone. */
+export function DetailPanel({ t, open, onClose, children }: { t: T; open: boolean; onClose: () => void; children: ReactNode }) {
+  return (
+    <aside className={`side${open ? ' open' : ''}`} aria-label={t('panel')}>
+      <div className="sheet-head">
+        <span>{t('panel')}</span>
+        <button className="btn" type="button" onClick={onClose}>{t('close')}</button>
+      </div>
+      {children}
+    </aside>
+  )
+}
+
+/** A selected project has its own root only before a coordinator session is selected. */
+export function ProjectWorkspacePanel({
+  projectId,
+  t,
+  open,
+  desktopOpen = true,
+  onClose,
+}: {
+  projectId: string
+  t: T
+  open: boolean
+  desktopOpen?: boolean
+  onClose: () => void
+}) {
+  const compact = useCompactDetailPanel()
+  const [expanded, setExpanded] = useState(false)
+  return (
+    <DetailPanel t={t} open={open} onClose={onClose}>
+      <div className="pane">
+        <details onToggle={event => setExpanded(event.currentTarget.open)}>
+          <summary data-workspace-summary>{t('workspaceFilesTab')}</summary>
+          <WorkspaceFiles scope={{ kind: 'project', id: projectId }} active={expanded && (compact ? open : desktopOpen)} t={t} />
+        </details>
+      </div>
+    </DetailPanel>
+  )
+}
+
+/** Status, Files and Agents always, Workspace when supported, runtime tabs as used. */
 export function SidePanel({
   t,
   open,
-  tab,
+  desktopOpen = true,
+  tab: requestedTab,
   setTab,
+  workspaceTreeSupported,
   sessionId,
   chat,
   title,
@@ -534,12 +583,16 @@ export function SidePanel({
   onModsRequest,
   onModCanvas,
   canvasMod,
+  tmuxSelection,
+  onCloseTmux,
   onClose,
 }: {
   t: T
   open: boolean
+  desktopOpen?: boolean
   tab: SideTab
   setTab: (tab: SideTab) => void
+  workspaceTreeSupported?: boolean
   sessionId: string
   chat: SessionChat
   title: string
@@ -566,56 +619,68 @@ export function SidePanel({
   onModCanvas: (pane: ModPane) => void
   /** The pane shown on the canvas now, drawn there instead of here. */
   canvasMod?: string
+  tmuxSelection?: TmuxSelection
+  onCloseTmux: () => void
   onClose: () => void
 }) {
+  const tmux = selectedTmuxTool(sessionId, chat.items, tmuxSelection)
+  const compact = useCompactDetailPanel()
+  const modPane = requestedTab.startsWith('mod:') ? chat.mods.panes.find(x => `mod:${x.id}` === requestedTab) : undefined
+  const baseTab =
+    (requestedTab === 'workspace' && !workspaceTreeSupported) || (requestedTab.startsWith('mod:') && !modPane) ? 'status' : requestedTab
+  const tab = tmux ? 'tmux' : baseTab
   const files = useMemo(() => sessionFiles(chat.items).length, [chat.items])
   const agents = Object.keys(agentTasks(chat.tasks)).length
   const bg = useBackground(sessionId, chat.tasks, ['terminals', 'monitor', 'bg'].includes(tab), onRequest)
   const { terminals, monitors, background } = bg.groups
   const used = useMemo(() => usedPanes(chat.tasks, chat.items, bg.groups), [chat.tasks, chat.items, bg.groups])
-  const tabs = (
+  const tabs: { id: SideTab | 'tmux'; label: string; count?: number }[] = (
     [
-      { id: 'status', label: 'Status' },
-      { id: 'files', label: 'Files', count: files },
-      { id: 'agents', label: 'Agents', count: agents },
-      { id: 'workflow', label: 'Workflow' },
-      { id: 'terminals', label: 'Terminals', count: terminals.length },
-      { id: 'monitor', label: 'Monitor', count: monitors.length },
-      { id: 'bg', label: 'Background Tasks', count: background.length },
-      { id: 'mods', label: 'Mods', count: chat.mods.panes.length },
+      { id: 'status', label: t('sideStatus') },
+      { id: 'files', label: t('sideFiles'), count: files },
+      { id: 'workspace', label: t('workspaceFilesTab') },
+      { id: 'agents', label: t('sideAgents'), count: agents },
+      { id: 'workflow', label: t('sideWorkflow') },
+      { id: 'terminals', label: t('sideTerminals'), count: terminals.length },
+      { id: 'monitor', label: t('sideMonitor'), count: monitors.length },
+      { id: 'bg', label: t('sideBg'), count: background.length },
     ] satisfies { id: SideTab; label: string; count?: number }[]
   ).filter(
     x =>
-      ['status', 'files', 'agents', tab].includes(x.id) ||
-      used.includes(x.id as Pane) ||
-      (x.id === 'mods' && (chat.mods.panes.length > 0 || Object.keys(chat.mods.status).length > 0)),
+      x.id === 'workspace' ? workspaceTreeSupported : (
+        ['status', 'files', 'agents', baseTab].includes(x.id) ||
+        used.includes(x.id as Pane)
+      ),
   )
+  if (tmux) tabs.push({ id: 'tmux', label: tmux.name })
+  if (Object.keys(chat.mods.status).length > 0 || baseTab === 'mods') tabs.push({ id: 'mods', label: 'Mods' })
+  tabs.push(...chat.mods.panes.map(x => ({ id: `mod:${x.id}` as const, label: x.title })))
   return (
-    <aside className={`side${open ? ' open' : ''}`} aria-label={t('sidebarLabel')}>
-      <div className="sheet-head">
-        <span>{t('panel')}</span>
-        <button className="btn" type="button" onClick={onClose}>
-          {t('close')}
+    <DetailPanel t={t} open={open} onClose={onClose}>
+      <div className="side-tabs-bar">
+        <DetailTabs
+          panelId="chat-details"
+          label={t('panel')}
+          tabs={tabs}
+          selected={tab}
+          onSelect={id => {
+            if (id === 'tmux') return
+            setTab(id)
+            if (id === 'agents') setAgentsView({ kind: 'tree' })
+          }}
+        />
+        <button
+          type="button"
+          className="side-collapse"
+          aria-label={t('closePanel')}
+          title={t('closePanel')}
+          onClick={onClose}
+        >
+          »
         </button>
       </div>
-      <div className="tabs" role="tablist">
-        {tabs.map(x => (
-          <button
-            role="tab"
-            type="button"
-            key={x.id}
-            aria-selected={tab === x.id}
-            onClick={() => {
-              setTab(x.id)
-              if (x.id === 'agents') setAgentsView({ kind: 'tree' })
-            }}
-          >
-            {x.label}
-            {!!x.count && <span className="count">{x.count}</span>}
-          </button>
-        ))}
-      </div>
-      <div className="pane" role="tabpanel">
+      <div className="pane" id="chat-details" role="tabpanel" aria-labelledby={`chat-details-${tab}`} tabIndex={0}>
+        {tmux && <TmuxDetails key={tmux.id} block={tmux} t={t} onClose={onCloseTmux} />}
         {tab === 'status' && (
           <StatusPane
             t={t}
@@ -631,6 +696,14 @@ export function SidePanel({
           />
         )}
         {tab === 'files' && <FilesPane t={t} chat={chat} current={currentFile} onOpen={onOpenFile} />}
+        {workspaceTreeSupported && (
+          <WorkspaceFiles
+            scope={{ kind: 'session', id: sessionId }}
+            sessionMode={chat.mode}
+            active={tab === 'workspace' && (compact ? open : desktopOpen)}
+            t={t}
+          />
+        )}
         {tab === 'agents' && (
           <AgentsTab
             sessionId={sessionId}
@@ -674,13 +747,64 @@ export function SidePanel({
         {tab === 'monitor' && (
           <MonitorPane t={t} tasks={chat.tasks} groups={bg.groups} details={bg.details} onStop={onStopTask} />
         )}
-        {tab === 'mods' && (
-          <ModsTab mods={chat.mods} request={onModsRequest} t={t} canvasId={canvasMod} onCanvas={onModCanvas} />
-        )}
+        {tab === 'mods' && <ModsTab mods={chat.mods} t={t} />}
+        {/* Mounted while hidden so a Mod client keeps its state across tab switches. */}
+        {chat.mods.panes.map(pane => (
+          <div key={pane.id} hidden={tab !== `mod:${pane.id}`}>
+            <ModPaneTab
+              pane={pane}
+              mods={chat.mods}
+              request={onModsRequest}
+              t={t}
+              onCanvas={canvasMod === pane.id ? undefined : () => onModCanvas(pane)}
+            />
+          </div>
+        ))}
         {tab === 'bg' && (
           <BackgroundPane t={t} tasks={chat.tasks} groups={bg.groups} details={bg.details} onStop={onStopTask} />
         )}
       </div>
-    </aside>
+    </DetailPanel>
+  )
+}
+
+function TmuxDetails({ block, t, onClose }: { block: Extract<Block, { kind: 'tool' }>; t: T; onClose: () => void }) {
+  const { action, target, status, snapshot, text, json, sentInput, launch } = tmuxCall(block)
+  return (
+    <section className="tmux-details" data-tool-use-id={block.id}>
+      <header>
+        <b>{[action ?? block.name, target].filter(Boolean).join(' · ')}</b>
+        <button className="btn" type="button" onClick={onClose}>{t('close')}</button>
+      </header>
+      {launch && (
+        <>
+          <div>{t('toolInput')}</div>
+          <pre className="tmux-input" tabIndex={0}>{[launch.command, launch.cwd && `cwd: ${launch.cwd}`].filter(Boolean).join('\n')}</pre>
+        </>
+      )}
+      {sentInput && (
+        <>
+          <div>{t(status === 'sent' ? 'tmuxSentInput' : 'toolInput')}</div>
+          <pre className="tmux-input" tabIndex={0}>{sentInput.text}
+            {sentInput.text !== undefined && sentInput.keys.length > 0 && '\n'}
+            {sentInput.keys.map((key, i) => <kbd key={i}>{i > 0 && ' · '}{key}</kbd>)}
+          </pre>
+        </>
+      )}
+      {snapshot ? (
+        <>
+          <div>{t('tmuxPaneSnapshot')}</div>
+          <pre className="screen" tabIndex={0}>{snapshot}</pre>
+        </>
+      ) : text ? (
+        <pre className="screen" tabIndex={0}>{text}</pre>
+      ) : <p className="note">{t(block.result === undefined ? 'tmuxNoResult' : 'tmuxNoSnapshot')}</p>}
+      {json !== undefined && (
+        <details>
+          <summary>{t('tmuxResultJson')}</summary>
+          <pre className="tmux-json" tabIndex={0}>{json}</pre>
+        </details>
+      )}
+    </section>
   )
 }

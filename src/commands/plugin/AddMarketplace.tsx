@@ -13,6 +13,7 @@ import { Box, Text } from '../../ink.js'
 import { toError } from '../../utils/errors.js'
 import { logError } from '../../utils/log.js'
 import { clearAllCaches } from '../../utils/plugins/cacheUtils.js'
+import { marketplaceRepointNotice } from '../../utils/plugins/marketplaceHelpers.js'
 import {
   addMarketplaceSource,
   saveMarketplaceToSettings,
@@ -77,12 +78,10 @@ export function AddMarketplace({
     try {
       setLoading(true)
       setProgressMessage('')
-      const { name, resolvedSource } = await addMarketplaceSource(
-        parsed,
-        message => {
+      const { name, resolvedSource, replacedSource } =
+        await addMarketplaceSource(parsed, message => {
           setProgressMessage(message)
-        },
-      )
+        })
       saveMarketplaceToSettings(name, { source: resolvedSource })
       clearAllCaches()
 
@@ -106,7 +105,13 @@ export function AddMarketplace({
 
       if (cliMode) {
         // In CLI mode, set result to trigger completion
-        setResult(`Successfully added marketplace: ${name}`)
+        const repointed = marketplaceRepointNotice({
+          name,
+          replacedSource,
+          resolvedSource,
+          settingSource: 'userSettings',
+        })
+        setResult([`Added marketplace: ${name}`, ...repointed].join('\n'))
       } else {
         // In interactive mode, switch to browse view
         setViewState({ type: 'browse-marketplace', targetMarketplace: name })

@@ -22,6 +22,11 @@ type UseSearchInputOptions = {
    *  two-press). When absent: current behavior — Esc clears non-empty
    *  query, exits on empty; Ctrl+C silently swallowed (no switch case). */
   onCancel?: () => void
+  /** Called on Esc when query is already empty (and onCancel is not set).
+   *  Defaults to onExit when omitted. Lets dialogs close immediately on
+   *  1st Esc with an empty search box while still clearing non-empty queries
+   *  first and keeping Backspace/Enter/↓ on onExit. */
+  onEscapeEmpty?: () => void
   onExitUp?: () => void
   columns?: number
   passthroughCtrlKeys?: string[]
@@ -85,6 +90,7 @@ export function useSearchInput({
   isActive,
   onExit,
   onCancel,
+  onEscapeEmpty,
   onExitUp,
   columns,
   passthroughCtrlKeys = [],
@@ -142,7 +148,7 @@ export function useSearchInput({
         setQueryState('')
         setCursorOffset(0)
       } else {
-        onExit()
+        ;(onEscapeEmpty ?? onExit)()
       }
       return
     }

@@ -102,11 +102,11 @@ describe('author result declarations', () => {
     `)).toBe('')
   })
 
-  test('owns the 303 baseline and schema roots without a legacy auxiliary module', async () => {
+  test('owns the 329 baseline and schema roots without a legacy auxiliary module', async () => {
     const files = generateModDeclarationFiles('2.1.289', schemaTools())
     const main = files.find(file => file.path === 'claude-code/index.d.ts')!
     const body=main.text.slice(main.text.indexOf('// Claude Code function hooks:'),main.text.lastIndexOf('\n// Claude Code owned declaration sha256='))
-    expect(createHash('sha256').update(body).digest('hex')).toBe('8afa71883ecfa52901eb7a04cf31fef700d8ba565eaad244f4884cc620f8d56e')
+    expect(createHash('sha256').update(body).digest('hex')).toBe('2844f0e5e0886272ad3736e5282d3c4a9f7a9296d0d7ccb823451aa9dbe7365b')
     expect(files.some(file => file.path === 'claude-code/results.d.ts')).toBe(false)
     expect(main.text).not.toContain('/// <reference path="./results.d.ts" />')
     expect(main.text).toContain('export type ToolCallResult')

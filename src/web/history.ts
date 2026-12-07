@@ -1,8 +1,9 @@
 import { randomUUID, type UUID } from 'crypto'
-import { readdir, readFile, writeFile } from 'fs/promises'
-import { dirname, join } from 'path'
+import { cp, readdir, readFile, rm, writeFile } from 'fs/promises'
+import { dirname, join, sep } from 'path'
 import { selectableUserMessagesFilter } from '../components/MessageSelector.js'
 import type { Message } from '../types/message.js'
+import { isENOENT } from '../utils/errors.js'
 import { listSessionsImpl } from '../utils/listSessionsImpl.js'
 import type { TranscriptMessage } from '../types/logs.js'
 import {
@@ -58,7 +59,7 @@ function hookNotice(m: Record<string, unknown>): Record<string, unknown> {
   return { type: 'system', subtype: 'hook_notice', uuid: m.uuid, hook_name: a.hookName, hook_event: a.hookEvent, ...outcome }
 }
 
-function isVisible(message: Record<string, unknown>): boolean {
+function isVisible(message: Record<string, unknown>, sidechain = false): boolean {
   if (message.type === 'assistant') return true
   // The compaction divider and the summary under it.
   if (message.type === 'system') {
@@ -78,11 +79,13 @@ function isVisible(message: Record<string, unknown>): boolean {
   if (message.type === 'user' && (message.origin as { kind?: unknown } | undefined)?.kind === 'channel') return true
   // So is a message another Claude session sent (`<cross-session-message>`).
   if (message.type === 'user' && (message.origin as { kind?: unknown } | undefined)?.kind === 'peer') return true
+  const inner = message.message as { content?: unknown } | undefined
+  const content = inner?.content
+  // A worker woken by its own background task reads the ending as a meta prompt.
+  if (sidechain && message.type === 'user' && message.isMeta && typeof content === 'string' && content.startsWith('<task-notification>')) return true
   if (message.type !== 'user' || message.isMeta) {
     return false
   }
-  const inner = message.message as { content?: unknown } | undefined
-  const content = inner?.content
   // Slash commands and their local output show like the TUI's `> /model` and `⎿` lines.
   // A task ending the coordinator read: the page notes it where it happened.
   if (typeof content === 'string') return !content.startsWith('<') || LOCAL_COMMAND.test(content) || content.startsWith('<task-notification>')
@@ -186,7 +189,7 @@ function toStreamJson(
     if (Number.isFinite(at)) last = at
   }
   return (messages as Record<string, unknown>[])
-    .filter(m => (sidechain || !m.isSidechain) && isVisible(m))
+    .filter(m => (sidechain || !m.isSidechain) && isVisible(m, sidechain))
     .map(m => {
       // Shaped like the live stream's `system/compact_boundary` and `goal_state_changed`.
       if (m.type === 'system' && m.subtype === 'local_command') {
@@ -362,8 +365,9 @@ export async function findAgentIssuers(
  * A new session holding the conversation up to and including the assistant
  * message `messageId` (an API `msg_` id), like `/branch`: same folder, new
  * session id, each entry marked with where it came from. Resume it to continue.
+ * It gets its own copy of the session's uploads, which go when the original is deleted.
  */
-export async function forkSession(id: string, messageId: string): Promise<string | undefined> {
+export async function forkSession(id: string, messageId: string, uploadsDir?: string): Promise<string | undefined> {
   const found = await resolveSessionFilePath(id)
   if (!found) return undefined
   const log = await loadTranscriptFile(found.filePath)
@@ -377,6 +381,22 @@ export async function forkSession(id: string, messageId: string): Promise<string
     .slice(0, end + 1)
     .filter(m => !m.isSidechain)
     .map(m => JSON.stringify({ ...m, sessionId: forkId, forkedFrom: { sessionId: id, messageUuid: m.uuid } }))
+  if (uploadsDir !== undefined) {
+    const inJson = (text: string) => JSON.stringify(text).slice(1, -1)
+    const from = inJson(join(uploadsDir, id) + sep)
+    const to = inJson(join(uploadsDir, forkId) + sep)
+    try {
+      await cp(join(uploadsDir, id), join(uploadsDir, forkId), { recursive: true })
+      // The page's `@"path"` mention escapes the path once more than a tool's input does.
+      for (const [i, line] of lines.entries()) lines[i] = line.replaceAll(inJson(from), inJson(to)).replaceAll(from, to)
+    } catch (err) {
+      // Most sessions have no uploads; a copy that failed halfway would lose them with the original.
+      if (!isENOENT(err)) {
+        await rm(join(uploadsDir, forkId), { recursive: true, force: true })
+        throw err
+      }
+    }
+  }
   await writeFile(join(dirname(found.filePath), `${forkId}.jsonl`), lines.join('\n') + '\n', { encoding: 'utf8', mode: 0o600, flag: 'wx' })
   return forkId
 }
