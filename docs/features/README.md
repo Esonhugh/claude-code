@@ -77,7 +77,7 @@
 |  | [Claude Web 界面导览](web-ui-tour.md) | 按一次真实操作的顺序一步一张截图：改代码、确认命令、Status、后台 agent、`@` 发消息、排队插话、终端、workflow、文件评论、项目与任务看板、深色外观 |
 |  | [Claude Web 项目](web-projects.md) | 在 `claude web` 里建项目：协调者把活拆成任务派给多个 worker 并行做，右侧看每个任务的过程、批准、发消息、停止和审阅；项目和任务存在本机 SQLite，重启后能接着聊 |
 |  | [Claude Web 会话配置](web-session-config.md) | 每个 `claude web` 会话单独选插件（含 Mod）、MCP 服务器、channel 和是否运行 hooks，不改全局设置；常用组合存成配置方案，起始页新建会话时选用，项目协调者也可指定；Channels 弹窗显示哪个会话在接收消息 |
-|  | [桌面应用（Electron，实验性）](desktop-app.md) | 把 claude web 装成 Windows、macOS、Linux 桌面应用：自带 `claude` binary，经 `claude web --stdio` 管道通信，不占本机端口；窗口原生外观跟随网页的浅深色设置；安装包需从源码构建，未签名 |
+|  | [桌面应用（Electron，实验性）](desktop-app.md) | 把 claude web 装成 Windows、macOS、Linux 桌面应用：自带 `claude` binary，经 `claude web --stdio` 管道通信，不占本机端口；窗口原生外观跟随网页的浅深色设置；随 GitHub Release 自动发布四平台安装包（未签名），也可从源码构建 |
 |  | [调试日志](debugging.md) | 遇到问题时打开详细日志，看清楚 Claude Code 在后台做了什么、请求发到了哪 |
 |  | [遥测与反馈](telemetry.md) | 默认不向 Anthropic 发送使用数据，`/feedback` 和问卷已删除，`claude reset-identity` 可更换 device id；需要时一个环境变量打开遥测 |
 | 远程执行 | [Direct Connect](direct-connect.md) | 在一台机器上 `claude server`，在另一处用 `claude cc://...` 连过去：工具在 server 上执行，界面和权限确认在你这边 |
@@ -169,7 +169,7 @@ An [interactive scatter plot](https://claude.ai/artifact/5c7HFWBN11ZAVcFHConfbm)
 |  | [Claude Web tour](web-ui-tour.md) | One screenshot per step, in the order of a real session: change code, approve a command, Status, a background agent, `@` messages, queued interjections, the terminal, workflows, file comments, the project and task board, dark theme |
 |  | [Claude Web projects](web-projects.md) | Create a project in `claude web`: a coordinator splits the work into tasks for several workers in parallel; on the right, follow, approve, message, stop and review each task; projects and tasks live in local SQLite and survive a restart |
 |  | [Claude Web session config](web-session-config.md) | Each `claude web` session picks its own plugins (mods included), MCP servers, channels and whether hooks run, without changing global settings; save combinations as profiles, pick one on the start page or for a project coordinator; the Channels dialog shows which session receives |
-|  | [Desktop app (Electron, experimental)](desktop-app.md) | claude web as a Windows, macOS and Linux desktop app: it ships its own `claude` binary and talks to it over `claude web --stdio`, so no port is opened; the window's native appearance follows the page's light / dark setting; installers are built from source and unsigned |
+|  | [Desktop app (Electron, experimental)](desktop-app.md) | claude web as a Windows, macOS and Linux desktop app: it ships its own `claude` binary and talks to it over `claude web --stdio`, so no port is opened; the window's native appearance follows the page's light / dark setting; 4-platform installers are published to GitHub Releases (unsigned) and can also be built from source |
 |  | [Debug logs](debugging.md) | Turn on detailed logs when something is wrong to see what Claude Code did behind the scenes and where requests went |
 |  | [Telemetry and feedback](telemetry.md) | No usage data goes to Anthropic by default, `/feedback` and surveys are removed, and `claude reset-identity` rotates your device ID; one environment variable turns telemetry on when needed |
 | Remote execution | [Direct Connect](direct-connect.md) | Run `claude server` on one machine and `claude cc://...` from another: tools run on the server, the UI and permission prompts stay with you |
@@ -262,7 +262,7 @@ An [interactive scatter plot](https://claude.ai/artifact/5c7HFWBN11ZAVcFHConfbm)
 |  | [Claude Web 介面導覽](web-ui-tour.md) | 按一次真實操作的順序一步一張截圖：改程式碼、確認命令、Status、後台 agent、`@` 發訊息、排隊插話、終端、workflow、檔案評論、專案與任務看板、深色外觀 |
 |  | [Claude Web 專案](web-projects.md) | 在 `claude web` 裡建專案：協調者把活拆成任務派給多個 worker 並行做，右側看每個任務的過程、批准、發訊息、停止和審閱；專案和任務存在本機 SQLite，重啟後能接著聊 |
 |  | [Claude Web 會話配置](web-session-config.md) | 每個 `claude web` 會話單獨選外掛（含 Mod）、MCP 伺服器、channel 和是否執行 hooks，不改全域設定；常用組合存成配置方案，起始頁新建會話時選用，專案協調者也可指定；Channels 彈窗顯示哪個會話在接收訊息 |
-|  | [桌面應用（Electron，實驗性）](desktop-app.md) | 把 claude web 裝成 Windows、macOS、Linux 桌面應用：自帶 `claude` binary，經 `claude web --stdio` 管道通訊，不佔本機埠；視窗原生外觀跟隨網頁的淺深色設定；安裝包需從原始碼建置，未簽名 |
+|  | [桌面應用（Electron，實驗性）](desktop-app.md) | 把 claude web 裝成 Windows、macOS、Linux 桌面應用：自帶 `claude` binary，經 `claude web --stdio` 管道通訊，不佔本機埠；視窗原生外觀跟隨網頁的淺深色設定；隨 GitHub Release 自動發佈四平台安裝包（未簽名），也可從原始碼建置 |
 |  | [除錯日誌](debugging.md) | 遇到問題時開啟詳細日誌，看清楚 Claude Code 在後台做了什麼、請求發到了哪 |
 |  | [遙測與反饋](telemetry.md) | 預設不向 Anthropic 傳送使用資料，`/feedback` 和問卷已刪除，`claude reset-identity` 可更換 device id；需要時一個環境變數開啟遙測 |
 | 遠端執行 | [Direct Connect](direct-connect.md) | 在一台機器上 `claude server`，在另一處用 `claude cc://...` 連過去：工具在 server 上執行，介面和權限確認在你這邊 |

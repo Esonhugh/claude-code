@@ -44,9 +44,9 @@ ${bootLang}
 </head>
 <body>
 <div class="banner"><div class="wrap">
-  <span class="en">v2.1.298 is out on npm. New on dev: Mods 2.1.329 contract, claude web session profiles &amp; Electron desktop app, plugin eval &amp; --json CLI, Recall/Remember memory, /fork.</span>
-  <span class="hant">v2.1.298 已發佈到 npm。dev 上新增：Mods 2.1.329 契約、claude web 會話配置方案與 Electron 桌面應用、plugin eval 與 --json CLI、Recall/Remember 記憶、/fork。</span>
-  <span class="hans">v2.1.298 已发布到 npm。dev 上新增：Mods 2.1.329 契约、claude web 会话配置方案与 Electron 桌面应用、plugin eval 与 --json CLI、Recall/Remember 记忆、/fork。</span>
+  <span class="en">v2.1.299 is out on npm &amp; GitHub Releases (CLI + Electron desktop app): Google Gemini provider, Mods 2.1.329 contract, claude web session profiles, plugin eval &amp; --json CLI, Recall/Remember memory, /fork.</span>
+  <span class="hant">v2.1.299 已發佈到 npm 與 GitHub Releases（CLI + Electron 桌面應用）：Google Gemini provider、Mods 2.1.329 契約、claude web 會話配置方案、plugin eval 與 --json CLI、Recall/Remember 記憶、/fork。</span>
+  <span class="hans">v2.1.299 已发布到 npm 与 GitHub Releases（CLI + Electron 桌面应用）：Google Gemini provider、Mods 2.1.329 契约、claude web 会话配置方案、plugin eval 与 --json CLI、Recall/Remember 记忆、/fork。</span>
   <a href="${BLOB}/CHANGELOG.md">CHANGELOG</a>
 </div></div>
 <header class="top"><div class="wrap">

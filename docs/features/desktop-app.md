@@ -8,7 +8,7 @@
 
 `desktop/` 子项目用 Electron 把 [Claude Web](web-ui.md) 打包成 Windows、macOS 和 Linux 桌面应用。窗口里就是 claude web 的界面，功能和浏览器里一样。应用内带一份 `claude` binary，启动时以 `claude web --stdio` 运行它，页面和它之间的请求、会话连接都走这个进程的 stdin/stdout，不监听任何端口，也不需要终端里打印的登录地址。
 
-目前是实验性功能：没有发布安装包，需要从源码构建；安装包未签名。
+目前是实验性功能：随 `v*` tag 自动发布四平台安装包到 GitHub Release（也可从源码构建）；安装包未签名。
 
 <details lang="en"><summary>English</summary>
 
@@ -18,7 +18,7 @@
 
 The `desktop/` subproject packages [Claude Web](web-ui.md) as a Windows, macOS and Linux desktop app with Electron. The window shows the claude web UI and works as it does in the browser. The app ships its own `claude` binary and runs it as `claude web --stdio`: the page's requests and session connections go over that process's stdin and stdout, so nothing listens on a port and there is no login URL to open.
 
-It is experimental: there are no released installers, you build them from source, and they are not signed.
+It is experimental: unsigned installers for macOS arm64, Linux x64/arm64 and Windows x64 are published to GitHub Releases on each `v*` tag (and can also be built from source).
 
 </details>
 <details lang="zh-Hant"><summary>繁體中文</summary>
@@ -29,7 +29,7 @@ It is experimental: there are no released installers, you build them from source
 
 `desktop/` 子專案用 Electron 把 [Claude Web](web-ui.md) 打包成 Windows、macOS 和 Linux 桌面應用。視窗裡就是 claude web 的介面，功能和瀏覽器裡一樣。應用內帶一份 `claude` binary，啟動時以 `claude web --stdio` 執行它，頁面和它之間的請求、會話連線都走這個行程的 stdin/stdout，不監聽任何埠，也不需要終端裡印出的登入網址。
 
-目前是實驗性功能：沒有發布安裝包，需要從原始碼建置；安裝包未簽名。
+目前是實驗性功能：隨 `v*` tag 自動發佈四平台安裝包到 GitHub Release（也可從原始碼建置）；安裝包未簽名。
 
 </details>
 
@@ -43,21 +43,22 @@ It is experimental: there are no released installers, you build them from source
 
 ## 快速上手
 
-**第 1 步：构建。** 需要 Bun。在仓库根目录：
+**第 1 步：下载或构建。** 可以直接从 [GitHub Releases](https://github.com/Esonhugh/claude-code/releases/latest) 下载对应平台的安装包（连同 `SHA256SUMS.txt` 一起发布），或在仓库根目录自行构建（需要 Bun）：
 
 ```sh
 make desktop
 ```
 
-它先 `make build` 得到 `./built-claude`，再把这个 binary 复制到 `desktop/sidecar/`，用 electron-builder 打出本平台的安装包，放在 `desktop/release/`。electron-builder 只能打运行它的平台，所以每个平台要用自己的 binary 各打一次；CI 的 `.github/workflows/desktop.yml` 就是这样做的（手动触发，或 PR 改动 `desktop/**` 时运行，安装包作为 artifact 上传，不创建 Release）。
+它先 `make build` 得到 `./built-claude`，再把这个 binary 复制到 `desktop/sidecar/`，用 electron-builder 打出本平台的安装包，放在 `desktop/release/`。electron-builder 只能打运行它的平台，所以每个平台要用自己的 binary 各打一次：推送 `v*` tag 时，`.github/workflows/release.yml` 会在四个平台上完成构建、桌面单测与 E2E 验证，并将安装包随 `SHA256SUMS.txt` 发布到 GitHub Release；`.github/workflows/desktop.yml` 用于 PR 改动 `desktop/**` 或手动触发时的独立打包与 artifact 检查。
 
-| 平台 | 产物 |
-| --- | --- |
-| Windows | NSIS 安装程序（可以选安装目录） |
-| macOS | dmg、zip |
-| Linux | AppImage、deb |
+| 平台 | 架构 | 产物文件 | 说明 |
+| --- | --- | --- | --- |
+| Windows | x64 | `claude-code-desktop-<版本>-win-x64.exe` | NSIS 安装程序（可以选安装目录） |
+| macOS | arm64 | `claude-code-desktop-<版本>-mac-arm64.dmg`、`claude-code-desktop-<版本>-mac-arm64.zip` | Apple Silicon 磁盘镜像 / 压缩包 |
+| Linux | x64 | `claude-code-desktop-<版本>-linux-x86_64.AppImage`、`claude-code-desktop-<版本>-linux-amd64.deb` | AppImage / Debian 安装包 |
+| Linux | arm64 | `claude-code-desktop-<版本>-linux-arm64.AppImage`、`claude-code-desktop-<版本>-linux-arm64.deb` | AppImage / Debian 安装包 |
 
-文件名形如 `claude-code-desktop-<版本>-<os>-<arch>.<扩展名>`，版本取 Makefile 的 `VERSION`。
+版本取 Makefile 的 `VERSION`（发布时对应 tag 版本）。
 
 **第 2 步：安装并打开。** 安装包没有签名。macOS 上第一次打开要在应用上右键选“打开”。应用图标是陶土色圆角方块上的像素蟹（`desktop/build/icon.png`，和网页侧边栏的 Clawd 同形），窗口标题是 Claude Code。应用只运行一个实例，再次打开只会把已有窗口切到前面。
 

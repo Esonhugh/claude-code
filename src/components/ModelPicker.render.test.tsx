@@ -2,214 +2,222 @@ import { expect, test } from 'bun:test'
 import React from 'react'
 import { PassThrough } from 'node:stream'
 import stripAnsi from 'strip-ansi'
-import { render } from '../ink.js'
+import { render, useStdin } from '../ink.js'
 import { KeybindingSetup } from '../keybindings/KeybindingProviderSetup.js'
 import { AppStateProvider } from '../state/AppState.js'
 import { ModelPicker } from './ModelPicker.js'
 
-test('/model offers "s to use this session only" next to "set as default" (2.1.311)', async () => {
+const settle = (ms = 25) => new Promise(resolve => setTimeout(resolve, ms))
+
+async function waitFor(check: () => boolean, timeoutMs = 2000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (!check() && Date.now() < deadline) {
+    await settle(15)
+  }
+}
+
+async function mountModelPicker(opts?: { withSessionPick?: boolean }) {
   const stdout = Object.assign(new PassThrough(), { columns: 140, rows: 40, isTTY: false })
   let output = ''
   stdout.on('data', chunk => { output += chunk.toString() })
   stdout.resume()
   const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode() {}, ref() {}, unref() {} })
   const picks: string[] = []
+  let cancelled = 0
+  let emitter: ReturnType<typeof useStdin>['internal_eventEmitter'] | undefined
+  function Probe(): null {
+    emitter = useStdin().internal_eventEmitter
+    return null
+  }
   const instance = await render(
     <AppStateProvider>
+      <Probe />
       <KeybindingSetup>
         <ModelPicker
           initial={null}
           onSelect={model => picks.push(`default:${model}`)}
-          onSelectForSession={model => picks.push(`session:${model}`)}
+          onSelectForSession={
+            opts?.withSessionPick === false
+              ? undefined
+              : model => picks.push(`session:${model}`)
+          }
+          onCancel={() => { cancelled += 1 }}
           isStandaloneCommand
         />
       </KeybindingSetup>
     </AppStateProvider>,
-    { stdout: stdout as unknown as NodeJS.WriteStream, stdin: stdin as unknown as NodeJS.ReadStream, patchConsole: false, exitOnCtrlC: false },
+    {
+      stdout: stdout as unknown as NodeJS.WriteStream,
+      stdin: stdin as unknown as NodeJS.ReadStream,
+      patchConsole: false,
+      exitOnCtrlC: false,
+    },
   )
-  const settle = () => new Promise(resolve => setTimeout(resolve, 60))
-  try {
+
+  const text = () => stripAnsi(output)
+  await waitFor(() => text().includes('Esc to cancel'))
+
+  // A lone ESC waits on Ink App's 50ms incompleteEscapeTimer; await the actual
+  // 'input' dispatch event before flushing React state so CI CPU contention
+  // cannot race a fixed sleep against the 50ms flush timer.
+  async function sendEsc(): Promise<void> {
+    let listener!: (event: { key: { escape: boolean } }) => void
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const dispatched = new Promise<boolean>(resolve => {
+      listener = event => {
+        if (event.key.escape) resolve(true)
+      }
+      emitter!.prependListener('input', listener)
+      timer = setTimeout(() => resolve(false), 2000)
+    })
+    stdin.write('\x1b')
+    try {
+      expect(await dispatched).toBe(true)
+    } finally {
+      if (timer) clearTimeout(timer)
+      emitter!.removeListener('input', listener)
+    }
     await settle()
-    const text = stripAnsi(output)
+  }
+
+  return {
+    stdin,
+    picks,
+    getCancelled: () => cancelled,
+    text,
+    resetOutput: () => { output = '' },
+    sendEsc,
+    unmount: () => {
+      instance.unmount()
+      instance.cleanup()
+    },
+  }
+}
+
+test('/model offers "s to use this session only" next to "set as default" (2.1.311)', async () => {
+  const picker = await mountModelPicker()
+  try {
+    const text = picker.text()
     expect(text).toContain('Your pick becomes the default for new sessions.')
     expect(text).toContain('Enter to set as default · s to use this session only · Esc to cancel')
-    stdin.write('s')
-    await settle()
-    expect(picks).toEqual(['session:null'])
+    picker.stdin.write('s')
+    await waitFor(() => picker.picks.length > 0)
+    expect(picker.picks).toEqual(['session:null'])
   } finally {
-    instance.unmount()
+    picker.unmount()
   }
 })
 
 test('/model supports / search input without triggering s shortcut and selects filtered match', async () => {
-  const stdout = Object.assign(new PassThrough(), { columns: 140, rows: 40, isTTY: false })
-  let output = ''
-  stdout.on('data', chunk => { output += chunk.toString() })
-  stdout.resume()
-  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode() {}, ref() {}, unref() {} })
-  const picks: string[] = []
-  let cancelled = 0
-  const instance = await render(
-    <AppStateProvider>
-      <KeybindingSetup>
-        <ModelPicker
-          initial={null}
-          onSelect={model => picks.push(`default:${model}`)}
-          onSelectForSession={model => picks.push(`session:${model}`)}
-          onCancel={() => { cancelled += 1 }}
-          isStandaloneCommand
-        />
-      </KeybindingSetup>
-    </AppStateProvider>,
-    { stdout: stdout as unknown as NodeJS.WriteStream, stdin: stdin as unknown as NodeJS.ReadStream, patchConsole: false, exitOnCtrlC: false },
-  )
-  const settle = () => new Promise(resolve => setTimeout(resolve, 60))
+  const picker = await mountModelPicker()
   try {
-    await settle()
-    expect(stripAnsi(output)).toContain('Search models… (/)')
-    expect(stripAnsi(output)).toContain('/ to search')
+    expect(picker.text()).toContain('Search models… (/)')
+    expect(picker.text()).toContain('/ to search')
 
     // Press '/' to enter search mode, then type 'sonnet' (starts with 's' — must not trigger session select)
-    stdin.write('/')
+    picker.stdin.write('/')
+    await waitFor(() => picker.text().includes('Enter/↓ to select'))
+    picker.stdin.write('sonnet')
+    await waitFor(() => picker.text().includes('sonnet'))
     await settle()
-    stdin.write('sonnet')
-    await settle()
-    expect(picks).toEqual([])
-    expect(stripAnsi(output)).toContain('Enter/↓ to select')
+    expect(picker.picks).toEqual([])
+    expect(picker.text()).toContain('Enter/↓ to select')
 
     // Press Enter to leave search mode and focus filtered list (must not pick yet)
-    stdin.write('\r')
-    await settle()
-    expect(picks).toEqual([])
+    picker.resetOutput()
+    picker.stdin.write('\r')
+    await waitFor(() => picker.text().includes('Enter to set as default'))
+    expect(picker.picks).toEqual([])
 
     // Press Enter again to confirm the focused filtered model
-    stdin.write('\r')
-    await settle()
-    expect(picks).toEqual(['default:sonnet'])
-    expect(cancelled).toBe(0)
+    picker.stdin.write('\r')
+    await waitFor(() => picker.picks.length > 0)
+    expect(picker.picks).toEqual(['default:sonnet'])
+    expect(picker.getCancelled()).toBe(0)
   } finally {
-    instance.unmount()
+    picker.unmount()
   }
 })
 
 test('/model search shows empty state on no matches and Esc clears filter before cancelling', async () => {
-  const stdout = Object.assign(new PassThrough(), { columns: 140, rows: 40, isTTY: false })
-  let output = ''
-  stdout.on('data', chunk => { output += chunk.toString() })
-  stdout.resume()
-  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode() {}, ref() {}, unref() {} })
-  let cancelled = 0
-  const instance = await render(
-    <AppStateProvider>
-      <KeybindingSetup>
-        <ModelPicker
-          initial={null}
-          onSelect={() => {}}
-          onCancel={() => { cancelled += 1 }}
-          isStandaloneCommand
-        />
-      </KeybindingSetup>
-    </AppStateProvider>,
-    { stdout: stdout as unknown as NodeJS.WriteStream, stdin: stdin as unknown as NodeJS.ReadStream, patchConsole: false, exitOnCtrlC: false },
-  )
-  const settle = () => new Promise(resolve => setTimeout(resolve, 60))
+  const picker = await mountModelPicker({ withSessionPick: false })
   try {
-    await settle()
-
     // Search for a non-existent model
-    stdin.write('/')
-    await settle()
-    stdin.write('zzz-no-match')
-    await settle()
-    expect(stripAnsi(output)).toContain('No models match "zzz-no-match"')
+    picker.stdin.write('/')
+    await waitFor(() => picker.text().includes('Enter/↓ to select'))
+    picker.stdin.write('zzz-no-match')
+    await waitFor(() => picker.text().includes('No models match "zzz-no-match"'))
+    expect(picker.text()).toContain('No models match "zzz-no-match"')
 
     // Esc in search mode clears query without closing picker
-    stdin.write('\x1b')
-    await settle()
-    expect(cancelled).toBe(0)
+    await picker.sendEsc()
+    expect(picker.getCancelled()).toBe(0)
 
     // Type a matching query, exit search mode with down arrow, then Esc clears filter first and second Esc cancels
-    stdin.write('haiku')
-    await settle()
-    stdin.write('\x1b[B')
-    await settle()
-    expect(cancelled).toBe(0)
+    picker.resetOutput()
+    picker.stdin.write('haiku')
+    await waitFor(() => picker.text().includes('haiku'))
+    picker.resetOutput()
+    picker.stdin.write('\x1b[B')
+    await waitFor(() => picker.text().includes('Esc to clear'))
+    expect(picker.getCancelled()).toBe(0)
 
     // First Esc in list mode clears active filter
-    stdin.write('\x1b')
-    await settle()
-    expect(cancelled).toBe(0)
+    await picker.sendEsc()
+    expect(picker.getCancelled()).toBe(0)
 
     // Second Esc with empty filter cancels picker
-    stdin.write('\x1b')
-    await settle()
-    expect(cancelled).toBe(1)
+    await picker.sendEsc()
+    await waitFor(() => picker.getCancelled() === 1)
+    expect(picker.getCancelled()).toBe(1)
   } finally {
-    instance.unmount()
+    picker.unmount()
   }
 })
 
 test('/model does not drop characters on fast /haiku input and closes on 1 Esc when empty or 2 Esc when non-empty', async () => {
-  const stdout = Object.assign(new PassThrough(), { columns: 140, rows: 40, isTTY: false })
-  let output = ''
-  stdout.on('data', chunk => { output += chunk.toString() })
-  stdout.resume()
-  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode() {}, ref() {}, unref() {} })
-  const picks: string[] = []
-  let cancelled = 0
-  const instance = await render(
-    <AppStateProvider>
-      <KeybindingSetup>
-        <ModelPicker
-          initial={null}
-          onSelect={model => picks.push(`default:${model}`)}
-          onSelectForSession={model => picks.push(`session:${model}`)}
-          onCancel={() => { cancelled += 1 }}
-          isStandaloneCommand
-        />
-      </KeybindingSetup>
-    </AppStateProvider>,
-    { stdout: stdout as unknown as NodeJS.WriteStream, stdin: stdin as unknown as NodeJS.ReadStream, patchConsole: false, exitOnCtrlC: false },
-  )
-  const settle = () => new Promise(resolve => setTimeout(resolve, 60))
+  const picker = await mountModelPicker()
   try {
-    await settle()
-
     // Empty search box: '/' then single Esc immediately closes picker
-    stdin.write('/')
-    await settle()
-    expect(stripAnsi(output)).toContain('Esc to cancel')
-    stdin.write('\x1b')
-    await settle()
-    expect(cancelled).toBe(1)
+    picker.resetOutput()
+    picker.stdin.write('/')
+    await waitFor(() => picker.text().includes('Esc to cancel'))
+    expect(picker.text()).toContain('Esc to cancel')
+    await picker.sendEsc()
+    await waitFor(() => picker.getCancelled() === 1)
+    expect(picker.getCancelled()).toBe(1)
 
     // Fast batched '/haiku' input must preserve all characters and not drop 'h'
-    stdin.write('/haiku')
+    picker.resetOutput()
+    picker.stdin.write('/haiku')
+    await waitFor(() => picker.text().includes('haiku'))
     await settle()
-    expect(stripAnsi(output)).toContain('haiku')
-    expect(picks).toEqual([])
+    expect(picker.text()).toContain('haiku')
+    expect(picker.picks).toEqual([])
 
     // Non-empty search box: 1st Esc clears query, 2nd Esc immediately closes (not 3)
-    stdin.write('\x1b')
-    await settle()
-    expect(cancelled).toBe(1)
-    stdin.write('\x1b')
-    await settle()
-    expect(cancelled).toBe(2)
+    await picker.sendEsc()
+    expect(picker.getCancelled()).toBe(1)
+    await picker.sendEsc()
+    await waitFor(() => picker.getCancelled() === 2)
+    expect(picker.getCancelled()).toBe(2)
 
     // Rapid sequential '/' + 's' + 'onnet' without waiting between '/' and 's'
     // must enter search mode and must not trigger session-only pick
-    stdin.write('/')
-    stdin.write('s')
-    stdin.write('onnet')
+    picker.resetOutput()
+    picker.stdin.write('/')
+    picker.stdin.write('s')
+    picker.stdin.write('onnet')
+    await waitFor(() => picker.text().includes('sonnet'))
     await settle()
-    expect(picks).toEqual([])
-    stdin.write('\r')
-    await settle()
-    stdin.write('\r')
-    await settle()
-    expect(picks).toEqual(['default:sonnet'])
+    expect(picker.picks).toEqual([])
+    picker.resetOutput()
+    picker.stdin.write('\r')
+    await waitFor(() => picker.text().includes('Enter to set as default'))
+    picker.stdin.write('\r')
+    await waitFor(() => picker.picks.length > 0)
+    expect(picker.picks).toEqual(['default:sonnet'])
   } finally {
-    instance.unmount()
+    picker.unmount()
   }
 })
