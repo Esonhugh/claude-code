@@ -47,8 +47,10 @@ bunx electron-builder --publish never
 
 Installers land in `desktop/release/`. electron-builder builds for the platform
 it runs on, so each platform needs its own binary and its own run; CI does this
-in `.github/workflows/desktop.yml`. The installers are not signed: on macOS,
-open the app the first time with right click → Open.
+in `.github/workflows/desktop.yml` (PR / manual artifact checks) and publishes
+the installers to GitHub Releases on `v*` tags in `.github/workflows/release.yml`.
+The installers are not signed: on macOS, open the app the first time with right
+click → Open.
 
 ## Tests
 

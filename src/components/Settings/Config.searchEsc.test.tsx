@@ -35,13 +35,20 @@ const mocks = [
   } as any),
 ]
 
-const { render } = await import('../../ink.js')
+const { render, useStdin } = await import('../../ink.js')
 const { KeybindingSetup } = await import('../../keybindings/KeybindingProviderSetup.js')
 const { AppStateProvider } = await import('../../state/AppState.js')
 const { getGlobalConfig } = await import('../../utils/config.js')
 const { Config } = await import('./Config.js')
 
-const settle = (ms = 60) => new Promise(resolve => setTimeout(resolve, ms))
+const settle = (ms = 25) => new Promise(resolve => setTimeout(resolve, ms))
+
+async function waitFor(check: () => boolean, timeoutMs = 2000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (!check() && Date.now() < deadline) {
+    await settle(15)
+  }
+}
 
 async function mountConfig() {
   const stdout = Object.assign(new PassThrough(), {
@@ -61,8 +68,14 @@ async function mountConfig() {
     unref() {},
   })
   const closes: string[] = []
+  let emitter: ReturnType<typeof useStdin>['internal_eventEmitter'] | undefined
+  function Probe(): null {
+    emitter = useStdin().internal_eventEmitter
+    return null
+  }
   const instance = await render(
     <AppStateProvider>
+      <Probe />
       <KeybindingSetup>
         <React.Suspense fallback={null}>
           <Config
@@ -80,14 +93,37 @@ async function mountConfig() {
       exitOnCtrlC: false,
     },
   )
-  for (let i = 0; i < 50 && !stripAnsi(output).includes('Auto-compact'); i++) {
-    await settle(30)
+  await waitFor(() => stripAnsi(output).includes('Auto-compact'))
+
+  async function sendEsc(): Promise<void> {
+    let listener!: (event: { key: { escape: boolean } }) => void
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const dispatched = new Promise<boolean>(resolve => {
+      listener = event => {
+        if (event.key.escape) resolve(true)
+      }
+      emitter!.prependListener('input', listener)
+      timer = setTimeout(() => resolve(false), 2000)
+    })
+    stdin.write('\x1b')
+    try {
+      expect(await dispatched).toBe(true)
+    } finally {
+      if (timer) clearTimeout(timer)
+      emitter!.removeListener('input', listener)
+    }
+    await settle()
   }
+
   return {
     stdin,
     closes,
     text: () => stripAnsi(output),
-    unmount: () => instance.unmount(),
+    sendEsc,
+    unmount: () => {
+      instance.unmount()
+      instance.cleanup()
+    },
   }
 }
 
@@ -105,8 +141,8 @@ test('/config closes on 1st Esc when search box is empty without focusing/toggli
   const cfg = await mountConfig()
   try {
     expect(cfg.text()).toContain('Esc to close')
-    cfg.stdin.write('\x1b')
-    await settle()
+    await cfg.sendEsc()
+    await waitFor(() => cfg.closes.length === 1)
     expect(cfg.closes).toHaveLength(1)
     expect(getGlobalConfig().autoCompactEnabled).toBe(autoCompactBefore)
   } finally {
@@ -118,18 +154,17 @@ test('/config clears non-empty search on 1st Esc and closes on 2nd Esc', async (
   const cfg = await mountConfig()
   try {
     cfg.stdin.write('theme')
-    await settle()
+    await waitFor(() => cfg.text().includes('Esc to clear'))
     expect(cfg.text()).toContain('Esc to clear')
     expect(cfg.closes).toHaveLength(0)
 
     // 1st Esc clears query, stays open
-    cfg.stdin.write('\x1b')
-    await settle()
+    await cfg.sendEsc()
     expect(cfg.closes).toHaveLength(0)
 
     // 2nd Esc immediately closes
-    cfg.stdin.write('\x1b')
-    await settle()
+    await cfg.sendEsc()
+    await waitFor(() => cfg.closes.length === 1)
     expect(cfg.closes).toHaveLength(1)
   } finally {
     cfg.unmount()
