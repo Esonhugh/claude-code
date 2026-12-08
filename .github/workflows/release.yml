@@ -240,6 +240,76 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Stage desktop sidecar
+        shell: bash
+        run: |
+          case "${{ runner.os }}" in
+            Windows) EXT=".exe" ;;
+            *) EXT="" ;;
+          esac
+          ARTIFACT="dist/release/claude-code-v${CLAUDE_CODE_VERSION}-$(bun -e 'console.log(process.platform)')-$(bun -e 'console.log(process.arch)')${EXT}"
+          test -f "$ARTIFACT"
+          cd desktop
+          bun ./stage-sidecar.mjs "../${ARTIFACT}"
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: bun install --frozen-lockfile
+
+      - name: Test desktop
+        working-directory: desktop
+        run: bun test
+
+      # Ubuntu 24.04 blocks the unprivileged user namespaces Chromium's sandbox uses.
+      - name: Prepare Electron on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo apt-get install -y xvfb
+
+      - name: Desktop end-to-end
+        working-directory: desktop
+        shell: bash
+        timeout-minutes: 10
+        env:
+          # With CI set, claude refuses to start without an API key in the
+          # environment; the app is checked as a signed-out user runs it.
+          CI: ''
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a bun run e2e
+          else
+            bun run e2e
+          fi
+
+      # electron-builder's bundled fpm (for .deb) is x64 only.
+      - name: Install fpm
+        if: runner.os == 'Linux' && runner.arch == 'ARM64'
+        run: |
+          sudo apt-get install -y ruby ruby-dev rpm
+          sudo gem install --no-document fpm
+          echo "USE_SYSTEM_FPM=true" >> "$GITHUB_ENV"
+
+      - name: Package desktop app
+        working-directory: desktop
+        shell: bash
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: bunx electron-builder --publish never -c.extraMetadata.version="$CLAUDE_CODE_VERSION"
+
+      - name: Upload desktop installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.os }}
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            desktop/release/*.exe
+            desktop/release/*.dmg
+            desktop/release/*.zip
+            desktop/release/*.AppImage
+            desktop/release/*.deb
+
   # Everything a release needs except publishing, so a dry run checks it too.
   package:
     name: Checksums and npm package
@@ -261,6 +331,13 @@ jobs:
           path: artifacts
           merge-multiple: true
 
+      - name: Download desktop installers
+        uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-*
+          path: artifacts
+          merge-multiple: true
+
       - name: Generate checksums
         shell: bash
         env:
@@ -275,6 +352,13 @@ jobs:
             "claude-code-v${VERSION}-linux-x64-baseline"
             "claude-code-v${VERSION}-linux-x64-musl"
             "claude-code-v${VERSION}-win32-x64.exe"
+            "claude-code-desktop-${VERSION}-mac-arm64.dmg"
+            "claude-code-desktop-${VERSION}-mac-arm64.zip"
+            "claude-code-desktop-${VERSION}-linux-arm64.AppImage"
+            "claude-code-desktop-${VERSION}-linux-arm64.deb"
+            "claude-code-desktop-${VERSION}-linux-x86_64.AppImage"
+            "claude-code-desktop-${VERSION}-linux-amd64.deb"
+            "claude-code-desktop-${VERSION}-win-x64.exe"
           )
           for artifact in "${expected[@]}"; do
             test -f "$artifact" || {
@@ -310,11 +394,12 @@ jobs:
           node ./dist/npm/main/bin/claude.js --version
           node ./dist/npm/main/bin/claude.js --help
 
-      - name: Upload binaries and checksums
+      - name: Upload checksums
         uses: actions/upload-artifact@v4
         with:
-          name: release-payload
-          path: artifacts
+          name: release-checksums
+          path: artifacts/SHA256SUMS.txt
+          if-no-files-found: error
           retention-days: 7
 
   release:
@@ -357,10 +442,24 @@ jobs:
             exit 1
           fi
 
-      - name: Download binaries and checksums
+      - name: Download binaries
         uses: actions/download-artifact@v4
         with:
-          name: release-payload
+          pattern: binaries-*
+          path: artifacts
+          merge-multiple: true
+
+      - name: Download desktop installers
+        uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-*
+          path: artifacts
+          merge-multiple: true
+
+      - name: Download checksums
+        uses: actions/download-artifact@v4
+        with:
+          name: release-checksums
           path: artifacts
 
       # npm trusted publishing (OIDC) needs npm 11.5.1+, bundled with Node 24.
@@ -385,6 +484,7 @@ jobs:
           TAG: ${{ needs.validate-tag.outputs.tag }}
           CHECKOUT_REF: ${{ needs.validate-tag.outputs.checkout_ref }}
         run: |
+          (cd artifacts && sha256sum -c SHA256SUMS.txt)
           gh release view "$TAG" >/dev/null 2>&1 && gh release delete "$TAG" --yes --cleanup-tag=false || true
           gh release create "$TAG" \
             --target "$CHECKOUT_REF" \
@@ -418,7 +518,7 @@ jobs:
         shell: bash
         run: |
           cat > release-notes.md <<EOF
-          Automated binary release for ${{ needs.validate-tag.outputs.tag }}.
+          Automated binary and desktop release for ${{ needs.validate-tag.outputs.tag }}.
 
           Version: ${{ needs.validate-tag.outputs.version }}
           Commit: ${{ steps.release-commit.outputs.sha }}
@@ -430,9 +530,11 @@ jobs:
           - bun run start --help
           - packaged binary --version
           - packaged binary --help
+          - desktop unit tests and Electron end-to-end tests
           - npm launcher package --version
           - npm launcher package --help
 
+          Includes CLI binaries and unsigned Desktop installers (macOS, Linux x64/arm64, Windows x64).
           Verify downloads with SHA256SUMS.txt.
           EOF
 

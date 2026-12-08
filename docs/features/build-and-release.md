@@ -92,8 +92,8 @@ make download-claude CLAUDE_VERSION=2.1.303    # 产出 ./official-claude（已�
 
 1. 校验标签和版本号；
 2. 跑 `make release-check` 等源码检查；
-3. 在各平台构建 binary（含 Linux baseline 和 musl 版本），逐个验证 `--version`、`--help` 和内置 ripgrep；
-4. 上传到 GitHub Release，生成 `SHA256SUMS.txt`；
+3. 在各平台构建 CLI binary（含 Linux baseline 和 musl 版本）与 Electron Desktop 安装包，逐个验证 `--version`、`--help`、内置 ripgrep、Desktop 单测与 Electron E2E；
+4. 上传 CLI binary 与四平台 Desktop 安装包到 GitHub Release，生成 `SHA256SUMS.txt`；
 5. 通过 npm trusted publishing 发布：npm 上只分发 launcher 和各平台 binary 包。
 
 ## 说明
