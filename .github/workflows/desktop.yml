@@ -1,7 +1,7 @@
 name: Desktop app
 
-# Unsigned installers of the Electron app in desktop/, as workflow artifacts.
-# Nothing is released from here.
+# Unsigned installers of the Electron app in desktop/, as workflow artifacts
+# for PR checks and manual runs. Version tags publish them from release.yml.
 on:
   workflow_dispatch:
   pull_request:
