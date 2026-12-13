@@ -1,7 +1,9 @@
 import {
+  type ChangeEvent,
   type ClipboardEvent as ReactClipboardEvent,
-  type FormEvent,
+  type CompositionEvent as ReactCompositionEvent,
   type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
   useCallback,
   useEffect,
   useRef,
@@ -14,14 +16,14 @@ import {
   readWebTerminal,
   type WebTerminalSnapshot,
 } from '../api'
-import { parseScreen, spanClass } from '../background'
+import { parseScreen, type Screen, spanClass } from '../background'
 import { tilde } from '../files'
 import { useGrid } from './Mods'
 import type { T } from './ui'
 
-const POLL_MS = 250
+const POLL_MS = 150
 
-function keyToAnsi(e: ReactKeyboardEvent<HTMLPreElement>): string | undefined {
+function keyToAnsi(e: ReactKeyboardEvent<HTMLElement>): string | undefined {
   if (e.metaKey) return undefined
   if (e.ctrlKey && !e.altKey) {
     const k = e.key.toLowerCase()
@@ -30,7 +32,14 @@ function keyToAnsi(e: ReactKeyboardEvent<HTMLPreElement>): string | undefined {
     if (k.length === 1 && k >= 'a' && k <= 'z') {
       return String.fromCharCode(k.charCodeAt(0) - 96)
     }
+    if (e.key === '[') return '\x1b'
+    if (e.key === '\\') return '\x1c'
+    if (e.key === ']') return '\x1d'
+    if (e.key === '_') return '\x1f'
     return undefined
+  }
+  if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.length === 1) {
+    return `\x1b${e.key}`
   }
   switch (e.key) {
     case 'Enter':
@@ -55,10 +64,91 @@ function keyToAnsi(e: ReactKeyboardEvent<HTMLPreElement>): string | undefined {
       return '\x1b[F'
     case 'Delete':
       return '\x1b[3~'
+    case 'PageUp':
+      return '\x1b[5~'
+    case 'PageDown':
+      return '\x1b[6~'
     default:
-      if (e.key.length === 1 && !e.altKey) return e.key
       return undefined
   }
+}
+
+export function renderTerminalRows(screen: Screen, showCursor: boolean): ReactNode[] {
+  let lastTextRow = -1
+  for (let i = 0; i < screen.lines.length; i++) {
+    if (screen.lines[i]!.some(s => s.text.trim())) lastTextRow = i
+  }
+  const cursorY = showCursor ? Math.max(0, screen.cursorY ?? Math.max(0, lastTextRow)) : -1
+  const cursorX = Math.max(0, screen.cursorX ?? 0)
+  const totalRows = Math.max(screen.lines.length, showCursor ? cursorY + 1 : 1)
+  const end = Math.min(totalRows, Math.max(1, lastTextRow + 1, showCursor ? cursorY + 1 : 0))
+
+  const rows: ReactNode[] = []
+  for (let row = 0; row < end; row++) {
+    const line = screen.lines[row] ?? []
+    if (!showCursor || row !== cursorY) {
+      rows.push(
+        <span key={row}>
+          {row > 0 && '\n'}
+          {line.map((span, i) =>
+            spanClass(span) ? (
+              <span key={i} className={spanClass(span)}>
+                {span.text}
+              </span>
+            ) : (
+              span.text
+            ),
+          )}
+        </span>,
+      )
+      continue
+    }
+
+    const len = line.reduce((n, s) => n + s.text.length, 0)
+    const cells: ReactNode[] = []
+    if (cursorX >= len) {
+      line.forEach((span, i) => {
+        const cls = spanClass(span)
+        cells.push(cls ? <span key={i} className={cls}>{span.text}</span> : span.text)
+      })
+      if (cursorX > len) cells.push(' '.repeat(cursorX - len))
+      cells.push(
+        <span key="cursor" className="term-cursor" data-cursor="true">
+          {' '}
+        </span>,
+      )
+    } else {
+      let pos = 0
+      line.forEach((span, i) => {
+        const nextPos = pos + span.text.length
+        const cls = spanClass(span)
+        if (cursorX >= pos && cursorX < nextPos) {
+          const local = cursorX - pos
+          const before = span.text.slice(0, local)
+          const ch = span.text.slice(local, local + 1) || ' '
+          const after = span.text.slice(local + 1)
+          if (before) cells.push(cls ? <span key={`${i}-a`} className={cls}>{before}</span> : before)
+          cells.push(
+            <span key={`${i}-c`} className={cls ? `${cls} term-cursor` : 'term-cursor'} data-cursor="true">
+              {ch}
+            </span>,
+          )
+          if (after) cells.push(cls ? <span key={`${i}-b`} className={cls}>{after}</span> : after)
+        } else {
+          cells.push(cls ? <span key={i} className={cls}>{span.text}</span> : span.text)
+        }
+        pos = nextPos
+      })
+    }
+
+    rows.push(
+      <span key={row}>
+        {row > 0 && '\n'}
+        {cells}
+      </span>,
+    )
+  }
+  return rows
 }
 
 /** Interactive shell terminal panel backed by `/api/terminals`. */
@@ -75,7 +165,9 @@ export function WebTerminal({
   cwd?: string
   t: T
 }) {
+  const inputRef = useRef<HTMLTextAreaElement | null>(null)
   const screenRef = useRef<HTMLPreElement | null>(null)
+  const composingRef = useRef(false)
   const grid = useGrid(screenRef)
   const gridRef = useRef(grid)
   gridRef.current = grid
@@ -90,7 +182,7 @@ export function WebTerminal({
   const termIdRef = useRef<string | null>(null)
   const [snap, setSnap] = useState<WebTerminalSnapshot | null>(null)
   const [error, setError] = useState<string>()
-  const [cmd, setCmd] = useState('')
+  const [focused, setFocused] = useState(false)
 
   const pendingRef = useRef('')
   const flushingRef = useRef(false)
@@ -130,6 +222,29 @@ export function WebTerminal({
     }
   }, [hasOpened, sessionId, projectId, cwd, restartKey])
 
+  const timersRef = useRef<ReturnType<typeof setTimeout>[]>([])
+  useEffect(() => {
+    return () => {
+      for (const timer of timersRef.current) clearTimeout(timer)
+      timersRef.current = []
+    }
+  }, [])
+
+  const refreshSoon = useCallback((id: string) => {
+    for (const delay of [35, 110]) {
+      const timer = setTimeout(() => {
+        if (termIdRef.current !== id) return
+        void readWebTerminal(id).then(
+          res => {
+            if (termIdRef.current === id) setSnap(res)
+          },
+          () => {},
+        )
+      }, delay)
+      timersRef.current.push(timer)
+    }
+  }, [])
+
   const sendInput = useCallback(
     (payload: { data?: string; signal?: 'SIGINT' | 'SIGTERM' }) => {
       const id = termIdRef.current
@@ -137,7 +252,10 @@ export function WebTerminal({
       setError(undefined)
       if (payload.signal) {
         void inputWebTerminal(id, { signal: payload.signal }).then(
-          res => setSnap(res),
+          res => {
+            if (termIdRef.current === id) setSnap(res)
+            refreshSoon(id)
+          },
           err => setError(err instanceof Error ? err.message : String(err)),
         )
         return
@@ -157,6 +275,7 @@ export function WebTerminal({
         void inputWebTerminal(currentId, { data: chunk }).then(
           res => {
             if (termIdRef.current === currentId) setSnap(res)
+            refreshSoon(currentId)
             if (pendingRef.current) flush()
             else flushingRef.current = false
           },
@@ -168,7 +287,7 @@ export function WebTerminal({
       }
       flush()
     },
-    [],
+    [refreshSoon],
   )
 
   useEffect(() => {
@@ -183,6 +302,11 @@ export function WebTerminal({
   }, [termId, grid, snap?.state, snap?.cols, snap?.rows])
 
   const running = snap?.state === 'running' || snap?.state === 'starting'
+
+  useEffect(() => {
+    if (!active || !termId || !running) return
+    inputRef.current?.focus({ preventScroll: true })
+  }, [active, termId, running])
 
   useEffect(() => {
     if (!active || !termId || !running) return
@@ -224,35 +348,42 @@ export function WebTerminal({
     setRestartKey(k => k + 1)
   }
 
-  const onKeyDown = (e: ReactKeyboardEvent<HTMLPreElement>) => {
+  const focusInput = () => {
+    if (typeof window !== 'undefined' && window.getSelection()?.toString()) return
+    inputRef.current?.focus({ preventScroll: true })
+  }
+
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.nativeEvent.isComposing || composingRef.current || e.keyCode === 229) return
     const data = keyToAnsi(e)
     if (data === undefined) return
     e.preventDefault()
     sendInput({ data })
   }
 
-  const onPaste = (e: ReactClipboardEvent<HTMLPreElement>) => {
+  const onChange = (e: ChangeEvent<HTMLTextAreaElement>) => {
+    if (composingRef.current) return
+    const val = e.currentTarget.value
+    if (!val) return
+    e.currentTarget.value = ''
+    sendInput({ data: val })
+  }
+
+  const onCompositionEnd = (e: ReactCompositionEvent<HTMLTextAreaElement>) => {
+    composingRef.current = false
+    const val = e.data || e.currentTarget.value
+    e.currentTarget.value = ''
+    if (val) sendInput({ data: val })
+  }
+
+  const onPaste = (e: ReactClipboardEvent<HTMLElement>) => {
     const text = e.clipboardData.getData('text')
     if (!text) return
     e.preventDefault()
     sendInput({ data: text })
   }
 
-  const submit = (e: FormEvent) => {
-    e.preventDefault()
-    if (!running && termId) return
-    sendInput({ data: `${cmd}\r` })
-    setCmd('')
-    screenRef.current?.focus()
-  }
-
   const screen = snap ? parseScreen({ screen: snap.screen }) : undefined
-  const lines = (() => {
-    if (!screen) return []
-    let end = screen.lines.length
-    while (end > 0 && !screen.lines[end - 1]!.some(s => s.text.trim())) end--
-    return screen.lines.slice(0, Math.max(1, end))
-  })()
 
   return (
     <div className="web-term">
@@ -265,7 +396,10 @@ export function WebTerminal({
           type="button"
           className="btn"
           disabled={!running || !termId}
-          onClick={() => sendInput({ signal: 'SIGINT' })}
+          onClick={() => {
+            sendInput({ signal: 'SIGINT' })
+            focusInput()
+          }}
         >
           Ctrl+C
         </button>
@@ -273,7 +407,10 @@ export function WebTerminal({
           type="button"
           className="btn"
           disabled={!running || !termId}
-          onClick={() => sendInput({ data: '\x0c' })}
+          onClick={() => {
+            sendInput({ data: '\x0c' })
+            focusInput()
+          }}
         >
           {t('termClear')}
         </button>
@@ -282,42 +419,30 @@ export function WebTerminal({
         </button>
       </div>
       {error && <div className="mod-note">{error}</div>}
-      <pre
-        ref={screenRef}
-        className="screen web-term-screen"
-        tabIndex={0}
-        aria-label={t('sideUserTerminal')}
-        onKeyDown={onKeyDown}
-        onPaste={onPaste}
-      >
-        {lines.length > 0
-          ? lines.map((line, row) => (
-              <span key={row}>
-                {row > 0 && '\n'}
-                {line.map((span, i) =>
-                  spanClass(span) ? (
-                    <span key={i} className={spanClass(span)}>
-                      {span.text}
-                    </span>
-                  ) : (
-                    span.text
-                  ),
-                )}
-              </span>
-            ))
-          : !snap && <span className="f90">{t('loading')}</span>}
-      </pre>
-      <form className="term-input" onSubmit={submit}>
-        <input
-          value={cmd}
-          onChange={e => setCmd(e.target.value)}
-          placeholder="$ ..."
+      <div className={`web-term-wrap${focused ? ' focused' : ''}`} onClick={focusInput} onPaste={onPaste}>
+        <textarea
+          ref={inputRef}
+          className="web-term-ime"
           aria-label={t('termInput')}
+          autoCapitalize="off"
+          autoComplete="off"
+          autoCorrect="off"
+          spellCheck={false}
+          disabled={!!termId && !running}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
+          onKeyDown={onKeyDown}
+          onChange={onChange}
+          onCompositionStart={() => {
+            composingRef.current = true
+          }}
+          onCompositionEnd={onCompositionEnd}
+          onPaste={onPaste}
         />
-        <button className="btn" type="submit" disabled={!running && !!termId}>
-          {t('send')}
-        </button>
-      </form>
+        <pre ref={screenRef} className="screen web-term-screen" aria-label={t('sideUserTerminal')}>
+          {screen ? renderTerminalRows(screen, running) : !snap && <span className="f90">{t('loading')}</span>}
+        </pre>
+      </div>
     </div>
   )
 }

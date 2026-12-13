@@ -2153,7 +2153,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await dialog.getByRole('option', { name: /Allow once/ }).click()
       await page.getByText('WEB_DONE').waitFor({ timeout: 30_000 })
       const panel = page.locator('aside.side')
-      await panel.getByRole('tab', { name: /^Terminals/ }).click()
+      await panel.getByRole('tab', { name: /^Tmux(?:\s*\d+)?$/ }).click()
       // Each terminal is a drawer: its row toggles the screen, Stop sits on the row.
       const first = panel.locator('.term').nth(0)
       // The row shows the task description until the terminal's details arrive.
@@ -3562,24 +3562,26 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await dialog.getByRole('option', { name: /Deny and tell Claude/ }).click()
       await page.locator('.feed').getByText('Interrupted', { exact: true }).waitFor({ timeout: 30_000 })
 
-      // Every side panel tab stays in view on a narrow panel: the row wraps instead of hiding tabs.
+      // Side panel tabs stay on a single horizontally scrollable row instead of wrapping or overflowing the page.
       const tabs = page.locator('aside.side .tabs')
-      const hidden = await tabs.evaluate((row: HTMLElement) => {
-        for (const name of ['Workflow', 'Terminals', 'Monitor', 'Background Tasks']) {
+      const tabScroll = await tabs.evaluate((row: HTMLElement) => {
+        for (const name of ['Workflow', 'Tmux', 'Monitor', 'Background Tasks']) {
           const extra = document.createElement('button')
           extra.setAttribute('role', 'tab')
           extra.textContent = name
           row.append(extra)
         }
+        const all = Array.from(row.querySelectorAll<HTMLElement>('[role=tab]'))
+        const rows = new Set(all.map(t => Math.round(t.getBoundingClientRect().top)))
+        const overflowsRow = row.scrollWidth > row.clientWidth
+        const pageFits = document.documentElement.scrollWidth <= innerWidth
+        row.scrollLeft = row.scrollWidth
         const box = row.getBoundingClientRect()
-        return Array.from(row.querySelectorAll<HTMLElement>('[role=tab]'))
-          .filter(tab => {
-            const r = tab.getBoundingClientRect()
-            return r.left < box.left - 1 || r.right > box.right + 1
-          })
-          .map(tab => tab.textContent)
+        const last = all.at(-1)!.getBoundingClientRect()
+        const lastReachable = last.left >= box.left - 1 && last.right <= box.right + 1
+        return { rows: rows.size, overflowsRow, pageFits, lastReachable }
       })
-      expect(hidden).toEqual([])
+      expect(tabScroll).toEqual({ rows: 1, overflowsRow: true, pageFits: true, lastReachable: true })
       expect(errors).toEqual([])
     } finally {
       await browser.close()

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 export function useCompactDetailPanel() {
   const [compact, setCompact] = useState(() => typeof window !== 'undefined' && window.matchMedia('(max-width: 760px)').matches)
@@ -43,12 +43,39 @@ export function DetailTabs<Id extends string>({
   addLabel?: string
   addActive?: boolean
 }) {
+  const listRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    const el = listRef.current
+    if (!el) return
+    const onWheel = (e: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth) return
+      const delta = Math.abs(e.deltaX) >= Math.abs(e.deltaY) ? e.deltaX : e.deltaY
+      if (delta === 0) return
+      e.preventDefault()
+      el.scrollLeft += delta
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => el.removeEventListener('wheel', onWheel)
+  }, [])
+
+  useEffect(() => {
+    const el = listRef.current
+    if (!el) return
+    el.querySelector<HTMLElement>('.tab-item.active, [role="tab"][aria-selected="true"]')?.scrollIntoView?.({
+      block: 'nearest',
+      inline: 'nearest',
+    })
+  }, [selected, tabs.length])
+
   return (
-    <div
-      className="tabs"
-      role="tablist"
-      aria-label={label}
-      onKeyDown={event => {
+    <>
+      <div
+        ref={listRef}
+        className="tabs"
+        role="tablist"
+        aria-label={label}
+        onKeyDown={event => {
         const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
         const index = buttons.indexOf(event.target as HTMLButtonElement)
         if (index < 0 || !tabs.length) return
@@ -107,6 +134,7 @@ export function DetailTabs<Id extends string>({
           </div>
         )
       })}
+      </div>
       {onAddTab && (
         <button
           type="button"
@@ -118,6 +146,6 @@ export function DetailTabs<Id extends string>({
           +
         </button>
       )}
-    </div>
+    </>
   )
 }

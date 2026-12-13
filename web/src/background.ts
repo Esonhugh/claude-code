@@ -60,15 +60,19 @@ export function mergeDetails(prev: Details, body: unknown): Details {
 
 export type ScreenSpan = { text: string; fg?: number; bold?: boolean }
 
-export type Screen = { cols: number; rows: number; lines: ScreenSpan[][] }
+export type Screen = { cols: number; rows: number; cursorX?: number; cursorY?: number; lines: ScreenSpan[][] }
 
 /** The structured screen from a `get_task_output` reply sent with `format: "screen"`. */
 export function parseScreen(body: unknown): Screen | undefined {
   const screen = isObj(body) && isObj(body.screen) ? body.screen : undefined
   if (!screen || !Array.isArray(screen.lines)) return undefined
+  const cursorX = num(screen.cursorX)
+  const cursorY = num(screen.cursorY)
   return {
     cols: num(screen.cols) ?? 0,
     rows: num(screen.rows) ?? 0,
+    ...(cursorX !== undefined && { cursorX }),
+    ...(cursorY !== undefined && { cursorY }),
     lines: screen.lines.map(line =>
       (Array.isArray(line) ? line : []).filter(isObj).map(span => ({
         text: str(span.text) ?? '',

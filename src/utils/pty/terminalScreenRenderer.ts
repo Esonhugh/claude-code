@@ -95,6 +95,8 @@ export type TerminalScreenSpan = { text: string; fg?: number; bold?: true }
 export type StructuredTerminalScreen = {
   cols: number
   rows: number
+  cursorX?: number
+  cursorY?: number
   lines: TerminalScreenSpan[][]
 }
 
@@ -109,11 +111,19 @@ export function renderedScreen(
   const { terminal } = renderer
   const buffer = terminal.buffer.active
   const cell = buffer.getNullCell()
+  const rawCursorX = buffer.cursorX
+  const cursorY = Math.max(0, Math.min(terminal.rows - 1, buffer.cursorY))
+  let cursorCharX = 0
   const lines: TerminalScreenSpan[][] = []
   for (let row = 0; row < terminal.rows; row += 1) {
     const line = buffer.getLine(buffer.baseY + row)
     const spans: TerminalScreenSpan[] = []
+    let rowChars = 0
+    let rowCursorX: number | undefined
     for (let col = 0; line && col < terminal.cols; col += 1) {
+      if (row === cursorY && rowCursorX === undefined && col >= rawCursorX) {
+        rowCursorX = rowChars
+      }
       line.getCell(col, cell)
       if (cell.getWidth() === 0) continue
       const palette = cell.isFgPalette() ? cell.getFgColor() : -1
@@ -125,9 +135,19 @@ export function renderedScreen(
             : undefined
       const bold = cell.isBold() ? true : undefined
       const text = cell.getChars() || ' '
+      rowChars += text.length
       const last = spans.at(-1)
       if (last && last.fg === fg && last.bold === bold) last.text += text
       else spans.push({ text, ...(fg && { fg }), ...(bold && { bold }) })
+    }
+    if (row === cursorY) {
+      cursorCharX =
+        rowCursorX ??
+        (!line
+          ? Math.max(0, rawCursorX)
+          : rawCursorX >= terminal.cols
+            ? rowChars + (rawCursorX - terminal.cols)
+            : 0)
     }
     while (spans.length) {
       const last = spans.at(-1)!
@@ -140,5 +160,5 @@ export function renderedScreen(
     }
     lines.push(spans)
   }
-  return { cols: terminal.cols, rows: terminal.rows, lines }
+  return { cols: terminal.cols, rows: terminal.rows, cursorX: cursorCharX, cursorY, lines }
 }

@@ -168,21 +168,22 @@ h1, h2, h3 { text-wrap: balance; margin: 0 }
 
 /* sidebar */
 .side { border-left: 1px solid var(--line); background: var(--surface); display: flex; flex-direction: column; min-width: 0; min-height: 0 }
-.side-tabs-bar, .pv-tabs-bar { display: flex; align-items: stretch; border-bottom: 1px solid var(--line) }
-.side-tabs-bar > .tabs, .pv-tabs-bar > .tabs { flex: 1; min-width: 0; border-bottom: 0 }
-.side-collapse { flex: none; border: 0; background: transparent; color: var(--muted); padding: 0 10px; font-size: 15px; line-height: 1; cursor: pointer }
+.side-tabs-bar, .pv-tabs-bar { display: flex; align-items: stretch; border-bottom: 1px solid var(--line); min-width: 0 }
+.side-tabs-bar > .tabs, .pv-tabs-bar > .tabs { flex: 0 1 auto; min-width: 0; border-bottom: 0 }
+.side-collapse { flex: none; margin-left: auto; border: 0; background: transparent; color: var(--muted); padding: 0 10px; font-size: 15px; line-height: 1; cursor: pointer }
 .side-collapse:hover { color: var(--fg); background: var(--sunken) }
-.tabs { display: flex; flex-wrap: wrap; align-items: stretch; gap: 0 2px; border-bottom: 1px solid var(--line); padding: 0 6px; min-width: 0 }
-.tab-item { display: inline-flex; align-items: center; flex: none; max-width: 100%; min-width: 0; border-bottom: 2px solid transparent; transition: border-color .12s ease }
+.tabs { display: flex; flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; align-items: stretch; gap: 2px; border-bottom: 1px solid var(--line); padding: 0 4px 0 6px; min-width: 0 }
+.tabs::-webkit-scrollbar { display: none }
+.tab-item { display: inline-flex; align-items: center; flex: none; border-bottom: 2px solid transparent; transition: border-color .12s ease }
 .tab-item.active { border-bottom-color: var(--accent) }
-.tabs button[role="tab"] { border: 0; background: transparent; padding: 8px 7px; font-size: 13px; color: var(--muted); font-weight: 500; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis }
-.tab-item:has(.tab-close) > button[role="tab"] { padding-right: 3px }
+.tabs button[role="tab"] { border: 0; background: transparent; padding: 9px 8px; font-size: 13px; color: var(--muted); font-weight: 500; white-space: nowrap; flex: none }
+.tab-item:has(.tab-close) > button[role="tab"] { padding-right: 4px }
 .tabs button[role="tab"][aria-selected="true"], .tab-item.active > button[role="tab"] { color: var(--fg) }
 .tabs button[role="tab"]:hover { color: var(--fg) }
-.tab-close { border: 0; background: transparent; color: var(--muted); width: 17px; height: 17px; padding: 0; margin-right: 3px; border-radius: 4px; font-size: 13px; line-height: 1; display: inline-grid; place-items: center; opacity: .5; flex: none }
+.tab-close { border: 0; background: transparent; color: var(--muted); width: 18px; height: 18px; padding: 0; margin-right: 4px; border-radius: 4px; font-size: 13px; line-height: 1; display: inline-grid; place-items: center; opacity: .5; flex: none }
 .tab-item:hover .tab-close, .tab-item.active .tab-close, .tab-close:focus-visible { opacity: 1 }
 .tab-close:hover { background: var(--sunken); color: var(--fg) }
-.tab-add { border: 0; background: transparent; color: var(--muted); width: 26px; height: 26px; align-self: center; padding: 0; margin-left: 2px; border-radius: 6px; font-size: 16px; line-height: 1; flex: none; display: inline-grid; place-items: center }
+.tab-add { border: 0; background: transparent; color: var(--muted); width: 26px; height: 26px; align-self: center; padding: 0; margin: 0 2px; border-radius: 6px; font-size: 16px; line-height: 1; flex: none; display: inline-grid; place-items: center }
 .tab-add:hover, .tab-add.active { background: var(--sunken); color: var(--fg) }
 .tabs .count { font-size: 11px; background: var(--sunken); border-radius: 999px; padding: 0 6px; margin-left: 4px }
 .pane { flex: 1; overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; min-height: 0 }
@@ -1356,8 +1357,12 @@ body.proj .main, body.proj .side, body.proj .artview, body.proj #panel-btn { dis
 .web-term-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap }
 .web-term-cwd { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--muted) }
 .web-term-bar .btn { padding: 2px 8px; font-size: 11.5px }
-.web-term-screen { flex: 1; min-height: 220px; overflow: auto; cursor: text }
-.web-term-screen:focus-visible { box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 28%, transparent) }
+.web-term-wrap { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 240px; cursor: text }
+.web-term-screen { flex: 1; min-height: 240px; margin: 0; overflow: auto; cursor: text }
+.web-term-wrap.focused .web-term-screen { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)) }
+.web-term-ime { position: absolute; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; padding: 0; border: 0; pointer-events: none; resize: none; overflow: hidden }
+.term-cursor { display: inline-block; min-width: 1ch; box-shadow: inset 0 0 0 1px var(--muted); border-radius: 1px }
+.web-term-wrap.focused .term-cursor { background: var(--fg); color: var(--bg); box-shadow: none }
 
 /* Collapsible source group headers in Skills dialog */
 .memlist button.skill-group-h { display: flex; align-items: center; gap: 6px; padding: 6px 8px; margin-top: 6px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 600 }

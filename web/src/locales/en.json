@@ -679,7 +679,7 @@
   "sideFiles": "Files",
   "sideAgents": "Agent",
   "sideWorkflow": "Workflow",
-  "sideTerminals": "Terminals",
+  "sideTerminals": "Tmux",
   "sideMonitor": "Monitor",
   "sideBg": "Background Tasks",
   "sideBgShort": "Background",

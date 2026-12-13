@@ -102,4 +102,15 @@ describe('terminalScreenRenderer', () => {
     assert.equal(preview.includes('old output'), false)
     assert.equal(preview.includes('new prompt'), true)
   })
+
+  it('reports structured screen cursor coordinates accurately after spaces and wide chars', async () => {
+    const { renderedScreen } = await import('./terminalScreenRenderer.js')
+    const renderer = createTerminalScreenRenderer(40, 6)
+
+    applyTerminalOutput(renderer, '中文 $ ')
+    const screen = renderedScreen(renderer)
+    assert.equal(screen.cursorY, 0)
+    assert.equal(screen.cursorX, 5)
+    assert.equal(screen.lines[0]![0]!.text, '中文 $')
+  })
 })

@@ -679,7 +679,7 @@
   "sideFiles": "会话文件",
   "sideAgents": "Agent",
   "sideWorkflow": "工作流",
-  "sideTerminals": "终端",
+  "sideTerminals": "Tmux",
   "sideMonitor": "监视器",
   "sideBg": "后台任务",
   "sideBgShort": "后台",
