@@ -146,8 +146,10 @@ describe('VM-local Mods UI constructors', () => {
       `'<svg><a href="javascript:alert(1)"></a></svg>'`,
       `'<svg><foreignObject><iframe src="https://example.com"></iframe></foreignObject></svg>'`,
       `'<svg><style>@import url(https://example.com/x.css)</style></svg>'`,
+      `'<svg><style>.bg{background:url(https://example.com/a.png)}</style></svg>'`,
       `'<'+'svg>'+'x'.repeat(131072)+'</svg>'`,
     ]) expect(() => run(`ui.resolve({surface:'desktop'}).Svg({source:${source},alt:'x'})`)).toThrow()
+    expect(run(`ui.resolve({surface:'desktop'}).Svg({source:'<svg><style>.a{fill:#fff}.b{fill:url(#sky)}</style><defs><linearGradient id="sky"/></defs><rect fill="url(#sky)"/></svg>',alt:'sky'})`).type).toBe('Svg')
     for (const props of [
       `{source:'<svg></svg>',alt:'x',children:[]}`,
       `{source:'<svg></svg>',alt:'x',unknown:true}`,

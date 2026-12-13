@@ -4235,7 +4235,7 @@ export function register(on) {
         if (!hasToolResult && lastText.includes('OPEN_PARITY')) {
           return new Response(
             sse(
-              [{ type: 'tool_use', id: 'toolu_glob_parity', name: 'Glob', input: { pattern: '*.txt' } }],
+              [{ type: 'tool_use', id: 'toolu_read_parity', name: 'Read', input: { file_path: join(workspace, 'sample.txt') } }],
               'tool_use',
             ),
             { headers: { 'content-type': 'text/event-stream' } },

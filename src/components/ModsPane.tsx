@@ -734,9 +734,13 @@ function validateSvgProps(props: Record<string, unknown>): void {
     throw new TypeError('Svg source must be a complete SVG document')
   if (/<\s*(?:script|foreignObject|iframe|object|embed)(?:\s|>)/i.test(document) ||
       /\son[a-z][a-z0-9:_-]*\s*=/i.test(document) ||
-      /(?:href|src)\s*=\s*(['"])\s*(?:javascript:|data\s*:\s*text\/html)/i.test(document) ||
-      /<\s*style(?:\s|>)[\s\S]*(?:@import|url\s*\()/i.test(document))
+      /(?:href|src)\s*=\s*(['"])\s*(?:javascript:|data\s*:\s*text\/html)/i.test(document))
     throw new TypeError('Svg source contains active content')
+  for (const match of document.matchAll(/<\s*style(?:\s[^<>]*)?>([\s\S]*?)(?:<\/\s*style\s*>|$)/gi)) {
+    const css = match[1] ?? ''
+    if (/@import\b/i.test(css) || /url\s*\(\s*(?!['"]?\s*#[A-Za-z0-9_.:-]+\s*['"]?\s*\))/i.test(css))
+      throw new TypeError('Svg source contains active content')
+  }
   stringProp(props, 'alt', { required: true })
   for (const key of ['width', 'height']) {
     const value = props[key]
@@ -938,6 +942,7 @@ export function validateModRenderTree(value: unknown, surface: ModRenderSurface 
 
     for (const [key, value] of Object.entries(props)) {
       if (key === 'key' && ['Box', 'Text', 'Link', 'Code', 'Svg'].includes(type)) continue
+      if ((type === 'Svg' && key === 'source') || (type === 'Raster' && key === 'cells')) continue
       if (typeof value === 'string') countText(value)
       else if (Array.isArray(value)) {
         for (const entry of value) {

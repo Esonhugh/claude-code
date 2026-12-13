@@ -5404,6 +5404,38 @@ describe('ModsPane 2.1.303 Text and Box props', () => {
     }
     expect(() => validateModRenderTree(terminalValid)).not.toThrow()
     expect(() => validateModRenderTree(desktopValid, 'desktop')).not.toThrow()
+    expect(() =>
+      validateModRenderTree(
+        {
+          type: 'Svg',
+          props: {
+            source: '<svg><style>.a{fill:#fff}.b{fill:url(#sky)}</style><defs><linearGradient id="sky"/></defs><rect fill="url(#sky)"/></svg>',
+            alt: 'sky',
+          },
+        },
+        'desktop',
+      ),
+    ).not.toThrow()
+    for (const badSvg of [
+      '<svg><style>.bg{background:url(https://example.com/a.png)}</style></svg>',
+      '<svg><style>@import url(https://example.com/x.css)</style></svg>',
+    ]) {
+      expect(() => validateModRenderTree({ type: 'Svg', props: { source: badSvg, alt: 'bad' } }, 'desktop')).toThrow(
+        /active content/,
+      )
+    }
+    expect(() =>
+      validateModRenderTree(
+        { type: 'Svg', props: { source: `<svg>${'a'.repeat(60_000)}</svg>`, alt: 'large' } },
+        'desktop',
+      ),
+    ).not.toThrow()
+    expect(() =>
+      validateModRenderTree(
+        { type: 'Svg', props: { source: `<svg>${'a'.repeat(131_073)}</svg>`, alt: 'too-large' } },
+        'desktop',
+      ),
+    ).toThrow(/131072/)
     for (const type of ['Text', 'Link', 'Code', 'Svg'] as const) {
       const extra = type === 'Link' ? { href: 'https://example.com/' } : type === 'Code' ? { source: 'x' } : type === 'Svg' ? { source: '<svg></svg>', alt: 'icon' } : {}
       expect(() => validateModRenderTree({ type, props: { ...extra, key: '' } }, 'desktop')).toThrow(/key/)

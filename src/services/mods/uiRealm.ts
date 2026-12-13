@@ -75,9 +75,13 @@ export function createModUiRealm(plugin: string, isProxy: (value: unknown) => bo
       throw new Error('Svg source must be a complete SVG document')
     if (/<\s*(?:script|foreignObject|iframe|object|embed)(?:\s|>)/i.test(source) ||
         /\son[a-z][a-z0-9:_-]*\s*=/i.test(source) ||
-        /(?:href|src)\s*=\s*(['"])\s*(?:javascript:|data\s*:\s*text\/html)/i.test(source) ||
-        /<\s*style(?:\s|>)[\s\S]*(?:@import|url\s*\()/i.test(source))
+        /(?:href|src)\s*=\s*(['"])\s*(?:javascript:|data\s*:\s*text\/html)/i.test(source))
       throw new Error('Svg source contains active content')
+    for (const match of source.matchAll(/<\s*style(?:\s[^<>]*)?>([\s\S]*?)(?:<\/\s*style\s*>|$)/gi)) {
+      const css = match[1] ?? ''
+      if (/@import\b/i.test(css) || /url\s*\(\s*(?!['"]?\s*#[A-Za-z0-9_.:-]+\s*['"]?\s*\))/i.test(css))
+        throw new Error('Svg source contains active content')
+    }
     if (typeof props.alt !== 'string') throw new Error('Svg alt must be a string')
     for (const key of ['width', 'height']) {
       const value = props[key]
