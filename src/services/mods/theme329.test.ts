@@ -172,7 +172,14 @@ test('Backdrop accepts passive Svg and rejects interactive or active Svg and int
     expect(ok.hooked).toBe(true)
     expect(ok.tree).toMatchObject({ type: 'Box', children: [{ type: 'Svg', props: { alt: 'bg', width: 100, height: 50 } }] })
     expect(diagnostics).toEqual([])
-    for (const bad of ['interactive', 'script', 'button']) {
+    diagnostics.length = 0
+    await runtime.dispatch('tool.call', { tool: 'mode', mode: 'interactive' }, async () => ({ result: 'missed' }))
+    await runtime.settle()
+    const interactiveOk = await renderer.render({ subtype: 'ui_render', component: 'Theme', client_id: 'web', instance_id: 'backdrop', surface: 'desktop', props: {} })
+    expect(interactiveOk.hooked).toBe(true)
+    expect(interactiveOk.tree).toMatchObject({ type: 'Svg', props: { alt: 'bg', isInteractive: true } })
+    expect(diagnostics).toEqual([])
+    for (const bad of ['script', 'button']) {
       diagnostics.length = 0
       await runtime.dispatch('tool.call', { tool: 'mode', mode: bad }, async () => ({ result: 'missed' }))
       await runtime.settle()
@@ -182,4 +189,28 @@ test('Backdrop accepts passive Svg and rejects interactive or active Svg and int
     }
   } finally { await renderer.dispose() }
 })
+
+test('theme.set accepts backdrop scene + id, glass.tint color, and overrideColorScheme', async () => {
+  const path = join(root, 'register.mjs')
+  await writeFile(path, `export function register(on){
+    on('tool.call', async ($) => ({
+      result: await $.theme.set({
+        backdrop: { scene: 'snow-pines', id: 'snow-pines', glass: { blur: 14, tint: '#0d1420', opacity: 0.72 } },
+        overrideColorScheme: 'dark',
+      })
+    }));
+  }`)
+  await runtime.reconcile([{ name: 'winter', storageId: 'winter@fixture', pluginRoot: root, entrypoints: [path] }])
+  runtime.remoteClients.attach({ clientId: 'web', surface: 'desktop', draws: ['Theme'] })
+  const res = await runtime.dispatch('tool.call', { tool: 'apply' }, async () => ({ result: 'missed' }))
+  expect((res as { result: unknown }).result).toEqual({ isDrawn: true, requestId: 'backdrop' })
+  expect(runtime.theme.props('backdrop', 'desktop')).toMatchObject({
+    plugin: 'winter',
+    scene: 'snow-pines',
+    id: 'snow-pines',
+    glass: { blur: 14, tint: '#0d1420', opacity: 0.72 },
+    overrideColorScheme: 'dark',
+  })
+})
+
 

@@ -48,7 +48,7 @@ import { AskDock, ChatComposer, chatTools, type ComposerTools, type MentionTarge
 import { type DetailTabItem, DetailTabs, useCompactDetailPanel } from './DetailTabs'
 import { Dialog } from './Dialog'
 import { AgentConversation, joinTurns, Message, modelName, QuoteContext, QuoteOnSelect, replyPrompt, type SentMessage, useUnread } from './Message'
-import { ModPaneTab, ModsTab } from './Mods'
+import { MOD_CLIENT, ModPaneTab, ModsTab } from './Mods'
 import { WORKER_MODELS } from './ProjectDialog'
 import { FilesPane, NewTabPicker } from './SidePanel'
 import { mergeSkills, useEnabledSkills } from './StartPage'
@@ -648,8 +648,30 @@ export function ProjectView({
         : visibleTabs[0]!.id
   const tasksSelected = tab === 'tasks'
   const workspaceSelected = !!workspaceTreeSupported && tab === 'workspace'
+  const lastModTargetRef = useRef<string | undefined>(undefined)
+  const modTarget = chat.mods.focusRequestedId ?? chat.mods.shownId
+  useEffect(() => {
+    const prev = lastModTargetRef.current
+    if (prev && !chat.mods.panes.some(p => p.id === prev)) {
+      lastModTargetRef.current = undefined
+    }
+    if (!modTarget || !chat.mods.panes.some(p => p.id === modTarget)) return
+    if (lastModTargetRef.current === modTarget) return
+    lastModTargetRef.current = modTarget
+    const tabId = `mod:${modTarget}` as ProjectTab
+    setTabState(cur => ({
+      opened: cur.opened.includes(tabId) ? cur.opened : [...cur.opened, tabId],
+      closed: cur.closed.filter(x => x !== tabId),
+    }))
+    setRightTab(tabId)
+  }, [modTarget, chat.mods.panes])
+
   const closeRightTab = (id: ProjectTab) => {
     if (id === 'tasks' || id === 'new') return
+    if (id.startsWith('mod:')) {
+      if (lastModTargetRef.current === id.slice(4)) lastModTargetRef.current = undefined
+      void onModsRequest?.({ subtype: 'ui_close', id: id.slice(4), client_id: MOD_CLIENT }).catch(() => {})
+    }
     const idx = visibleTabs.findIndex(x => x.id === id)
     const remaining = visibleTabs.filter(x => x.id !== id)
     setTabState(cur => ({

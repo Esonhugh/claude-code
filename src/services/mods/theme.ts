@@ -65,11 +65,22 @@ export function validateTheme(input: unknown): asserts input is ModInput {
       if (Object.keys(b).length !== 1 || !record(g) || Object.keys(g).some(k => !['stops','angle','shape'].includes(k)) ||
           !Array.isArray(g.stops) || g.stops.length < 2 || g.stops.length > 16 || !g.stops.every(color) ||
           g.angle !== undefined && !inRange(g.angle,-360,360) || g.shape !== undefined && !['linear','radial'].includes(String(g.shape))) throw new TypeError('invalid or unsupported backdrop gradient')
-    } else if (typeof b.scene !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(b.scene) || Object.keys(b).some(key => key !== 'scene' && key !== 'glass')) throw new TypeError('unsupported backdrop in this build')
+    } else {
+      const sceneId = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v)
+      const hasScene = b.scene !== undefined
+      const hasId = b.id !== undefined
+      if (Object.keys(b).some(key => key !== 'scene' && key !== 'id' && key !== 'glass') ||
+          (!hasScene && !hasId) ||
+          (hasScene && !sceneId(b.scene)) ||
+          (hasId && !sceneId(b.id)))
+        throw new TypeError('unsupported backdrop in this build')
+    }
     if (b.glass !== undefined && b.glass !== false && (!record(b.glass) ||
-        Object.keys(b.glass).some(key => !['blur','opacity'].includes(key)) ||
-        Object.entries(b.glass).some(([key,v]) => typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > (key === 'blur' ? 64 : 1))))
-      throw new TypeError('theme.set glass supports blur: 0..64 and opacity: 0..1 in this build')
+        Object.keys(b.glass).some(key => !['blur','opacity','tint'].includes(key)) ||
+        (b.glass.blur !== undefined && !inRange(b.glass.blur,0,64)) ||
+        (b.glass.opacity !== undefined && !inRange(b.glass.opacity,0,1)) ||
+        (b.glass.tint !== undefined && !color(b.glass.tint))))
+      throw new TypeError('theme.set glass supports blur: 0..64, opacity: 0..1 and tint color in this build')
   }
   if ('colors' in input) {
     const c = input.colors
@@ -100,7 +111,8 @@ export function createModTheme<Owner>() {
       if (state?.owner !== owner || !isDeepStrictEqual(state.args,args)) {
         state = {owner,plugin,args:structuredClone(args)}; changed()
       }
-      const requestId = record(args.backdrop) && typeof args.backdrop.scene === 'string' ? 'backdrop' : 'theme'
+      const hasScene = record(args.backdrop) && (typeof args.backdrop.scene === 'string' || typeof args.backdrop.id === 'string')
+      const requestId = hasScene ? 'backdrop' : 'theme'
       return drawn ? {isDrawn:true,requestId} : {isDrawn:false,requestId,reason:'no attached desktop or mobile client draws themes yet; the theme stands and draws when one attaches'}
     }, clear,
     release(owner:Owner) { if (state?.owner === owner) clear() },
@@ -108,9 +120,13 @@ export function createModTheme<Owner>() {
       if (surface === 'desktop' && blobs.has(id)) return {[id.split(':')[0]!]:structuredClone(blobs.get(id))}
       if (!state) return {}
       const {plugin,args:{backdrop,colors,overrideColorScheme,sound,style}} = state
-      const scene = record(backdrop) && typeof backdrop.scene === 'string'
-      if (id === 'backdrop' && scene) return {plugin,scene:backdrop.scene,
-        glass:backdrop.glass === false ? false : {blur:16,opacity:0.6,...(record(backdrop.glass) ? backdrop.glass : {})},
+      const sceneName = record(backdrop)
+        ? (typeof backdrop.scene === 'string' ? backdrop.scene : typeof backdrop.id === 'string' ? backdrop.id : undefined)
+        : undefined
+      const scene = sceneName !== undefined
+      if (id === 'backdrop' && scene) return {plugin,scene:sceneName,
+        ...(record(backdrop) && typeof backdrop.id === 'string' ? {id:backdrop.id} : {}),
+        glass:record(backdrop) && backdrop.glass === false ? false : {blur:16,opacity:0.6,...(record(backdrop) && record(backdrop.glass) ? backdrop.glass : {})},
         ...(overrideColorScheme === undefined ? {} : {overrideColorScheme})}
       if (id !== 'theme') return {}
       const props:ModInput = scene && colors === undefined ? {} : {plugin,...(!scene && backdrop !== undefined && {backdrop:structuredClone(backdrop)}),
@@ -128,12 +144,10 @@ export function createModTheme<Owner>() {
   }
 }
 
-/** Backdrop nodes may only paint passive primitives (Box, Text, Svg, engine). */
+/** Backdrop nodes may only paint passive primitives (Box, Text, Svg, engine); active SVG tags remain blocked by validateSvgProps. */
 export function validateBackdropTree(value: unknown): void {
   if (typeof value === 'string') return
   if (!record(value) || !['Box','Text','Svg','engine'].includes(String(value.type)) || value.press !== undefined || value.hover !== undefined)
     throw new TypeError('Backdrop supports passive Box, Text and Svg in this build')
-  if (value.type === 'Svg' && record(value.props) && value.props.isInteractive === true)
-    throw new TypeError('Backdrop Svg must be passive (isInteractive is not allowed)')
   if (Array.isArray(value.children)) for (const child of value.children) validateBackdropTree(child)
 }

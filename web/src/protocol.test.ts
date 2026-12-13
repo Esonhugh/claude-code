@@ -17,6 +17,7 @@ import {
   taskListTodos,
   usesTaskList,
   initialState,
+  MOD_ANSWERS,
   permissionResponse,
   queueUserMessage,
   reduce,
@@ -1158,6 +1159,31 @@ describe('mods panes answer', () => {
       response: { subtype: 'success', request_id: 'web-mods-3', response: { panes: [{ id: 'p', title: 'P', plugin: 'x' }], shown_id: 'p' } },
     })
     expect(state.mods.panes).toEqual([{ id: 'p', title: 'P', plugin: 'x' }])
+  })
+  it('records focus_requested_id and ui_placed rows in mods state', () => {
+    const s1 = reduce(initialState, {
+      type: 'control_response',
+      response: {
+        subtype: 'success',
+        request_id: 'web-mods-4',
+        response: { panes: [{ id: 'p', title: 'P', plugin: 'x' }], shown_id: 'p', focus_requested_id: 'p' },
+      },
+    })
+    expect(s1.mods.focusRequestedId).toBe('p')
+    const s2 = reduce(s1, {
+      type: 'system',
+      subtype: 'ui_placed',
+      rows: [{ plugin: 'x', id: 'row1', request_id: 'req1', after_uuid: 'u1' }],
+    })
+    expect(s2.mods.placed).toEqual([{ plugin: 'x', id: 'row1', requestId: 'req1', afterUuid: 'u1' }])
+    const s3 = reduce(s2, {
+      type: 'system',
+      subtype: 'ui_invalidate',
+      event: 'ui.render',
+      instances: [{ surface: 'desktop', component: 'Placed', instance_id: 'req1' }],
+    })
+    expect(s3.mods.seq['Placed:req1']).toBe(1)
+    expect(MOD_ANSWERS).toContain('ui_prompt_paint')
   })
   it('notes that the session took the page as a Mods client', () => {
     expect(initialState.mods.attached).toBeUndefined()

@@ -229,11 +229,14 @@ export type ChatState = {
 }
 
 export type ModPane = { id: string; title: string; plugin: string; rows?: number; columns?: number }
+export type ModPlacedRow = { plugin: string; id: string; requestId: string; afterUuid?: string }
 export type ModToast = { id: string; plugin: string; text: string; timeoutMs: number; at: number }
 /** What Mods draw for this page (the remote UI protocol, surface `desktop`). */
 export type ModsState = {
   panes: ModPane[]
   shownId?: string
+  focusRequestedId?: string
+  placed: ModPlacedRow[]
   /** Each plugin's status entry. */
   status: Record<string, string>
   toasts: ModToast[]
@@ -256,9 +259,9 @@ export type PromptDecoration = {
 }
 
 /** What a session may ask this page about its prompt box, the clipboard and the selection. */
-export const MOD_ANSWERS = ['ui_copy', 'ui_prompt_read', 'ui_prompt_fill', 'ui_prompt_suggest', 'ui_read_selection'] as const
+export const MOD_ANSWERS = ['ui_copy', 'ui_prompt_read', 'ui_prompt_fill', 'ui_prompt_paint', 'ui_prompt_suggest', 'ui_read_selection'] as const
 
-export const initialMods: ModsState = { panes: [], status: {}, toasts: [], seq: {} }
+export const initialMods: ModsState = { panes: [], placed: [], status: {}, toasts: [], seq: {} }
 
 const MAX_TOASTS = 20
 
@@ -276,7 +279,23 @@ function reduceModsMessage(mods: ModsState, raw: Json): ModsState | undefined {
           ...(typeof p.columns === 'number' && { columns: p.columns }),
         }]
       })
-      return { ...mods, panes, shownId: str(raw.shown_id) }
+      return {
+        ...mods,
+        panes,
+        shownId: str(raw.shown_id),
+        focusRequestedId: str(raw.focus_requested_id),
+      }
+    }
+    case 'ui_placed': {
+      const placed = (Array.isArray(raw.rows) ? raw.rows : []).filter(isObj).flatMap(r => {
+        const plugin = str(r.plugin)
+        const id = str(r.id)
+        const requestId = str(r.request_id)
+        if (!plugin || !id || !requestId) return []
+        const afterUuid = str(r.after_uuid)
+        return [{ plugin, id, requestId, ...(afterUuid ? { afterUuid } : {}) }]
+      })
+      return { ...mods, placed }
     }
     case 'ui_invalidate': {
       const instances = Array.isArray(raw.instances) ? raw.instances.filter(isObj) : undefined
