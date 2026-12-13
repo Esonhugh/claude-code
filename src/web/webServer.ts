@@ -24,11 +24,15 @@ import {
   SessionManagerError,
   type SessionSocket,
 } from '../server/sessionManager.js'
+import { isCoordinatorMode } from '../coordinator/coordinatorMode.js'
 import { getFlagSettingsPath } from '../bootstrap/state.js'
 import { getGlobalConfig, isPathTrusted, savePathTrusted } from '../utils/config.js'
 import { getSharedGlobalClaudeFile } from '../utils/env.js'
-import { getClaudeConfigHomeDir } from '../utils/envUtils.js'
+import { getClaudeConfigHomeDir, isEnvTruthy } from '../utils/envUtils.js'
 import { normalizePathForConfigKey } from '../utils/path.js'
+import { createBunPtyDriver } from '../utils/pty/bunPtyDriver.js'
+import { PtySessionManager } from '../utils/pty/PtySessionManager.js'
+import { MAX_TERMINAL_SIZE } from '../utils/pty/types.js'
 import { formatPeerAddress } from '../utils/peerProtocol.js'
 import { SETTINGS_PROFILE_ENV } from '../utils/settingsProfile.js'
 import { listAllLiveSessions } from '../utils/udsClient.js'
@@ -287,6 +291,36 @@ const EFFORT = /^[a-z]{1,20}$/
 const PROFILE_ID = /^[\w-]{1,100}$/
 const SESSION_CONFIG_PATH = /^\/api\/sessions\/([^/]+)\/config$/
 const PROFILE_PATH = /^\/api\/session-profiles(?:\/([^/]+))?$/
+const TERMINAL_ID = /^term-\d{1,12}$/
+const TERMINALS_PATH = /^\/api\/terminals(?:\/([^/]+)(?:\/(input))?)?$/
+
+const openTerminalBodySchema = lazySchema(() =>
+  z
+    .strictObject({
+      cwd: z.string().min(1).max(4096).optional(),
+      session_id: z.string().regex(SESSION_ID).optional(),
+      project_id: z.string().regex(SESSION_ID).optional(),
+      cols: z.number().int().min(10).max(MAX_TERMINAL_SIZE.cols).optional(),
+      rows: z.number().int().min(4).max(MAX_TERMINAL_SIZE.rows).optional(),
+    })
+    .refine(b => !b.cwd || !b.cwd.includes('\0')),
+)
+
+const inputTerminalBodySchema = lazySchema(() =>
+  z
+    .strictObject({
+      data: z.string().max(16_384).optional(),
+      signal: z.enum(['SIGINT', 'SIGTERM']).optional(),
+      cols: z.number().int().min(10).max(MAX_TERMINAL_SIZE.cols).optional(),
+      rows: z.number().int().min(4).max(MAX_TERMINAL_SIZE.rows).optional(),
+    })
+    .refine(
+      b =>
+        b.data !== undefined ||
+        b.signal !== undefined ||
+        (b.cols !== undefined && b.rows !== undefined),
+    ),
+)
 
 // Served as text so a file from the workspace never runs as a page on this origin.
 // Markup and script would run as this origin (with the page's API), so they are shown as text.
@@ -1309,6 +1343,121 @@ export function startWebServer(
     return errorResponse(405, 'Method not allowed')
   }
 
+  const MAX_USER_TERMINALS = 16
+  let ptyManager: PtySessionManager | undefined
+  const userTerminals = () => (ptyManager ??= new PtySessionManager({ driver: createBunPtyDriver() }))
+  const terminalSnapshot = (mgr: PtySessionManager, id: string) => {
+    const status = mgr.status(id)
+    return {
+      id: status.sessionId,
+      cwd: status.cwd,
+      command: status.command,
+      cols: status.cols,
+      rows: status.rows,
+      state: status.state,
+      exit_code: status.exitCode ?? null,
+      signal: status.signal ?? null,
+      screen: mgr.getRenderedScreen(id),
+    }
+  }
+  const terminalError = (err: unknown): Response => {
+    const message = err instanceof Error ? err.message : String(err)
+    if (message.startsWith('Unknown PTY session:')) return errorResponse(404, 'Terminal not found')
+    if (message.startsWith('SESSION_ALREADY_CLOSED:')) return errorResponse(409, 'Terminal session closed')
+    if (message.startsWith('Invalid terminal ')) return errorResponse(400, message)
+    throw err
+  }
+
+  async function handleTerminals(req: Request, pathname: string): Promise<Response> {
+    if (pathname === '/api/terminals') {
+      if (req.method === 'GET') {
+        return Response.json({ terminals: userTerminals().list() })
+      }
+      if (req.method !== 'POST') return errorResponse(405, 'Method not allowed')
+      const parsed = openTerminalBodySchema().safeParse(await readJson(req))
+      if (!parsed.success) return errorResponse(400, 'Invalid request')
+      const { cwd: rawCwd, session_id: sessionId, project_id: projectId, cols, rows } = parsed.data
+      let targetDir: string | undefined
+      if (projectId) {
+        const proj = projects().get(projectId)
+        if (!proj || proj.archived_at !== null) return errorResponse(404, 'Project not found')
+        targetDir = normalizeProjectDir(proj.cwd)
+        if (!targetDir) return errorResponse(400, 'Not a directory')
+        if (!treeRootTrusted(targetDir)) return errorResponse(403, 'Folder not trusted')
+      } else if (sessionId) {
+        const known = sessionManager.get(sessionId)?.workDir ?? (await transcriptFileScope(sessionId)).cwd
+        const candidate = rawCwd ?? known
+        if (candidate) {
+          const normalized = normalizeProjectDir(candidate)
+          if (!normalized) return errorResponse(400, 'Not a directory')
+          const realTemp = realOr(tempRoot)
+          const matchesSession = !!known && realOr(known) === normalized
+          const inTemp = matchesSession && (normalized === realTemp || normalized.startsWith(realTemp + sep))
+          if (!inTemp && !treeRootTrusted(normalized)) return errorResponse(403, 'Folder not trusted')
+          targetDir = normalized
+        }
+      } else if (rawCwd) {
+        const normalized = normalizeProjectDir(rawCwd)
+        if (!normalized) return errorResponse(400, 'Not a directory')
+        if (!treeRootTrusted(normalized)) return errorResponse(403, 'Folder not trusted')
+        targetDir = normalized
+      }
+      if (!targetDir) {
+        mkdirSync(config.workspace, { recursive: true })
+        targetDir = realOr(config.workspace)
+      }
+      const mgr = userTerminals()
+      const activeCount = mgr.list().filter(s => s.state === 'running' || s.state === 'starting').length
+      if (activeCount >= MAX_USER_TERMINALS) return errorResponse(429, 'Too many open terminals')
+      try {
+        const record = mgr.open({ cwd: targetDir, cols, rows })
+        return Response.json(terminalSnapshot(mgr, record.sessionId), { status: 201 })
+      } catch (err) {
+        return terminalError(err)
+      }
+    }
+    const match = TERMINALS_PATH.exec(pathname)
+    const id = match?.[1] ? decodeURIComponent(match[1]) : undefined
+    if (!id || !TERMINAL_ID.test(id)) return errorResponse(400, 'Invalid terminal id')
+    const action = match?.[2]
+    const mgr = userTerminals()
+    if (action === 'input') {
+      if (req.method !== 'POST') return errorResponse(405, 'Method not allowed')
+      const parsed = inputTerminalBodySchema().safeParse(await readJson(req))
+      if (!parsed.success) return errorResponse(400, 'Invalid request')
+      try {
+        if (parsed.data.cols !== undefined && parsed.data.rows !== undefined) {
+          mgr.resize(id, parsed.data.cols, parsed.data.rows)
+        }
+        if (parsed.data.data !== undefined && parsed.data.data.length > 0) {
+          mgr.write(id, parsed.data.data)
+        }
+        if (parsed.data.signal !== undefined) {
+          mgr.signal(id, parsed.data.signal)
+        }
+        return Response.json(terminalSnapshot(mgr, id))
+      } catch (err) {
+        return terminalError(err)
+      }
+    }
+    if (req.method === 'GET') {
+      try {
+        return Response.json(terminalSnapshot(mgr, id))
+      } catch (err) {
+        return terminalError(err)
+      }
+    }
+    if (req.method === 'DELETE') {
+      try {
+        mgr.close(id)
+        return new Response(null, { status: 204 })
+      } catch (err) {
+        return terminalError(err)
+      }
+    }
+    return errorResponse(405, 'Method not allowed')
+  }
+
   /**
    *   GET /api/sessions/:id/config → { profile_id, overrides, effective }
    *   PUT /api/sessions/:id/config { profile_id, overrides } → saved; a running session restarts with
@@ -1453,6 +1602,9 @@ export function startWebServer(
         workspace_tree: treeAvailable(local),
         // Read each time: `/theme` in a session may have changed it.
         theme: cliWebTheme(getGlobalConfig().theme),
+        ...((isCoordinatorMode() || isEnvTruthy(process.env.CLAUDE_CODE_COORDINATOR_MODE)) && {
+          coordinator_mode: true,
+        }),
       }, { headers: { 'Cache-Control': 'no-store' } })
     }
     if (pathname === BRAND_ICON_PATH && (req.method === 'GET' || req.method === 'HEAD')) {
@@ -1701,6 +1853,9 @@ export function startWebServer(
       if (srv.upgrade(req, { data: { sessionId } })) return undefined
       return errorResponse(400, 'Expected a WebSocket upgrade')
     }
+    if (pathname === '/api/terminals' || pathname.startsWith('/api/terminals/')) {
+      return handleTerminals(req, pathname)
+    }
     const sessionMatch = SESSION_PATH.exec(pathname)
     if (sessionMatch && req.method === 'DELETE') {
       const id = decodeURIComponent(sessionMatch[1]!)
@@ -1839,6 +1994,7 @@ export function startWebServer(
       port: 0,
       stop: () => {
         taskStore?.stopLive('restart')
+        ptyManager?.closeAll()
         stopStdio()
       },
     }
@@ -1868,6 +2024,7 @@ export function startWebServer(
     stop: force => {
       // Before the coordinators go: their workers stop because the server does.
       taskStore?.stopLive('restart')
+      ptyManager?.closeAll()
       for (const server of servers) void server.stop(force)
     },
   }

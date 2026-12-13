@@ -1,3 +1,4 @@
+import type { Screen } from './background'
 import { type ModelOption, parseModels } from './protocol'
 
 export type CreatedSession = { session_id: string; work_dir: string }
@@ -110,6 +111,10 @@ export type SessionMetaPatch = {
 export const patchSessionMeta = (id: string, patch: SessionMetaPatch) =>
   sendJson(`/api/sessions/${encodeURIComponent(id)}/meta`, 'PATCH', patch)
 
+/** Stops the running session process without deleting its transcript. */
+export const stopSession = (id: string) =>
+  sendJson(`/api/sessions/${encodeURIComponent(id)}`, 'DELETE')
+
 /** Stops the session if it runs and deletes its transcript. */
 export const deleteTranscript = (id: string) =>
   sendJson(`/api/sessions/${encodeURIComponent(id)}?transcript=1`, 'DELETE')
@@ -137,6 +142,7 @@ export type TranscriptPage = {
   rewindPoints?: string[]
   /** What the session last ran with (first page only), for a page that opens it while its process is gone. */
   settings?: SessionSettings
+  sessionMode?: 'coordinator'
 }
 
 export type SessionSettings = {
@@ -180,6 +186,7 @@ export const getInfo = () =>
     workspace_tree?: boolean
     // The CLI's theme as the page's, for a page whose own theme was never picked.
     theme?: 'system' | 'light' | 'dark'
+    coordinator_mode?: boolean
   }>('/api/info')
 
 /** Files under the session's working directory matching an `@` query, relative to it. */
@@ -556,3 +563,34 @@ export const deleteProfile = (id: string) =>
 export const getSessionConfig = (id: string) => getJson<SessionConfigState>(`/api/sessions/${encodeURIComponent(id)}/config`)
 export const saveSessionConfig = (id: string, body: { profile_id: string | null; overrides: SessionConfig }) =>
   sendJsonResult<SessionConfigState>(`/api/sessions/${encodeURIComponent(id)}/config`, 'PUT', body)
+
+export type WebTerminalSnapshot = {
+  id: string
+  cwd: string
+  command: string
+  cols: number
+  rows: number
+  state: 'starting' | 'running' | 'exited' | 'closed' | 'failed'
+  exit_code: number | null
+  signal: string | null
+  screen: Screen
+}
+
+export const openWebTerminal = (body: {
+  cwd?: string
+  session_id?: string
+  project_id?: string
+  cols?: number
+  rows?: number
+}) => sendJsonResult<WebTerminalSnapshot>('/api/terminals', 'POST', body)
+
+export const readWebTerminal = (id: string) =>
+  getJson<WebTerminalSnapshot>(`/api/terminals/${encodeURIComponent(id)}`)
+
+export const inputWebTerminal = (
+  id: string,
+  body: { data?: string; signal?: 'SIGINT' | 'SIGTERM'; cols?: number; rows?: number },
+) => sendJsonResult<WebTerminalSnapshot>(`/api/terminals/${encodeURIComponent(id)}/input`, 'POST', body)
+
+export const closeWebTerminal = (id: string) =>
+  sendJsonResult<void>(`/api/terminals/${encodeURIComponent(id)}`, 'DELETE')

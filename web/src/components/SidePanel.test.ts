@@ -283,18 +283,108 @@ describe('Tmux in the chat details sidebar', () => {
     expect(zh).toContain('>状态</button>')
     expect(zh).toContain('>会话文件</button>')
     expect(zh).toContain('>工作区文件</button>')
-    expect(zh).toContain('>代理</button>')
+    expect(zh).toContain('>Agent</button>')
     expect(zh).toContain('manual mode on')
     expect(zh).toContain('class="side-collapse"')
     const hant = renderLang('zh-Hant')
     expect(hant).toContain('>狀態</button>')
     expect(hant).toContain('>工作階段檔案</button>')
     expect(hant).toContain('>工作區檔案</button>')
+    expect(hant).toContain('>Agent</button>')
     expect(hant).toContain('manual mode on')
     const en = renderLang('en')
     expect(en).toContain('>Status</button>')
     expect(en).toContain('>Files</button>')
-    expect(en).toContain('>Agents</button>')
+    expect(en).toContain('>Agent</button>')
     expect(en).toContain('manual mode on')
+  })
+
+  it('renders Status background as a 3-column table with Agent and 监视器 without pendingLabel', async () => {
+    const react = await import('react')
+    ;(globalThis as { React?: unknown }).React ??= react
+    const { renderToStaticMarkup } = await import('react-dom/server')
+    const { SidePanel } = await import('./SidePanel')
+    const { initialState } = await import('../protocol')
+    const { translate } = await import('../i18n')
+    const nop = () => {}
+    const html = renderToStaticMarkup(react.createElement(SidePanel, {
+      t: ((key, vars) => translate('zh-Hans', key, vars)) as T,
+      open: true,
+      tab: 'status',
+      setTab: nop,
+      sessionId: 's1',
+      chat: { ...initialState, mode: 'readonly', start: 0 },
+      title: 'chat',
+      models: [],
+      statusText: 'idle',
+      agentsView: { kind: 'tree' },
+      setAgentsView: nop,
+      setWorkflowId: nop,
+      onOpenFile: nop,
+      onStopTask: nop,
+      onSendTask: async () => {},
+      agentInput: { tools: {} as never, models: [] } as never,
+      onRequest: async () => ({}),
+      onModsRequest: async () => ({}),
+      onModCanvas: nop,
+      onCloseTmux: nop,
+      onClose: nop,
+    }))
+    expect(html).toContain('class="utable status-bg-table"')
+    expect(html).toContain('<th>后台任务类型</th><th>运行中数量</th><th>全部数量</th>')
+    expect(html).toContain('<td>Agent</td>')
+    expect(html).toContain('<td>监视器</td>')
+    expect(html).not.toContain('待确认')
+    expect(html).not.toContain('>代理<')
+  })
+
+  it('pins non-closable Worker first in coordinator mode and supports editable tabs and NewTabPicker', async () => {
+    const react = await import('react')
+    ;(globalThis as { React?: unknown }).React ??= react
+    const { renderToStaticMarkup } = await import('react-dom/server')
+    const { SidePanel } = await import('./SidePanel')
+    const { initialState } = await import('../protocol')
+    const { translate } = await import('../i18n')
+    const nop = () => {}
+    const render = (opts: { coordinatorMode?: boolean; tab: string }) =>
+      renderToStaticMarkup(react.createElement(SidePanel, {
+        t: ((key, vars) => translate('en', key, vars)) as T,
+        open: true,
+        tab: opts.tab as never,
+        setTab: nop,
+        sessionId: 's1',
+        workspaceTreeSupported: true,
+        chat: { ...initialState, mode: 'readonly', start: 0, coordinatorMode: opts.coordinatorMode },
+        title: 'chat',
+        models: [],
+        statusText: 'idle',
+        agentsView: { kind: 'tree' },
+        setAgentsView: nop,
+        setWorkflowId: nop,
+        onOpenFile: nop,
+        onStopTask: nop,
+        onSendTask: async () => {},
+        agentInput: { tools: {} as never, models: [] } as never,
+        onRequest: async () => ({}),
+        onModsRequest: async () => ({}),
+        onModCanvas: nop,
+        onCloseTmux: nop,
+        onClose: nop,
+      }))
+
+    const coord = render({ coordinatorMode: true, tab: 'agents' })
+    const labels = [...coord.matchAll(/role="tab"[^>]*>([^<]+)/g)].map(m => m[1])
+    expect(labels[0]).toBe('Worker')
+    // Pinned Worker tab has no close button, while Status and other closable tabs do.
+    expect(coord).toContain('class="tab-item active pinned"')
+    expect(coord).not.toContain('Close Worker')
+    expect(coord).toContain('Close Status')
+    expect(coord).toContain('class="tab-add"')
+
+    const picker = render({ coordinatorMode: false, tab: 'new' })
+    expect(picker).toContain('class="nt-pane"')
+    expect(picker).toContain('class="nt-search"')
+    expect(picker).toContain('>Terminal<')
+    expect(picker).toContain('>Workspace Files<')
   })
 })

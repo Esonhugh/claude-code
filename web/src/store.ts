@@ -26,6 +26,7 @@ export type SessionChat = ChatState & {
   /** Index of the first loaded transcript message; > 0 means more above. */
   start: number
   workDir?: string
+  coordinatorMode?: boolean
 }
 
 export type HistoryEntry = HistoryItem
@@ -83,6 +84,7 @@ export type AppAction =
       prepend?: boolean
       rewindPoints?: string[]
       settings?: SessionSettings
+      sessionMode?: 'coordinator'
     }
   | { type: 'mode'; id: string; mode: ChatMode }
   | {
@@ -93,6 +95,7 @@ export type AppAction =
       start: StartOptions
       /** The model the server runs when `start` picks none (`/api/models` `model`), shown until the session's init. */
       runs?: string
+      coordinatorMode?: boolean
     }
   | {
       type: 'history'
@@ -101,6 +104,7 @@ export type AppAction =
       more: boolean
     }
   | { type: 'running'; ids: string[] }
+  | { type: 'exited'; id: string }
   | { type: 'meta'; id: string; patch: Partial<HistoryEntry> }
   | { type: 'removed'; id: string }
   | { type: 'startOptions'; patch: Partial<StartOptions> }
@@ -191,6 +195,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
             rewindPoints: chat.mode === 'live' ? chat.rewindPoints : (action.rewindPoints ?? chat.rewindPoints),
             // Task endings the coordinator read, where it read them; an older page keeps the ones shown.
             ...(!action.prepend && { taskNotes: folded.taskNotes, noteKeys: folded.noteKeys }),
+            ...(action.sessionMode === 'coordinator' && { coordinatorMode: true }),
           },
         },
       }
@@ -221,6 +226,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
             workDir: action.workDir,
             permissionMode: action.start.mode,
             model: action.start.model ?? action.runs,
+            ...(action.coordinatorMode && { coordinatorMode: true }),
           },
         },
         running: { ...state.running, [action.id]: true },
@@ -260,6 +266,20 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         ...state,
         running: Object.fromEntries(action.ids.map(id => [id, true])),
       }
+    case 'exited': {
+      const running = Object.fromEntries(Object.entries(state.running).filter(([k]) => k !== action.id))
+      const chat = state.chats[action.id]
+      return {
+        ...state,
+        running,
+        chats: chat
+          ? {
+              ...state.chats,
+              [action.id]: { ...chat, mode: 'readonly', busy: false, approvals: [] },
+            }
+          : state.chats,
+      }
+    }
     case 'meta':
       return {
         ...state,

@@ -2078,3 +2078,66 @@ describe('model discovery and transcript-backed workspace files', () => {
     }
   })
 })
+
+describe('interactive PTY web terminals', () => {
+  it('opens a PTY in the workspace, runs input, returns rendered screen, and closes cleanly', async () => {
+    const trusted = new Set<string>()
+    const c = stdioClient({
+      projectsDb: ':memory:',
+      folderTrust: { isTrusted: dir => trusted.has(dir), save: dir => trusted.add(dir) },
+    })
+
+    // Refuses untrusted folder outside workspace.
+    const untrustedDir = realpathSync(mkdtempSync(join(tmpdir(), 'web-term-untrusted-')))
+    try {
+      const denied = await c.request('POST', '/api/terminals', {
+        headers: [['origin', c.origin]],
+        body: JSON.stringify({ cwd: untrustedDir }),
+      })
+      expect(denied.status).toBe(403)
+    } finally {
+      rmSync(untrustedDir, { recursive: true, force: true })
+    }
+
+    const opened = await c.request('POST', '/api/terminals', {
+      headers: [['origin', c.origin]],
+      body: JSON.stringify({ cols: 80, rows: 24 }),
+    })
+    expect(opened.status).toBe(201)
+    const snap = JSON.parse(opened.body) as {
+      id: string
+      state: string
+      screen: { lines: { text: string }[][] }
+    }
+    expect(snap.id).toMatch(/^term-\d+$/)
+    expect(snap.state).toBe('running')
+
+    const sent = await c.request('POST', `/api/terminals/${snap.id}/input`, {
+      headers: [['origin', c.origin]],
+      body: JSON.stringify({ data: 'echo __WEB_PTY_OK__\r' }),
+    })
+    expect(sent.status).toBe(200)
+
+    let screenText = ''
+    for (let i = 0; i < 40; i++) {
+      const polled = await c.request('GET', `/api/terminals/${snap.id}`)
+      expect(polled.status).toBe(200)
+      const body = JSON.parse(polled.body) as { screen: { lines: { text: string }[][] } }
+      screenText = body.screen.lines.map(l => l.map(s => s.text).join('')).join('\n')
+      if (screenText.includes('__WEB_PTY_OK__')) break
+      await new Promise(r => setTimeout(r, 50))
+    }
+    expect(screenText).toContain('__WEB_PTY_OK__')
+
+    const closed = await c.request('DELETE', `/api/terminals/${snap.id}`, {
+      headers: [['origin', c.origin]],
+    })
+    expect(closed.status).toBe(204)
+
+    const afterClose = await c.request('POST', `/api/terminals/${snap.id}/input`, {
+      headers: [['origin', c.origin]],
+      body: JSON.stringify({ data: 'pwd\r' }),
+    })
+    expect(afterClose.status).toBe(409)
+  })
+})

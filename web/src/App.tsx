@@ -214,16 +214,18 @@ export function App() {
   // Per session: the Mod panes put on the canvas (tabs beside the file shown there), and that file.
   const [canvasMods, setCanvasMods] = useState<Record<string, string[]>>({})
   const [canvasFile, setCanvasFile] = useState<Record<string, Exclude<Canvas, { mod: string }>>>({})
-  const [info, setInfo] = useState<{ workspace?: string; tempRoot?: string; previewOrigins: string[]; version?: string; local?: boolean; brandIcon?: string; workspaceTree?: boolean }>({
+  const [info, setInfo] = useState<{ workspace?: string; tempRoot?: string; previewOrigins: string[]; version?: string; local?: boolean; brandIcon?: string; workspaceTree?: boolean; coordinatorMode?: boolean }>({
     previewOrigins: [],
   })
   const [brandIcon, setBrandIcon] = useState<string>()
   const [dragging, setDragging] = useState(false)
   const [sideTab, setSideTab] = useState<SideTab>('status')
+  const [sideTabReq, setSideTabReq] = useState(0)
   const [tmuxSelection, setTmuxSelection] = useState<TmuxSelection>()
   const selectSideTab = useCallback((tab: SideTab) => {
     setTmuxSelection(undefined)
     setSideTab(tab)
+    setSideTabReq(n => n + 1)
   }, [])
   const [sheetOpen, setSheetOpen] = useState(false)
   const [sideOpen, setSideOpen] = useState(() => !isNarrow(1080))
@@ -657,7 +659,7 @@ export function App() {
           writeStored(CLI_THEME_KEY, res.theme)
           if (readStored<Theme | undefined>(THEME_KEY, undefined) === undefined) setThemeState(res.theme)
         }
-        setInfo({ workspace: res.workspace, tempRoot: res.temp_root, previewOrigins: res.preview_origins ?? [], version: res.version, local: res.local, brandIcon: res.brand_icon, workspaceTree: res.workspace_tree })
+        setInfo({ workspace: res.workspace, tempRoot: res.temp_root, previewOrigins: res.preview_origins ?? [], version: res.version, local: res.local, brandIcon: res.brand_icon, workspaceTree: res.workspace_tree, coordinatorMode: res.coordinator_mode })
       },
       () => {},
     )
@@ -996,7 +998,11 @@ export function App() {
       prepend: before !== undefined,
       rewindPoints: page.rewindPoints,
       settings: page.settings,
+      sessionMode: page.sessionMode,
     })
+    if (before === undefined && (page.sessionMode === 'coordinator' || info.coordinatorMode)) {
+      setSideTab('agents')
+    }
   }
 
   // A reload reopens the session or project in the address while a click on its row may open
@@ -1016,6 +1022,9 @@ export function App() {
     setProjectId(undefined)
     stickToBottom.current = true
     feedTop.current = 0
+    if (info.coordinatorMode || stateRef.current.chats[entry.id]?.coordinatorMode) {
+      setSideTab('agents')
+    }
     dispatch({ type: 'view', id: entry.id })
     return openOnce(`s:${entry.id}`, () => loadSession(entry))
   }
@@ -1478,7 +1487,9 @@ export function App() {
         title: (text || pending[0]!.name).split('\n')[0]!.slice(0, 80),
         start: state.start,
         runs: startModel,
+        coordinatorMode: info.coordinatorMode,
       })
+      if (info.coordinatorMode) setSideTab('agents')
       await attach(id)
       if (effort) changeEffort(id, effort)
       if (contextWindow !== undefined) changeContextWindow(id, contextWindow)
@@ -2439,6 +2450,18 @@ export function App() {
           dispatch({ type: 'removed', id })
           if (stateRef.current.view === id) newChat()
         }}
+        onExited={id => {
+          const sock = sockets.current.get(id)
+          sockets.current.delete(id)
+          sock?.close()
+          for (const [requestId, pending] of pendingRequests.current) {
+            if (pending.id !== id) continue
+            pendingRequests.current.delete(requestId)
+            pending.settle({ subtype: 'error', error: t('sessionEnded') })
+          }
+          dispatch({ type: 'exited', id })
+          void refreshHistory()
+        }}
         onMore={() => void refreshHistory(true)}
         onDialog={kind => {
           setSidebarOpen(false)
@@ -2585,6 +2608,10 @@ export function App() {
             onOpenSession={entry => void openSession(entry)}
             onLoadEarlier={() => void loadInto(view, chat.start)}
             daybreak={daybreak}
+            onOpenFile={openFile}
+            onModsRequest={modsRequest}
+            onModCanvas={openModCanvas}
+            canvasMod={previewing && preview && 'mod' in preview ? preview.mod : undefined}
           />,
         )}
       <main
@@ -2612,6 +2639,7 @@ export function App() {
           open={sheetOpen}
           desktopOpen={sideOpen}
           tab={sideTab}
+          tabRequest={sideTabReq}
           setTab={selectSideTab}
           workspaceTreeSupported={info.workspaceTree}
           sessionId={view}

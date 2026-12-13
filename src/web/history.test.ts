@@ -511,6 +511,13 @@ describe('web history', () => {
     expect(await renameSession('99999999-2222-4333-8444-555555555555', 'x')).toBe(false)
     expect(await readTranscript('99999999-2222-4333-8444-555555555555', undefined, 10)).toBeUndefined()
   })
+
+  it('returns sessionMode coordinator when the transcript records coordinator mode', async () => {
+    expect((await readTranscript(ID, undefined, 50))?.sessionMode).toBeUndefined()
+    const file = join(root, 'config', 'projects', sanitizePath(join(root, 'project')), `${ID}.jsonl`)
+    writeFileSync(file, readFileSync(file, 'utf8') + JSON.stringify({ type: 'mode', mode: 'coordinator', sessionId: ID }) + '\n')
+    expect((await readTranscript(ID, undefined, 50))?.sessionMode).toBe('coordinator')
+  })
 })
 
 describe('snippetText', () => {

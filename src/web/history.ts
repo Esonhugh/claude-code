@@ -117,6 +117,7 @@ export async function readTranscript(
       title?: string
       /** With the newest page: the prompts a resumed session's /rewind lists. */
       rewindPoints?: string[]
+      sessionMode?: 'coordinator'
     }
   | undefined
 > {
@@ -137,12 +138,14 @@ export async function readTranscript(
       break
     }
   }
+  const sessionMode = log.modes.get(leaf.sessionId as UUID)
   return {
     messages: visible.slice(start, end),
     start,
     total: visible.length,
     cwd: chainCwd ?? found.projectPath,
     title: log.customTitles.get(leaf.sessionId as UUID) ?? log.summaries.get(leaf.uuid),
+    ...(sessionMode === 'coordinator' && { sessionMode: 'coordinator' as const }),
     ...(before === undefined && { rewindPoints: await resumedRewindPoints(found.filePath, leaf.uuid) }),
   }
 }

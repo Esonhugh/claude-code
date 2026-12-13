@@ -41,6 +41,44 @@ export function SendIcon() {
   )
 }
 
+export function ChevronIcon({ open }: { open: boolean }) {
+  return (
+    <svg
+      className={`chev-svg${open ? ' open' : ''}`}
+      viewBox="0 0 12 12"
+      width="12"
+      height="12"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M4.25 2.5 7.75 6 4.25 9.5" />
+    </svg>
+  )
+}
+
+export function SessionChatIcon() {
+  return (
+    <svg
+      className="sess-ico"
+      viewBox="0 0 14 14"
+      width="12"
+      height="12"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.35"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M2.5 3.25h9a1 1 0 0 1 1 1v4.75a1 1 0 0 1-1 1H6.25L3.5 12v-2h-1a1 1 0 0 1-1-1V4.25a1 1 0 0 1 1-1Z" />
+    </svg>
+  )
+}
+
 type ClaudeDesktopBridge = {
   pickDirectory?: (defaultPath?: string) => Promise<string | null>
   setTheme?: (mode: 'system' | 'light' | 'dark') => void

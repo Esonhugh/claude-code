@@ -53,7 +53,10 @@
 html, body { height: 100% }
 body { background: var(--bg); color: var(--fg); font-family: var(--f-ui); font-size: 14px; line-height: 1.55; }
 button { font: inherit; color: inherit; cursor: pointer }
-button:focus-visible, input:focus-visible, textarea:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, [tabindex]:focus-visible { outline: none }
+input:not(.mm-search):not(.nt-search):focus-visible, select:focus-visible, .btn:focus-visible, .footbtn:focus-visible, .panel-btn:focus-visible, .chipbtn:focus-visible { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 14%, transparent) }
+.mm-list > button:focus-visible, .footmenu > button:focus-visible, .wl-pick button:focus-visible, .snav button:focus-visible, .sess:focus-visible, .sb-h > button:focus-visible, .proj-t:focus-visible, .nt-item:focus-visible, .skill-group-h:focus-visible, .filerow:focus-visible, .node:focus-visible { background: var(--sunken) }
+.tabs button[role="tab"]:focus-visible { color: var(--fg); background: var(--sunken); border-radius: 6px 6px 0 0 }
 code, pre, .mono { font-family: var(--f-mono); font-size: 12.5px }
 h1, h2, h3 { text-wrap: balance; margin: 0 }
 
@@ -165,13 +168,22 @@ h1, h2, h3 { text-wrap: balance; margin: 0 }
 
 /* sidebar */
 .side { border-left: 1px solid var(--line); background: var(--surface); display: flex; flex-direction: column; min-width: 0; min-height: 0 }
-.side-tabs-bar { display: flex; align-items: stretch; border-bottom: 1px solid var(--line) }
-.side-tabs-bar > .tabs { flex: 1; min-width: 0; border-bottom: 0 }
+.side-tabs-bar, .pv-tabs-bar { display: flex; align-items: stretch; border-bottom: 1px solid var(--line) }
+.side-tabs-bar > .tabs, .pv-tabs-bar > .tabs { flex: 1; min-width: 0; border-bottom: 0 }
 .side-collapse { flex: none; border: 0; background: transparent; color: var(--muted); padding: 0 10px; font-size: 15px; line-height: 1; cursor: pointer }
 .side-collapse:hover { color: var(--fg); background: var(--sunken) }
-.tabs { display: flex; flex-wrap: wrap; border-bottom: 1px solid var(--line); padding: 0 8px }
-.tabs button { border: 0; background: transparent; padding: 10px 8px; font-size: 13px; color: var(--muted); border-bottom: 2px solid transparent; font-weight: 500; white-space: nowrap }
-.tabs button[aria-selected="true"] { color: var(--fg); border-bottom-color: var(--accent) }
+.tabs { display: flex; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; align-items: stretch; gap: 2px; border-bottom: 1px solid var(--line); padding: 0 6px }
+.tab-item { display: inline-flex; align-items: center; flex: none; border-bottom: 2px solid transparent; transition: border-color .12s ease }
+.tab-item.active { border-bottom-color: var(--accent) }
+.tabs button[role="tab"] { border: 0; background: transparent; padding: 9px 8px; font-size: 13px; color: var(--muted); font-weight: 500; white-space: nowrap }
+.tab-item:has(.tab-close) > button[role="tab"] { padding-right: 4px }
+.tabs button[role="tab"][aria-selected="true"], .tab-item.active > button[role="tab"] { color: var(--fg) }
+.tabs button[role="tab"]:hover { color: var(--fg) }
+.tab-close { border: 0; background: transparent; color: var(--muted); width: 18px; height: 18px; padding: 0; margin-right: 4px; border-radius: 4px; font-size: 13px; line-height: 1; display: inline-grid; place-items: center; opacity: .5 }
+.tab-item:hover .tab-close, .tab-item.active .tab-close, .tab-close:focus-visible { opacity: 1 }
+.tab-close:hover { background: var(--sunken); color: var(--fg) }
+.tab-add { border: 0; background: transparent; color: var(--muted); width: 26px; height: 26px; align-self: center; padding: 0; margin-left: 2px; border-radius: 6px; font-size: 16px; line-height: 1; flex: none; display: inline-grid; place-items: center }
+.tab-add:hover, .tab-add.active { background: var(--sunken); color: var(--fg) }
 .tabs .count { font-size: 11px; background: var(--sunken); border-radius: 999px; padding: 0 6px; margin-left: 4px }
 .pane { flex: 1; overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; min-height: 0 }
 .group-h { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 6px 2px 0 }
@@ -613,7 +625,7 @@ button.chip { cursor: pointer; font: inherit; color: inherit }
 .opt > span { display: block; line-height: 1 }
 .opt select { appearance: none; -webkit-appearance: none; border: 0; margin: 0; height: 24px; line-height: 24px; background: transparent url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23888' stroke-width='1.5'/%3E%3C/svg%3E") no-repeat right center; color: var(--fg); font: inherit; font-size: 12px; padding: 0 16px 0 2px; cursor: pointer }
 .opt select option { color: initial; background: initial }
-.opt select:focus-visible { outline: 2px solid var(--accent); border-radius: 4px }
+.opt select:focus-visible { outline: none; box-shadow: none }
 .sunrise { width: 14px; height: 14px; vertical-align: -2px; flex: none }
 .db-blue { color: var(--accent) } .db-red { color: var(--bad) }
 .dbrow { display: flex; align-items: center; gap: 8px; margin: 2px 8px 4px }
@@ -827,7 +839,7 @@ body.hist #goal-wrap + .footwrap { margin-left: auto }
 .pins { max-width: var(--col); margin: 0 auto 8px; display: flex; flex-direction: column; gap: 4px }
 .pin { border: 1px solid var(--line); border-radius: 10px; background: var(--bg); font-size: 12.5px }
 .pin > button { all: unset; box-sizing: border-box; width: 100%; display: flex; align-items: center; gap: 8px; padding: 6px 10px; cursor: pointer; min-width: 0 }
-.pin > button:focus-visible { outline: 2px solid var(--accent); border-radius: 10px }
+.pin > button:focus-visible { background: var(--sunken); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 40%, var(--line)); border-radius: 10px }
 .pin .pmark { color: var(--accent); width: 14px; text-align: center; flex: none }
 .pin .ptxt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted) }
 .pin .pmeta { flex: none; color: var(--muted); font-size: 11.5px }
@@ -957,7 +969,7 @@ a.btn { text-decoration: none; color: var(--fg); display: inline-block }
 .chipbtn:hover { color: var(--fg); border-color: var(--accent) }
 .file-chip { display: inline-block; max-width: 100%; margin: 2px 0; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom }
 .bubble-image-open { all: unset; display: block; cursor: zoom-in }
-.bubble-image-open:focus-visible { outline: 2px solid var(--accent); border-radius: 8px }
+.bubble-image-open:focus-visible { box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 28%, transparent); border-radius: 8px }
 .bubble-image { display: block; max-width: 240px; max-height: 240px; margin-bottom: 6px; border-radius: 8px }
 .sources { font-size: 12.5px; color: var(--muted) }
 .sources ol { margin: 2px 0 0; padding-left: 20px }
@@ -1314,3 +1326,41 @@ body.proj .main, body.proj .side, body.proj .artview, body.proj #panel-btn { dis
 .cdeco-mirror { position: absolute; inset: 0; padding: 4px 2px; line-height: 22px; font: inherit; white-space: pre-wrap; overflow-wrap: break-word; color: transparent; overflow: hidden; pointer-events: none }
 .mod-suggest { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 0 6px; font-size: 12.5px; color: var(--muted) }
 .mod-suggest .btn { padding: 2px 10px; font-size: 12.5px }
+
+/* SVG chevrons and default session icons */
+.chev-svg { display: block; flex: none; color: var(--muted); transition: transform .14s ease }
+.chev-svg.open { transform: rotate(90deg) }
+.sb-h .caret, .proj-t .caret { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px }
+.history .sess .t .lead { display: inline-flex; align-items: center; justify-content: center; width: 12px; height: 12px; margin-right: 6px; vertical-align: -1.5px }
+.sess-ico { width: 12px; height: 12px; color: var(--muted); opacity: .78; display: block }
+
+/* Editable right sidebar new-tab picker */
+.nt-pane { display: flex; flex-direction: column; gap: 8px; min-height: 0 }
+.nt-search { border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); font: inherit; font-size: 13px; padding: 7px 10px; width: 100%; box-sizing: border-box }
+.nt-search:focus { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)) }
+.nt-list { display: flex; flex-direction: column; gap: 2px }
+.nt-item { border: 0; background: transparent; text-align: left; padding: 7px 9px; border-radius: 7px; display: flex; align-items: center; gap: 9px; width: 100%; font: inherit; font-size: 13px; color: var(--fg) }
+.nt-item:hover { background: var(--sunken) }
+.nt-ico { width: 18px; text-align: center; color: var(--muted); font-family: var(--f-mono); font-size: 12px; flex: none }
+.nt-lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.nt-item .count { font-size: 11px; background: var(--sunken); border-radius: 999px; padding: 0 6px; color: var(--muted) }
+.nt-open { font-size: 11px; color: var(--muted); flex: none }
+
+/* Status page background table */
+.status-bg-table { margin-top: 8px; font-variant-numeric: tabular-nums }
+.status-bg-table th { font-size: 11.5px }
+
+/* Interactive WebTerminal tab */
+.web-term-slot:not([hidden]) { display: flex; flex-direction: column; flex: 1; min-height: 0 }
+.web-term { display: flex; flex-direction: column; gap: 8px; flex: 1; min-height: 0 }
+.web-term-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap }
+.web-term-cwd { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--muted) }
+.web-term-bar .btn { padding: 2px 8px; font-size: 11.5px }
+.web-term-screen { flex: 1; min-height: 220px; overflow: auto; cursor: text }
+.web-term-screen:focus-visible { box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 28%, transparent) }
+
+/* Collapsible source group headers in Skills dialog */
+.memlist button.skill-group-h { display: flex; align-items: center; gap: 6px; padding: 6px 8px; margin-top: 6px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 600 }
+.memlist button.skill-group-h:first-child { margin-top: 0 }
+.memlist button.skill-group-h:hover { background: var(--sunken); color: var(--fg) }
+.memlist button.skill-group-h > .cnt { margin-left: auto; font-size: 11px; font-family: var(--f-mono); color: var(--muted) }
