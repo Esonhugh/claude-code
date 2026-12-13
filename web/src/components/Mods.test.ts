@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'bun:test'
-import { canvasTabMods, closeCanvasTab, modColor, modStyle, safeModLink } from './Mods'
+import { canvasTabMods, closeCanvasTab, isSelfFramedModTree, modColor, modStyle, safeModLink } from './Mods'
 
 describe('Mods drawing', () => {
   it('takes terminal colour names, hex and rgb, and drops anything else', () => {
@@ -62,5 +62,35 @@ describe('AbovePrompt band chrome', () => {
     expect(css).toContain('.mod-band:not(:empty) { padding: 0; border: 0; background: transparent }')
     expect(css).toContain('.mod-band .mod-svg { display: block; width: 100%; height: auto }')
     expect(css).not.toMatch(/\.mod-band:not\(:empty\)\s*\{[^}]*1px solid/)
+  })
+  it('preserves multi-space alignment in .mod-view while keeping Markdown normal wrapping', () => {
+    const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8')
+    expect(css).toMatch(/\.mod-view\s*\{[^}]*white-space:\s*pre-wrap/)
+    expect(css).toMatch(/\.mod-md\s*\{[^}]*white-space:\s*normal/)
+  })
+})
+
+describe('Mods visual parity helpers', () => {
+  it('maps string spacing steps and typography props in modStyle', () => {
+    expect(modStyle('Box', { flexDirection: 'column', gap: 'xl', paddingX: 'md' })).toMatchObject({
+      rowGap: '2.9em',
+      columnGap: '4ch',
+      paddingLeft: '2ch',
+      paddingRight: '2ch',
+    })
+    expect(modStyle('Text', { weight: 'semibold', size: 'title', mono: true, tabular: true, wrap: 'truncate-end' })).toMatchObject({
+      fontWeight: 600,
+      fontSize: '16px',
+      fontFamily: 'var(--f-mono)',
+      fontVariantNumeric: 'tabular-nums',
+      overflow: 'hidden',
+      textOverflow: 'ellipsis',
+      whiteSpace: 'nowrap',
+    })
+  })
+  it('detects self-framed mod pane trees on bordered root Box', () => {
+    expect(isSelfFramedModTree({ type: 'Box', props: { borderStyle: 'round' }, children: [] })).toBe(true)
+    expect(isSelfFramedModTree({ type: 'Box', props: {}, children: [{ type: 'Text', children: ['plain'] }] })).toBe(false)
+    expect(isSelfFramedModTree(null)).toBe(false)
   })
 })

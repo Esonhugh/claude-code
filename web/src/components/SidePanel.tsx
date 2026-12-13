@@ -10,7 +10,7 @@ import { type AgentInput, type AgentPick, AgentsTab, type AgentsView, agentTasks
 import { BackgroundPane, type HostRequest, MonitorPane, TerminalsPane, useBackground } from './BackgroundPanes'
 import { shortTokens } from './Composer'
 import { type DetailTabItem, DetailTabs, useCompactDetailPanel } from './DetailTabs'
-import { ModPaneTab, ModsTab } from './Mods'
+import { MOD_CLIENT, ModPaneTab, ModsTab } from './Mods'
 import { modelName } from './Message'
 import { compactHint, formatElapsed, modeOf, type T } from './ui'
 import { FileIcon } from './FileIcon'
@@ -785,6 +785,9 @@ export function SidePanel({
   const closeTab = (id: SideTab | 'tmux') => {
     if (id === 'tmux' || id === 'new') return
     if (id === 'agents' && isCoordinator) return
+    if (id.startsWith('mod:')) {
+      void onModsRequest({ subtype: 'ui_close', id: id.slice(4), client_id: MOD_CLIENT }).catch(() => {})
+    }
     const idx = visibleTabs.findIndex(x => x.id === id)
     const remaining = visibleTabs.filter(x => x.id !== id)
     setTabStateBySession(prev => {

@@ -1290,17 +1290,29 @@ body.proj .main, body.proj .side, body.proj .artview, body.proj #panel-btn { dis
 .termbody { display: flex; flex-direction: column; gap: 6px }
 
 /* Mods (remote UI): panes in the side panel or on the canvas, the band above the composer, toasts. */
-.mod-view { font-family: var(--f-mono); font-size: 12.5px; line-height: 1.45; min-width: 0; overflow-wrap: anywhere }
-.mod-view .btn, .mod-view input { font-family: inherit; font-size: 12.5px }
+.mod-view { font-family: var(--f-mono); font-size: 12.5px; line-height: 1.45; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap }
+.mod-view .btn, .mod-view input, .mod-view textarea { font-family: inherit; font-size: 12.5px }
+.mod-md { white-space: normal }
 .mod-cell-probe { position: absolute; visibility: hidden; white-space: pre; font: inherit }
 .mod-note { color: var(--muted); font-size: 12px }
 .mod-plugin { color: var(--muted); font-size: 11px }
 .mod-btn { padding: 1px 8px; white-space: nowrap; flex-shrink: 0 }
+.mod-btn.plain { border: 0; background: transparent; padding: 0 3px; border-radius: 3px; font-weight: 500 }
+.mod-btn.plain:hover { background: var(--sunken) }
+.mod-btn.plain:focus-visible { background: var(--accent-soft); color: var(--fg) }
+.mod-btn.mod-btn-dismiss { color: var(--muted) }
+.mod-hotkey { color: var(--accent); font-weight: 600 }
+.mod-kbd { margin-left: 5px; font-family: var(--f-mono); font-size: 11px; opacity: .7 }
 .mod-input { display: flex; gap: 6px; align-items: center; min-width: 0 }
-.mod-input input { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); padding: 2px 6px }
+.mod-input input, .mod-input textarea { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); padding: 2px 6px }
+.mod-input textarea { resize: vertical; line-height: 1.45 }
 .mod-select { display: flex; flex-wrap: wrap; gap: 4px; align-items: center }
 .mod-select .btn.on { border-color: var(--accent); color: var(--accent); background: var(--accent-soft) }
 .mod-label { color: var(--muted) }
+.mod-code-head { font-family: var(--f-mono); font-size: 11.5px; color: var(--muted); margin-bottom: 2px }
+.mod-diff-add { color: var(--mod-green, #1a7f37) }
+.mod-diff-del { color: var(--mod-red, #d1242f) }
+.mod-diff-hunk { color: var(--mod-cyan, #1b7c83) }
 .mod-svg { max-width: 100% }
 .mods-tab { display: flex; flex-direction: column; gap: 12px }
 .mod-status { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface) }
@@ -1310,9 +1322,45 @@ body.proj .main, body.proj .side, body.proj .artview, body.proj #panel-btn { dis
 .mod-pane > header b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px }
 .mod-pane > header .btn { padding: 2px 8px; font-size: 12px }
 .mod-pane > .mod-view, .mod-pane > .note { padding: 8px 10px }
+.mod-pane.self-framed { border: 0; border-radius: 0; background: transparent }
+.mod-pane.self-framed > header { padding: 0 2px 6px; border-bottom: 0 }
+.mod-pane.self-framed > .mod-view { padding: 0 }
+.mod-band-wrap { position: relative; max-width: var(--col); width: 100%; margin: 0 auto }
+.mod-band-toggle { position: absolute; top: 0; right: 2px; z-index: 2; border: 0; background: transparent; color: var(--muted); font-family: var(--f-mono); font-size: 11.5px; line-height: 1.45; padding: 0 3px; border-radius: 3px; opacity: .78 }
+.mod-band-toggle:hover { opacity: 1; background: var(--sunken); color: var(--fg) }
+.mod-band-collapsed { display: flex; justify-content: flex-end; max-width: var(--col); width: 100%; margin: 0 auto; padding-bottom: 2px }
+.mod-band-collapsed .mod-band-toggle { position: static }
 .mod-band { max-width: var(--col); width: 100%; margin: 0 auto }
 .mod-band:not(:empty) { padding: 0; border: 0; background: transparent }
 .mod-band .mod-svg { display: block; width: 100%; height: auto }
+.mod-placed { max-width: var(--col); width: 100%; margin: 6px auto }
+.mod-backdrop { position: fixed; inset: 0; z-index: -1; overflow: hidden; pointer-events: none }
+.mod-backdrop > .mod-box { width: 100%; height: 100% }
+.mod-backdrop .mod-svg { display: block; width: 100%; height: 100%; object-fit: cover; max-width: none }
+.app.has-mod-backdrop { position: relative; z-index: 1; background: transparent }
+.app.has-mod-backdrop .sessions,
+.app.has-mod-backdrop .side,
+.app.has-mod-backdrop .pv-side,
+.app.has-mod-backdrop .meta,
+.app.has-mod-backdrop .side-tabs-bar,
+.app.has-mod-backdrop .pv-tabs-bar,
+.app.has-mod-backdrop .teambar {
+  background: var(--mod-glass-bg, color-mix(in srgb, var(--surface) 60%, transparent));
+  backdrop-filter: blur(var(--mod-glass-blur, 16px));
+  -webkit-backdrop-filter: blur(var(--mod-glass-blur, 16px));
+}
+.app.has-mod-backdrop .main,
+.app.has-mod-backdrop .feed { background: var(--mod-glass-main-bg, transparent) }
+.app.has-mod-backdrop .composer {
+  background: var(--mod-glass-bg, color-mix(in srgb, var(--bg) 55%, transparent));
+  backdrop-filter: blur(var(--mod-glass-blur, 16px));
+  -webkit-backdrop-filter: blur(var(--mod-glass-blur, 16px));
+}
+.app.has-mod-backdrop .cbox {
+  background: var(--mod-glass-box-bg, var(--mod-glass-bg, color-mix(in srgb, var(--surface) 64%, transparent)));
+  backdrop-filter: blur(var(--mod-glass-blur, 16px));
+  -webkit-backdrop-filter: blur(var(--mod-glass-blur, 16px));
+}
 .mod-canvas-view { flex: 1; min-height: 0 }
 .canvas-tabs { display: flex; gap: 2px; padding: 6px 10px 0; border-bottom: 1px solid var(--line); background: var(--surface); overflow-x: auto }
 .canvas-tabs button { border: 1px solid transparent; border-bottom: 0; background: none; padding: 4px 10px; font-size: 12.5px; border-radius: 6px 6px 0 0; color: var(--muted); white-space: nowrap }

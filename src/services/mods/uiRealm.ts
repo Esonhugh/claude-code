@@ -59,10 +59,15 @@ export function createModUiRealm(plugin: string, isProxy: (value: unknown) => bo
   }
 
   function validateSvg(props: Props): void {
-    const allowed = new Set(['source', 'alt', 'width', 'height', 'isInteractive'])
+    const allowed = new Set(['key', 'source', 'alt', 'width', 'height', 'isInteractive'])
     for (const key of Object.keys(props)) {
       if (!allowed.has(key)) throw new Error(`Unsupported Svg prop ${key}`)
     }
+    if (
+      props.key !== undefined &&
+      (typeof props.key !== 'string' || !props.key || props.key.length > 10_000 || /[\r\n]/.test(props.key))
+    )
+      throw new Error('Svg key must be a non-empty single-line string')
     if (typeof props.source !== 'string') throw new Error('Svg source must be a string')
     if (props.source.length > 131_072) throw new Error('Svg source exceeds 131072 characters')
     const source = props.source.trim()

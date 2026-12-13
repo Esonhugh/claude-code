@@ -4112,3 +4112,232 @@ describe.skipIf(!binary)('claude desktop sidecar branch and fork (built binary)'
     }
   }, 90_000)
 })
+
+describe.skipIf(!binary)('claude web mods parity (built binary)', () => {
+  it('renders AbovePrompt pre-wrap/toggle, self-framed Pane with plain/hotkey button, Placed feed row, Backdrop glass/Svg, and ui_close', async () => {
+    const home = realpathSync.native(mkdtempSync(join(tmpdir(), 'claude-web-mods-parity-')))
+    const workspace = join(home, 'workspace')
+    const pluginDir = join(home, 'parity-mod')
+    mkdirSync(workspace, { recursive: true })
+    mkdirSync(join(pluginDir, '.claude-plugin'), { recursive: true })
+    mkdirSync(join(pluginDir, 'hooks'), { recursive: true })
+    writeFileSync(join(workspace, 'sample.txt'), 'hello parity\n')
+    writeFileSync(
+      join(pluginDir, '.claude-plugin', 'plugin.json'),
+      JSON.stringify({ name: 'parity-mod', version: '1.0.0', description: 'Mods parity E2E fixture' }, null, 2),
+    )
+    writeFileSync(join(pluginDir, 'hooks', 'hooks.json'), JSON.stringify({ modules: ['./register.mjs'] }, null, 2))
+    writeFileSync(
+      join(pluginDir, 'hooks', 'register.mjs'),
+      `let closedPaneId = '';
+let count = 0;
+
+export function register(on) {
+  on('session.start', async ($, e, next) => {
+    const res = await next(e);
+    await $.theme.set({
+      backdrop: {
+        scene: 'demo-bg',
+        id: 'demo-bg',
+        glass: { blur: 14, tint: '#0d1420', opacity: 0.72 },
+      },
+      overrideColorScheme: 'dark',
+    });
+    await $.ui.open({ id: 'demo-pane', title: 'Demo Pane', focus: true });
+    return res;
+  });
+
+  on('tool.call', async ($, e, next) => {
+    const res = await next(e);
+    await $.ui.place({ id: 'placed-card' });
+    return res;
+  });
+
+  on('ui.close', async ($, e, next) => {
+    closedPaneId = String(e.id || '');
+    $.ui.invalidate('ui.render');
+    return next(e);
+  });
+
+  on('ui.render', { component: 'Backdrop' }, ($, e) => {
+    const { Svg } = $.ui.resolve(e);
+    if (!Svg) return null;
+    return Svg({
+      key: 'bg-svg',
+      source: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#123456"/></svg>',
+      alt: 'demo-backdrop',
+      isInteractive: true,
+    });
+  });
+
+  on('ui.render', { component: 'AbovePrompt' }, ($, e) => {
+    const { Box, Text } = $.ui.resolve(e);
+    return Box({
+      children: [
+        Text({
+          key: 'band-k',
+          children: [\`BAND   SPACED   closed=\${closedPaneId || 'none'}\`],
+        }),
+      ],
+    });
+  });
+
+  on('ui.render', { component: 'Pane', requestId: 'demo-pane' }, ($, e) => {
+    const { Box, Text, Button } = $.ui.resolve(e);
+    return Box({
+      borderStyle: 'round',
+      flexDirection: 'column',
+      gap: 'md',
+      children: [
+        Text({
+          key: 'pane-t',
+          weight: 'bold',
+          size: 'title',
+          children: [\`PANE_COUNT=\${count}\`],
+        }),
+        Button({
+          key: 'bump-btn',
+          plain: true,
+          hotkey: 'r',
+          label: 'Bump',
+          onPress: () => {
+            count += 1;
+            $.ui.invalidate('ui.render');
+          },
+        }),
+      ],
+    });
+  });
+
+  on('ui.render', { component: 'Placed' }, ($, e) => {
+    const { Box, Text } = $.ui.resolve(e);
+    return Box({
+      paddingX: 'sm',
+      children: [Text({ key: 'placed-t', children: ['PLACED_ROW_OK'] })],
+    });
+  });
+}
+`,
+    )
+
+    const api = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(req) {
+        if (!new URL(req.url).pathname.endsWith('/messages')) return Response.json({})
+        const body = (await req.json()) as {
+          messages: { role: string; content: string | { type: string }[] }[]
+        }
+        const last = body.messages.at(-1)!
+        const lastBlocks = typeof last.content === 'string' ? [] : last.content
+        const hasToolResult = lastBlocks.some(b => b.type === 'tool_result')
+        const lastText = JSON.stringify(last.content)
+        if (!hasToolResult && lastText.includes('OPEN_PARITY')) {
+          return new Response(
+            sse(
+              [{ type: 'tool_use', id: 'toolu_glob_parity', name: 'Glob', input: { pattern: '*.txt' } }],
+              'tool_use',
+            ),
+            { headers: { 'content-type': 'text/event-stream' } },
+          )
+        }
+        return new Response(sse([{ type: 'text', text: 'PARITY_DONE' }], 'end_turn'), {
+          headers: { 'content-type': 'text/event-stream' },
+        })
+      },
+    })
+
+    let web: ReturnType<typeof Bun.spawn> | undefined
+    let signInUrl = ''
+    const resolved = Bun.spawnSync(['node', '-p', "require.resolve('playwright')"])
+    const { chromium } = await import(resolved.stdout.toString().trim())
+    const browser = await chromium.launch()
+    try {
+      web = Bun.spawn(
+        [binary!, 'web', '--no-open', '--port', '0', '--workspace', workspace, '--plugin-dir', pluginDir, '--max-sessions', '8'],
+        {
+          cwd: home,
+          env: {
+            PATH: process.env.PATH ?? '/usr/bin:/bin',
+            HOME: home,
+            ...windowsHome(home),
+            IS_SANDBOX: '1',
+            ANTHROPIC_API_KEY: 'sk-fake',
+            ANTHROPIC_BASE_URL: `http://127.0.0.1:${api.port}`,
+            CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+            CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL: '1',
+            DISABLE_AUTOUPDATER: '1',
+          },
+          stdout: 'pipe',
+          stderr: 'pipe',
+        },
+      )
+      signInUrl = await readWebSignInUrl(web)
+      const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 800 } })
+      const page = await context.newPage()
+      const errors: string[] = []
+      page.on('pageerror', e => errors.push(e.message))
+      page.on('console', m => {
+        if (m.type() === 'error') errors.push(m.text())
+      })
+
+      await page.goto(signInUrl)
+      await page.locator('.wl-hi').waitFor()
+
+      const input = page.getByLabel('Message', { exact: true })
+      await input.fill('OPEN_PARITY')
+      await input.press('Enter')
+
+      await page.locator('.feed').getByText('PARITY_DONE').waitFor({ timeout: 30_000 })
+
+      // 1. AbovePrompt pre-wrap preservation and [-]/[+] toggle
+      const band = page.locator('.mod-band')
+      await showing(band.getByText('BAND   SPACED   closed=none').waitFor({ timeout: 20_000 }), band)
+      const whiteSpace = await band.evaluate(el => getComputedStyle(el).whiteSpace)
+      expect(whiteSpace).toBe('pre-wrap')
+      const toggle = page.locator('.mod-band-toggle')
+      expect(await toggle.textContent()).toBe('[-]')
+      await toggle.click()
+      expect(await toggle.textContent()).toBe('[+]')
+      expect(await band.getAttribute('hidden')).not.toBeNull()
+      await toggle.click()
+      expect(await toggle.textContent()).toBe('[-]')
+      expect(await band.getAttribute('hidden')).toBeNull()
+
+      // 2. Backdrop Svg + frosted glass vars on .app
+      await page.locator('.app.has-mod-backdrop').waitFor({ timeout: 20_000 })
+      await page.locator('.mod-backdrop img.mod-svg[alt="demo-backdrop"]').waitFor({ timeout: 20_000 })
+      const glassBlur = await page.locator('.app').evaluate(el => (el as HTMLElement).style.getPropertyValue('--mod-glass-blur'))
+      expect(glassBlur).toBe('14px')
+
+      // 3. Auto-focused self-framed Pane tab + plain hotkey button
+      const modTab = page.getByRole('tab', { name: 'Demo Pane' })
+      await modTab.waitFor({ timeout: 20_000 })
+      expect(await modTab.getAttribute('aria-selected')).toBe('true')
+      await page.locator('.mod-pane.self-framed').waitFor({ timeout: 10_000 })
+      const paneView = page.locator('.mod-pane .mod-view')
+      await showing(paneView.getByText('PANE_COUNT=0').waitFor({ timeout: 10_000 }), paneView)
+      const bumpBtn = paneView.locator('button.mod-btn.plain')
+      await bumpBtn.waitFor()
+      expect(await bumpBtn.locator('.mod-hotkey').textContent()).toContain('r:')
+      await paneView.focus()
+      await page.keyboard.press('r')
+      await showing(paneView.getByText('PANE_COUNT=1').waitFor({ timeout: 10_000 }), paneView)
+
+      // 4. Placed row anchored inside .feed
+      const placed = page.locator('.feed .mod-placed')
+      await showing(placed.getByText('PLACED_ROW_OK').waitFor({ timeout: 20_000 }), placed)
+
+      // 5. Closing mod tab sends ui_close to Mods runtime
+      await page.getByRole('button', { name: 'Close Demo Pane' }).click()
+      await showing(band.getByText('closed=demo-pane').waitFor({ timeout: 20_000 }), band)
+      expect(errors).toEqual([])
+    } finally {
+      await browser.close()
+      await stopWebProcess(web, signInUrl)
+      api.stop(true)
+      rmSync(home, { recursive: true, force: true })
+    }
+  }, 120_000)
+})
+

@@ -155,7 +155,14 @@ describe('VM-local Mods UI constructors', () => {
       `{source:'<svg></svg>',alt:'x',width:0}`,
       `{source:'<svg></svg>',alt:'x',height:Infinity}`,
       `{source:'<svg></svg>',alt:'x',isInteractive:1}`,
+      `{key:'',source:'<svg></svg>',alt:'x'}`,
+      `{key:'a\\nb',source:'<svg></svg>',alt:'x'}`,
     ]) expect(() => run(`ui.resolve({surface:'desktop'}).Svg(${props})`)).toThrow()
+    expect(run(`ui.resolve({surface:'desktop'}).Svg({key:'bg-1',source:'<svg></svg>',alt:'x'})`)).toEqual({
+      type: 'Svg',
+      props: { key: 'bg-1', source: '<svg></svg>', alt: 'x' },
+      group: { plugin: 'owner' },
+    })
   })
 
   test('style and code props stay data, callbacks and children do not leak into leaf props', () => {

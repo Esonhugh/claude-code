@@ -35,7 +35,21 @@ import { Dialog } from './components/Dialog'
 import { AppDialog, type Motion, type Palette, type Theme } from './components/Dialogs'
 import type { ContextUsage } from './components/Settings'
 import { AgentsContext, ChatContext, FilesContext, joinTurns, Message, modelOption, QuoteContext, QuoteOnSelect, replyPrompt, TeamBar } from './components/Message'
-import { canvasTabMods, closeCanvasTab, MOD_CLIENT, MOD_LAYOUT, MOD_SURFACE, ModCanvas, ModSite, ModSitesProvider, ModToasts, ModView } from './components/Mods'
+import {
+  canvasTabMods,
+  closeCanvasTab,
+  MOD_CLIENT,
+  MOD_LAYOUT,
+  MOD_SURFACE,
+  ModAbovePromptBand,
+  ModCanvas,
+  ModSite,
+  ModSitesProvider,
+  type ModThemeBackdropState,
+  ModThemeLayer,
+  ModToasts,
+  ModView,
+} from './components/Mods'
 import { Preview } from './components/Preview'
 import { ProjectDialog } from './components/ProjectDialog'
 import { SessionConfigDialog } from './components/SessionConfig'
@@ -58,6 +72,7 @@ import {
   mergeTaskNotes,
   type ModelOption,
   type ModPane,
+  type ModPlacedRow,
   type PromptDecoration,
   newUuid,
   permissionResponse,
@@ -187,6 +202,45 @@ function mergeModelLists(primary: ModelOption[], extra: ModelOption[]): ModelOpt
   if (!extra.length) return primary
   const seen = new Set(primary.map(m => m.value))
   return [...primary, ...extra.filter(m => !seen.has(m.value))]
+}
+
+function buildPlacedGroups(
+  items: readonly { id: string; kind: string; parts?: string[] }[],
+  placed: readonly ModPlacedRow[],
+  agentNotesHas: (id: string) => boolean,
+) {
+  const rawToItemId = new Map<string, string>()
+  const splitIds = new Set<string>()
+  for (const item of items) {
+    rawToItemId.set(item.id, item.id)
+    if (item.kind === 'assistant' && item.parts) {
+      for (const part of item.parts) rawToItemId.set(part, item.id)
+    }
+  }
+  for (const row of placed) {
+    const itemId = row.afterUuid ? rawToItemId.get(row.afterUuid) : undefined
+    if (itemId) splitIds.add(itemId)
+  }
+  return {
+    splitAfter: (id: string) => agentNotesHas(id) || splitIds.has(id),
+    group: (turns: { ids: string[] }[]) => {
+      const itemToLastId = new Map<string, string>()
+      for (const turn of turns) {
+        const lastId = turn.ids.at(-1)
+        if (!lastId) continue
+        for (const id of turn.ids) itemToLastId.set(id, lastId)
+      }
+      const byAnchor = new Map<string, ModPlacedRow[]>()
+      for (const row of placed) {
+        const itemId = row.afterUuid ? rawToItemId.get(row.afterUuid) : undefined
+        const anchor = (itemId && itemToLastId.get(itemId)) ?? ''
+        const list = byAnchor.get(anchor)
+        if (list) list.push(row)
+        else byAnchor.set(anchor, [row])
+      }
+      return byAnchor
+    },
+  }
 }
 
 export function App() {
@@ -371,8 +425,20 @@ export function App() {
   const quote = quotes[draftKey]
   // What Mods did to a session's prompt box: a dim suggestion, marks on the text, typeahead rows.
   const [modPrompt, setModPrompt] = useState<
-    Record<string, { suggestion?: string; decorations?: PromptDecoration[]; rows?: ModRow[]; for?: string; start?: number; end?: number }>
+    Record<
+      string,
+      {
+        suggestion?: string
+        decorations?: PromptDecoration[]
+        paint?: Record<string, PromptDecoration[]>
+        rows?: ModRow[]
+        for?: string
+        start?: number
+        end?: number
+      }
+    >
   >({})
+  const [themeBackdrop, setThemeBackdrop] = useState<ModThemeBackdropState | null>(null)
   const draftsRef = useRef(drafts)
   draftsRef.current = drafts
   // The value the person typed last, so the edit the draft makes next is told to Mods as theirs.
@@ -473,12 +539,39 @@ export function App() {
     },
     [view],
   )
+  const lastFocusedModPane = useRef<Record<string, string | undefined>>({})
+  const modFocusTarget = chat?.mods.focusRequestedId ?? chat?.mods.shownId
+  const modPanes = chat?.mods.panes
+  useEffect(() => {
+    const activeSession = state.view
+    if (!activeSession || !modPanes || inProject) return
+    const tracked = lastFocusedModPane.current[activeSession]
+    if (tracked && !modPanes.some(p => p.id === tracked)) {
+      delete lastFocusedModPane.current[activeSession]
+    }
+    if (!modFocusTarget || !modPanes.some(p => p.id === modFocusTarget)) return
+    if (lastFocusedModPane.current[activeSession] === modFocusTarget) return
+    lastFocusedModPane.current[activeSession] = modFocusTarget
+    openPanel()
+    selectSideTab(`mod:${modFocusTarget}`)
+  }, [state.view, inProject, modFocusTarget, modPanes, openPanel, selectSideTab])
+
   const closeCanvas = (sessionId: string, closing: { mod: string } | 'file') => {
     const file = canvasFile[sessionId]
     const next = closeCanvasTab(canvasMods[sessionId] ?? [], !!file, closing)
     setCanvasMods(m => ({ ...m, [sessionId]: next.mods }))
     if (!next.keepFile) setCanvasFile(({ [sessionId]: _, ...rest }) => rest)
     setPreview(next.show === 'file' ? file : next.show && { sessionId, mod: next.show.mod })
+    if (typeof closing === 'object' && 'mod' in closing) {
+      if (lastFocusedModPane.current[sessionId] === closing.mod) {
+        delete lastFocusedModPane.current[sessionId]
+      }
+      void requestAsync(sessionId, REQUEST_PREFIX.mods, {
+        subtype: 'ui_close',
+        id: closing.mod,
+        client_id: MOD_CLIENT,
+      }).catch(() => {})
+    }
   }
   const tasks = chat?.tasks
   // The names Agent calls gave their agents, as a string so streaming does not rebuild the context.
@@ -943,13 +1036,14 @@ export function App() {
     sockets.current.set(id, socket)
     dispatch({ type: 'mode', id, mode: 'live' })
     request(id, REQUEST_PREFIX.initialize, { subtype: 'initialize' })
-    // This page draws Mods' panes, band and toasts (the session refuses when it runs no Mods).
+    // This page draws Mods' panes, band, themes and toasts (the session refuses when it runs no Mods).
     request(id, REQUEST_PREFIX.mods, {
       subtype: 'ui_attach',
       surface: MOD_SURFACE,
       client_id: MOD_CLIENT,
       viewport: MOD_LAYOUT,
       answers: MOD_ANSWERS,
+      draws: ['Theme'],
     })
     request(id, REQUEST_PREFIX.mods, { subtype: 'ui_panes', client_id: MOD_CLIENT })
     request(id, REQUEST_PREFIX.rewindPoints, { subtype: 'rewind_points' })
@@ -1973,6 +2067,24 @@ export function App() {
         )
         return { copied: copied === true }
       }
+      case 'ui_prompt_paint': {
+        const layer = typeof request.layer === 'string' ? request.layer : ''
+        if (!layer) return { painted: false }
+        if (typeof request.text === 'string' && request.text !== text) return { painted: false }
+        const list = Array.isArray(request.decorations) ? (request.decorations as PromptDecoration[]) : []
+        setModPrompt(m => {
+          const cur = m[id]
+          const nextPaint = { ...(cur?.paint ?? {}) }
+          if (list.length > 0) {
+            nextPaint[layer] = list
+          } else {
+            if (!cur?.paint || !(layer in cur.paint)) return m
+            delete nextPaint[layer]
+          }
+          return { ...m, [id]: { ...cur, paint: nextPaint } }
+        })
+        return { painted: true }
+      }
       case 'ui_read_selection':
         return selection.current ? { text: selection.current } : {}
     }
@@ -2294,6 +2406,34 @@ export function App() {
             aria-busy={chat.busy}
             onDoubleClick={showChatImage}
             onContextMenu={showChatImage}
+            onClick={e => {
+              if (
+                !live ||
+                !view ||
+                !themeBackdrop?.active ||
+                !themeBackdrop.hearsPointer ||
+                !themeBackdrop.plugin ||
+                e.target !== e.currentTarget ||
+                window.getSelection()?.toString()
+              ) {
+                return
+              }
+              void modsRequest({
+                subtype: 'ui_message',
+                surface: MOD_SURFACE,
+                client_id: MOD_CLIENT,
+                plugin: themeBackdrop.plugin,
+                component: 'Theme',
+                instance_id: 'backdrop',
+                client: 'backdrop',
+                module: 'theme',
+                data: {
+                  type: 'click',
+                  x: Math.max(0, Math.min(1, e.clientX / Math.max(1, window.innerWidth))),
+                  y: Math.max(0, Math.min(1, e.clientY / Math.max(1, window.innerHeight))),
+                },
+              }).catch(() => {})
+            }}
             onScroll={e => {
               stickToBottom.current = followScroll(e.currentTarget, stickToBottom.current, feedTop)
               e.currentTarget.style.overflowAnchor = stickToBottom.current ? 'none' : ''
@@ -2314,21 +2454,48 @@ export function App() {
                 </button>
               </div>
             )}
-            {joinTurns(chat.items, id => agentNotes.has(id)).map(({ item, ids }) => (
-              <Fragment key={item.id}>
-                <Message
-                  item={item}
-                  lastId={ids.at(-1)}
-                  t={t}
-                  fallbackModel={chat.model}
-                  models={models}
-                  streaming={chat.busy && ids.includes(chat.streamingId ?? '')}
-                  sources={ids.map(id => sourcesById.get(id)).find(Boolean)}
-                />
-                {agentNotes.get(ids.at(-1)!)?.map(agentNote)}
-              </Fragment>
-            ))}
-            {agentNotes.get('')?.map(agentNote)}
+            {(() => {
+              const helper = buildPlacedGroups(chat.items, chat.mods.placed, id => agentNotes.has(id))
+              const turns = joinTurns(chat.items, helper.splitAfter)
+              const placedByAnchor = live && view && chat.mods.placed.length ? helper.group(turns) : undefined
+              const renderPlaced = (anchor: string) =>
+                placedByAnchor?.get(anchor)?.map(row => (
+                  <div key={`placed:${row.requestId}`} className="mod-placed">
+                    <ModView
+                      request={modsRequest}
+                      component="Placed"
+                      instanceId={row.requestId}
+                      mods={chat.mods}
+                      t={t}
+                      rows={12}
+                    />
+                  </div>
+                ))
+              return (
+                <>
+                  {turns.map(({ item, ids }) => {
+                    const tail = ids.at(-1)!
+                    return (
+                      <Fragment key={item.id}>
+                        <Message
+                          item={item}
+                          lastId={tail}
+                          t={t}
+                          fallbackModel={chat.model}
+                          models={models}
+                          streaming={chat.busy && ids.includes(chat.streamingId ?? '')}
+                          sources={ids.map(id => sourcesById.get(id)).find(Boolean)}
+                        />
+                        {renderPlaced(tail)}
+                        {agentNotes.get(tail)?.map(agentNote)}
+                      </Fragment>
+                    )
+                  })}
+                  {renderPlaced('')}
+                  {agentNotes.get('')?.map(agentNote)}
+                </>
+              )
+            })()}
             {chat.queued.map(item => (
               <Message key={item.id} item={item} t={t} streaming={false} queued />
             ))}
@@ -2402,15 +2569,13 @@ export function App() {
             )}
             <Pins t={t} todos={todos} />
             {live && view && (
-              <ModView
+              <ModAbovePromptBand
                 key={view}
                 request={modsRequest}
-                component="AbovePrompt"
-                instanceId="main"
                 mods={chat.mods}
                 t={t}
                 rows={6}
-                className="mod-band"
+                isWorking={chat.busy}
               />
             )}
             <ModToasts toasts={chat.mods.toasts} />
@@ -2436,7 +2601,11 @@ export function App() {
               signedOut={signedOut}
               draft={draft}
               setDraft={setDraftByPerson}
-              decorations={modBox?.decorations}
+              decorations={
+                modBox?.paint && Object.keys(modBox.paint).length
+                  ? [...(modBox.decorations ?? []), ...Object.values(modBox.paint).flat()]
+                  : modBox?.decorations
+              }
               modRows={modRows}
               onModRow={takeModRow}
               onSend={() => void sendInChat()}
@@ -2478,11 +2647,23 @@ export function App() {
     )
   )
 
+  const backdropActive = Boolean(live && view && themeBackdrop?.active)
+
   return (
     <div
-      className="app"
-      style={columnVars(columns) as CSSProperties}
+      className={`app${backdropActive ? ' has-mod-backdrop' : ''}`}
+      data-mod-scheme={live && view ? themeBackdrop?.overrideColorScheme : undefined}
+      style={{ ...columnVars(columns), ...(backdropActive ? themeBackdrop!.vars : {}) } as CSSProperties}
     >
+      {live && view && chat && (
+        <ModThemeLayer
+          key={`theme:${view}`}
+          request={modsRequest}
+          mods={chat.mods}
+          t={t}
+          onBackdropChange={setThemeBackdrop}
+        />
+      )}
       <ColumnDrag side="left" label={t('resizeSessions')} columns={columns} onChange={setColumns} />
       {chat && view && !inProject && (
         <ColumnDrag side="right" label={t('resizePanel')} columns={columns} onChange={setColumns} />
