@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'bun:test'
 import { canvasTabMods, closeCanvasTab, modColor, modStyle, safeModLink } from './Mods'
 
@@ -51,5 +52,15 @@ describe('Mods canvas tabs', () => {
     expect(canvasTabMods(['cal', 'notes'], { path: 'a.md' })).toEqual(['cal', 'notes'])
     expect(canvasTabMods(['cal'], { mod: 'cal' })).toEqual(['cal'])
     expect(canvasTabMods(undefined, { mod: 'notes' })).toEqual(['notes'])
+  })
+})
+
+describe('AbovePrompt band chrome', () => {
+  it('renders .mod-band frameless and flush above the composer without a border card', () => {
+    const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8')
+    expect(css).toContain('.mod-band { max-width: var(--col); width: 100%; margin: 0 auto }')
+    expect(css).toContain('.mod-band:not(:empty) { padding: 0; border: 0; background: transparent }')
+    expect(css).toContain('.mod-band .mod-svg { display: block; width: 100%; height: auto }')
+    expect(css).not.toMatch(/\.mod-band:not\(:empty\)\s*\{[^}]*1px solid/)
   })
 })
