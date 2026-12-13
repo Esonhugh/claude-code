@@ -53,7 +53,7 @@
 html, body { height: 100% }
 body { background: var(--bg); color: var(--fg); font-family: var(--f-ui); font-size: 14px; line-height: 1.55; }
 button { font: inherit; color: inherit; cursor: pointer }
-button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, [tabindex]:focus-visible { outline: none }
+button:focus, button:focus-visible, input:focus, input:focus-visible, textarea:focus, textarea:focus-visible, select:focus, select:focus-visible, [tabindex]:focus, [tabindex]:focus-visible { outline: none }
 input:not(.mm-search):not(.nt-search):focus-visible, select:focus-visible, .btn:focus-visible, .footbtn:focus-visible, .panel-btn:focus-visible, .chipbtn:focus-visible { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 14%, transparent) }
 .mm-list > button:focus-visible, .footmenu > button:focus-visible, .wl-pick button:focus-visible, .snav button:focus-visible, .sess:focus-visible, .sb-h > button:focus-visible, .proj-t:focus-visible, .nt-item:focus-visible, .skill-group-h:focus-visible, .filerow:focus-visible, .node:focus-visible { background: var(--sunken) }
 .tabs button[role="tab"]:focus-visible { color: var(--fg); background: var(--sunken); border-radius: 6px 6px 0 0 }
@@ -172,14 +172,14 @@ h1, h2, h3 { text-wrap: balance; margin: 0 }
 .side-tabs-bar > .tabs, .pv-tabs-bar > .tabs { flex: 1; min-width: 0; border-bottom: 0 }
 .side-collapse { flex: none; border: 0; background: transparent; color: var(--muted); padding: 0 10px; font-size: 15px; line-height: 1; cursor: pointer }
 .side-collapse:hover { color: var(--fg); background: var(--sunken) }
-.tabs { display: flex; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; align-items: stretch; gap: 2px; border-bottom: 1px solid var(--line); padding: 0 6px }
-.tab-item { display: inline-flex; align-items: center; flex: none; border-bottom: 2px solid transparent; transition: border-color .12s ease }
+.tabs { display: flex; flex-wrap: wrap; align-items: stretch; gap: 0 2px; border-bottom: 1px solid var(--line); padding: 0 6px; min-width: 0 }
+.tab-item { display: inline-flex; align-items: center; flex: none; max-width: 100%; min-width: 0; border-bottom: 2px solid transparent; transition: border-color .12s ease }
 .tab-item.active { border-bottom-color: var(--accent) }
-.tabs button[role="tab"] { border: 0; background: transparent; padding: 9px 8px; font-size: 13px; color: var(--muted); font-weight: 500; white-space: nowrap }
-.tab-item:has(.tab-close) > button[role="tab"] { padding-right: 4px }
+.tabs button[role="tab"] { border: 0; background: transparent; padding: 8px 7px; font-size: 13px; color: var(--muted); font-weight: 500; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis }
+.tab-item:has(.tab-close) > button[role="tab"] { padding-right: 3px }
 .tabs button[role="tab"][aria-selected="true"], .tab-item.active > button[role="tab"] { color: var(--fg) }
 .tabs button[role="tab"]:hover { color: var(--fg) }
-.tab-close { border: 0; background: transparent; color: var(--muted); width: 18px; height: 18px; padding: 0; margin-right: 4px; border-radius: 4px; font-size: 13px; line-height: 1; display: inline-grid; place-items: center; opacity: .5 }
+.tab-close { border: 0; background: transparent; color: var(--muted); width: 17px; height: 17px; padding: 0; margin-right: 3px; border-radius: 4px; font-size: 13px; line-height: 1; display: inline-grid; place-items: center; opacity: .5; flex: none }
 .tab-item:hover .tab-close, .tab-item.active .tab-close, .tab-close:focus-visible { opacity: 1 }
 .tab-close:hover { background: var(--sunken); color: var(--fg) }
 .tab-add { border: 0; background: transparent; color: var(--muted); width: 26px; height: 26px; align-self: center; padding: 0; margin-left: 2px; border-radius: 6px; font-size: 16px; line-height: 1; flex: none; display: inline-grid; place-items: center }

@@ -1319,7 +1319,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       const chip = page.locator('.agent-chip')
       await chip.waitFor({ timeout: 30_000 })
       const panel = page.locator('aside.side')
-      await panel.getByRole('tab', { name: /^Agent\b/ }).click()
+      await panel.getByRole('tab', { name: /^Agent(?:\s*\d+)?$/ }).click()
       // Finished agents fold by default; wait for it to finish, then unfold.
       const finished = panel.getByRole('button', { name: /Ended/ })
       await finished.waitFor({ timeout: 60_000 })
@@ -1436,7 +1436,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       }
       await page.locator('.agent-chip').waitFor({ timeout: 30_000 })
       const panel = page.locator('aside.side')
-      const agentsTab = panel.getByRole('tab', { name: /^Agent\b/ })
+      const agentsTab = panel.getByRole('tab', { name: /^Agent(?:\s*\d+)?$/ })
       await agentsTab.click()
 
       // Both phases ran; the workflow agents sit in its lanes, not in the tree.
@@ -1531,7 +1531,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await page.locator('.wl-hi').waitFor()
       const input = page.getByLabel('Message', { exact: true })
       const panel = page.locator('aside.side')
-      const agentsTab = panel.getByRole('tab', { name: /^Agent\b/ })
+      const agentsTab = panel.getByRole('tab', { name: /^Agent(?:\s*\d+)?$/ })
       // The fake holds the lead's turn until both teammates are idle, so their reports reach it between tool calls.
       await input.fill('please MAKE_TEAM_MID now')
       await input.press('Enter')
@@ -1578,7 +1578,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       // starts the next turn before the lead's inbox is polled, so it carries their reports.
       await input.fill('please MAKE_TEAM_HOLD now')
       await input.press('Enter')
-      await panel.getByRole('tab', { name: /^Agent\b/ }).click()
+      await panel.getByRole('tab', { name: /^Agent(?:\s*\d+)?$/ }).click()
       const team = panel.locator('.team-section', { hasText: 'Team' })
       await team.locator('.agent-row', { hasText: 'bob' }).waitFor({ timeout: 30_000 })
       await page.waitForTimeout(1_000)
@@ -1671,7 +1671,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       expect(await visibility('.side')).toBe('hidden')
       await agents.click()
       const panel = page.locator('aside.side')
-      await panel.getByRole('tab', { name: /^Agent\b/ }).click()
+      await panel.getByRole('tab', { name: /^Agent(?:\s*\d+)?$/ }).click()
       await page.waitForFunction(() => !!document.activeElement?.closest('aside.side'))
       await page.waitForTimeout(300)
       const box = await panel.boundingBox()
@@ -2793,7 +2793,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await page.locator('.agent-chip').waitFor({ timeout: 30_000 })
       await checkBox(page.locator('.main .composer'), input, false)
       const panel = page.locator('aside.side')
-      await panel.getByRole('tab', { name: /^Agent\b/ }).click()
+      await panel.getByRole('tab', { name: /^Agent(?:\s*\d+)?$/ }).click()
       const finished = panel.getByRole('button', { name: /Ended/ })
       await finished.waitFor({ timeout: 60_000 })
       if ((await finished.getAttribute('aria-expanded')) === 'false') await finished.click()
@@ -2857,7 +2857,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await page.reload()
       // Newest first: an earlier test started a session with the same prompt.
       await page.locator('.session-row', { hasText: 'please SPAWNBG an agent' }).first().click()
-      await panel.getByRole('tab', { name: /^Agent\b/ }).click()
+      await panel.getByRole('tab', { name: /^Agent(?:\s*\d+)?$/ }).click()
       const ended = panel.getByRole('button', { name: /Ended/ })
       await ended.waitFor({ timeout: 30_000 })
       if ((await ended.getAttribute('aria-expanded')) === 'false') await ended.click()
