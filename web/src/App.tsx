@@ -214,16 +214,18 @@ export function App() {
   // Per session: the Mod panes put on the canvas (tabs beside the file shown there), and that file.
   const [canvasMods, setCanvasMods] = useState<Record<string, string[]>>({})
   const [canvasFile, setCanvasFile] = useState<Record<string, Exclude<Canvas, { mod: string }>>>({})
-  const [info, setInfo] = useState<{ workspace?: string; tempRoot?: string; previewOrigins: string[]; version?: string; local?: boolean; brandIcon?: string; workspaceTree?: boolean }>({
+  const [info, setInfo] = useState<{ workspace?: string; tempRoot?: string; previewOrigins: string[]; version?: string; local?: boolean; brandIcon?: string; workspaceTree?: boolean; coordinatorMode?: boolean }>({
     previewOrigins: [],
   })
   const [brandIcon, setBrandIcon] = useState<string>()
   const [dragging, setDragging] = useState(false)
   const [sideTab, setSideTab] = useState<SideTab>('status')
+  const [sideTabReq, setSideTabReq] = useState(0)
   const [tmuxSelection, setTmuxSelection] = useState<TmuxSelection>()
   const selectSideTab = useCallback((tab: SideTab) => {
     setTmuxSelection(undefined)
     setSideTab(tab)
+    setSideTabReq(n => n + 1)
   }, [])
   const [sheetOpen, setSheetOpen] = useState(false)
   const [sideOpen, setSideOpen] = useState(() => !isNarrow(1080))
@@ -594,7 +596,7 @@ export function App() {
     try {
       const edits = sidebarEdits.current
       const [data, running] = await Promise.all([loadSidebar(historyLimit.current), listRunning()])
-      if (edits !== sidebarEdits.current) return void refreshHistory()
+      if (edits !== sidebarEdits.current) return refreshHistory()
       dispatch({ type: 'history', entries: data.sessions, folders: data.folders, more: data.more })
       dispatch({ type: 'running', ids: running.map(r => r.id) })
       // A running session listed by its id has no turn in its transcript yet. A page that is not
@@ -657,7 +659,7 @@ export function App() {
           writeStored(CLI_THEME_KEY, res.theme)
           if (readStored<Theme | undefined>(THEME_KEY, undefined) === undefined) setThemeState(res.theme)
         }
-        setInfo({ workspace: res.workspace, tempRoot: res.temp_root, previewOrigins: res.preview_origins ?? [], version: res.version, local: res.local, brandIcon: res.brand_icon, workspaceTree: res.workspace_tree })
+        setInfo({ workspace: res.workspace, tempRoot: res.temp_root, previewOrigins: res.preview_origins ?? [], version: res.version, local: res.local, brandIcon: res.brand_icon, workspaceTree: res.workspace_tree, coordinatorMode: res.coordinator_mode })
       },
       () => {},
     )
@@ -996,7 +998,11 @@ export function App() {
       prepend: before !== undefined,
       rewindPoints: page.rewindPoints,
       settings: page.settings,
+      sessionMode: page.sessionMode,
     })
+    if (before === undefined && (page.sessionMode === 'coordinator' || info.coordinatorMode)) {
+      setSideTab('agents')
+    }
   }
 
   // A reload reopens the session or project in the address while a click on its row may open
@@ -1016,6 +1022,9 @@ export function App() {
     setProjectId(undefined)
     stickToBottom.current = true
     feedTop.current = 0
+    if (info.coordinatorMode || stateRef.current.chats[entry.id]?.coordinatorMode) {
+      setSideTab('agents')
+    }
     dispatch({ type: 'view', id: entry.id })
     return openOnce(`s:${entry.id}`, () => loadSession(entry))
   }
@@ -1295,11 +1304,35 @@ export function App() {
     }
   }
 
-  /** A bare `/stats`, `/config`, … opens the page's own panel instead of going to the session. */
+  /** A bare `/stats`, `/config`, … or `/branch [name]`, `/fork [prompt]` runs locally instead of going to `-p`. */
   const openNative = (text: string, key: string) => {
     const native = nativeCommand(text)
+    if (!native) return false
+    if ('branch' in native || 'fork' in native) {
+      const current = stateRef.current.chats[key]
+      if (!current) {
+        setStartError(t('nothingToFork'))
+        return true
+      }
+      if (current.busy) {
+        dispatch({ type: 'chat', id: key, action: { type: 'local', patch: { notice: t('forkWhileBusy') } } })
+        return true
+      }
+      const lastId = lastAssistantIdOf(key)
+      if (!lastId) {
+        dispatch({ type: 'chat', id: key, action: { type: 'local', patch: { notice: t('nothingToFork') } } })
+        return true
+      }
+      setDrafts(d => ({ ...d, [key]: '' }))
+      if ('branch' in native) {
+        void forkTurn(key, lastId, native.title)
+      } else {
+        void forkInBackground(key, text.trim(), native.prompt)
+      }
+      return true
+    }
     // These act on the session the page shows; the start page has none.
-    if (!native || (('reload' in native || 'panel' in native || 'export' in native) && !stateRef.current.chats[key])) return false
+    if (('reload' in native || 'panel' in native || 'export' in native) && !stateRef.current.chats[key]) return false
     setDrafts(d => ({ ...d, [key]: '' }))
     if ('reload' in native) {
       void reloadPlugins(key, text.trim())
@@ -1478,7 +1511,9 @@ export function App() {
         title: (text || pending[0]!.name).split('\n')[0]!.slice(0, 80),
         start: state.start,
         runs: startModel,
+        coordinatorMode: info.coordinatorMode,
       })
+      if (info.coordinatorMode) setSideTab('agents')
       await attach(id)
       if (effort) changeEffort(id, effort)
       if (contextWindow !== undefined) changeContextWindow(id, contextWindow)
@@ -1586,19 +1621,63 @@ export function App() {
     })
   }
 
-  /** Opens a new session holding the conversation up to this reply. */
-  const forkTurn = async (id: string, firstId: string) => {
-    const { last } = turnOf(id, firstId)
-    if (!last) return
+  const lastAssistantIdOf = (id: string) =>
+    stateRef.current.chats[id]?.items.findLast(i => i.kind === 'assistant')?.id
+
+  /** Opens a new branched session holding the conversation up to `targetMessageId` (or full session). */
+  const forkTurn = async (id: string, targetMessageId?: string, title?: string, rethrow = false) => {
     const target = navigation.current
     try {
-      const { session_id: forkId } = await forkSession(id, last)
+      const res = await forkSession(id, {
+        ...(targetMessageId && { messageId: targetMessageId }),
+        ...(title && { title }),
+      })
       await refreshHistory()
       if (navigation.current !== target) return
-      await openSession(stateRef.current.history.find(h => h.id === forkId) ?? { ...stateRef.current.history.find(h => h.id === id)!, id: forkId })
+      const parentEntry = stateRef.current.history.find(h => h.id === id)
+      const entry =
+        stateRef.current.history.find(h => h.id === res.session_id) ?? {
+          id: res.session_id,
+          title: res.title ?? parentEntry?.title ?? res.session_id,
+          cwd: res.cwd ?? stateRef.current.chats[id]?.workDir ?? parentEntry?.cwd,
+          lastModified: Date.now(),
+        }
+      await openSession(entry)
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err)
-      dispatch({ type: 'chat', id, action: { type: 'local', patch: { notice: t('forkFailed', { error }) } } })
+      if (stateRef.current.chats[id]) {
+        dispatch({ type: 'chat', id, action: { type: 'local', patch: { notice: t('forkFailed', { error }) } } })
+      }
+      if (rethrow) throw err
+    }
+  }
+
+  /** Copies this conversation into a new background session and stays in the current chat (`/fork`). */
+  const forkInBackground = async (id: string, rawCommand: string, prompt?: string) => {
+    const lastId = lastAssistantIdOf(id)
+    if (!lastId) {
+      dispatch({ type: 'chat', id, action: { type: 'local', patch: { notice: t('nothingToFork') } } })
+      return
+    }
+    pinToBottom()
+    try {
+      const res = await forkSession(id, {
+        messageId: lastId,
+        background: true,
+        ...(prompt && { prompt }),
+      })
+      await refreshHistory()
+      if (prompt) setTimeout(() => void refreshHistory(), 1000)
+      const status = t(prompt ? 'forkSessionRunning' : 'forkSessionWaiting')
+      const output = [status, res.title, res.session_id].filter(Boolean).join(' · ')
+      dispatch({ type: 'chat', id, action: { type: 'pageCommand', text: rawCommand, output } })
+    } catch (err) {
+      const error = err instanceof Error ? err.message : String(err)
+      dispatch({
+        type: 'chat',
+        id,
+        action: { type: 'pageCommand', text: rawCommand, output: t('forkFailed', { error }), isError: true },
+      })
     }
   }
 
@@ -2239,6 +2318,7 @@ export function App() {
               <Fragment key={item.id}>
                 <Message
                   item={item}
+                  lastId={ids.at(-1)}
                   t={t}
                   fallbackModel={chat.model}
                   models={models}
@@ -2439,6 +2519,18 @@ export function App() {
           dispatch({ type: 'removed', id })
           if (stateRef.current.view === id) newChat()
         }}
+        onExited={id => {
+          const sock = sockets.current.get(id)
+          sockets.current.delete(id)
+          sock?.close()
+          for (const [requestId, pending] of pendingRequests.current) {
+            if (pending.id !== id) continue
+            pendingRequests.current.delete(requestId)
+            pending.settle({ subtype: 'error', error: t('sessionEnded') })
+          }
+          dispatch({ type: 'exited', id })
+          void refreshHistory()
+        }}
         onMore={() => void refreshHistory(true)}
         onDialog={kind => {
           setSidebarOpen(false)
@@ -2448,6 +2540,14 @@ export function App() {
           setSidebarOpen(false)
           setSessionConfigFor(entry)
         }}
+        onBranch={entry =>
+          forkTurn(
+            entry.id,
+            entry.id === stateRef.current.view ? lastAssistantIdOf(entry.id) : undefined,
+            undefined,
+            entry.id !== stateRef.current.view,
+          )
+        }
         projects={sidebarProjects}
         projectId={project?.id}
         onProject={p => void openProject(p)}
@@ -2585,6 +2685,10 @@ export function App() {
             onOpenSession={entry => void openSession(entry)}
             onLoadEarlier={() => void loadInto(view, chat.start)}
             daybreak={daybreak}
+            onOpenFile={openFile}
+            onModsRequest={modsRequest}
+            onModCanvas={openModCanvas}
+            canvasMod={previewing && preview && 'mod' in preview ? preview.mod : undefined}
           />,
         )}
       <main
@@ -2612,6 +2716,7 @@ export function App() {
           open={sheetOpen}
           desktopOpen={sideOpen}
           tab={sideTab}
+          tabRequest={sideTabReq}
           setTab={selectSideTab}
           workspaceTreeSupported={info.workspaceTree}
           sessionId={view}

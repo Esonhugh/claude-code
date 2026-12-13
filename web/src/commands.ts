@@ -82,6 +82,8 @@ const NATIVE_COMMANDS: Record<
   | { panel: 'status' | 'files' | 'bg' | 'workflow' }
   | { search: true }
   | { export: true }
+  | { branch: true; title?: string }
+  | { fork: true; prompt?: string }
 > = {
   // The CLI's /clear moves the process to a new session id the page and server would not follow.
   clear: { clear: true },
@@ -114,10 +116,14 @@ const NATIVE_COMMANDS: Record<
   continue: { search: true },
   help: { dialog: 'keys' },
   export: { export: true },
+  branch: { branch: true },
+  fork: { fork: true },
 }
 
 /** Page commands that are not `-p` commands, so the session's list lacks them: name → description key. */
 const PAGE_ROWS = [
+  { name: 'branch', argumentHint: '[name]', key: 'cmdBranch' },
+  { name: 'fork', argumentHint: '[prompt]', key: 'cmdFork' },
   { name: 'reload-plugins', key: 'cmdReloadPlugins' },
   { name: 'plugin', aliases: ['plugins'], key: 'cmdPlugin' },
   { name: 'hooks', key: 'cmdHooks' },
@@ -150,15 +156,24 @@ export function withPageCommands(
   const rows = PAGE_ROWS.filter(r => !taken.has(r.name)).map(r => ({
     name: r.name,
     description: describe(r.key),
-    argumentHint: '',
+    argumentHint: 'argumentHint' in r ? r.argumentHint : '',
     ...('aliases' in r && { aliases: [...r.aliases] }),
   }))
   return { commands: [...commands, ...rows], hidden: hidden.filter(name => !nativeCommand(`/${name}`)) }
 }
 
-/** The page's own panel for a bare `/stats`, `/config`, …; undefined for anything else (it is sent). */
+/** The page's own action for `/branch [name]`, `/fork [prompt]`, or bare `/stats`, `/config`, …; undefined for anything else. */
 export function nativeCommand(text: string) {
-  const match = /^\/([a-z-]+)$/.exec(text.trim())
+  const trimmed = text.trim()
+  const argCmd = /^\/(branch|fork)(?:\s+([\s\S]*))?$/.exec(trimmed)
+  if (argCmd) {
+    const name = argCmd[1]!
+    const arg = argCmd[2]?.trim()
+    return name === 'branch'
+      ? ({ branch: true as const, ...(arg && { title: arg }) })
+      : ({ fork: true as const, ...(arg && { prompt: arg }) })
+  }
+  const match = /^\/([a-z-]+)$/.exec(trimmed)
   return match && Object.hasOwn(NATIVE_COMMANDS, match[1]!) ? NATIVE_COMMANDS[match[1]!] : undefined
 }
 

@@ -1,7 +1,10 @@
 import { randomUUID, type UUID } from 'crypto'
 import { cp, readdir, readFile, rm, writeFile } from 'fs/promises'
 import { dirname, join, sep } from 'path'
+import { deriveFirstPrompt } from '../commands/branch/branch.js'
+import { forkName } from '../commands/fork/fork.js'
 import { selectableUserMessagesFilter } from '../components/MessageSelector.js'
+import type { ContentReplacementRecord } from '../utils/toolResultStorage.js'
 import type { Message } from '../types/message.js'
 import { isENOENT } from '../utils/errors.js'
 import { listSessionsImpl } from '../utils/listSessionsImpl.js'
@@ -117,6 +120,7 @@ export async function readTranscript(
       title?: string
       /** With the newest page: the prompts a resumed session's /rewind lists. */
       rewindPoints?: string[]
+      sessionMode?: 'coordinator'
     }
   | undefined
 > {
@@ -137,12 +141,14 @@ export async function readTranscript(
       break
     }
   }
+  const sessionMode = log.modes.get(leaf.sessionId as UUID)
   return {
     messages: visible.slice(start, end),
     start,
     total: visible.length,
     cwd: chainCwd ?? found.projectPath,
     title: log.customTitles.get(leaf.sessionId as UUID) ?? log.summaries.get(leaf.uuid),
+    ...(sessionMode === 'coordinator' && { sessionMode: 'coordinator' as const }),
     ...(before === undefined && { rewindPoints: await resumedRewindPoints(found.filePath, leaf.uuid) }),
   }
 }
@@ -368,26 +374,119 @@ export async function findAgentIssuers(
   return issuers
 }
 
+export type ForkSessionOptions = {
+  title?: string
+  baseTitle?: string
+  existingTitles?: ReadonlySet<string>
+  mode?: 'branch' | 'fork'
+  prompt?: string
+}
+
+export type ForkSessionInfo = {
+  sessionId: string
+  title?: string
+  cwd?: string
+}
+
+/** Generates a unique `<base> (Branch)` / `<base> (Branch N)` title avoiding collisions. */
+export function uniqueBranchTitle(baseName: string, existingTitles: ReadonlySet<string>): string {
+  const normalized = baseName.replace(/\s+/g, ' ').trim()
+  const clean = normalized.replace(/ \(Branch(?: \d+)?\)$/, '').trim() || normalized || 'Branched conversation'
+  const candidate = `${clean} (Branch)`
+  if (!existingTitles.has(candidate)) return candidate
+  let next = 2
+  while (existingTitles.has(`${clean} (Branch ${next})`)) next++
+  return `${clean} (Branch ${next})`
+}
+
+function matchesAssistantTarget(m: TranscriptMessage, targetId: string): boolean {
+  return (
+    m.type === 'assistant' &&
+    ((m.message as { id?: unknown } | undefined)?.id === targetId || m.uuid === targetId)
+  )
+}
+
 /**
  * A new session holding the conversation up to and including the assistant
- * message `messageId` (an API `msg_` id), like `/branch`: same folder, new
- * session id, each entry marked with where it came from. Resume it to continue.
+ * message `messageId` (an API `msg_` id or transcript uuid), or the entire
+ * session when `messageId` is omitted: same folder, new session id, each entry
+ * marked with where it came from. Resume it to continue.
  * It gets its own copy of the session's uploads, which go when the original is deleted.
  */
-export async function forkSession(id: string, messageId: string, uploadsDir?: string): Promise<string | undefined> {
+export async function forkSessionWithInfo(
+  id: string,
+  messageId?: string,
+  uploadsDir?: string,
+  options?: ForkSessionOptions,
+): Promise<ForkSessionInfo | undefined> {
   const found = await resolveSessionFilePath(id)
   if (!found) return undefined
-  const log = await loadTranscriptFile(found.filePath)
+  const log = await loadTranscriptFile(found.filePath, { keepPreCompact: true })
   const leaf = findLatestMessage(log.messages.values(), m => log.leafUuids.has(m.uuid))
   if (!leaf) return undefined
-  const chain = buildConversationChain(log.messages, leaf)
-  const end = chain.findLastIndex(m => m.type === 'assistant' && (m.message as { id?: unknown } | undefined)?.id === messageId)
-  if (end === -1) return undefined
-  const forkId = randomUUID()
-  const lines = chain
-    .slice(0, end + 1)
-    .filter(m => !m.isSidechain)
-    .map(m => JSON.stringify({ ...m, sessionId: forkId, forkedFrom: { sessionId: id, messageUuid: m.uuid } }))
+  const displayChain = wholeChain(log.messages, leaf)
+  let slice: TranscriptMessage[]
+  if (messageId !== undefined) {
+    const end = displayChain.findLastIndex(m => matchesAssistantTarget(m, messageId))
+    if (end !== -1) {
+      slice = displayChain.slice(0, end + 1)
+    } else {
+      const alt = findLatestMessage(log.messages.values(), m => matchesAssistantTarget(m, messageId))
+      if (!alt) return undefined
+      slice = wholeChain(log.messages, alt)
+    }
+  } else {
+    slice = displayChain
+  }
+
+  const forkId = randomUUID() as UUID
+  const keptUuids = new Set<UUID>()
+  let lastKeptUuid: UUID | null = null
+  let chainCwd: string | undefined
+  let firstUser: TranscriptMessage | undefined
+  const lines: string[] = [
+    JSON.stringify({ type: 'session-started-at', sessionId: forkId, startedAt: Date.now() }),
+  ]
+
+  for (const m of slice) {
+    // Use the original disk entry rather than wholeChain's relinked copy so
+    // compact_boundary keeps parentUuid: null while retaining logicalParentUuid.
+    const orig = log.messages.get(m.uuid) ?? m
+    if (orig.isSidechain) continue
+    let parentUuid: UUID | null
+    if (orig.type === 'system' && orig.subtype === 'compact_boundary') {
+      parentUuid = null
+    } else if (orig.parentUuid === null) {
+      parentUuid = null
+    } else if (keptUuids.has(orig.parentUuid)) {
+      parentUuid = orig.parentUuid
+    } else {
+      parentUuid = lastKeptUuid
+    }
+    lines.push(
+      JSON.stringify({
+        ...orig,
+        sessionId: forkId,
+        parentUuid,
+        forkedFrom: { sessionId: id, messageUuid: orig.uuid },
+      }),
+    )
+    keptUuids.add(orig.uuid)
+    lastKeptUuid = orig.uuid
+    const entryCwd = (orig as { cwd?: unknown }).cwd
+    if (typeof entryCwd === 'string' && entryCwd) chainCwd = entryCwd
+    if (!firstUser && orig.type === 'user' && !orig.isMeta && isVisible(orig as unknown as Record<string, unknown>)) {
+      firstUser = orig
+    }
+  }
+
+  if (keptUuids.size === 0) return undefined
+
+  const replacements: ContentReplacementRecord[] | undefined = log.contentReplacements.get(id as UUID)
+  if (replacements?.length) {
+    lines.push(JSON.stringify({ type: 'content-replacement', sessionId: forkId, replacements }))
+  }
+
   if (uploadsDir !== undefined) {
     const inJson = (text: string) => JSON.stringify(text).slice(1, -1)
     const from = inJson(join(uploadsDir, id) + sep)
@@ -404,8 +503,41 @@ export async function forkSession(id: string, messageId: string, uploadsDir?: st
       }
     }
   }
-  await writeFile(join(dirname(found.filePath), `${forkId}.jsonl`), lines.join('\n') + '\n', { encoding: 'utf8', mode: 0o600, flag: 'wx' })
-  return forkId
+
+  const forkFilePath = join(dirname(found.filePath), `${forkId}.jsonl`)
+  await writeFile(forkFilePath, lines.join('\n') + '\n', { encoding: 'utf8', mode: 0o600, flag: 'wx' })
+
+  let savedTitle: string | undefined
+  if (options) {
+    const firstPrompt = deriveFirstPrompt(firstUser as never)
+    const base =
+      (options.baseTitle || log.customTitles.get(id as UUID) || log.summaries.get(leaf.uuid) || firstPrompt)
+        .replace(/\s+/g, ' ')
+        .trim() || 'Branched conversation'
+    if (options.mode === 'fork') {
+      savedTitle = forkName(base, options.prompt) ?? `${base} ⑂`
+    } else {
+      const explicit = options.title?.replace(/\s+/g, ' ').trim()
+      savedTitle = explicit || uniqueBranchTitle(base, options.existingTitles ?? new Set())
+    }
+    await saveCustomTitle(forkId, savedTitle, forkFilePath)
+  }
+
+  return {
+    sessionId: forkId,
+    ...(savedTitle !== undefined && { title: savedTitle }),
+    cwd: chainCwd ?? found.projectPath,
+  }
+}
+
+/** Backwards-compatible wrapper returning only the forked session id. */
+export async function forkSession(
+  id: string,
+  messageId?: string,
+  uploadsDir?: string,
+  options?: ForkSessionOptions,
+): Promise<string | undefined> {
+  return (await forkSessionWithInfo(id, messageId, uploadsDir, options))?.sessionId
 }
 
 export async function renameSession(id: string, title: string): Promise<boolean> {

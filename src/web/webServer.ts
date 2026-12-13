@@ -1,13 +1,16 @@
 import type { Database } from 'bun:sqlite'
 import { spawn } from 'child_process'
+import { randomUUID } from 'crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync } from 'fs'
 import { rm } from 'fs/promises'
 import { homedir } from 'os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path'
 import { z } from 'zod/v4'
+import { checkoutNotice } from '../commands/fork/fork.js'
 import { addToHistory, getTimestampedHistory } from '../history.js'
 import { ensureWebModelDiscovery, fetchBootstrapData } from '../services/api/bootstrap.js'
 import { PERMISSION_MODES } from '../types/permissions.js'
+import { findGitRoot } from '../utils/git.js'
 import { getAPIProvider } from '../utils/model/providers.js'
 import { lazySchema } from '../utils/lazySchema.js'
 import { MCP_APP_FRAME_CSP, MCP_APP_FRAME_HTML, MCP_APP_FRAME_PATH } from './mcpAppFrame.js'
@@ -24,11 +27,15 @@ import {
   SessionManagerError,
   type SessionSocket,
 } from '../server/sessionManager.js'
+import { isCoordinatorMode } from '../coordinator/coordinatorMode.js'
 import { getFlagSettingsPath } from '../bootstrap/state.js'
 import { getGlobalConfig, isPathTrusted, savePathTrusted } from '../utils/config.js'
 import { getSharedGlobalClaudeFile } from '../utils/env.js'
-import { getClaudeConfigHomeDir } from '../utils/envUtils.js'
+import { getClaudeConfigHomeDir, isEnvTruthy } from '../utils/envUtils.js'
 import { normalizePathForConfigKey } from '../utils/path.js'
+import { createBunPtyDriver } from '../utils/pty/bunPtyDriver.js'
+import { PtySessionManager } from '../utils/pty/PtySessionManager.js'
+import { MAX_TERMINAL_SIZE } from '../utils/pty/types.js'
 import { formatPeerAddress } from '../utils/peerProtocol.js'
 import { SETTINGS_PROFILE_ENV } from '../utils/settingsProfile.js'
 import { listAllLiveSessions } from '../utils/udsClient.js'
@@ -47,11 +54,11 @@ import {
 import {
   AGENT_ID,
   findAgentIssuers,
+  forkSessionWithInfo,
   listHistory,
   readAgentTranscript,
   readSnippet,
   readTranscript,
-  forkSession,
   renameSession,
   SESSION_ID,
 } from './history.js'
@@ -71,6 +78,7 @@ import {
   type Project,
   ProjectStore,
   readSessionConfig,
+  readSessionMeta,
   readSessionSettings,
   type SessionSettings,
   type StoredSessionConfig,
@@ -287,6 +295,36 @@ const EFFORT = /^[a-z]{1,20}$/
 const PROFILE_ID = /^[\w-]{1,100}$/
 const SESSION_CONFIG_PATH = /^\/api\/sessions\/([^/]+)\/config$/
 const PROFILE_PATH = /^\/api\/session-profiles(?:\/([^/]+))?$/
+const TERMINAL_ID = /^term-\d{1,12}$/
+const TERMINALS_PATH = /^\/api\/terminals(?:\/([^/]+)(?:\/(input))?)?$/
+
+const openTerminalBodySchema = lazySchema(() =>
+  z
+    .strictObject({
+      cwd: z.string().min(1).max(4096).optional(),
+      session_id: z.string().regex(SESSION_ID).optional(),
+      project_id: z.string().regex(SESSION_ID).optional(),
+      cols: z.number().int().min(10).max(MAX_TERMINAL_SIZE.cols).optional(),
+      rows: z.number().int().min(4).max(MAX_TERMINAL_SIZE.rows).optional(),
+    })
+    .refine(b => !b.cwd || !b.cwd.includes('\0')),
+)
+
+const inputTerminalBodySchema = lazySchema(() =>
+  z
+    .strictObject({
+      data: z.string().max(16_384).optional(),
+      signal: z.enum(['SIGINT', 'SIGTERM']).optional(),
+      cols: z.number().int().min(10).max(MAX_TERMINAL_SIZE.cols).optional(),
+      rows: z.number().int().min(4).max(MAX_TERMINAL_SIZE.rows).optional(),
+    })
+    .refine(
+      b =>
+        b.data !== undefined ||
+        b.signal !== undefined ||
+        (b.cols !== undefined && b.rows !== undefined),
+    ),
+)
 
 // Served as text so a file from the workspace never runs as a page on this origin.
 // Markup and script would run as this origin (with the page's API), so they are shown as text.
@@ -1309,6 +1347,121 @@ export function startWebServer(
     return errorResponse(405, 'Method not allowed')
   }
 
+  const MAX_USER_TERMINALS = 16
+  let ptyManager: PtySessionManager | undefined
+  const userTerminals = () => (ptyManager ??= new PtySessionManager({ driver: createBunPtyDriver() }))
+  const terminalSnapshot = (mgr: PtySessionManager, id: string) => {
+    const status = mgr.status(id)
+    return {
+      id: status.sessionId,
+      cwd: status.cwd,
+      command: status.command,
+      cols: status.cols,
+      rows: status.rows,
+      state: status.state,
+      exit_code: status.exitCode ?? null,
+      signal: status.signal ?? null,
+      screen: mgr.getRenderedScreen(id),
+    }
+  }
+  const terminalError = (err: unknown): Response => {
+    const message = err instanceof Error ? err.message : String(err)
+    if (message.startsWith('Unknown PTY session:')) return errorResponse(404, 'Terminal not found')
+    if (message.startsWith('SESSION_ALREADY_CLOSED:')) return errorResponse(409, 'Terminal session closed')
+    if (message.startsWith('Invalid terminal ')) return errorResponse(400, message)
+    throw err
+  }
+
+  async function handleTerminals(req: Request, pathname: string): Promise<Response> {
+    if (pathname === '/api/terminals') {
+      if (req.method === 'GET') {
+        return Response.json({ terminals: userTerminals().list() })
+      }
+      if (req.method !== 'POST') return errorResponse(405, 'Method not allowed')
+      const parsed = openTerminalBodySchema().safeParse(await readJson(req))
+      if (!parsed.success) return errorResponse(400, 'Invalid request')
+      const { cwd: rawCwd, session_id: sessionId, project_id: projectId, cols, rows } = parsed.data
+      let targetDir: string | undefined
+      if (projectId) {
+        const proj = projects().get(projectId)
+        if (!proj || proj.archived_at !== null) return errorResponse(404, 'Project not found')
+        targetDir = normalizeProjectDir(proj.cwd)
+        if (!targetDir) return errorResponse(400, 'Not a directory')
+        if (!treeRootTrusted(targetDir)) return errorResponse(403, 'Folder not trusted')
+      } else if (sessionId) {
+        const known = sessionManager.get(sessionId)?.workDir ?? (await transcriptFileScope(sessionId)).cwd
+        const candidate = rawCwd ?? known
+        if (candidate) {
+          const normalized = normalizeProjectDir(candidate)
+          if (!normalized) return errorResponse(400, 'Not a directory')
+          const realTemp = realOr(tempRoot)
+          const matchesSession = !!known && realOr(known) === normalized
+          const inTemp = matchesSession && (normalized === realTemp || normalized.startsWith(realTemp + sep))
+          if (!inTemp && !treeRootTrusted(normalized)) return errorResponse(403, 'Folder not trusted')
+          targetDir = normalized
+        }
+      } else if (rawCwd) {
+        const normalized = normalizeProjectDir(rawCwd)
+        if (!normalized) return errorResponse(400, 'Not a directory')
+        if (!treeRootTrusted(normalized)) return errorResponse(403, 'Folder not trusted')
+        targetDir = normalized
+      }
+      if (!targetDir) {
+        mkdirSync(config.workspace, { recursive: true })
+        targetDir = realOr(config.workspace)
+      }
+      const mgr = userTerminals()
+      const activeCount = mgr.list().filter(s => s.state === 'running' || s.state === 'starting').length
+      if (activeCount >= MAX_USER_TERMINALS) return errorResponse(429, 'Too many open terminals')
+      try {
+        const record = mgr.open({ cwd: targetDir, cols, rows })
+        return Response.json(terminalSnapshot(mgr, record.sessionId), { status: 201 })
+      } catch (err) {
+        return terminalError(err)
+      }
+    }
+    const match = TERMINALS_PATH.exec(pathname)
+    const id = match?.[1] ? decodeURIComponent(match[1]) : undefined
+    if (!id || !TERMINAL_ID.test(id)) return errorResponse(400, 'Invalid terminal id')
+    const action = match?.[2]
+    const mgr = userTerminals()
+    if (action === 'input') {
+      if (req.method !== 'POST') return errorResponse(405, 'Method not allowed')
+      const parsed = inputTerminalBodySchema().safeParse(await readJson(req))
+      if (!parsed.success) return errorResponse(400, 'Invalid request')
+      try {
+        if (parsed.data.cols !== undefined && parsed.data.rows !== undefined) {
+          mgr.resize(id, parsed.data.cols, parsed.data.rows)
+        }
+        if (parsed.data.data !== undefined && parsed.data.data.length > 0) {
+          mgr.write(id, parsed.data.data)
+        }
+        if (parsed.data.signal !== undefined) {
+          mgr.signal(id, parsed.data.signal)
+        }
+        return Response.json(terminalSnapshot(mgr, id))
+      } catch (err) {
+        return terminalError(err)
+      }
+    }
+    if (req.method === 'GET') {
+      try {
+        return Response.json(terminalSnapshot(mgr, id))
+      } catch (err) {
+        return terminalError(err)
+      }
+    }
+    if (req.method === 'DELETE') {
+      try {
+        mgr.close(id)
+        return new Response(null, { status: 204 })
+      } catch (err) {
+        return terminalError(err)
+      }
+    }
+    return errorResponse(405, 'Method not allowed')
+  }
+
   /**
    *   GET /api/sessions/:id/config → { profile_id, overrides, effective }
    *   PUT /api/sessions/:id/config { profile_id, overrides } → saved; a running session restarts with
@@ -1453,6 +1606,9 @@ export function startWebServer(
         workspace_tree: treeAvailable(local),
         // Read each time: `/theme` in a session may have changed it.
         theme: cliWebTheme(getGlobalConfig().theme),
+        ...((isCoordinatorMode() || isEnvTruthy(process.env.CLAUDE_CODE_COORDINATOR_MODE)) && {
+          coordinator_mode: true,
+        }),
       }, { headers: { 'Cache-Control': 'no-store' } })
     }
     if (pathname === BRAND_ICON_PATH && (req.method === 'GET' || req.method === 'HEAD')) {
@@ -1626,17 +1782,128 @@ export function startWebServer(
       const snippet = await readSnippet(id)
       return snippet === undefined ? errorResponse(404, 'Session not found') : Response.json({ snippet })
     }
-    // `{ message_id }` → `{ session_id }`: a new session with the conversation up to that reply.
+    // `{ message_id?, title?, background?, prompt? }` → `{ session_id, title?, cwd?, running? }`.
     const forkMatch = FORK_PATH.exec(pathname)
     if (forkMatch && req.method === 'POST') {
       const id = decodeURIComponent(forkMatch[1]!)
-      const body = (await readJson(req)) as { message_id?: unknown } | undefined
-      const messageId = body?.message_id
-      if (!SESSION_ID.test(id) || typeof messageId !== 'string' || !/^[\w-]{1,128}$/.test(messageId)) {
+      const rawBody = await readJson(req)
+      const body =
+        rawBody && typeof rawBody === 'object'
+          ? (rawBody as { message_id?: unknown; title?: unknown; background?: unknown; prompt?: unknown })
+          : undefined
+      const rawMessageId = body?.message_id
+      const rawTitle = body?.title
+      const rawBackground = body?.background
+      const rawPrompt = body?.prompt
+      const messageId = typeof rawMessageId === 'string' ? rawMessageId : undefined
+      const title = typeof rawTitle === 'string' ? rawTitle : undefined
+      const background = rawBackground === true
+      const prompt = typeof rawPrompt === 'string' ? rawPrompt : undefined
+      if (!SESSION_ID.test(id) || (rawMessageId !== undefined && (!messageId || !/^[\w-]{1,128}$/.test(messageId)))) {
         return errorResponse(400, 'Invalid id')
       }
-      const forkId = await forkSession(id, messageId, config.uploadsDir)
-      return forkId ? Response.json({ session_id: forkId }) : errorResponse(404, 'Message not found')
+      if (rawTitle !== undefined && (title === undefined || title.trim().length > 200)) {
+        return errorResponse(400, 'Invalid title')
+      }
+      if (rawBackground !== undefined && typeof rawBackground !== 'boolean') {
+        return errorResponse(400, 'Invalid request')
+      }
+      if (rawPrompt !== undefined && prompt === undefined) {
+        return errorResponse(400, 'Invalid prompt')
+      }
+      const allMeta = readSessionMeta(db())
+      const parentMeta = allMeta.get(id)
+      const coordProject = db()
+        .query('SELECT name FROM projects WHERE coordinator_session_id = ?')
+        .get(id) as { name: string } | null
+      const recent = await listHistory(0, 200).catch(() => [])
+      const existingTitles = new Set<string>([
+        ...[...allMeta.values()].flatMap(m => (m.title ? [m.title] : [])),
+        ...recent.map(h => h.title),
+      ])
+      const baseTitle = parentMeta?.title || coordProject?.name || recent.find(h => h.id === id)?.title
+      const tryFork = () =>
+        forkSessionWithInfo(id, messageId, config.uploadsDir, {
+          title,
+          baseTitle,
+          existingTitles,
+          mode: background ? 'fork' : 'branch',
+          prompt,
+        })
+      let forked = await tryFork()
+      for (let attempt = 0; !forked && attempt < 3 && sessionManager.get(id); attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 60))
+        forked = await tryFork()
+      }
+      if (!forked) {
+        return errorResponse(404, messageId ? 'Message not found' : 'Session not found')
+      }
+      const parentSettings = readSessionSettings(db(), id)
+      if (parentSettings) {
+        const { provider, ...rest } = parentSettings
+        patchSessionSettings(db(), forked.sessionId, provider, rest)
+      }
+      const parentConfig = readSessionConfig(db(), id)
+      if (parentConfig) writeSessionConfig(db(), forked.sessionId, parentConfig)
+      if (parentMeta?.projectId && projects().get(parentMeta.projectId)?.archived_at === null) {
+        patchSessionMeta(db(), forked.sessionId, { project_id: parentMeta.projectId })
+      }
+      if (background) {
+        const treeRoot = await confirmedTranscriptTreeRoot(forked.sessionId)
+        const activeParent = sessionManager.get(id)
+        const scope = treeRoot ? undefined : await transcriptFileScope(forked.sessionId)
+        const workDir =
+          treeRoot?.path ??
+          activeParent?.workDir ??
+          (scope?.cwd && isDirectory(scope.cwd) ? realOr(scope.cwd) : realOr(config.workspace))
+        const sameProvider = !parentSettings || parentSettings.provider === getAPIProvider()
+        const permissionMode = (sameProvider ? parentSettings?.permission_mode : undefined) ?? undefined
+        const model = (sameProvider ? parentSettings?.model : undefined) ?? undefined
+        const effort = (sameProvider ? parentSettings?.effort : undefined) ?? undefined
+        const autoCompactWindow = (sameProvider ? parentSettings?.context_window : undefined) ?? undefined
+        const gitRoot = findGitRoot(workDir)
+        try {
+          sessionManager.create({
+            cwd: workDir,
+            resume: forked.sessionId,
+            ...(permissionMode && { permissionMode }),
+            ...(model && { model }),
+            ...(effort && { effort }),
+            ...(typeof autoCompactWindow === 'number' && { autoCompactWindow }),
+            ...spawnConfig(effectiveSessionConfig(db(), parentConfig)),
+            ...(gitRoot && { coordinator: { appendSystemPrompt: checkoutNotice(workDir) } }),
+            onCreated: session => {
+              if (treeRoot) sessionTreeRoots.set(session, { root: treeRoot })
+            },
+          })
+        } catch (err) {
+          await deleteTranscript(forked.sessionId).catch(() => {})
+          await rm(join(config.uploadsDir, forked.sessionId), { recursive: true, force: true }).catch(() => {})
+          deleteSessionMeta(db(), forked.sessionId)
+          if (err instanceof SessionManagerError) return errorResponse(err.status, err.message)
+          throw err
+        }
+        sessionProviders.set(forked.sessionId, getAPIProvider())
+        const initialPrompt = prompt?.trim()
+        if (initialPrompt) {
+          sessionManager.write(
+            forked.sessionId,
+            JSON.stringify({
+              type: 'user',
+              uuid: randomUUID(),
+              session_id: '',
+              parent_tool_use_id: null,
+              message: { role: 'user', content: [{ type: 'text', text: initialPrompt }] },
+            }),
+          )
+        }
+      }
+      return Response.json({
+        session_id: forked.sessionId,
+        ...(forked.title && { title: forked.title }),
+        ...(forked.cwd && { cwd: forked.cwd }),
+        ...(background && { running: true }),
+      })
     }
     const historyMatch = HISTORY_PATH.exec(pathname)
     if (historyMatch && req.method === 'PATCH') {
@@ -1700,6 +1967,9 @@ export function startWebServer(
       }
       if (srv.upgrade(req, { data: { sessionId } })) return undefined
       return errorResponse(400, 'Expected a WebSocket upgrade')
+    }
+    if (pathname === '/api/terminals' || pathname.startsWith('/api/terminals/')) {
+      return handleTerminals(req, pathname)
     }
     const sessionMatch = SESSION_PATH.exec(pathname)
     if (sessionMatch && req.method === 'DELETE') {
@@ -1839,6 +2109,7 @@ export function startWebServer(
       port: 0,
       stop: () => {
         taskStore?.stopLive('restart')
+        ptyManager?.closeAll()
         stopStdio()
       },
     }
@@ -1868,6 +2139,7 @@ export function startWebServer(
     stop: force => {
       // Before the coordinators go: their workers stop because the server does.
       taskStore?.stopLive('restart')
+      ptyManager?.closeAll()
       for (const server of servers) void server.stop(force)
     },
   }

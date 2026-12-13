@@ -20,7 +20,7 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import { listTasks, loadTaskTranscript, type Project, type ProjectTask, reviewTask } from '../api'
-import { mentionPath, tilde, uploadFile } from '../files'
+import { mentionPath, sessionFiles, tilde, uploadFile } from '../files'
 import {
   agentInputs,
   messageTarget,
@@ -40,21 +40,24 @@ import {
   workerItems,
   workerTaskNotes,
 } from '../projects'
-import { type Approval, type ApprovalChoice, type Block, type ChatState, currentTodos, initialState, type Item, type ModelOption, reduce, type TaskNote } from '../protocol'
+import { type Approval, type ApprovalChoice, type Block, type ChatState, currentTodos, initialState, type Item, type ModelOption, type ModPane, reduce, type TaskNote } from '../protocol'
 import type { HistoryEntry, SessionChat } from '../store'
 import { toolMessage } from '../tools'
 import type { HostRequest } from './BackgroundPanes'
 import { AskDock, ChatComposer, chatTools, type ComposerTools, type MentionTarget } from './Composer'
-import { DetailTabs, useCompactDetailPanel } from './DetailTabs'
+import { type DetailTabItem, DetailTabs, useCompactDetailPanel } from './DetailTabs'
 import { Dialog } from './Dialog'
 import { AgentConversation, joinTurns, Message, modelName, QuoteContext, QuoteOnSelect, replyPrompt, type SentMessage, useUnread } from './Message'
+import { ModPaneTab, ModsTab } from './Mods'
 import { WORKER_MODELS } from './ProjectDialog'
+import { FilesPane, NewTabPicker } from './SidePanel'
 import { mergeSkills, useEnabledSkills } from './StartPage'
 import { followScroll, readStored, type T, writeStored } from './ui'
+import { WebTerminal } from './WebTerminal'
 import { WorkspaceFiles } from './WorkspaceFiles'
 
 type Show = 'chat' | 'tasks'
-type ProjectTab = 'tasks' | 'workspace'
+type ProjectTab = 'tasks' | 'workspace' | 'files' | 'terminal' | 'mods' | `mod:${string}` | 'new'
 
 /** The width of the coordinator column, kept per browser. */
 const WIDTH_KEY = 'claude-web-pv-width'
@@ -557,6 +560,10 @@ export function ProjectView({
   onOpenSession,
   onLoadEarlier,
   daybreak,
+  onOpenFile,
+  onModsRequest,
+  onModCanvas,
+  canvasMod,
 }: {
   t: T
   project: Project
@@ -600,17 +607,71 @@ export function ProjectView({
   onLoadEarlier?: () => void
   /** The Daybreak access program (account-wide), offered under a ChatGPT sign-in. */
   daybreak?: ComposerTools['model']['daybreak']
+  onOpenFile?: (path: string) => void
+  onModsRequest?: HostRequest
+  onModCanvas?: (pane: ModPane) => void
+  canvasMod?: string
 }) {
   const [show, setShow] = useState<Show>('chat')
   const [rightTab, setRightTab] = useState<ProjectTab>('tasks')
+  const [tabState, setTabState] = useState<{ opened: string[]; closed: string[] }>({ opened: [], closed: [] })
+  const [rows, setRows] = useState<ProjectTask[]>([])
   const compact = useCompactDetailPanel()
-  const workspaceSelected = !!workspaceTreeSupported && rightTab === 'workspace'
-  const tab = workspaceSelected ? 'workspace' : 'tasks'
+  const closedSet = new Set(tabState.closed)
+  const openedSet = new Set(tabState.opened)
+  const modCount = Object.keys(chat.mods.status).length
+  const fileCount = useMemo(() => sessionFiles(chat.items, chat.cwd ?? chat.workDir).length, [chat.items, chat.cwd, chat.workDir])
+  const rawTabs: (DetailTabItem<ProjectTab> & { defaultOpen?: boolean; usedOpen?: boolean; icon: string })[] = [
+    { id: 'tasks', label: t('pvTasks'), count: rows.length + moved.length, pinned: true, closable: false, defaultOpen: true, icon: '◈' },
+    ...(workspaceTreeSupported
+      ? [{ id: 'workspace' as ProjectTab, label: t('workspaceFilesTab'), closable: true, defaultOpen: true, icon: '⌗' }]
+      : []),
+    { id: 'files', label: t('sideFiles'), count: fileCount, closable: true, icon: '◫' },
+    { id: 'terminal', label: t('sideUserTerminal'), closable: true, icon: '>_' },
+    { id: 'mods', label: 'Mods', closable: true, usedOpen: modCount > 0, icon: '⧉' },
+    ...chat.mods.panes.map(x => ({
+      id: `mod:${x.id}` as ProjectTab,
+      label: x.title,
+      closable: true,
+      usedOpen: true,
+      icon: '⧉',
+    })),
+  ]
+  const visibleTabs: DetailTabItem<ProjectTab>[] = rawTabs
+    .filter(x => x.pinned || (!closedSet.has(x.id) && (x.defaultOpen || x.usedOpen || openedSet.has(x.id) || x.id === rightTab)))
+    .map(x => ({ id: x.id, label: x.label, count: x.count, closable: x.closable, pinned: x.pinned }))
+  const tab: ProjectTab =
+    rightTab === 'new'
+      ? 'new'
+      : visibleTabs.some(x => x.id === rightTab)
+        ? rightTab
+        : visibleTabs[0]!.id
+  const tasksSelected = tab === 'tasks'
+  const workspaceSelected = !!workspaceTreeSupported && tab === 'workspace'
+  const closeRightTab = (id: ProjectTab) => {
+    if (id === 'tasks' || id === 'new') return
+    const idx = visibleTabs.findIndex(x => x.id === id)
+    const remaining = visibleTabs.filter(x => x.id !== id)
+    setTabState(cur => ({
+      opened: cur.opened.filter(x => x !== id),
+      closed: cur.closed.includes(id) ? cur.closed : [...cur.closed, id],
+    }))
+    if (tab === id) {
+      setRightTab(remaining[Math.min(Math.max(0, idx), remaining.length - 1)]?.id ?? 'tasks')
+    }
+  }
+  const pickRightTab = (id: ProjectTab) => {
+    if (id === 'new') return
+    setTabState(cur => ({
+      opened: cur.opened.includes(id) ? cur.opened : [...cur.opened, id],
+      closed: cur.closed.filter(x => x !== id),
+    }))
+    setRightTab(id)
+  }
   const [wide, setWide] = useState(false)
   const [width, setWidth] = useState<number | undefined>(() => readStored<number | undefined>(WIDTH_KEY, undefined))
   const [openId, setOpenId] = useState<string>()
   const [board, setBoard] = useState(false)
-  const [rows, setRows] = useState<ProjectTask[]>([])
   const [refresh, setRefresh] = useState(0)
   const [now, setNow] = useState(() => Date.now())
   const [taskDrafts, setTaskDrafts] = useState<Record<string, string>>({})
@@ -730,13 +791,13 @@ export function ProjectView({
   }, [tasks, chat.tasks])
   // Esc closes the visible open task, as the prototype does.
   useEffect(() => {
-    if (!openId || workspaceSelected) return
+    if (!openId || !tasksSelected) return
     const onKey = (e: globalThis.KeyboardEvent) => {
       if (e.key === 'Escape' && !e.defaultPrevented && !document.querySelector('.dialog, .ctxmenu')) setOpenId(undefined)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [openId, workspaceSelected])
+  }, [openId, tasksSelected])
 
   const say = (text: string) => {
     setFlash(text)
@@ -1069,24 +1130,7 @@ export function ProjectView({
   )
 
   const sideList = (
-    <>
-      <div className="pv-head">
-        {!workspaceSelected && menuButton}
-        <div className="pv-crumb">
-          <button type="button" onClick={() => setOpenId(undefined)}>
-            {t('pvTasks')}
-          </button>
-          <span>
-            {t('taskCount', { n: String(tasks.length + moved.length) })}
-            {running > 0 && t('taskRunningCount', { n: String(running) })}
-          </span>
-        </div>
-        <span className="sp" />
-        {seg}
-        {ib(t('taskBoard'), '▦', () => setBoard(true))}
-        {wideButton}
-      </div>
-      <div className="pjlist">
+    <div className="pjlist">
         {TASK_GROUPS.map(group => {
           const list = tasks.filter(x => group.states.includes(x.state))
           return list.length ? (
@@ -1113,13 +1157,11 @@ export function ProjectView({
           </>
         )}
         {!tasks.length && !moved.length && <p className="note">{t('noTasks')}</p>}
-      </div>
-    </>
+    </div>
   )
 
   const taskHead = (task: ProjectTask) => (
     <div className="pv-head">
-      {!workspaceSelected && menuButton}
       <div className="pv-crumb">
         <button type="button" onClick={() => setOpenId(undefined)}>
           {t('pvTasks')}
@@ -1128,10 +1170,8 @@ export function ProjectView({
         <span>{task.title}</span>
       </div>
       <span className="sp" />
-      {seg}
       {ib(t('markDone'), '✓', () => void markDone(task), task.state === 'review')}
       {ib(t('stop'), '■', () => void stopTask(task.id), isLive(task))}
-      {wideButton}
       {ib(t('close'), '✕', () => setOpenId(undefined))}
     </div>
   )
@@ -1147,6 +1187,7 @@ export function ProjectView({
     <Fragment key={item.id}>
       <Message
         item={item}
+        lastId={ids.at(-1)}
         t={t}
         fallbackModel={chatModel}
         models={models}
@@ -1320,7 +1361,7 @@ export function ProjectView({
           />
         </div>
       </div>
-      <aside className="pv-side" aria-label={t(workspaceTreeSupported ? 'panel' : 'pvTasks')}>
+      <aside className="pv-side" aria-label={t('panel')}>
         <div
           className="pv-drag"
           role="separator"
@@ -1331,23 +1372,37 @@ export function ProjectView({
           onPointerDown={drag}
           onKeyDown={dragKey}
         />
-        {workspaceTreeSupported && (
+        <div className="pv-tabs-bar">
+          {menuButton}
           <DetailTabs<ProjectTab>
             panelId="project-details"
             label={t('panel')}
-            tabs={[{ id: 'tasks', label: t('pvTasks') }, { id: 'workspace', label: t('workspaceFilesTab') }]}
+            tabs={visibleTabs}
             selected={tab}
-            onSelect={setRightTab}
+            onSelect={id => {
+              if (id === 'new') return setRightTab('new')
+              setRightTab(id)
+            }}
+            onCloseTab={closeRightTab}
+            onAddTab={() => setRightTab('new')}
+            closeLabel={name => t('closeTab', { name })}
+            addLabel={t('searchTabsPh')}
+            addActive={tab === 'new'}
           />
-        )}
+          <div className="pv-tabs-actions">
+            {seg}
+            {tasksSelected && !open && ib(t('taskBoard'), '▦', () => setBoard(true))}
+            {wideButton}
+          </div>
+        </div>
         <div
-          id={workspaceTreeSupported ? 'project-details' : undefined}
-          role={workspaceTreeSupported ? 'tabpanel' : undefined}
-          aria-labelledby={workspaceTreeSupported ? `project-details-${tab}` : undefined}
-          tabIndex={workspaceTreeSupported ? 0 : undefined}
+          id="project-details"
+          role="tabpanel"
+          aria-labelledby={`project-details-${tab}`}
+          tabIndex={0}
           className="pv-tab-pane"
         >
-          <div className="pv-tab-pane" hidden={workspaceSelected}>
+          <div className="pv-tab-pane" hidden={!tasksSelected}>
             {open ? (
               <TaskPane
                 key={open.id}
@@ -1386,26 +1441,51 @@ export function ProjectView({
               sideList
             )}
           </div>
-          {workspaceTreeSupported && (
-            <div className="pv-tab-pane" hidden={!workspaceSelected}>
-              {workspaceSelected && (
-                <div className="pv-head">
-                  {menuButton}
-                  <span className="sp" />
-                  {seg}
-                  {wideButton}
-                </div>
-              )}
-              <div className="pane">
+          <div className="pane" hidden={tasksSelected}>
+            {tab === 'new' && (
+              <NewTabPicker
+                t={t}
+                items={rawTabs.map(({ id, icon, label, count }) => ({ id, icon, label, count }))}
+                openIds={new Set<string>(visibleTabs.map(x => x.id))}
+                onPick={pickRightTab}
+              />
+            )}
+            {workspaceTreeSupported && visibleTabs.some(x => x.id === 'workspace') && (
+              <div hidden={!workspaceSelected}>
                 <WorkspaceFiles
                   scope={workspaceTreeScope(project.id, uploadTo)}
                   sessionMode={chat.mode}
+                  onOpenFile={onOpenFile}
                   active={workspaceSelected && (!compact || show === 'tasks')}
                   t={t}
                 />
               </div>
-            </div>
-          )}
+            )}
+            {tab === 'files' && <FilesPane t={t} chat={chat} onOpen={onOpenFile ?? (() => {})} />}
+            {visibleTabs.some(x => x.id === 'terminal') && (
+              <div className="web-term-slot" hidden={tab !== 'terminal'}>
+                <WebTerminal
+                  active={tab === 'terminal' && (!compact || show === 'tasks')}
+                  projectId={project.id}
+                  cwd={project.cwd}
+                  t={t}
+                />
+              </div>
+            )}
+            {tab === 'mods' && <ModsTab mods={chat.mods} t={t} />}
+            {onModsRequest &&
+              chat.mods.panes.map(pane => (
+                <div key={pane.id} hidden={tab !== `mod:${pane.id}`}>
+                  <ModPaneTab
+                    pane={pane}
+                    mods={chat.mods}
+                    request={onModsRequest}
+                    t={t}
+                    onCanvas={canvasMod === pane.id || !onModCanvas ? undefined : () => onModCanvas(pane)}
+                  />
+                </div>
+              ))}
+          </div>
         </div>
       </aside>
       {board && (

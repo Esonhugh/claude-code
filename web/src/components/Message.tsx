@@ -727,6 +727,7 @@ export const Message = memo(MessageView, sameMessage)
 
 function MessageView({
   item,
+  lastId,
   t,
   fallbackModel,
   models = [],
@@ -738,6 +739,8 @@ function MessageView({
   queued,
 }: {
   item: Item
+  /** Last API message id when consecutive assistant items were joined into one bubble. */
+  lastId?: string
   t: T
   fallbackModel?: string
   models?: ModelOption[]
@@ -1124,7 +1127,7 @@ function MessageView({
             </button>
           )}
           {turn && (
-            <button type="button" onClick={() => turn.fork(item.id)}>
+            <button type="button" onClick={() => turn.fork(lastId ?? item.id)}>
               {t('forkHere')}
             </button>
           )}

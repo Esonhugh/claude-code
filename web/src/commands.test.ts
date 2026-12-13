@@ -126,6 +126,10 @@ describe('nativeCommand', () => {
     expect(nativeCommand('/help')).toEqual({ dialog: 'keys' })
     expect(nativeCommand('/export')).toEqual({ export: true })
     expect(nativeCommand('/export notes.md')).toBeUndefined()
+    expect(nativeCommand('/branch')).toEqual({ branch: true })
+    expect(nativeCommand('/branch  My exp ')).toEqual({ branch: true, title: 'My exp' })
+    expect(nativeCommand('/fork')).toEqual({ fork: true })
+    expect(nativeCommand('/fork run the tests')).toEqual({ fork: true, prompt: 'run the tests' })
   })
 })
 
@@ -145,6 +149,8 @@ describe('withPageCommands', () => {
     expect(palette.commands.map(c => c.name)).toEqual([
       'compact',
       'usage',
+      'branch',
+      'fork',
       'reload-plugins',
       'plugin',
       'hooks',
@@ -160,6 +166,16 @@ describe('withPageCommands', () => {
       'help',
       'export',
     ])
+    expect(palette.commands.find(c => c.name === 'branch')).toEqual({
+      name: 'branch',
+      description: '[cmdBranch]',
+      argumentHint: '[name]',
+    })
+    expect(palette.commands.find(c => c.name === 'fork')).toEqual({
+      name: 'fork',
+      description: '[cmdFork]',
+      argumentHint: '[prompt]',
+    })
     expect(palette.commands.find(c => c.name === 'plugin')).toEqual({
       name: 'plugin',
       description: '[cmdPlugin]',
@@ -178,6 +194,8 @@ describe('typedInFull', () => {
     expect(typedInFull('/stats', usage)).toBe(true)
     expect(typedInFull('/cost', usage)).toBe(true)
     expect(typedInFull('/theme', cmd('themes'))).toBe(true)
+    expect(typedInFull('/branch', cmd('branch'))).toBe(true)
+    expect(typedInFull('/fork', cmd('fork'))).toBe(true)
     expect(typedInFull('/us', usage)).toBe(false)
     expect(typedInFull('/sta', usage)).toBe(false)
   })

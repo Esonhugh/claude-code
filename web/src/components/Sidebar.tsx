@@ -8,13 +8,14 @@ import {
   type Project,
   removeProject,
   type SessionMetaPatch,
+  stopSession,
   unarchiveProject,
 } from '../api'
 import { tilde } from '../files'
 import type { Lang } from '../i18n'
 import type { SessionEnv } from '../protocol'
 import { groupSidebar, type HistoryEntry } from '../store'
-import { Clawd, isDesktop, readStored, type T, writeStored } from './ui'
+import { ChevronIcon, Clawd, isDesktop, readStored, SessionChatIcon, type T, writeStored } from './ui'
 
 const COLLAPSED_KEY = 'claude-web-collapsed'
 // Folders after the first few start collapsed until the user opens them.
@@ -82,6 +83,7 @@ export function Sidebar({
   onOpen,
   onPatched,
   onDeleted,
+  onExited,
   onMore,
   onDialog,
   account,
@@ -94,6 +96,7 @@ export function Sidebar({
   archivedProjects,
   onProjectRestored,
   onSessionConfig,
+  onBranch,
 }: {
   t: T
   lang: Lang
@@ -114,10 +117,13 @@ export function Sidebar({
   /** A session's marks changed on the server. */
   onPatched: (id: string, patch: Partial<HistoryEntry>) => void
   onDeleted: (id: string) => void
+  onExited?: (id: string) => void
   onMore: () => void
   onDialog: (kind: DialogKind) => void
   /** Opens a session's config (plugins, MCP, channels, hooks). */
   onSessionConfig: (entry: HistoryEntry) => void
+  /** Creates and opens a branch of a session from its context menu. */
+  onBranch?: (entry: HistoryEntry) => Promise<void>
   /** The account card (Account.tsx). */
   account: ReactNode
   projects: SidebarProject[]
@@ -274,6 +280,13 @@ export function Sidebar({
       setRenaming(entry.id)
     } else if (action === 'config') {
       onSessionConfig(entry)
+    } else if (action === 'branch') {
+      onBranch?.(entry).catch(fail)
+    } else if (action === 'exit') {
+      stopSession(entry.id).then(() => {
+        onExited?.(entry.id)
+        flash(t('flashExited', { name: entry.title }))
+      }, fail)
     } else if (action === 'archive') {
       patch(entry, { archived: true, pinned: false }, { archived: true, pinnedAt: undefined }).then(
         () => flash(t('flashArchived', { name: entry.title })),
@@ -338,7 +351,16 @@ export function Sidebar({
           ? menu.project.archived_at
             ? { a: 'unarchive' }
             : { r: 'rename', s: 'settings', a: 'archive', d: 'delete' }
-          : { u: 'unread', p: 'pin', r: 'rename', c: 'config', a: menu.entry.archived ? 'unarchive' : 'archive', d: 'delete' }
+          : {
+              u: 'unread',
+              p: 'pin',
+              r: 'rename',
+              c: 'config',
+              ...(onBranch ? { b: 'branch' } : {}),
+              ...(running[menu.entry.id] ? { e: 'exit' } : {}),
+              a: menu.entry.archived ? 'unarchive' : 'archive',
+              d: 'delete',
+            }
       const action = keys[e.key.toLowerCase()]
       if (!action) return
       e.preventDefault()
@@ -396,7 +418,7 @@ export function Sidebar({
       { k: 'ID', v: entry.id, mono: true },
     ]
     const label = entry.label === 'id' ? ' mono sid' : entry.label === 'message' ? ' untitled' : ''
-    const dot = live ? <span className="live" /> : entry.unread ? <span className="ud" /> : null
+    const dot = live ? <span className="live" /> : entry.unread ? <span className="ud" /> : <SessionChatIcon />
     const pinLabel = pinned ? t('unpinSession') : t('pinSession')
     return (
       <div className="srow" key={entry.id}>
@@ -420,7 +442,7 @@ export function Sidebar({
           >
             <span className={`t session-title${label}`}>
               <span className="lead" aria-hidden="true">{dot}</span>
-              {entry.title}
+              <span className="sess-text">{entry.title}</span>
             </span>
           </button>
         )}
@@ -541,7 +563,7 @@ export function Sidebar({
         <div className="sb-h">
           <button type="button" aria-expanded={opened} onClick={() => toggle(`#${key}`, true)}>
             <span className="caret" aria-hidden="true">
-              {opened ? '▾' : '▸'}
+              <ChevronIcon open={opened} />
             </span>
             {label}
           </button>
@@ -580,7 +602,7 @@ export function Sidebar({
             onClick={() => toggle(g.cwd, i < OPEN_FOLDERS)}
           >
             <span className="caret" aria-hidden="true">
-              {opened ? '▾' : '▸'}
+              <ChevronIcon open={opened} />
             </span>
             <b>{name}</b>
             <span className="cnt">{g.count}</span>
@@ -671,6 +693,7 @@ export function Sidebar({
         {menuItem('pin', '⇡', entry.pinnedAt ? t('unpinSession') : t('pinSession'), 'P')}
         {menuItem('rename', '✎', t('renameLabel'), 'R')}
         {menuItem('config', '⚙', t('sessionConfig'), 'C')}
+        {onBranch && menuItem('branch', '⑂', t('branchSession'), 'B')}
         <button
           type="button"
           className="mi"
@@ -683,6 +706,7 @@ export function Sidebar({
           <span className="chev">›</span>
         </button>
         <hr />
+        {running[entry.id] && menuItem('exit', '⏻', t('exitSession'), 'E')}
         {entry.archived ? menuItem('unarchive', '▣', t('unarchive'), 'A') : menuItem('archive', '▣', t('archive'), 'A')}
         {menuItem('delete', '⌫', t('deleteLabel'), 'D', true)}
       </>

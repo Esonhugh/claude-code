@@ -10,6 +10,7 @@ import type { SpawnSessionOptions } from '../server/backends/dangerousBackend.js
 import { createServerLogger } from '../server/serverLog.js'
 import { SessionManager } from '../server/sessionManager.js'
 import { getGlobalConfig, saveGlobalConfig } from '../utils/config.js'
+import { sanitizePath } from '../utils/sessionStoragePortable.js'
 import { COOKIE_NAME, signCookie } from './auth.js'
 import { addressKind } from './network.js'
 import { projectTreeSupported, webWorkspaceOptions } from './projectTree.js'
@@ -2075,6 +2076,220 @@ describe('model discovery and transcript-backed workspace files', () => {
     } finally {
       if (priorConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR
       else process.env.CLAUDE_CONFIG_DIR = priorConfigDir
+    }
+  })
+})
+
+describe('interactive PTY web terminals', () => {
+  it('opens a PTY in the workspace, runs input, returns rendered screen, and closes cleanly', async () => {
+    const trusted = new Set<string>()
+    const c = stdioClient({
+      projectsDb: ':memory:',
+      folderTrust: { isTrusted: dir => trusted.has(dir), save: dir => trusted.add(dir) },
+    })
+
+    // Refuses untrusted folder outside workspace.
+    const untrustedDir = realpathSync(mkdtempSync(join(tmpdir(), 'web-term-untrusted-')))
+    try {
+      const denied = await c.request('POST', '/api/terminals', {
+        headers: [['origin', c.origin]],
+        body: JSON.stringify({ cwd: untrustedDir }),
+      })
+      expect(denied.status).toBe(403)
+    } finally {
+      rmSync(untrustedDir, { recursive: true, force: true })
+    }
+
+    const opened = await c.request('POST', '/api/terminals', {
+      headers: [['origin', c.origin]],
+      body: JSON.stringify({ cols: 80, rows: 24 }),
+    })
+    expect(opened.status).toBe(201)
+    const snap = JSON.parse(opened.body) as {
+      id: string
+      state: string
+      screen: { lines: { text: string }[][] }
+    }
+    expect(snap.id).toMatch(/^term-\d+$/)
+    expect(snap.state).toBe('running')
+
+    const sent = await c.request('POST', `/api/terminals/${snap.id}/input`, {
+      headers: [['origin', c.origin]],
+      body: JSON.stringify({ data: 'echo __WEB_PTY_OK__\r' }),
+    })
+    expect(sent.status).toBe(200)
+
+    let screenText = ''
+    for (let i = 0; i < 40; i++) {
+      const polled = await c.request('GET', `/api/terminals/${snap.id}`)
+      expect(polled.status).toBe(200)
+      const body = JSON.parse(polled.body) as { screen: { lines: { text: string }[][] } }
+      screenText = body.screen.lines.map(l => l.map(s => s.text).join('')).join('\n')
+      if (screenText.includes('__WEB_PTY_OK__')) break
+      await new Promise(r => setTimeout(r, 50))
+    }
+    expect(screenText).toContain('__WEB_PTY_OK__')
+
+    const closed = await c.request('DELETE', `/api/terminals/${snap.id}`, {
+      headers: [['origin', c.origin]],
+    })
+    expect(closed.status).toBe(204)
+
+    const afterClose = await c.request('POST', `/api/terminals/${snap.id}/input`, {
+      headers: [['origin', c.origin]],
+      body: JSON.stringify({ data: 'pwd\r' }),
+    })
+    expect(afterClose.status).toBe(409)
+  })
+})
+
+describe('branch and background fork endpoint', () => {
+  it('branches with collision-free names, copies settings/config/projectId, and spawns background /fork sessions', async () => {
+    const prior = process.env.CLAUDE_CONFIG_DIR
+    const r = start()
+    process.env.CLAUDE_CONFIG_DIR = r.configDir
+    try {
+      const headers = { cookie: await signIn(r), origin: r.origin }
+      const call = async (method: string, path: string, body?: unknown) => {
+        const res = await fetch(`${r.base}${path}`, { method, headers, ...(body !== undefined && { body: JSON.stringify(body) }) })
+        return { status: res.status, json: (res.status === 204 ? undefined : await res.json()) as Record<string, any> }
+      }
+      mkdirSync(join(r.workspace, '.git'))
+
+      const profile = (await call('POST', '/api/session-profiles', { name: 'ForkProf', config: { hooks: false } })).json
+      const project = (await call('POST', '/api/projects', { name: 'ForkProj', cwd: r.workspace })).json
+      const created = await call('POST', '/api/sessions', {
+        cwd: r.workspace,
+        model: 'claude-opus-5-5',
+        effort: 'high',
+        permission_mode: 'acceptEdits',
+        profile_id: profile.id,
+        config: { channels: [] },
+      })
+      expect(created.status).toBe(200)
+      const sid = created.json.session_id as string
+      await call('PATCH', `/api/sessions/${sid}/meta`, { title: 'Seed chat', project_id: project.id })
+
+      const transcriptDir = join(r.configDir, 'projects', sanitizePath(r.workspace))
+      mkdirSync(transcriptDir, { recursive: true })
+      const entries = [
+        { type: 'user', sessionId: sid, cwd: r.workspace, uuid: 'b0000000-0000-4000-8000-000000000001', parentUuid: null, timestamp: '2026-11-02T00:00:00.000Z', message: { role: 'user', content: 'first prompt' } },
+        { type: 'assistant', sessionId: sid, cwd: r.workspace, uuid: 'b0000000-0000-4000-8000-000000000002', parentUuid: 'b0000000-0000-4000-8000-000000000001', timestamp: '2026-11-02T00:00:01.000Z', message: { id: 'msg_1', role: 'assistant', model: 'claude-opus-5-5', content: [{ type: 'text', text: 'first reply' }] } },
+        { type: 'user', sessionId: sid, cwd: r.workspace, uuid: 'b0000000-0000-4000-8000-000000000003', parentUuid: 'b0000000-0000-4000-8000-000000000002', timestamp: '2026-11-02T00:00:02.000Z', message: { role: 'user', content: 'second prompt' } },
+        { type: 'assistant', sessionId: sid, cwd: r.workspace, uuid: 'b0000000-0000-4000-8000-000000000004', parentUuid: 'b0000000-0000-4000-8000-000000000003', timestamp: '2026-11-02T00:00:03.000Z', message: { id: 'msg_2', role: 'assistant', model: 'claude-opus-5-5', content: [{ type: 'text', text: 'second reply' }] } },
+      ]
+      writeFileSync(join(transcriptDir, `${sid}.jsonl`), entries.map(e => JSON.stringify(e)).join('\n') + '\n')
+
+      // 1. Branch up to msg_1 -> "Seed chat (Branch)" + inherits settings, config, and project_id
+      const branch1 = await call('POST', `/api/history/${sid}/fork`, { message_id: 'msg_1' })
+      expect(branch1.status).toBe(200)
+      expect(branch1.json.title).toBe('Seed chat (Branch)')
+      const b1Id = branch1.json.session_id as string
+
+      const b1Msgs = await call('GET', `/api/history/${b1Id}/messages`)
+      expect(b1Msgs.status).toBe(200)
+      expect(b1Msgs.json.settings).toMatchObject({ model: 'claude-opus-5-5', effort: 'high', permission_mode: 'acceptEdits' })
+      expect(JSON.stringify(b1Msgs.json.messages)).not.toContain('second prompt')
+      expect((await call('GET', `/api/sessions/${b1Id}/config`)).json).toMatchObject({
+        profile_id: profile.id,
+        overrides: { channels: [] },
+      })
+      const sb = await call('GET', '/api/sidebar')
+      expect(sb.json.sessions).toContainEqual(expect.objectContaining({ id: b1Id, title: 'Seed chat (Branch)', projectId: project.id }))
+
+      // 2. Custom title branch & full-session branch (omitting message_id) collides cleanly -> "Seed chat (Branch 2)"
+      const customBranch = await call('POST', `/api/history/${sid}/fork`, { message_id: 'msg_1', title: 'Experiment A' })
+      expect(customBranch.status).toBe(200)
+      expect(customBranch.json.title).toBe('Experiment A')
+
+      const fullBranch = await call('POST', `/api/history/${sid}/fork`, {})
+      expect(fullBranch.status).toBe(200)
+      expect(fullBranch.json.title).toBe('Seed chat (Branch 2)')
+      const fullMsgs = await call('GET', `/api/history/${fullBranch.json.session_id}/messages`)
+      expect(JSON.stringify(fullMsgs.json.messages)).toContain('second reply')
+
+      // 3. Background /fork inside a git repo passes EnterWorktree checkoutNotice and delivers initial prompt
+      const spawnedBefore = r.spawned.length
+      const bg = await call('POST', `/api/history/${sid}/fork`, { message_id: 'msg_1', background: true, prompt: 'bg check' })
+      expect(bg.status).toBe(200)
+      expect(bg.json).toMatchObject({ title: 'Seed chat ⑂ bg check', running: true })
+      const bgId = bg.json.session_id as string
+      expect(r.spawned.length).toBe(spawnedBefore + 1)
+      const bgSpawn = r.spawned.at(-1)!
+      expect(bgSpawn).toMatchObject({
+        sessionId: bgId,
+        resume: true,
+        model: 'claude-opus-5-5',
+        effort: 'high',
+        permissionMode: 'acceptEdits',
+      })
+      expect(bgSpawn.appendSystemPrompt).toContain('EnterWorktree')
+      const runningList = (await (await fetch(`${r.base}/api/sessions`, { headers })).json()) as { id: string }[]
+      expect(runningList.some(s => s.id === bgId)).toBe(true)
+
+      // Attaching WebSocket to the background session replays the FAKE_CHILD response to 'bg check'
+      const ws = new WebSocket(`${r.base.replace(/^http/, 'ws')}/api/sessions/${bgId}/ws`, {
+        headers: { cookie: headers.cookie, origin: r.origin },
+      } as unknown as string[])
+      const lines: string[] = []
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('timeout waiting for background fork reply')), 5000)
+        ws.addEventListener('message', ev => {
+          const text = String(ev.data)
+          lines.push(text)
+          if (text.includes('bg check in ')) {
+            clearTimeout(timer)
+            resolve()
+          }
+        })
+        ws.addEventListener('error', () => {
+          clearTimeout(timer)
+          reject(new Error('ws error'))
+        })
+      })
+      ws.close()
+      expect(lines.some(l => l.includes('bg check in '))).toBe(true)
+    } finally {
+      if (prior === undefined) delete process.env.CLAUDE_CONFIG_DIR
+      else process.env.CLAUDE_CONFIG_DIR = prior
+    }
+  })
+
+  it('supports branch and background fork over stdio transport used by Desktop', async () => {
+    const prior = process.env.CLAUDE_CONFIG_DIR
+    const c = stdioClient({ projectsDb: ':memory:' })
+    process.env.CLAUDE_CONFIG_DIR = c.r.configDir
+    try {
+      const id = 'bbbbbbbb-2222-4333-8444-555555555555'
+      const transcriptDir = join(c.r.configDir, 'projects', sanitizePath(c.r.workspace))
+      mkdirSync(transcriptDir, { recursive: true })
+      writeFileSync(
+        join(transcriptDir, `${id}.jsonl`),
+        [
+          { type: 'user', sessionId: id, cwd: c.r.workspace, uuid: 'c0000000-0000-4000-8000-000000000001', parentUuid: null, timestamp: '2026-11-02T00:00:00.000Z', message: { role: 'user', content: 'desktop seed' } },
+          { type: 'assistant', sessionId: id, cwd: c.r.workspace, uuid: 'c0000000-0000-4000-8000-000000000002', parentUuid: 'c0000000-0000-4000-8000-000000000001', timestamp: '2026-11-02T00:00:01.000Z', message: { id: 'msg_d1', role: 'assistant', model: 'claude-opus-5-5', content: [{ type: 'text', text: 'desktop reply' }] } },
+        ]
+          .map(e => JSON.stringify(e))
+          .join('\n') + '\n',
+      )
+
+      const res = await c.request('POST', `/api/history/${id}/fork`, {
+        headers: [['origin', c.origin]],
+        body: JSON.stringify({ message_id: 'msg_d1', background: true, prompt: 'desktop task' }),
+      })
+      expect(res.status).toBe(200)
+      const parsed = JSON.parse(res.body) as { session_id: string; title?: string; running?: boolean }
+      expect(parsed.title).toBe('desktop seed ⑂ desktop task')
+      expect(parsed.running).toBe(true)
+
+      const wsId = c.nextId()
+      c.write({ t: 'ws', id: wsId, path: `/api/sessions/${parsed.session_id}/ws`, headers: [['host', STDIO_HOST], ['origin', c.origin]] })
+      await c.next(f => f.t === 'wsopen' && f.id === wsId)
+      const msg = await c.next(f => f.t === 'wsmsg' && f.id === wsId && String(f.data).includes('desktop task in '))
+      expect(String(msg.data)).toContain('desktop task in ')
+    } finally {
+      if (prior === undefined) delete process.env.CLAUDE_CONFIG_DIR
+      else process.env.CLAUDE_CONFIG_DIR = prior
     }
   })
 })
