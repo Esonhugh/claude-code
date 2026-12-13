@@ -1114,6 +1114,8 @@ test('host input reaches the PTY, shows on the colored screen and joins the pend
   assert.deepEqual(getTerminalScreen(target), {
     cols: 40,
     rows: 4,
+    cursorX: 7,
+    cursorY: 0,
     lines: [[{ text: 'A ' }, { text: 'red', fg: 31 }, { text: ' ' }, { text: 'B', fg: 94, bold: true }], [], [], []],
   })
   const task = Object.values(context.getAppState().tasks).find(
