@@ -615,13 +615,14 @@ export function ProjectView({
   const [show, setShow] = useState<Show>('chat')
   const [rightTab, setRightTab] = useState<ProjectTab>('tasks')
   const [tabState, setTabState] = useState<{ opened: string[]; closed: string[] }>({ opened: [], closed: [] })
+  const [rows, setRows] = useState<ProjectTask[]>([])
   const compact = useCompactDetailPanel()
   const closedSet = new Set(tabState.closed)
   const openedSet = new Set(tabState.opened)
   const modCount = Object.keys(chat.mods.status).length
   const fileCount = useMemo(() => sessionFiles(chat.items, chat.cwd ?? chat.workDir).length, [chat.items, chat.cwd, chat.workDir])
   const rawTabs: (DetailTabItem<ProjectTab> & { defaultOpen?: boolean; usedOpen?: boolean; icon: string })[] = [
-    { id: 'tasks', label: t('pvTasks'), pinned: true, closable: false, defaultOpen: true, icon: '◈' },
+    { id: 'tasks', label: t('pvTasks'), count: rows.length + moved.length, pinned: true, closable: false, defaultOpen: true, icon: '◈' },
     ...(workspaceTreeSupported
       ? [{ id: 'workspace' as ProjectTab, label: t('workspaceFilesTab'), closable: true, defaultOpen: true, icon: '⌗' }]
       : []),
@@ -671,7 +672,6 @@ export function ProjectView({
   const [width, setWidth] = useState<number | undefined>(() => readStored<number | undefined>(WIDTH_KEY, undefined))
   const [openId, setOpenId] = useState<string>()
   const [board, setBoard] = useState(false)
-  const [rows, setRows] = useState<ProjectTask[]>([])
   const [refresh, setRefresh] = useState(0)
   const [now, setNow] = useState(() => Date.now())
   const [taskDrafts, setTaskDrafts] = useState<Record<string, string>>({})
@@ -1130,24 +1130,7 @@ export function ProjectView({
   )
 
   const sideList = (
-    <>
-      <div className="pv-head">
-        {tasksSelected && menuButton}
-        <div className="pv-crumb">
-          <button type="button" onClick={() => setOpenId(undefined)}>
-            {t('pvTasks')}
-          </button>
-          <span>
-            {t('taskCount', { n: String(tasks.length + moved.length) })}
-            {running > 0 && t('taskRunningCount', { n: String(running) })}
-          </span>
-        </div>
-        <span className="sp" />
-        {seg}
-        {ib(t('taskBoard'), '▦', () => setBoard(true))}
-        {wideButton}
-      </div>
-      <div className="pjlist">
+    <div className="pjlist">
         {TASK_GROUPS.map(group => {
           const list = tasks.filter(x => group.states.includes(x.state))
           return list.length ? (
@@ -1174,13 +1157,11 @@ export function ProjectView({
           </>
         )}
         {!tasks.length && !moved.length && <p className="note">{t('noTasks')}</p>}
-      </div>
-    </>
+    </div>
   )
 
   const taskHead = (task: ProjectTask) => (
     <div className="pv-head">
-      {tasksSelected && menuButton}
       <div className="pv-crumb">
         <button type="button" onClick={() => setOpenId(undefined)}>
           {t('pvTasks')}
@@ -1189,10 +1170,8 @@ export function ProjectView({
         <span>{task.title}</span>
       </div>
       <span className="sp" />
-      {seg}
       {ib(t('markDone'), '✓', () => void markDone(task), task.state === 'review')}
       {ib(t('stop'), '■', () => void stopTask(task.id), isLive(task))}
-      {wideButton}
       {ib(t('close'), '✕', () => setOpenId(undefined))}
     </div>
   )
@@ -1394,6 +1373,7 @@ export function ProjectView({
           onKeyDown={dragKey}
         />
         <div className="pv-tabs-bar">
+          {menuButton}
           <DetailTabs<ProjectTab>
             panelId="project-details"
             label={t('panel')}
@@ -1409,6 +1389,11 @@ export function ProjectView({
             addLabel={t('searchTabsPh')}
             addActive={tab === 'new'}
           />
+          <div className="pv-tabs-actions">
+            {seg}
+            {tasksSelected && !open && ib(t('taskBoard'), '▦', () => setBoard(true))}
+            {wideButton}
+          </div>
         </div>
         <div
           id="project-details"
@@ -1456,14 +1441,6 @@ export function ProjectView({
               sideList
             )}
           </div>
-          {!tasksSelected && (
-            <div className="pv-head">
-              {menuButton}
-              <span className="sp" />
-              {seg}
-              {wideButton}
-            </div>
-          )}
           <div className="pane" hidden={tasksSelected}>
             {tab === 'new' && (
               <NewTabPicker
