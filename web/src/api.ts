@@ -326,9 +326,26 @@ async function sendJson(path: string, method: string, body?: unknown): Promise<u
   return res.status === 200 ? res.json() : undefined
 }
 
-/** A new session with the conversation up to the reply `messageId` (`/branch`). */
-export const forkSession = (id: string, messageId: string) =>
-  sendJson(`/api/history/${encodeURIComponent(id)}/fork`, 'POST', { message_id: messageId }) as Promise<{ session_id: string }>
+export type ForkSessionResult = {
+  session_id: string
+  title?: string
+  cwd?: string
+  running?: boolean
+}
+
+/** A new session with the conversation up to `messageId` (or the latest reply when omitted). */
+export const forkSession = (
+  id: string,
+  options?: string | { messageId?: string; title?: string; background?: boolean; prompt?: string },
+) => {
+  const opts = typeof options === 'string' ? { messageId: options } : (options ?? {})
+  return sendJson(`/api/history/${encodeURIComponent(id)}/fork`, 'POST', {
+    ...(opts.messageId !== undefined && { message_id: opts.messageId }),
+    ...(opts.title !== undefined && { title: opts.title }),
+    ...(opts.background !== undefined && { background: opts.background }),
+    ...(opts.prompt !== undefined && { prompt: opts.prompt }),
+  }) as Promise<ForkSessionResult>
+}
 
 export const getAccount = () => getJson<Account>('/api/account')
 

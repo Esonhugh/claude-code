@@ -1208,6 +1208,7 @@ export function ProjectView({
     <Fragment key={item.id}>
       <Message
         item={item}
+        lastId={ids.at(-1)}
         t={t}
         fallbackModel={chatModel}
         models={models}

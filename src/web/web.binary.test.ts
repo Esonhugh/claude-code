@@ -532,6 +532,14 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
             { type: 'tool_use', id: 'toolu_bob', name: 'Agent', input: { name: 'bob', description: 'Review results', prompt: 'TEAM_BOB review results' } },
           ]
           stop = 'tool_use'
+        } else if (lastText.includes('BACKGROUND_FORK_CHECK')) {
+          blocks = [{ type: 'text', text: 'BACKGROUND_FORK_DONE' }]
+        } else if (lastText.includes('FORK_FOLLOWUP')) {
+          blocks = [{ type: 'text', text: 'FORK_FOLLOWUP_DONE' }]
+        } else if (lastText.includes('BRANCH_TURN_TWO')) {
+          blocks = [{ type: 'text', text: 'BRANCH_TWO_DONE' }]
+        } else if (lastText.includes('BRANCH_TURN_ONE')) {
+          blocks = [{ type: 'text', text: 'BRANCH_ONE_DONE' }]
         } else if (lastText.includes('FOLLOWUP_MSG')) {
           blocks = [{ type: 'text', text: 'FOLLOWUP_DONE' }]
         } else if (lastText.includes('SUBTASK_BG')) {
@@ -3664,6 +3672,100 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
     }
   }, 90_000)
 
+  it('supports /branch, /fork, Fork from here, and sidebar branch end-to-end', async () => {
+    const playwrightPath = Bun.spawnSync(['node', '-p', "require.resolve('playwright')"]).stdout.toString().trim()
+    const { chromium } = await import(playwrightPath)
+    const browser = await chromium.launch()
+    try {
+      const context = await browser.newContext({ locale: 'en-US' })
+      const page = await context.newPage()
+      const errors: string[] = []
+      page.on('console', msg => {
+        if (msg.type() === 'error') errors.push(msg.text())
+      })
+      page.on('pageerror', e => errors.push(e.message))
+      await page.goto(signInUrl)
+      await page.locator('.wl-hi').waitFor()
+
+      const input = page.getByLabel('Message', { exact: true })
+      const feed = page.locator('.feed')
+
+      // Turn 1 and Turn 2
+      await input.fill('BRANCH_TURN_ONE')
+      await input.press('Enter')
+      await feed.getByText('BRANCH_ONE_DONE').waitFor({ timeout: 30_000 })
+      await page.waitForFunction(() => !document.querySelector('.feed[aria-busy="true"]'))
+
+      await input.fill('BRANCH_TURN_TWO')
+      await input.press('Enter')
+      await feed.getByText('BRANCH_TWO_DONE').waitFor({ timeout: 30_000 })
+      await page.waitForFunction(() => !document.querySelector('.feed[aria-busy="true"]'))
+
+      // Slash palette lists both /branch and /fork with argument hints
+      const palette = page.getByRole('listbox', { name: 'Completions' })
+      await input.fill('/br')
+      const brOpt = palette.getByRole('option', { name: /^\/branch/ })
+      await brOpt.waitFor()
+      expect(await brOpt.textContent()).toContain('[name]')
+      await input.fill('/fo')
+      const foOpt = palette.getByRole('option', { name: /^\/fork/ })
+      await foOpt.waitFor()
+      expect(await foOpt.textContent()).toContain('[prompt]')
+      await input.press('Escape')
+      await palette.waitFor({ state: 'detached' })
+      await input.fill('')
+
+      // 1. Click "Fork from here" on Turn 1 -> opens branched session without Turn 2
+      const turn1Hash = await page.evaluate(() => location.hash)
+      await feed.getByRole('button', { name: /Fork from here/ }).first().click()
+      await page.waitForFunction((prev: string) => location.hash !== prev && location.hash.startsWith('#s='), turn1Hash)
+      await feed.getByText('BRANCH_ONE_DONE').waitFor({ timeout: 15_000 })
+      expect(await feed.textContent()).not.toContain('BRANCH_TWO_DONE')
+      await page.locator('#sessions .history .sess', { hasText: 'BRANCH_TURN_ONE (Branch)' }).waitFor()
+
+      // Continuing the branched session omits Turn 2 from model API history
+      await input.fill('FORK_FOLLOWUP')
+      await input.press('Enter')
+      await feed.getByText('FORK_FOLLOWUP_DONE').waitFor({ timeout: 30_000 })
+      await page.waitForFunction(() => !document.querySelector('.feed[aria-busy="true"]'))
+      expect(promptsSeen.at(-1)).toContain('BRANCH_TURN_ONE')
+      expect(promptsSeen.at(-1)).not.toContain('BRANCH_TURN_TWO')
+
+      // 2. `/branch Custom Branch` creates and opens "Custom Branch"
+      const preBranchHash = await page.evaluate(() => location.hash)
+      await input.fill('/branch Custom Branch')
+      await input.press('Enter')
+      await page.waitForFunction((prev: string) => location.hash !== prev && location.hash.startsWith('#s='), preBranchHash)
+      await page.locator('#sessions .history .sess', { hasText: 'Custom Branch' }).first().waitFor({ timeout: 15_000 })
+      await feed.getByText('FORK_FOLLOWUP_DONE').waitFor({ timeout: 15_000 })
+
+      // 3. `/fork BACKGROUND_FORK_CHECK` stays in Custom Branch and runs in background
+      const stayHash = await page.evaluate(() => location.hash)
+      await input.fill('/fork BACKGROUND_FORK_CHECK')
+      await input.press('Enter')
+      await feed.locator('.msg.local', { hasText: 'Custom Branch ⑂ BACKGROUND_FORK_CHECK' }).waitFor({ timeout: 15_000 })
+      expect(await feed.locator('.msg.local').last().textContent()).toContain('session running')
+      expect(await page.evaluate(() => location.hash)).toBe(stayHash)
+
+      // Opening the background fork from the sidebar shows both parent context and the completed reply
+      const bgRow = page.locator('#sessions .history .sess', { hasText: 'Custom Branch ⑂ BACKGROUND_FORK_CHECK' })
+      await bgRow.waitFor({ timeout: 15_000 })
+      await bgRow.click()
+      await feed.getByText('BRANCH_ONE_DONE').waitFor({ timeout: 15_000 })
+      await feed.getByText('BACKGROUND_FORK_DONE').waitFor({ timeout: 30_000 })
+
+      // 4. Right-clicking a sidebar session and picking "Branch session" creates "<title> (Branch)"
+      const customRow = page.locator('#sessions .history .sess', { hasText: /^Custom Branch$/ })
+      await customRow.click({ button: 'right' })
+      await page.locator('.ctxmenu').getByRole('menuitem', { name: /Branch session/ }).click()
+      await page.locator('#sessions .history .sess', { hasText: 'Custom Branch (Branch)' }).waitFor({ timeout: 15_000 })
+      await feed.getByText('FORK_FOLLOWUP_DONE').waitFor({ timeout: 15_000 })
+      expect(errors).toEqual([])
+    } finally {
+      await browser.close()
+    }
+  }, 120_000)
+
   it.skipIf(process.platform === 'win32')('shuts down on SIGTERM and removes the lock', async () => {
     web.kill('SIGTERM')
     expect(await web.exited).toBe(143)
@@ -3877,6 +3979,136 @@ describe.skipIf(!binary || process.platform === 'darwin')('claude web account (b
         }
     } finally {
       await browser.close()
+    }
+  }, 90_000)
+})
+
+describe.skipIf(!binary)('claude desktop sidecar branch and fork (built binary)', () => {
+  it('branches and spawns a background /fork session through Electron sidecar stdio transport', async () => {
+    const { startSidecar } = await import('../../desktop/sidecar.js')
+    let msgSeq = 0
+    const sseReply = (text: string) => {
+      const ev = (type: string, data: unknown) => `event: ${type}\ndata: ${JSON.stringify({ type, ...(data as object) })}\n\n`
+      return (
+        ev('message_start', { message: { id: `msg_sidecar_${++msgSeq}`, type: 'message', role: 'assistant', model: 'claude-opus-5-5', content: [], stop_reason: null, usage: { input_tokens: 5, output_tokens: 5 } } }) +
+        ev('content_block_start', { index: 0, content_block: { type: 'text', text: '' } }) +
+        ev('content_block_delta', { index: 0, delta: { type: 'text_delta', text } }) +
+        ev('content_block_stop', { index: 0 }) +
+        ev('message_delta', { delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 5 } }) +
+        ev('message_stop', {})
+      )
+    }
+    const api = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(req) {
+        if (!new URL(req.url).pathname.endsWith('/messages')) return Response.json({})
+        const body = (await req.json()) as { messages: { content: unknown }[] }
+        const last = JSON.stringify(body.messages.at(-1)?.content ?? '')
+        const reply = last.includes('SIDECAR_BG_TASK') ? 'SIDECAR_BG_DONE' : 'SIDECAR_SEED_DONE'
+        return new Response(sseReply(reply), { headers: { 'content-type': 'text/event-stream' } })
+      },
+    })
+    const home = realpathSync.native(mkdtempSync(join(tmpdir(), 'desktop-sidecar-fork-')))
+    const workspace = join(home, 'workspace')
+    mkdirSync(workspace)
+    const appOrigin = 'claude-app://app'
+    const sidecar = startSidecar({
+      command: binary!,
+      args: ['web', '--stdio', '--workspace', workspace],
+      env: {
+        PATH: process.env.PATH ?? '/usr/bin:/bin',
+        HOME: home,
+        ...windowsHome(home),
+        IS_SANDBOX: '1',
+        ANTHROPIC_API_KEY: 'sk-fake-desktop',
+        ANTHROPIC_BASE_URL: `http://127.0.0.1:${api.port}`,
+        CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR: 'none',
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+        CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL: '1',
+        DISABLE_AUTOUPDATER: '1',
+      },
+      appOrigin,
+    })
+    try {
+      await sidecar.ready
+      const apiPost = (path: string, body: unknown) =>
+        sidecar.fetch(
+          new Request(`${appOrigin}${path}`, {
+            method: 'POST',
+            headers: { origin: appOrigin, 'content-type': 'application/json' },
+            body: JSON.stringify(body),
+          }),
+        )
+      const created = await (await apiPost('/api/sessions', {})).json() as { session_id: string }
+
+      // Seed turn 1 via desktop sidecar WebSocket relay
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('timeout seeding desktop session')), 30_000)
+        let sawSeedText = false
+        const sock = sidecar.socket(`/api/sessions/${created.session_id}/ws`, (type, data) => {
+          if (type === 'open') {
+            sock.send(
+              JSON.stringify({
+                type: 'control_request',
+                request_id: 'd-init',
+                request: { subtype: 'initialize' },
+              }) +
+                '\n' +
+                JSON.stringify({
+                  type: 'user',
+                  session_id: '',
+                  parent_tool_use_id: null,
+                  message: { role: 'user', content: [{ type: 'text', text: 'Desktop hello' }] },
+                }) +
+                '\n',
+            )
+          } else if (type === 'message' && typeof data === 'string') {
+            if (data.includes('SIDECAR_SEED_DONE')) sawSeedText = true
+            if (data.includes('"type":"result"')) {
+              clearTimeout(timer)
+              sock.close()
+              if (sawSeedText) resolve()
+              else reject(new Error(`seed ended without expected reply: ${data}`))
+            }
+          }
+        })
+      })
+
+      // 1. Branch via Desktop sidecar API
+      const branchRes = await apiPost(`/api/history/${created.session_id}/fork`, { title: 'Desktop Branch' })
+      expect(branchRes.status).toBe(200)
+      const branched = (await branchRes.json()) as { session_id: string; title?: string }
+      expect(branched.title).toBe('Desktop Branch')
+
+      // 2. Background /fork via Desktop sidecar API and verify output over sidecar.socket
+      const forkRes = await apiPost(`/api/history/${branched.session_id}/fork`, {
+        background: true,
+        prompt: 'SIDECAR_BG_TASK',
+      })
+      expect(forkRes.status).toBe(200)
+      const forked = (await forkRes.json()) as { session_id: string; title?: string; running?: boolean }
+      expect(forked.title).toBe('Desktop Branch ⑂ SIDECAR_BG_TASK')
+      expect(forked.running).toBe(true)
+
+      const bgMessages = await (await sidecar.fetch(new Request(`${appOrigin}/api/history/${forked.session_id}/messages`))).json() as {
+        messages: unknown[]
+      }
+      expect(JSON.stringify(bgMessages.messages)).toContain('SIDECAR_SEED_DONE')
+
+      let sawBgReply = false
+      for (let i = 0; i < 60 && !sawBgReply; i++) {
+        await Bun.sleep(250)
+        const page = await (
+          await sidecar.fetch(new Request(`${appOrigin}/api/history/${forked.session_id}/messages`))
+        ).json() as { messages: unknown[] }
+        if (JSON.stringify(page.messages).includes('SIDECAR_BG_DONE')) sawBgReply = true
+      }
+      expect(sawBgReply).toBe(true)
+    } finally {
+      await sidecar.stop()
+      api.stop(true)
+      rmSync(home, { recursive: true, force: true })
     }
   }, 90_000)
 })

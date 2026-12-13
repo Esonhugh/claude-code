@@ -2,8 +2,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join, sep } from 'path'
+import { loadTranscriptFile } from '../utils/sessionStorage.js'
 import { sanitizePath } from '../utils/sessionStoragePortable.js'
-import { findAgentIssuers, forkSession, listHistory, readAgentTranscript, readSnippet, readTranscript, renameSession, snippetText } from './history.js'
+import { findAgentIssuers, forkSession, forkSessionWithInfo, listHistory, readAgentTranscript, readSnippet, readTranscript, renameSession, snippetText, uniqueBranchTitle } from './history.js'
 
 const ID = '11111111-2222-4333-8444-555555555555'
 let root = ''
@@ -517,6 +518,93 @@ describe('web history', () => {
     const file = join(root, 'config', 'projects', sanitizePath(join(root, 'project')), `${ID}.jsonl`)
     writeFileSync(file, readFileSync(file, 'utf8') + JSON.stringify({ type: 'mode', mode: 'coordinator', sessionId: ID }) + '\n')
     expect((await readTranscript(ID, undefined, 50))?.sessionMode).toBe('coordinator')
+  })
+
+  it('forks before and after compact_boundary while preserving disk parentUuid: null and content-replacement', async () => {
+    const cwd = join(root, 'project')
+    const file = join(root, 'config', 'projects', sanitizePath(cwd), `${ID}.jsonl`)
+    const u = (n: number) => `c0000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+    writeFileSync(
+      file,
+      readFileSync(file, 'utf8') +
+        [
+          JSON.stringify({
+            type: 'content-replacement',
+            sessionId: ID,
+            replacements: [{ kind: 'tool-result', toolUseId: 'toolu_1', preview: 'trimmed' }],
+          }),
+          line({
+            type: 'system',
+            subtype: 'compact_boundary',
+            uuid: u(1),
+            parentUuid: null,
+            logicalParentUuid: 'a0000000-0000-4000-8000-000000000008',
+            cwd,
+            timestamp: '2026-11-02T00:01:00.000Z',
+            compactMetadata: { trigger: 'manual', preTokens: 5000 },
+          }),
+          line({ type: 'user', uuid: u(2), parentUuid: u(1), cwd, timestamp: '2026-11-02T00:01:01.000Z', isCompactSummary: true, message: { role: 'user', content: 'Summary text' } }),
+          line({ type: 'user', uuid: u(3), parentUuid: u(2), cwd, timestamp: '2026-11-02T00:01:02.000Z', message: { role: 'user', content: 'post compact question' } }),
+          line({ type: 'assistant', uuid: u(4), parentUuid: u(3), cwd, timestamp: '2026-11-02T00:01:03.000Z', message: { id: 'msg_post', role: 'assistant', content: [{ type: 'text', text: 'post compact answer' }] } }),
+        ].join('\n') +
+        '\n',
+    )
+
+    // Fork at pre-compaction msg_1 even after compaction occurred.
+    const preFork = await forkSessionWithInfo(ID, 'msg_1', undefined, {
+      mode: 'branch',
+      existingTitles: new Set(),
+    })
+    expect(preFork?.sessionId).toMatch(/^[0-9a-f-]{36}$/)
+    expect(preFork?.title).toBe('first question (Branch)')
+    const prePage = (await readTranscript(preFork!.sessionId, undefined, 50))!
+    expect(JSON.stringify(prePage.messages)).toContain('first answer')
+    expect(JSON.stringify(prePage.messages)).not.toContain('post compact')
+
+    // Fork at post-compaction msg_post: compact_boundary stays parentUuid: null on disk, full history readable in Web, and content-replacement copied.
+    const postFork = await forkSessionWithInfo(ID, 'msg_post', undefined, {
+      mode: 'branch',
+      existingTitles: new Set([preFork!.title!]),
+    })
+    expect(postFork?.title).toBe('first question (Branch 2)')
+    const postFile = join(root, 'config', 'projects', sanitizePath(cwd), `${postFork!.sessionId}.jsonl`)
+    const postLines = readFileSync(postFile, 'utf8').trim().split('\n').map(l => JSON.parse(l) as Record<string, unknown>)
+    const boundaryLine = postLines.find(l => l.type === 'system' && l.subtype === 'compact_boundary')
+    expect(boundaryLine?.parentUuid).toBeNull()
+    expect(boundaryLine?.logicalParentUuid).toBe('a0000000-0000-4000-8000-000000000008')
+    expect(postLines.some(l => l.type === 'session-started-at' && l.sessionId === postFork!.sessionId)).toBe(true)
+    const replacementLog = await loadTranscriptFile(postFile)
+    expect(replacementLog.contentReplacements.get(postFork!.sessionId as `${string}-${string}-${string}-${string}-${string}`)).toEqual([
+      { kind: 'tool-result', toolUseId: 'toolu_1', preview: 'trimmed' } as never,
+    ])
+    const postWeb = (await readTranscript(postFork!.sessionId, undefined, 50))!
+    expect(JSON.stringify(postWeb.messages)).toContain('first question')
+    expect(JSON.stringify(postWeb.messages)).toContain('post compact answer')
+  })
+
+  it('supports full-session branching (messageId omitted) and /fork background naming', async () => {
+    const full = await forkSessionWithInfo(ID, undefined, undefined, {
+      mode: 'branch',
+      existingTitles: new Set(['first question (Branch)']),
+    })
+    expect(full?.title).toBe('first question (Branch 2)')
+    const fullWeb = (await readTranscript(full!.sessionId, undefined, 50))!
+    expect(JSON.stringify(fullWeb.messages)).toContain('second question')
+
+    const bg = await forkSessionWithInfo(ID, 'msg_1', undefined, {
+      mode: 'fork',
+      prompt: '  run   tests now ',
+      baseTitle: 'Main chat',
+    })
+    expect(bg?.title).toBe('Main chat ⑂ run tests now')
+  })
+
+  it('generates collision-free uniqueBranchTitle names', () => {
+    expect(uniqueBranchTitle('My chat', new Set())).toBe('My chat (Branch)')
+    expect(uniqueBranchTitle('My chat (Branch)', new Set(['My chat (Branch)']))).toBe('My chat (Branch 2)')
+    expect(uniqueBranchTitle('My chat (Branch 2)', new Set(['My chat (Branch)', 'My chat (Branch 2)']))).toBe(
+      'My chat (Branch 3)',
+    )
   })
 })
 

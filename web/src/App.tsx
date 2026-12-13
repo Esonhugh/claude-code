@@ -596,7 +596,7 @@ export function App() {
     try {
       const edits = sidebarEdits.current
       const [data, running] = await Promise.all([loadSidebar(historyLimit.current), listRunning()])
-      if (edits !== sidebarEdits.current) return void refreshHistory()
+      if (edits !== sidebarEdits.current) return refreshHistory()
       dispatch({ type: 'history', entries: data.sessions, folders: data.folders, more: data.more })
       dispatch({ type: 'running', ids: running.map(r => r.id) })
       // A running session listed by its id has no turn in its transcript yet. A page that is not
@@ -1304,11 +1304,35 @@ export function App() {
     }
   }
 
-  /** A bare `/stats`, `/config`, … opens the page's own panel instead of going to the session. */
+  /** A bare `/stats`, `/config`, … or `/branch [name]`, `/fork [prompt]` runs locally instead of going to `-p`. */
   const openNative = (text: string, key: string) => {
     const native = nativeCommand(text)
+    if (!native) return false
+    if ('branch' in native || 'fork' in native) {
+      const current = stateRef.current.chats[key]
+      if (!current) {
+        setStartError(t('nothingToFork'))
+        return true
+      }
+      if (current.busy) {
+        dispatch({ type: 'chat', id: key, action: { type: 'local', patch: { notice: t('forkWhileBusy') } } })
+        return true
+      }
+      const lastId = lastAssistantIdOf(key)
+      if (!lastId) {
+        dispatch({ type: 'chat', id: key, action: { type: 'local', patch: { notice: t('nothingToFork') } } })
+        return true
+      }
+      setDrafts(d => ({ ...d, [key]: '' }))
+      if ('branch' in native) {
+        void forkTurn(key, lastId, native.title)
+      } else {
+        void forkInBackground(key, text.trim(), native.prompt)
+      }
+      return true
+    }
     // These act on the session the page shows; the start page has none.
-    if (!native || (('reload' in native || 'panel' in native || 'export' in native) && !stateRef.current.chats[key])) return false
+    if (('reload' in native || 'panel' in native || 'export' in native) && !stateRef.current.chats[key]) return false
     setDrafts(d => ({ ...d, [key]: '' }))
     if ('reload' in native) {
       void reloadPlugins(key, text.trim())
@@ -1597,19 +1621,63 @@ export function App() {
     })
   }
 
-  /** Opens a new session holding the conversation up to this reply. */
-  const forkTurn = async (id: string, firstId: string) => {
-    const { last } = turnOf(id, firstId)
-    if (!last) return
+  const lastAssistantIdOf = (id: string) =>
+    stateRef.current.chats[id]?.items.findLast(i => i.kind === 'assistant')?.id
+
+  /** Opens a new branched session holding the conversation up to `targetMessageId` (or full session). */
+  const forkTurn = async (id: string, targetMessageId?: string, title?: string, rethrow = false) => {
     const target = navigation.current
     try {
-      const { session_id: forkId } = await forkSession(id, last)
+      const res = await forkSession(id, {
+        ...(targetMessageId && { messageId: targetMessageId }),
+        ...(title && { title }),
+      })
       await refreshHistory()
       if (navigation.current !== target) return
-      await openSession(stateRef.current.history.find(h => h.id === forkId) ?? { ...stateRef.current.history.find(h => h.id === id)!, id: forkId })
+      const parentEntry = stateRef.current.history.find(h => h.id === id)
+      const entry =
+        stateRef.current.history.find(h => h.id === res.session_id) ?? {
+          id: res.session_id,
+          title: res.title ?? parentEntry?.title ?? res.session_id,
+          cwd: res.cwd ?? stateRef.current.chats[id]?.workDir ?? parentEntry?.cwd,
+          lastModified: Date.now(),
+        }
+      await openSession(entry)
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err)
-      dispatch({ type: 'chat', id, action: { type: 'local', patch: { notice: t('forkFailed', { error }) } } })
+      if (stateRef.current.chats[id]) {
+        dispatch({ type: 'chat', id, action: { type: 'local', patch: { notice: t('forkFailed', { error }) } } })
+      }
+      if (rethrow) throw err
+    }
+  }
+
+  /** Copies this conversation into a new background session and stays in the current chat (`/fork`). */
+  const forkInBackground = async (id: string, rawCommand: string, prompt?: string) => {
+    const lastId = lastAssistantIdOf(id)
+    if (!lastId) {
+      dispatch({ type: 'chat', id, action: { type: 'local', patch: { notice: t('nothingToFork') } } })
+      return
+    }
+    pinToBottom()
+    try {
+      const res = await forkSession(id, {
+        messageId: lastId,
+        background: true,
+        ...(prompt && { prompt }),
+      })
+      await refreshHistory()
+      if (prompt) setTimeout(() => void refreshHistory(), 1000)
+      const status = t(prompt ? 'forkSessionRunning' : 'forkSessionWaiting')
+      const output = [status, res.title, res.session_id].filter(Boolean).join(' · ')
+      dispatch({ type: 'chat', id, action: { type: 'pageCommand', text: rawCommand, output } })
+    } catch (err) {
+      const error = err instanceof Error ? err.message : String(err)
+      dispatch({
+        type: 'chat',
+        id,
+        action: { type: 'pageCommand', text: rawCommand, output: t('forkFailed', { error }), isError: true },
+      })
     }
   }
 
@@ -2250,6 +2318,7 @@ export function App() {
               <Fragment key={item.id}>
                 <Message
                   item={item}
+                  lastId={ids.at(-1)}
                   t={t}
                   fallbackModel={chat.model}
                   models={models}
@@ -2471,6 +2540,14 @@ export function App() {
           setSidebarOpen(false)
           setSessionConfigFor(entry)
         }}
+        onBranch={entry =>
+          forkTurn(
+            entry.id,
+            entry.id === stateRef.current.view ? lastAssistantIdOf(entry.id) : undefined,
+            undefined,
+            entry.id !== stateRef.current.view,
+          )
+        }
         projects={sidebarProjects}
         projectId={project?.id}
         onProject={p => void openProject(p)}

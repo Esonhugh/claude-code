@@ -1,13 +1,16 @@
 import type { Database } from 'bun:sqlite'
 import { spawn } from 'child_process'
+import { randomUUID } from 'crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync } from 'fs'
 import { rm } from 'fs/promises'
 import { homedir } from 'os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path'
 import { z } from 'zod/v4'
+import { checkoutNotice } from '../commands/fork/fork.js'
 import { addToHistory, getTimestampedHistory } from '../history.js'
 import { ensureWebModelDiscovery, fetchBootstrapData } from '../services/api/bootstrap.js'
 import { PERMISSION_MODES } from '../types/permissions.js'
+import { findGitRoot } from '../utils/git.js'
 import { getAPIProvider } from '../utils/model/providers.js'
 import { lazySchema } from '../utils/lazySchema.js'
 import { MCP_APP_FRAME_CSP, MCP_APP_FRAME_HTML, MCP_APP_FRAME_PATH } from './mcpAppFrame.js'
@@ -51,11 +54,11 @@ import {
 import {
   AGENT_ID,
   findAgentIssuers,
+  forkSessionWithInfo,
   listHistory,
   readAgentTranscript,
   readSnippet,
   readTranscript,
-  forkSession,
   renameSession,
   SESSION_ID,
 } from './history.js'
@@ -75,6 +78,7 @@ import {
   type Project,
   ProjectStore,
   readSessionConfig,
+  readSessionMeta,
   readSessionSettings,
   type SessionSettings,
   type StoredSessionConfig,
@@ -1778,17 +1782,128 @@ export function startWebServer(
       const snippet = await readSnippet(id)
       return snippet === undefined ? errorResponse(404, 'Session not found') : Response.json({ snippet })
     }
-    // `{ message_id }` → `{ session_id }`: a new session with the conversation up to that reply.
+    // `{ message_id?, title?, background?, prompt? }` → `{ session_id, title?, cwd?, running? }`.
     const forkMatch = FORK_PATH.exec(pathname)
     if (forkMatch && req.method === 'POST') {
       const id = decodeURIComponent(forkMatch[1]!)
-      const body = (await readJson(req)) as { message_id?: unknown } | undefined
-      const messageId = body?.message_id
-      if (!SESSION_ID.test(id) || typeof messageId !== 'string' || !/^[\w-]{1,128}$/.test(messageId)) {
+      const rawBody = await readJson(req)
+      const body =
+        rawBody && typeof rawBody === 'object'
+          ? (rawBody as { message_id?: unknown; title?: unknown; background?: unknown; prompt?: unknown })
+          : undefined
+      const rawMessageId = body?.message_id
+      const rawTitle = body?.title
+      const rawBackground = body?.background
+      const rawPrompt = body?.prompt
+      const messageId = typeof rawMessageId === 'string' ? rawMessageId : undefined
+      const title = typeof rawTitle === 'string' ? rawTitle : undefined
+      const background = rawBackground === true
+      const prompt = typeof rawPrompt === 'string' ? rawPrompt : undefined
+      if (!SESSION_ID.test(id) || (rawMessageId !== undefined && (!messageId || !/^[\w-]{1,128}$/.test(messageId)))) {
         return errorResponse(400, 'Invalid id')
       }
-      const forkId = await forkSession(id, messageId, config.uploadsDir)
-      return forkId ? Response.json({ session_id: forkId }) : errorResponse(404, 'Message not found')
+      if (rawTitle !== undefined && (title === undefined || title.trim().length > 200)) {
+        return errorResponse(400, 'Invalid title')
+      }
+      if (rawBackground !== undefined && typeof rawBackground !== 'boolean') {
+        return errorResponse(400, 'Invalid request')
+      }
+      if (rawPrompt !== undefined && prompt === undefined) {
+        return errorResponse(400, 'Invalid prompt')
+      }
+      const allMeta = readSessionMeta(db())
+      const parentMeta = allMeta.get(id)
+      const coordProject = db()
+        .query('SELECT name FROM projects WHERE coordinator_session_id = ?')
+        .get(id) as { name: string } | null
+      const recent = await listHistory(0, 200).catch(() => [])
+      const existingTitles = new Set<string>([
+        ...[...allMeta.values()].flatMap(m => (m.title ? [m.title] : [])),
+        ...recent.map(h => h.title),
+      ])
+      const baseTitle = parentMeta?.title || coordProject?.name || recent.find(h => h.id === id)?.title
+      const tryFork = () =>
+        forkSessionWithInfo(id, messageId, config.uploadsDir, {
+          title,
+          baseTitle,
+          existingTitles,
+          mode: background ? 'fork' : 'branch',
+          prompt,
+        })
+      let forked = await tryFork()
+      for (let attempt = 0; !forked && attempt < 3 && sessionManager.get(id); attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 60))
+        forked = await tryFork()
+      }
+      if (!forked) {
+        return errorResponse(404, messageId ? 'Message not found' : 'Session not found')
+      }
+      const parentSettings = readSessionSettings(db(), id)
+      if (parentSettings) {
+        const { provider, ...rest } = parentSettings
+        patchSessionSettings(db(), forked.sessionId, provider, rest)
+      }
+      const parentConfig = readSessionConfig(db(), id)
+      if (parentConfig) writeSessionConfig(db(), forked.sessionId, parentConfig)
+      if (parentMeta?.projectId && projects().get(parentMeta.projectId)?.archived_at === null) {
+        patchSessionMeta(db(), forked.sessionId, { project_id: parentMeta.projectId })
+      }
+      if (background) {
+        const treeRoot = await confirmedTranscriptTreeRoot(forked.sessionId)
+        const activeParent = sessionManager.get(id)
+        const scope = treeRoot ? undefined : await transcriptFileScope(forked.sessionId)
+        const workDir =
+          treeRoot?.path ??
+          activeParent?.workDir ??
+          (scope?.cwd && isDirectory(scope.cwd) ? realOr(scope.cwd) : realOr(config.workspace))
+        const sameProvider = !parentSettings || parentSettings.provider === getAPIProvider()
+        const permissionMode = (sameProvider ? parentSettings?.permission_mode : undefined) ?? undefined
+        const model = (sameProvider ? parentSettings?.model : undefined) ?? undefined
+        const effort = (sameProvider ? parentSettings?.effort : undefined) ?? undefined
+        const autoCompactWindow = (sameProvider ? parentSettings?.context_window : undefined) ?? undefined
+        const gitRoot = findGitRoot(workDir)
+        try {
+          sessionManager.create({
+            cwd: workDir,
+            resume: forked.sessionId,
+            ...(permissionMode && { permissionMode }),
+            ...(model && { model }),
+            ...(effort && { effort }),
+            ...(typeof autoCompactWindow === 'number' && { autoCompactWindow }),
+            ...spawnConfig(effectiveSessionConfig(db(), parentConfig)),
+            ...(gitRoot && { coordinator: { appendSystemPrompt: checkoutNotice(workDir) } }),
+            onCreated: session => {
+              if (treeRoot) sessionTreeRoots.set(session, { root: treeRoot })
+            },
+          })
+        } catch (err) {
+          await deleteTranscript(forked.sessionId).catch(() => {})
+          await rm(join(config.uploadsDir, forked.sessionId), { recursive: true, force: true }).catch(() => {})
+          deleteSessionMeta(db(), forked.sessionId)
+          if (err instanceof SessionManagerError) return errorResponse(err.status, err.message)
+          throw err
+        }
+        sessionProviders.set(forked.sessionId, getAPIProvider())
+        const initialPrompt = prompt?.trim()
+        if (initialPrompt) {
+          sessionManager.write(
+            forked.sessionId,
+            JSON.stringify({
+              type: 'user',
+              uuid: randomUUID(),
+              session_id: '',
+              parent_tool_use_id: null,
+              message: { role: 'user', content: [{ type: 'text', text: initialPrompt }] },
+            }),
+          )
+        }
+      }
+      return Response.json({
+        session_id: forked.sessionId,
+        ...(forked.title && { title: forked.title }),
+        ...(forked.cwd && { cwd: forked.cwd }),
+        ...(background && { running: true }),
+      })
     }
     const historyMatch = HISTORY_PATH.exec(pathname)
     if (historyMatch && req.method === 'PATCH') {

@@ -96,6 +96,7 @@ export function Sidebar({
   archivedProjects,
   onProjectRestored,
   onSessionConfig,
+  onBranch,
 }: {
   t: T
   lang: Lang
@@ -121,6 +122,8 @@ export function Sidebar({
   onDialog: (kind: DialogKind) => void
   /** Opens a session's config (plugins, MCP, channels, hooks). */
   onSessionConfig: (entry: HistoryEntry) => void
+  /** Creates and opens a branch of a session from its context menu. */
+  onBranch?: (entry: HistoryEntry) => Promise<void>
   /** The account card (Account.tsx). */
   account: ReactNode
   projects: SidebarProject[]
@@ -277,6 +280,8 @@ export function Sidebar({
       setRenaming(entry.id)
     } else if (action === 'config') {
       onSessionConfig(entry)
+    } else if (action === 'branch') {
+      onBranch?.(entry).catch(fail)
     } else if (action === 'exit') {
       stopSession(entry.id).then(() => {
         onExited?.(entry.id)
@@ -351,6 +356,7 @@ export function Sidebar({
               p: 'pin',
               r: 'rename',
               c: 'config',
+              ...(onBranch ? { b: 'branch' } : {}),
               ...(running[menu.entry.id] ? { e: 'exit' } : {}),
               a: menu.entry.archived ? 'unarchive' : 'archive',
               d: 'delete',
@@ -687,6 +693,7 @@ export function Sidebar({
         {menuItem('pin', '⇡', entry.pinnedAt ? t('unpinSession') : t('pinSession'), 'P')}
         {menuItem('rename', '✎', t('renameLabel'), 'R')}
         {menuItem('config', '⚙', t('sessionConfig'), 'C')}
+        {onBranch && menuItem('branch', '⑂', t('branchSession'), 'B')}
         <button
           type="button"
           className="mi"
