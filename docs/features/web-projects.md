@@ -6,7 +6,7 @@
 
 ## 这是什么
 
-[Claude Web](web-ui.md) 里的“项目”是一个目录加一个常驻的协调者会话。你只和协调者说要做什么，它把活拆成几个任务，派给 worker agent 并行做；右侧列出每个任务的状态，点开能看 worker 的完整过程、批准它的权限请求、直接给它发消息或停止它，做完了再审阅、标记完成。
+[Claude Web](web-ui.md) 里的“项目”是一个目录加一个常驻的协调者会话。你只和协调者说要做什么，它把活拆成几个任务，派给 worker agent 并行做；右侧分栏顶部是可编辑标签栏，第一个标签固定为不可关闭的 `Worker`（中英文界面均显示为 `Worker`），后面可按需加入 `工作区文件`、`会话文件`、交互式 `终端`（Terminal）、`Mods` 与 Mod 面板标签页。点开任务能看 worker 的完整过程、批准它的权限请求、直接给它发消息或停止它，做完了再审阅、标记完成。
 
 项目和任务都记在本机的 `~/.claude/web/projects.sqlite`，关掉浏览器、重启 `claude web` 以后还在；已经结束的任务和协调者都能接着聊。对话内容仍然以 transcript 为准，库里只放列表和状态。
 
@@ -16,7 +16,7 @@
 
 ## What it is
 
-A project in [Claude Web](web-ui.md) is a directory plus a coordinator session that stays running. You tell the coordinator what you want; it splits the work into tasks and hands them to worker agents that run in parallel. The right side lists every task's state; open one to see the worker's full transcript, approve its permission requests, message it or stop it, then review it and mark it done.
+A project in [Claude Web](web-ui.md) is a directory plus a coordinator session that stays running. You tell the coordinator what you want; it splits the work into tasks and hands them to worker agents that run in parallel. The right panel starts with a pinned, non-closable `Worker` tab (always labeled `Worker` in both English and Chinese locales) alongside an editable, horizontally scrollable tab bar where you can add or close `Workspace`, `Files`, interactive PTY `Terminal`, `Mods`, and Mod pane tabs. Open a task to see the worker's full transcript, approve its permission requests, message it or stop it, then review it and mark it done.
 
 Projects and tasks are stored on your machine in `~/.claude/web/projects.sqlite`, so they survive closing the browser and restarting `claude web`, and you can keep talking to finished tasks and the coordinator. Conversations still live in the transcripts; the database only keeps the lists and states.
 
@@ -27,7 +27,7 @@ Projects and tasks are stored on your machine in `~/.claude/web/projects.sqlite`
 
 ## 這是什麼
 
-[Claude Web](web-ui.md) 裡的“專案”是一個目錄加一個常駐的協調者會話。你只和協調者說要做什麼，它把活拆成幾個任務，派給 worker agent 並行做；右側列出每個任務的狀態，點開能看 worker 的完整過程、批准它的權限請求、直接給它發訊息或停止它，做完了再審閱、標記完成。
+[Claude Web](web-ui.md) 裡的“專案”是一個目錄加一個常駐的協調者會話。你只和協調者說要做什麼，它把活拆成幾個任務，派給 worker agent 並行做；右側分欄頂部是可編輯標籤列，第一個標籤固定為不可關閉的 `Worker`（中英文介面均顯示為 `Worker`），後方可按需加入 `工作區檔案`、`工作階段檔案`、互動式 `終端機`（Terminal）、`Mods` 與 Mod 面板標籤頁。點開任務能看 worker 的完整過程、批准它的權限請求、直接給它發訊息或停止它，做完了再審閱、標記完成。
 
 專案和任務都記在本機的 `~/.claude/web/projects.sqlite`，關掉瀏覽器、重啟 `claude web` 以後還在；已經結束的任務和協調者都能接著聊。對話內容仍然以 transcript 為準，庫裡只放列表和狀態。
 
@@ -45,11 +45,11 @@ Projects and tasks are stored on your machine in `~/.claude/web/projects.sqlite`
 
 ![新建项目](images/web-projects-new.png)
 
-**第 2 步：告诉协调者要做什么。** 点左侧的项目进入项目视图：中间是协调者会话，右边是任务列表。在中间的输入框里说要做的事，协调者回复后，派出的每个任务显示成一行“↳ 交给 @任务”，@ 标签前的圆点是任务状态（悬停看任务卡片，点开进入任务）；任务结束时中间插一行“任务「…」已完成 · 耗时”或“已停止”，协调者照常回复。顶栏显示项目名、协调中 / 空闲、目录和 ⚙ 项目设置。
+**第 2 步：告诉协调者要做什么。** 点左侧的项目进入项目视图：中间是协调者会话，右边是以 `Worker` 为默认固定首标签（不可关闭，中英文均显示为 `Worker`）的可编辑标签栏，默认同时打开工作区文件树（支持的平台下），也可点 `+` 添加 `会话文件`、`终端`（交互式 PTY xterm 终端）、`Mods` 和 Mod 面板，并支持左右滑动切换及关闭非固定标签。在中间的输入框里说要做的事，协调者回复后，派出的每个任务显示成一行“↳ 交给 @任务”，@ 标签前的圆点是任务状态（悬停看任务卡片，点开进入任务）；任务结束时中间插一行“任务「…」已完成 · 耗时”或“已停止”，协调者照常回复。顶栏显示项目名、协调中 / 空闲、目录和项目设置。
 
 ![项目视图](images/web-projects-view.png)
 
-右边的任务列表分三组：**等你处理**（等你确认、待审阅）、**运行中**、**已结束**。每张卡片是标题、一行摘要和“模型 · 耗时 · tokens · 最近的工具”（没有 tokens 时不显示；服务重启后恢复的任务，耗时接着之前的累加）。顶部是任务数和运行中的数量，右上角两个按钮打开看板和展开右栏。
+`Worker` 标签下的任务列表分三组：**等你处理**（等你确认、待审阅）、**运行中**、**已结束**。每张卡片是标题、一行摘要和“模型 · 耗时 · tokens · 最近的工具”（没有 tokens 时不显示；服务重启后恢复的任务，耗时接着之前的累加）。顶部是任务数和运行中的数量，右上角两个按钮打开看板和展开右栏。
 
 **第 3 步：处理一个任务。** 点任务（右边或中间的卡片都行）换成这个任务的对话：顶部是“任务 › 标题”和操作按钮（✓ 标记完成、■ 停止、⤢ 展开、× 关闭），下面是协调者派的任务说明和 worker 的过程。worker 要运行命令时，审批卡片出现在这个任务的输入框上方，按键和普通会话一样（`1`–`3`、`↑` `↓` + `Enter`、`Esc` 拒绝）。
 
@@ -70,13 +70,13 @@ Projects and tasks are stored on your machine in `~/.claude/web/projects.sqlite`
 
 `Esc` 关闭菜单。
 
-**第 5 步：看板。** 任务列表右上角的看板按钮打开大弹窗，按 **运行中 / 等你确认 / 待审阅 / 已结束** 四列排卡片，点卡片回到右栏的任务对话，右键菜单同上。
+**第 5 步：看板。** `Worker` 任务列表右上角的看板按钮打开大弹窗，按 **运行中 / 等你确认 / 待审阅 / 已结束** 四列排卡片，点卡片回到右栏的任务对话，右键菜单同上。
 
 ![任务看板](images/web-projects-board.png)
 
 ## 左侧栏里的项目
 
-项目行有任务在跑时前面是绿点，右边的数字是等你处理（等你确认 + 待审阅）的任务数，数字来自本地数据库，不用先打开项目。悬停看目录、任务数、等你处理和开始时间。
+项目段标题带清晰的折叠箭头图标，项目行有任务在跑时前面是绿点，右边的数字是等你处理（等你确认 + 待审阅）的任务数，数字来自本地数据库，不用先打开项目。悬停看目录、任务数、等你处理和开始时间。
 
 ![项目悬停卡片](images/web-projects-sidebar.png)
 
@@ -89,7 +89,7 @@ Projects and tasks are stored on your machine in `~/.claude/web/projects.sqlite`
 | 封存 | `A` | 从列表移走，并停止它的协调者 |
 | 删除 | `D` | 菜单里再确认一次；删除项目记录，移进来的会话回到原来的目录分组 |
 
-会话的右键菜单有“移至项目 ›”，见 [Claude Web](web-ui.md#左侧栏)。移进来的会话列在任务列表的“移入的会话”分组里，标“从会话移入”，点开就是原来的对话；侧栏搜索仍能找到它。
+会话的右键菜单有“移至项目 ›”，见 [Claude Web](web-ui.md#左侧栏)。移进来的会话列在 `Worker` 任务列表的“移入的会话”分组里，标“从会话移入”，点开就是原来的对话；侧栏搜索仍能找到它。
 
 ## 操作表
 
