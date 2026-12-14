@@ -184,7 +184,11 @@ Claude 要跑 `rm -r`、`git reset --hard`、`git clean`、`git push --force` �
 
 ## 给 Mod 写测试
 
-`tests/*.test.ts` 用 `claude-code/testing`，可以模拟会话事件并挂载界面组件检查输出，`claude plugin test <目录>` 运行：
+`tests/*.test.ts`（或 `.test.tsx`）用 `claude-code/testing`，可以模拟会话事件、挂起定时器、测试 `.tsx` JSX 与 `$.ui.render` / `$.ui.mount` 渲染以及交互回调，使用 `claude plugin test <目录>` 运行：
+
+- **模块与全局解析**：支持 barrel 目录导入（`index.ts`/`index.tsx`/`index.js`）、`.js` 到 `.ts`/`.tsx` 的映射、`.tsx` 文件自动配置经典 `h`/`Fragment` JSX 工厂，并向测试 VM 提供 `atob`/`btoa` 与 TypedArrays。
+- **渲染与交互辅助**：`$.ui.render` 支持动态更新 `viewport` 与 `props` 后重绘并触发 `ui.blit` middleware，`$.ui.press` / `$.ui.input` / `$.ui.select` 驱动组件回调；`mock.clock(on)` 会排干 runtime settle 阶段的后台任务。
+- **跨 Realm 断言**：`expect` 兼容测试 VM 与宿主之间的 `RegExp` / `Date` / `Map` / `Set` / `ArrayBuffer` / `Error` 比较，且 `toMatchObject` 支持嵌套数组内的局部对象与非对称匹配器。
 
 ```ts
 import { describe, expect, test } from "claude-code/testing";
@@ -207,6 +211,15 @@ $ claude plugin test examples/mods/token-weather
  1 pass
  0 fail
 ```
+
+## Web / 桌面端展示与样式
+
+Web 与桌面应用（`desktop`、`mobile`、`vscode`、`terminal`）对官方 Mods UI 元素的显示与交互约定如下：
+
+- **`AbovePrompt` 与 `PromptHint`**：`AbovePrompt` 状态条（`.mod-band`）无边框紧贴在输入框上方并与输入栏同宽；文本节点保留连续空格缩进（`white-space: pre-wrap`），其中 `Markdown` 仍保持正常换行。
+- **`Backdrop` 与 `<Svg>`**：根据当前外观配色自动注入 `--mod-*` 颜色和毛玻璃变量（`.has-mod-backdrop` 下对话列表透明透出背景），并在 `desktop`/`mobile`/`vscode` 上渲染清理后的 `<Svg>` 图形（桌面端专有 GPU `Shader` 仍走 `<Svg>` 回退）。
+- **右侧可编辑面板 `ModPaneTab`**：插件通过 `$.ui.open` 打开的面板作为右侧可关闭标签页展示（并支持 `"Open on canvas"` 切换至主栏）。面板支持 `backgroundColor`（含 `'transparent'`、CSS 颜色及主题键）与 `placement: 'widget'`；如果插件返回的根 `Box` 自身带边框，Web/桌面端自动跳过外层重复标题框。
+- **终端字符行高**：内置 xterm 与终端视图固定 `line-height: 1.2`，消除盒线字符之间的横向条纹缝隙。
 
 ## 设置
 
