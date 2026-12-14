@@ -1,5 +1,6 @@
 import { AssertionError } from 'node:assert'
 import { inspect } from 'node:util'
+import { isAnyArrayBuffer, isDate, isMap, isNativeError, isRegExp, isSet } from 'node:util/types'
 
 export type AsymmetricMatcher = {
   readonly text: string
@@ -181,6 +182,14 @@ function compareProperties(
   ))
 }
 
+function isPartialContainer(value: unknown): value is object {
+  return (
+    isObject(value) &&
+    !isAsymmetricMatcher(value) &&
+    (Array.isArray(value) || objectToString.call(value) === '[object Object]')
+  )
+}
+
 function comparePartial(
   received: unknown,
   expected: object,
@@ -191,16 +200,21 @@ function comparePartial(
   const known = registerPair(received, expected, context)
   if (known !== undefined) return known
   if (strict && Object.getPrototypeOf(received) !== Object.getPrototypeOf(expected)) return false
+  if (Array.isArray(expected)) {
+    if (!Array.isArray(received) || received.length !== expected.length) return false
+    return expected.every((expectedItem, index) => {
+      const receivedItem = received[index]
+      return isPartialContainer(expectedItem)
+        ? comparePartial(receivedItem, expectedItem, strict, context)
+        : compare(receivedItem, expectedItem, strict, context)
+    })
+  }
 
   for (const key of enumerableKeys(expected, false)) {
     if (!(key in received)) return false
     const receivedValue = (received as Record<PropertyKey, unknown>)[key]
     const expectedValue = (expected as Record<PropertyKey, unknown>)[key]
-    if (
-      isObject(expectedValue) &&
-      !isAsymmetricMatcher(expectedValue) &&
-      objectToString.call(expectedValue) === '[object Object]'
-    ) {
+    if (isPartialContainer(expectedValue)) {
       if (!comparePartial(receivedValue, expectedValue, strict, context)) return false
     } else if (!compare(receivedValue, expectedValue, strict, context)) {
       return false
@@ -265,7 +279,7 @@ function compareSets(
   return true
 }
 
-function compareArrayBuffers(received: ArrayBuffer, expected: ArrayBuffer): boolean {
+function compareArrayBuffers(received: ArrayBufferLike, expected: ArrayBufferLike): boolean {
   if (received.byteLength !== expected.byteLength) return false
   const left = new Uint8Array(received)
   const right = new Uint8Array(expected)
@@ -298,19 +312,19 @@ function compare(
   const expectedTag = objectToString.call(expected)
   if (receivedTag !== expectedTag) return false
 
-  if (received instanceof Date && expected instanceof Date) {
+  if (isDate(received) && isDate(expected)) {
     return Object.is(received.getTime(), expected.getTime())
   }
-  if (received instanceof RegExp && expected instanceof RegExp) {
+  if (isRegExp(received) && isRegExp(expected)) {
     return received.source === expected.source && received.flags === expected.flags
   }
-  if (received instanceof Map && expected instanceof Map) {
+  if (isMap(received) && isMap(expected)) {
     return compareMaps(received, expected, strict, context)
   }
-  if (received instanceof Set && expected instanceof Set) {
+  if (isSet(received) && isSet(expected)) {
     return compareSets(received, expected, strict, context)
   }
-  if (received instanceof ArrayBuffer && expected instanceof ArrayBuffer) {
+  if (isAnyArrayBuffer(received) && isAnyArrayBuffer(expected)) {
     return compareArrayBuffers(received, expected)
   }
   if (ArrayBuffer.isView(received) && ArrayBuffer.isView(expected)) {
@@ -329,7 +343,7 @@ function compare(
       (expected as { valueOf: () => unknown }).valueOf(),
     )) return false
   }
-  if (received instanceof Error && expected instanceof Error) {
+  if (isNativeError(received) && isNativeError(expected)) {
     if (received.name !== expected.name || received.message !== expected.message) return false
   }
   if (
@@ -364,6 +378,12 @@ function matchesConstructor(received: unknown, expected: Constructor): boolean {
   if (expected === (Symbol as unknown)) return typeof received === 'symbol' || objectToString.call(received) === '[object Symbol]'
   if (expected === Function) return typeof received === 'function'
   if (expected === Object) return received !== null && (typeof received === 'object' || typeof received === 'function')
+  if (expected === RegExp) return isRegExp(received)
+  if (expected === Date) return isDate(received)
+  if (expected === Map) return isMap(received)
+  if (expected === Set) return isSet(received)
+  if (expected === ArrayBuffer) return isAnyArrayBuffer(received)
+  if (expected === Error) return isNativeError(received) || received instanceof Error
   try {
     return received instanceof expected
   } catch {
@@ -448,7 +468,7 @@ function matchesThrown(thrown: unknown, expected: ThrowExpectation | undefined):
   if (expected === undefined) return true
   const message = thrownMessage(thrown)
   if (typeof expected === 'string') return message.includes(expected)
-  if (expected instanceof RegExp) return regexpMatches(expected, message)
+  if (isRegExp(expected)) return regexpMatches(expected, message)
   if (typeof expected === 'function') return matchesConstructor(thrown, expected)
   return message === expected.message
 }
@@ -542,7 +562,7 @@ function evaluateMatcher(
         typeof received === 'string' && (
           typeof expected === 'string'
             ? received.includes(expected)
-            : expected instanceof RegExp && regexpMatches(expected, received)
+            : isRegExp(expected) && regexpMatches(expected, received)
         ),
         received,
         expected,
@@ -571,7 +591,7 @@ function evaluateMatcher(
       const pass = thrown.threw && matchesThrown(thrown.value, expected as ThrowExpectation | undefined)
       const label = expected === undefined
         ? 'a thrown value'
-        : expected instanceof RegExp
+        : isRegExp(expected)
           ? formatValue(expected)
           : typeof expected === 'function'
             ? constructorName(expected as Constructor)

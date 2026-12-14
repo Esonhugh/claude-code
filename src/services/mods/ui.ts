@@ -46,7 +46,7 @@ export type ModRenderSite = {
   post(data: unknown, scope?: { in?: string }): Promise<void>
   advance(ms: number): Promise<void>
   getTree(scope?: { in?: string }): unknown
-  update(input: ModRenderInput): Promise<void>
+  update(input: ModRenderInput, force?: boolean): Promise<void>
   interact(drawing: number, callback: ModUiCallback, kind: ModUiInteraction, element: string, value?: string, scope?: { in?: string }): Promise<unknown>
   dispose(): Promise<void>
 }
@@ -126,8 +126,10 @@ export type ModUiOpenArgs = {
   focus?: true
   closeOnEscape?: true
   holdToasts?: true
+  backgroundColor?: string
   rows?: number
   columns?: number
+  placement?: 'widget'
 }
 
 export type ModUiCallback = { plugin: string; handle: number; client?: string }
@@ -140,7 +142,7 @@ export type ModUiInteraction =
 export type ModUiPlacement = 'dock' | 'inline'
 /** Trusted host projection of the same canonical records used by $.ui.panes. */
 export type ModUiPaneState = {
-  panes: {id: string; title: string; plugin: string; closeOnEscape?: true; holdToasts?: true; rows?: number; columns?: number}[]
+  panes: {id: string; title: string; plugin: string; closeOnEscape?: true; holdToasts?: true; backgroundColor?: string; rows?: number; columns?: number}[]
   shownId: string | null
   focusedId: string | null
   focusRequestedId: string | null
@@ -172,6 +174,8 @@ export type ModUiPane = {
   focused: boolean
   closeOnEscape: boolean
   holdToasts: boolean
+  backgroundColor?: string
+  requestedPlacement?: 'widget'
   rows?: number
   columns?: number
   scrollOffset: number
@@ -370,18 +374,29 @@ function copyOpen(input: ModUiOpenArgs, expectedId?: string): Readonly<ModUiOpen
     if (input[key] !== undefined && input[key] !== true)
       throw new TypeError(`Mod UI pane ${key} may only be true`)
   }
+  if (input.backgroundColor !== undefined && (
+      typeof input.backgroundColor !== 'string' ||
+      input.backgroundColor.length === 0 ||
+      // eslint-disable-next-line no-control-regex -- Official color validation rejects C0/C1 controls and newlines.
+      /[\r\n\x00-\x1f\x7f-\x9f]/u.test(input.backgroundColor)))
+    throw new TypeError('Mod UI pane backgroundColor must be a non-empty color string')
   if (input.rows !== undefined && (!Number.isInteger(input.rows) || input.rows < 1))
     throw new TypeError('Mod UI pane rows must be a positive whole number')
   if (input.columns !== undefined && (!Number.isInteger(input.columns) || input.columns < 1))
     throw new TypeError('Mod UI pane columns must be a positive integer')
+  const placement = (input as { placement?: unknown }).placement === 'widget'
+    ? ('widget' as const)
+    : undefined
   return Object.freeze({
     id: input.id,
     ...(input.title === undefined ? {} : { title: input.title }),
     ...(input.focus === true ? { focus: true as const } : {}),
     ...(input.closeOnEscape === true ? { closeOnEscape: true as const } : {}),
     ...(input.holdToasts === true ? { holdToasts: true as const } : {}),
+    ...(input.backgroundColor === undefined ? {} : { backgroundColor: input.backgroundColor }),
     ...(input.rows === undefined ? {} : { rows: input.rows }),
     ...(input.columns === undefined ? {} : { columns: input.columns }),
+    ...(placement === undefined ? {} : { placement }),
   })
 }
 
@@ -465,7 +480,7 @@ export function createModUi({
     redraw(): Promise<void>
     cancelPending(): void
     external?: true
-    blit(plugin: string, input: {
+    blit(callerOwner: ModUiOwner, plugin: string, input: {
       requestId: string; key: string; cells?: string; source?: unknown
       columns?: number; rows?: number
     }): Promise<unknown>
@@ -538,6 +553,8 @@ export function createModUi({
       focused: visible && pane.focused,
       closeOnEscape: pane.closeOnEscape,
       holdToasts: pane.holdToasts,
+      ...(pane.backgroundColor === undefined ? {} : { backgroundColor: pane.backgroundColor }),
+      ...(pane.requestedPlacement === undefined ? {} : { requestedPlacement: pane.requestedPlacement }),
       ...(pane.rows === undefined ? {} : { rows: pane.rows }),
       ...(pane.columns === undefined ? {} : { columns: pane.columns }),
       scrollOffset: pane.scrollOffset,
@@ -832,6 +849,8 @@ export function createModUi({
     pane.title = spec.title ?? spec.id
     pane.closeOnEscape = spec.closeOnEscape === true
     pane.holdToasts = spec.holdToasts === true
+    pane.backgroundColor = spec.backgroundColor
+    pane.requestedPlacement = spec.placement
     pane.rows = spec.rows
     pane.columns = spec.columns
     pane.personInitiated = origin.kind === 'person' || (existing?.owner === owner && existing.personInitiated)
@@ -1204,7 +1223,7 @@ export function createModUi({
         redraw(): Promise<void>
         cancelPending(): void
         external?: true
-        blit(plugin: string, input: {
+        blit(callerOwner: ModUiOwner, plugin: string, input: {
           requestId: string; key: string; cells?: string; source?: unknown
           columns?: number; rows?: number
         }): Promise<unknown>
@@ -1242,7 +1261,7 @@ export function createModUi({
           if (consumer.externalClients) { if (!disposed) consumer.invalidate?.(); return }
           if (requested && !disposed) await site.update(requested, true)
         },
-        async blit(plugin, input) {
+        async blit(callerOwner, plugin, input) {
           await queue
           if (disposed || !current || tree === undefined)
             return { deny: 'site is not open' }
@@ -1259,45 +1278,61 @@ export function createModUi({
             return { deny: 'blit payload kind does not match the mounted element' }
           if (!raster && consumer.surface !== 'terminal')
             return { deny: 'terminal image frames cannot be written' }
-          const apply = async () => {
-            if (disposed || !current || tree === undefined)
-              return { deny: 'site is not open' }
-            const latest = blitNode(tree, plugin, input.key)
-            if (!latest) return { deny: 'no owned Raster or Image is mounted under that key' }
-            const latestProps = latest.props as Record<string, unknown>
-            if (latest.type !== target.type)
-              return { deny: 'blit payload kind does not match the mounted element' }
-            if (input.columns !== undefined && input.columns !== latestProps.columns ||
-                input.rows !== undefined && input.rows !== latestProps.rows)
+          const received = Object.freeze({ ...input }) as ModInput
+          return dispatch(callerOwner, 'ui.blit', received, async rewritten => {
+            if (rewritten.requestId !== input.requestId || rewritten.key !== input.key)
+              throw new TypeError('Mod UI blit cannot rewrite requestId or key')
+            if (raster !== (typeof rewritten.cells === 'string') || raster === (rewritten.source !== undefined))
+              throw new TypeError('Mod UI blit cannot change the mounted element kind')
+            if (rewritten.columns !== undefined && rewritten.columns !== props.columns ||
+                rewritten.rows !== undefined && rewritten.rows !== props.rows)
               return { deny: 'mounted dimensions do not match' }
-            const replacement = Object.freeze({
-              ...latest,
-              props: Object.freeze({
-                ...latestProps,
-                ...(raster ? { cells: input.cells } : { source: input.source }),
-              }),
-            })
-            const nextTree = replaceNode(tree, latest, replacement)
-            validateTree?.(nextTree, current)
-            await renderTree(nextTree)
-            tree = nextTree
-            const descriptor = clientSites.get(owner)
-            if (descriptor) descriptor.tree = tree
-            return {}
-          }
-          const serialize = () => {
-            const work = queue.then(apply)
-            queue = work.then(() => {}, () => {})
-            return work
-          }
-          const shared = !raster && input.source !== null && typeof input.source === 'object' &&
-            Object.hasOwn(input.source, 'shm')
-          return shared
-            ? serialize()
-            : queueBlit(`site\0${clientId}\0${input.requestId}\0${plugin}\0${input.key}`, serialize)
+            const apply = async () => {
+              if (disposed || !current || tree === undefined)
+                return { deny: 'site is not open' }
+              const latest = blitNode(tree, plugin, input.key)
+              if (!latest) return { deny: 'no owned Raster or Image is mounted under that key' }
+              const latestProps = latest.props as Record<string, unknown>
+              if (latest.type !== target.type)
+                return { deny: 'blit payload kind does not match the mounted element' }
+              if (rewritten.columns !== undefined && rewritten.columns !== latestProps.columns ||
+                  rewritten.rows !== undefined && rewritten.rows !== latestProps.rows)
+                return { deny: 'mounted dimensions do not match' }
+              if (latest.type === 'Image' && consumer.surface !== 'terminal')
+                return { deny: 'terminal image frames cannot be written' }
+              const replacement = Object.freeze({
+                ...latest,
+                props: Object.freeze({
+                  ...latestProps,
+                  ...(raster ? { cells: rewritten.cells } : { source: rewritten.source }),
+                }),
+              })
+              const nextTree = replaceNode(tree, latest, replacement)
+              validateTree?.(nextTree, current)
+              await renderTree(nextTree)
+              tree = nextTree
+              const descriptor = clientSites.get(owner)
+              if (descriptor) descriptor.tree = tree
+              return {}
+            }
+            const serialize = () => {
+              const work = queue.then(apply)
+              queue = work.then(() => {}, () => {})
+              return work
+            }
+            const shared = !raster && rewritten.source !== null && typeof rewritten.source === 'object' &&
+              Object.hasOwn(rewritten.source, 'shm')
+            return shared
+              ? serialize()
+              : queueBlit(`site\0${clientId}\0${input.requestId}\0${plugin}\0${input.key}`, serialize)
+          }, {
+            origin: { kind: 'plugin', name: plugin },
+            drawing,
+            restoreInput: (rewritten, original) => ({ ...original, ...rewritten }),
+          })
         },
         update(input, force = false) {
-          const request = structuredClone(force ? requested ?? current ?? input : input)
+          const request = structuredClone(input ?? requested ?? current)
           try {
             if (disposed) throw new Error('Mod UI render site is stale')
             if (request.surface !== consumer.surface || !['terminal', 'desktop', 'mobile', 'vscode'].includes(request.surface))
@@ -1642,7 +1677,7 @@ export function createModUi({
       blitGenerations.set(key, generation)
       if (!pane || !pane.visible || pane.tree === undefined) {
         for (const site of sites.values()) {
-          const result = await site.blit(plugin, input)
+          const result = await site.blit(owner, plugin, input)
           if ((result as { deny?: string }).deny !== 'site is not open') return result
         }
         return { deny: 'site is not open' }
@@ -2301,6 +2336,7 @@ export function createModUi({
           id: pane.id, title: pane.title, plugin: pane.plugin,
           ...(pane.closeOnEscape ? { closeOnEscape: true as const } : {}),
           ...(pane.holdToasts ? { holdToasts: true as const } : {}),
+          ...(pane.backgroundColor === undefined ? {} : { backgroundColor: pane.backgroundColor }),
           ...(pane.rows === undefined ? {} : { rows: pane.rows }),
           ...(pane.columns === undefined ? {} : { columns: pane.columns }),
         })),

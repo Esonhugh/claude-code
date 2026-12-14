@@ -228,7 +228,7 @@ export type ChatState = {
   mods: ModsState
 }
 
-export type ModPane = { id: string; title: string; plugin: string; rows?: number; columns?: number }
+export type ModPane = { id: string; title: string; plugin: string; backgroundColor?: string; rows?: number; columns?: number }
 export type ModPlacedRow = { plugin: string; id: string; requestId: string; afterUuid?: string }
 export type ModToast = { id: string; plugin: string; text: string; timeoutMs: number; at: number }
 /** What Mods draw for this page (the remote UI protocol, surface `desktop`). */
@@ -271,10 +271,12 @@ function reduceModsMessage(mods: ModsState, raw: Json): ModsState | undefined {
       const panes = (Array.isArray(raw.panes) ? raw.panes : []).filter(isObj).flatMap(p => {
         const id = str(p.id)
         if (!id) return []
+        const backgroundColor = str(p.background_color)
         return [{
           id,
           title: str(p.title) ?? id,
           plugin: str(p.plugin) ?? '',
+          ...(backgroundColor !== undefined && { backgroundColor }),
           ...(typeof p.rows === 'number' && { rows: p.rows }),
           ...(typeof p.columns === 'number' && { columns: p.columns }),
         }]

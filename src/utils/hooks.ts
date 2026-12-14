@@ -236,6 +236,8 @@ function executeInBackground({
   hookName,
   command,
   asyncRewake,
+  rewakeMessage,
+  rewakeSummary,
   pluginId,
 }: {
   processId: string
@@ -246,6 +248,8 @@ function executeInBackground({
   hookName: string
   command: string
   asyncRewake?: boolean
+  rewakeMessage?: string
+  rewakeSummary?: string
   pluginId?: string
 }): boolean {
   if (asyncRewake) {
@@ -280,18 +284,29 @@ function executeInBackground({
         outcome: result.code === 0 ? 'success' : 'error',
       })
       if (result.code === 2) {
-        // Official 2.1.329 shows the user "⏺ Stop hook feedback" and gives the
-        // model the hook output in a system-reminder after the notification.
+        // Official 2.1.329 shows the user "⏺ Stop hook feedback" by default (or
+        // hook.rewakeSummary when set) and gives the model the hook output in a
+        // system-reminder after the notification.
+        const output = stderr || stdout
+        const safeSummary = (
+          rewakeSummary || 'Stop hook feedback'
+        ).replaceAll(
+          new RegExp(`<(?=\\s*/?\\s*(?:${SUMMARY_TAG}|${TASK_NOTIFICATION_TAG})\\b)`, 'gi'),
+          '&lt;',
+        )
+        const rewakeBody = rewakeMessage
+          ? output
+            ? `${rewakeMessage}\n${output}`
+            : rewakeMessage
+          : `Stop hook blocking error from command "${hookName}": ${output}`
         const reminder = wrapInSystemReminder(
-          escapeSystemReminderTags(
-            `Stop hook blocking error from command "${hookName}": ${stderr || stdout}`,
-          ),
+          escapeSystemReminderTags(rewakeBody),
         ).replaceAll(
           new RegExp(`<(?=\\s*/\\s*${TASK_NOTIFICATION_TAG}\\b)`, 'gi'),
           '&lt;',
         )
         enqueuePendingNotification({
-          value: `<${TASK_NOTIFICATION_TAG}>\n<${SUMMARY_TAG}>Stop hook feedback</${SUMMARY_TAG}>\n</${TASK_NOTIFICATION_TAG}>\n${reminder}`,
+          value: `<${TASK_NOTIFICATION_TAG}>\n<${SUMMARY_TAG}>${safeSummary}</${SUMMARY_TAG}>\n</${TASK_NOTIFICATION_TAG}>\n${reminder}`,
           mode: 'task-notification',
           priority: 'next',
           skipAttachments: true,
@@ -1453,6 +1468,8 @@ async function execCommandHook(
       hookName,
       command: hook.command,
       asyncRewake: hook.asyncRewake,
+      rewakeMessage: hook.rewakeMessage,
+      rewakeSummary: hook.rewakeSummary,
       pluginId,
     })
     if (backgrounded) {

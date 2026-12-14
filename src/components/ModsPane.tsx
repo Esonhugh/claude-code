@@ -1089,6 +1089,27 @@ type Props = {
   | { chrome: 'band'; onCollapse(): void; onClose?: never }
 )
 
+export function resolveModPaneBackground(
+  value: string | undefined,
+  theme: Theme,
+  fallback?: keyof Theme | Color,
+): keyof Theme | Color | undefined {
+  if (value === 'transparent') return undefined
+  if (value !== undefined) {
+    if (
+      value.startsWith('#') ||
+      value.startsWith('rgb(') ||
+      value.startsWith('ansi256(') ||
+      value.startsWith('ansi:')
+    ) {
+      return value as Color
+    }
+    if (Object.hasOwn(ansiColors, value)) return ansiColors[value] as Color
+    if (Object.hasOwn(theme, value)) return value as keyof Theme
+  }
+  return fallback
+}
+
 export function ModsPane({
   pane,
   focusRef,
@@ -1108,6 +1129,11 @@ export function ModsPane({
   const scrollRef = React.useRef<ScrollBoxHandle>(null)
   const contentRef = React.useRef<DOMElement>(null)
   const hostRows = React.useContext(ModsPaneHostRowsContext)
+  const [themeName] = useTheme()
+  const inlineBg =
+    pane.placement === 'inline'
+      ? resolveModPaneBackground(pane.backgroundColor, getTheme(themeName))
+      : undefined
   const [closeHovered, setCloseHovered] = useState(false)
   const [keyboardFocus, setKeyboardFocus] = useState<DOMElement>()
   const keyboardFocusRef = React.useRef<DOMElement | undefined>(undefined)
@@ -1799,6 +1825,7 @@ export function ModsPane({
     >
       <Box flexDirection="column" flexShrink={0} selectionScope
         height={pane.placement === 'dock' ? dockHostRows : undefined}
+        backgroundColor={inlineBg}
         borderStyle={chrome === 'frame' && pane.placement === 'inline' ? 'round' : undefined}
         borderDimColor={!pane.focused}
         paddingX={chrome === 'frame' && pane.placement === 'inline' ? 1 : 0}>

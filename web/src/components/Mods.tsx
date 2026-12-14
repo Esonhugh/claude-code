@@ -89,6 +89,12 @@ export function modColor(value: unknown): string | undefined {
   return undefined
 }
 
+/** Pane background colour on Web/Desktop: `'transparent'` stays transparent, colours resolve via `modColor`. */
+export function modPaneBackground(value: unknown): string | undefined {
+  if (value === 'transparent') return 'transparent'
+  return modColor(value)
+}
+
 /** Cells across (`ch`), spacing step, or percentage; rows down (`em`), spacing step, or percentage. */
 const across = (n: unknown) => {
   if (typeof n === 'number') return `${n}ch`
@@ -824,8 +830,12 @@ export function ModPaneTab({
 }) {
   const [selfFramed, setSelfFramed] = useState(false)
   const hideTitle = selfFramed && Boolean(onCanvas)
+  const paneBg = modPaneBackground(pane.backgroundColor)
   return (
-    <section className={`mods-tab mod-pane${selfFramed ? ' self-framed' : ''}`}>
+    <section
+      className={`mods-tab mod-pane${selfFramed ? ' self-framed' : ''}`}
+      style={paneBg ? { background: paneBg } : undefined}
+    >
       <header>
         {!hideTitle && <b>{pane.title}</b>}
         <span className="mono mod-plugin">{pane.plugin}</span>

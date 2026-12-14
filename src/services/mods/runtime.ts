@@ -124,6 +124,8 @@ export type ModPluginInput = {
   options?: ModInput
   fingerprintOptions?: ModInput
   tier?: ModTier
+  /** Test-only pre-loaded declaration reused across cases in one test file. */
+  declaration?: ModDeclaration
 }
 export type ModBinding = {
   cwd: string
@@ -3854,7 +3856,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
         if (input.loadError && !recoveringOwners) throw new Error(input.loadError)
         const declaration = recoveringOwners || (input.keepLoaded && knownArgs.has(input.storageId))
           ? knownArgs.get(input.storageId)
-          : getNativeModDeclaration(input) ?? getShippedBuiltinModDeclaration(input) ?? await loadModDeclarationCached(input)
+          : getNativeModDeclaration(input) ?? getShippedBuiltinModDeclaration(input) ?? (testing ? input.declaration : undefined) ?? await loadModDeclarationCached(input)
         if (!declaration) continue
         scanned.set(input, declaration)
         if (!recoveringOwners) {
@@ -3934,9 +3936,9 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
       }
       let suggestionSuspended = false
       try {
-        const declaration = scanned.get(input) ?? getNativeModDeclaration(input) ?? getShippedBuiltinModDeclaration(input) ?? await loadModDeclarationCached(input)
+        const declaration = scanned.get(input) ?? getNativeModDeclaration(input) ?? getShippedBuiltinModDeclaration(input) ?? (testing ? input.declaration : undefined) ?? await loadModDeclarationCached(input)
         const refreshDeclarations = async () => {
-          if (declaration.isNative || declaration.tier === 'builtin' || input.keepLoaded) return
+          if (testing || declaration.isNative || declaration.tier === 'builtin' || input.keepLoaded) return
           try {
             const project = await ensureModDeclarations(
               declaration.pluginRoot, typeof MACRO !== 'undefined' ? MACRO.VERSION : '0.0.0-dev',

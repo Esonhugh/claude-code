@@ -79,6 +79,24 @@ function buildHookSchemas() {
       .describe(
         'If true, hook runs in background and wakes the model on exit code 2 (blocking error). Implies async.',
       ),
+    holdsTools: z
+      .boolean()
+      .optional()
+      .describe(
+        'If true, tool calls wait until this UserPromptSubmit hook completes before executing.',
+      ),
+    rewakeMessage: z
+      .string()
+      .optional()
+      .describe(
+        'Custom reminder message prefix shown to the model when asyncRewake triggers on exit code 2.',
+      ),
+    rewakeSummary: z
+      .string()
+      .optional()
+      .describe(
+        'Custom task-notification summary shown to the user when asyncRewake triggers on exit code 2.',
+      ),
   })
 
   const PromptHookSchema = z.object({

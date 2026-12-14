@@ -259,6 +259,7 @@ export type SDKUIPane = {
   plugin: string
   close_on_escape?: true
   hold_toasts?: true
+  background_color?: string
   rows?: number
   columns?: number
 }
