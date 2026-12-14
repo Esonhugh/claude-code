@@ -162,9 +162,9 @@ export function modStyle(type: string, p: Record<string, unknown> = {}): CSSProp
   if (p.inverse) Object.assign(style, { background: fg ?? 'var(--fg)', color: bg ?? 'var(--surface)' })
   if (type === 'Text' && typeof p.wrap === 'string') {
     if (p.wrap === 'truncate' || p.wrap === 'truncate-end' || p.wrap === 'end' || p.wrap === 'truncate-middle' || p.wrap === 'middle') {
-      Object.assign(style, { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' })
+      Object.assign(style, { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'pre', minWidth: 0 })
     } else if (p.wrap === 'truncate-start') {
-      Object.assign(style, { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', direction: 'rtl', textAlign: 'left' })
+      Object.assign(style, { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'pre', minWidth: 0, direction: 'rtl', textAlign: 'left' })
     }
   }
   return style
@@ -823,10 +823,11 @@ export function ModPaneTab({
   onCanvas?: () => void
 }) {
   const [selfFramed, setSelfFramed] = useState(false)
+  const hideTitle = selfFramed && Boolean(onCanvas)
   return (
     <section className={`mods-tab mod-pane${selfFramed ? ' self-framed' : ''}`}>
       <header>
-        <b>{pane.title}</b>
+        {!hideTitle && <b>{pane.title}</b>}
         <span className="mono mod-plugin">{pane.plugin}</span>
         <button type="button" className="btn" onClick={onCanvas} disabled={!onCanvas}>
           {t('modOpenCanvas')}
@@ -1065,7 +1066,10 @@ export function ModThemeLayer({
       vars['--mod-glass-blur'] = `${blur}px`
       vars['--mod-glass-bg'] = `rgba(${r}, ${g}, ${b}, ${opacity})`
       vars['--mod-glass-box-bg'] = `rgba(${r}, ${g}, ${b}, ${Math.min(0.96, Number((opacity + 0.1).toFixed(3)))})`
-      vars['--mod-glass-main-bg'] = `rgba(${r}, ${g}, ${b}, ${Math.max(0.18, Number((opacity * 0.85).toFixed(3)))})`
+      vars['--mod-glass-main-bg'] = `rgba(${r}, ${g}, ${b}, ${Math.max(0.14, Number((opacity * 0.44).toFixed(3)))})`
+      vars['--mod-glass-surface'] = `rgba(${r}, ${g}, ${b}, ${Math.min(0.84, Number((opacity * 0.72).toFixed(3)))})`
+      vars['--mod-glass-sunken'] = `rgba(${r}, ${g}, ${b}, ${Math.min(0.9, Number((opacity * 0.9).toFixed(3)))})`
+      vars['--mod-glass-pop-bg'] = `rgba(${r}, ${g}, ${b}, 0.92)`
     }
   }
 

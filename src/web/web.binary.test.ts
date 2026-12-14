@@ -4315,6 +4315,7 @@ export function register(on) {
       await modTab.waitFor({ timeout: 20_000 })
       expect(await modTab.getAttribute('aria-selected')).toBe('true')
       await page.locator('.mod-pane.self-framed').waitFor({ timeout: 10_000 })
+      expect(await page.locator('.mod-pane.self-framed > header > b').count()).toBe(0)
       const paneView = page.locator('.mod-pane .mod-view')
       await showing(paneView.getByText('PANE_COUNT=0').waitFor({ timeout: 10_000 }), paneView)
       const bumpBtn = paneView.locator('button.mod-btn.plain')

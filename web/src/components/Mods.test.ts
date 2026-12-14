@@ -67,6 +67,8 @@ describe('AbovePrompt band chrome', () => {
     const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8')
     expect(css).toMatch(/\.mod-view\s*\{[^}]*white-space:\s*pre-wrap/)
     expect(css).toMatch(/\.mod-md\s*\{[^}]*white-space:\s*normal/)
+    expect(css).toMatch(/\.screen\s*\{[^}]*line-height:\s*1\.2/)
+    expect(css).toMatch(/\.app\.has-mod-backdrop \.feed\s*\{\s*background:\s*transparent\s*\}/)
   })
 })
 
@@ -85,7 +87,8 @@ describe('Mods visual parity helpers', () => {
       fontVariantNumeric: 'tabular-nums',
       overflow: 'hidden',
       textOverflow: 'ellipsis',
-      whiteSpace: 'nowrap',
+      whiteSpace: 'pre',
+      minWidth: 0,
     })
   })
   it('detects self-framed mod pane trees on bordered root Box', () => {
