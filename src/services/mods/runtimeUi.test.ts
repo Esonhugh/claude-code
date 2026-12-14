@@ -1169,3 +1169,48 @@ test('the production REPL person focus callback retains a drawn decorator plugin
     }, automatic: undefined }])
   } finally { await ui.release(owner) }
 })
+
+test('pane open propagates backgroundColor and placement widget, clears on reopen, and ignores unknown placement', async () => {
+  const owner = {}
+  const ui = createModUi({
+    pluginOf: () => 'security',
+    dispatch: async (_owner, event, input, core) => {
+      if (event === 'ui.open' && input.id === 'drop') {
+        const { backgroundColor: _dropped, ...rest } = input as typeof input & { backgroundColor?: unknown }
+        return core(rest)
+      }
+      return core(input)
+    },
+    draw: async () => ({ type: 'Text', props: {}, children: ['scan'] }),
+    invokeDrawing: async () => undefined,
+    releaseDrawing: async () => {},
+  })
+  try {
+    await ui.open(owner, { id: 'scan', backgroundColor: 'transparent', placement: 'widget' }, { kind: 'plugin', name: 'security' }, wide)
+    await ui.commit(owner)
+    expect(ui.getSnapshot()[0]).toMatchObject({ id: 'scan', backgroundColor: 'transparent', requestedPlacement: 'widget' })
+    expect(ui.paneState().panes[0]).toMatchObject({ id: 'scan', backgroundColor: 'transparent' })
+
+    // Reopening without backgroundColor or placement clears both.
+    await ui.open(owner, { id: 'scan' }, { kind: 'plugin', name: 'security' }, wide)
+    expect(ui.getSnapshot()[0]?.backgroundColor).toBeUndefined()
+    expect(ui.getSnapshot()[0]?.requestedPlacement).toBeUndefined()
+    expect(ui.paneState().panes[0]?.backgroundColor).toBeUndefined()
+
+    // Unknown placement is ignored cleanly; invalid backgroundColor throws TypeError.
+    await ui.open(owner, { id: 'ignored', placement: 'floating' as unknown as 'widget', backgroundColor: '#102030' }, { kind: 'plugin', name: 'security' }, wide)
+    const ignored = ui.getSnapshot().find(pane => pane.id === 'ignored')
+    expect(ignored).toMatchObject({ backgroundColor: '#102030' })
+    expect(ignored?.requestedPlacement).toBeUndefined()
+
+    // A ui.open hook can drop backgroundColor.
+    await ui.open(owner, { id: 'drop', backgroundColor: '#abcdef' }, { kind: 'plugin', name: 'security' }, wide)
+    const dropped = ui.getSnapshot().find(pane => pane.id === 'drop')
+    expect(dropped?.backgroundColor).toBeUndefined()
+
+    await expect(ui.open(owner, { id: 'bad', backgroundColor: '' }, { kind: 'plugin', name: 'security' }, wide)).rejects.toThrow(TypeError)
+    await expect(ui.open(owner, { id: 'bad2', backgroundColor: 'red\nblue' }, { kind: 'plugin', name: 'security' }, wide)).rejects.toThrow(TypeError)
+  } finally {
+    await ui.release(owner)
+  }
+})

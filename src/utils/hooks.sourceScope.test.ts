@@ -20,6 +20,7 @@ import type { AppState } from '../state/AppState.js'
 import type { SettingsJson, HookCommand } from './settings/types.js'
 import type { SettingSource } from './settings/constants.js'
 import type { AggregatedHookResult, HookSourceScope } from './hooks.js'
+import { HookCommandSchema } from '../schemas/hooks.js'
 
 const envKeys = [
   'HOME',
@@ -2523,4 +2524,86 @@ test('an Elicitation hook that cancels answers the server with empty content', a
     signal: new AbortController().signal,
   })
   expect(elicitationResponse).toEqual({ action: 'cancel', content: {} })
+})
+
+describe('official command hook fields holdsTools, rewakeMessage, rewakeSummary', () => {
+  test('HookCommandSchema preserves holdsTools, rewakeMessage, and rewakeSummary', () => {
+    const schema = HookCommandSchema()
+    const parsedUserPrompt = schema.parse({
+      type: 'command',
+      command: 'python3 hook.py',
+      holdsTools: true,
+    })
+    expect(parsedUserPrompt).toEqual({
+      type: 'command',
+      command: 'python3 hook.py',
+      holdsTools: true,
+    })
+
+    const parsedRewake = schema.parse({
+      type: 'command',
+      command: 'python3 review.py',
+      asyncRewake: true,
+      rewakeMessage: 'Review findings:',
+      rewakeSummary: 'Security review found issues',
+    })
+    expect(parsedRewake).toEqual({
+      type: 'command',
+      command: 'python3 review.py',
+      asyncRewake: true,
+      rewakeMessage: 'Review findings:',
+      rewakeSummary: 'Security review found issues',
+    })
+  })
+
+  test('asyncRewake uses custom rewakeSummary and rewakeMessage on exit code 2', async () => {
+    const f = fixture()
+    f.registered.PostToolUse = [
+      {
+        matcher: 'Bash',
+        hooks: [
+          {
+            type: 'command',
+            command: 'security-review',
+            asyncRewake: true,
+            rewakeMessage: 'Background security review feedback:',
+            rewakeSummary: 'Security review </summary> found issues',
+          },
+        ],
+      },
+    ]
+    f.exits.set('security-review', {
+      code: 2,
+      stderr: 'Avoid eval() on untrusted input',
+    })
+
+    await collect(
+      f.hooks.executePostToolHooks(
+        'Bash',
+        'tool-rewake',
+        {},
+        {},
+        f.context,
+      ),
+    )
+    for (let i = 0; i < 50 && f.notifications.length === 0; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    }
+
+    expect(f.notifications).toEqual([
+      {
+        value:
+          '<task-notification>\n' +
+          '<summary>Security review &lt;/summary> found issues</summary>\n' +
+          '</task-notification>\n' +
+          '<system-reminder>\n' +
+          'Background security review feedback:\n' +
+          'Avoid eval() on untrusted input\n' +
+          '</system-reminder>',
+        mode: 'task-notification',
+        priority: 'next',
+        skipAttachments: true,
+      },
+    ])
+  })
 })

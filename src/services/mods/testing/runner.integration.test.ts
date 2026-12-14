@@ -1357,3 +1357,164 @@ test('a synchronous author body cannot return successfully after its deadline', 
   expect(failures(result)).toHaveLength(1)
   expect(failures(result)[0]?.message).toContain('timed out after 1 ms')
 }, 20000)
+
+test('resolves barrel index files, extension mapping, JSX fragments, globals, and cross-realm matchers', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'runner-integration-')))
+  fixtures.push(root)
+  await mkdir(join(root, 'hooks'))
+  await mkdir(join(root, '.claude-plugin'))
+  await mkdir(join(root, 'home'))
+  await mkdir(join(root, 'shared'))
+  await writeFile(join(root, '.claude-plugin/plugin.json'), JSON.stringify({ name: 'runner-probe', version: '1.0.0' }))
+  await writeFile(join(root, 'hooks/hooks.json'), JSON.stringify({ modules: ['../register.tsx'] }))
+  await writeFile(join(root, 'shared/leaf.ts'), `
+    export const counter = { count: 0 };
+    export function bump() { counter.count += 1; return counter; }
+  `)
+  await writeFile(join(root, 'shared/left.ts'), `
+    import { bump } from './leaf.js';
+    export const step = () => bump();
+  `)
+  await writeFile(join(root, 'shared/right.tsx'), `
+    import { counter } from './leaf';
+    const Tag = (props: { count: number }) => ({ tag: 'badge', count: props.count });
+    export const renderBadge = () => (<><Tag count={counter.count} /></>);
+  `)
+  await writeFile(join(root, 'shared/index.ts'), `
+    export { step } from './left.js';
+    export { counter } from './leaf.js';
+    export { renderBadge } from './right.js';
+  `)
+  await writeFile(join(root, 'register.tsx'), `export function register(on) {
+    on('tool.call', { tool: 'probe' }, async () => ({
+      result: [{ type: 'text', text: 'bar chart:' + atob(btoa('ok')), _meta: { zone: 'UTC' } }],
+    }));
+  }`)
+  await writeFile(join(root, 'probe.test.ts'), `import { expect, test } from 'claude-code/testing';
+    import { counter, renderBadge, step } from './shared';
+    test('module loader, jsx, globals, matchers', async $ => {
+      const same = step();
+      expect(same).toBe(counter);
+      expect(counter.count).toBe(1);
+      expect(renderBadge()).toEqual({ type: 'Box', props: { flexDirection: 'column' }, children: [{ tag: 'badge', count: 1 }] });
+      expect(atob(btoa('hello-mod'))).toBe('hello-mod');
+      expect('alpha-123').toMatch(/PHA-\\d+/i);
+      const answer = await $.tool.call({ tool: 'probe' });
+      expect(answer).toMatchObject({
+        result: [{ type: 'text', text: expect.stringContaining('bar chart:ok') }],
+      });
+    });`)
+  const child = Bun.spawn([process.execPath, runner, '--child', root, join(root, 'probe.test.ts')], {
+    cwd: repository,
+    env: { PATH: '/usr/bin:/bin', HOME: join(root, 'home'), CLAUDE_CONFIG_DIR: join(root, 'home/config'), TMPDIR: root },
+    stdin: 'ignore', stdout: 'pipe', stderr: 'pipe',
+  })
+  const watchdog = setTimeout(() => child.kill(), 15000)
+  try {
+    const [stdout, stderr, status] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
+    const line = stdout.split('\n').find(entry => entry.startsWith('__CLAUDE_PLUGIN_TEST_RESULT__'))
+    expect(line, stderr || stdout).toBeDefined()
+    const result = JSON.parse(line!.slice('__CLAUDE_PLUGIN_TEST_RESULT__'.length))
+    expect(failures(result)).toEqual([])
+    expect(passed(result)).toBe(1)
+    expect(status).toBe(0)
+  } finally { clearTimeout(watchdog) }
+}, 20000)
+
+test('session.start runs once, mock.clock settles background waits, ui.render updates viewports, and site ui.blit dispatches hooks', async () => {
+  const cell = (character: string) => {
+    const bytes = Buffer.alloc(12)
+    bytes.writeUInt32LE(character.charCodeAt(0), 0)
+    bytes.writeUInt32LE(0x01000000, 4)
+    bytes.writeUInt32LE(0x01000000, 8)
+    return bytes.toString('base64')
+  }
+  const cellA = cell('A')
+  const cellB = cell('B')
+  const { result, status } = await scenario(`import { expect, mock, test } from 'claude-code/testing';
+    test('session, clock, ui.render, interactions, blit', async ($, on) => {
+      const clock = mock.clock(on);
+      const blits = [];
+      on('ui.blit', (_$, e, next) => {
+        blits.push(e.key);
+        return next(e);
+      });
+      await $.session.start({ cwd: '/tmp/probe', surface: 'terminal' });
+      await clock.advance(10);
+      const first = await $.ui.render({
+        surface: 'terminal',
+        component: 'AbovePrompt',
+        requestId: 'band-1',
+        viewport: { columns: 50, rows: 10 },
+        props: { label: 'one' },
+      });
+      expect(JSON.stringify(first)).toContain('cols:50:label:one:starts:1:timers:1');
+      expect(JSON.stringify(first)).toContain(${JSON.stringify(cellA)});
+
+      const second = await $.ui.render({
+        surface: 'terminal',
+        component: 'AbovePrompt',
+        requestId: 'band-1',
+        viewport: { columns: 90, rows: 20 },
+        props: { label: 'two' },
+      });
+      expect(JSON.stringify(second)).toContain('cols:90:label:two:starts:1:timers:1');
+
+      const pressed = await $.ui.press({ plugin: 'runner-probe', key: 'act' });
+      expect(pressed).toEqual({ element: 'act' });
+      expect(blits).toEqual(['grid']);
+
+      const inputResult = await $.ui.input({ plugin: 'runner-probe', key: 'edit', text: 'typed-val' });
+      expect(inputResult).toEqual({ element: 'edit', value: 'typed-val' });
+
+      const selectResult = await $.ui.select({ plugin: 'runner-probe', key: 'pick', value: 'two' });
+      expect(selectResult).toEqual({ element: 'pick', value: 'two' });
+
+      const refreshed = await $.ui.render({
+        surface: 'terminal',
+        component: 'AbovePrompt',
+        requestId: 'band-1',
+        viewport: { columns: 90, rows: 20 },
+        props: { label: 'two' },
+      });
+      expect(JSON.stringify(refreshed)).toContain('submitted:typed-val:picked:two:blitOk:true');
+      expect(JSON.stringify(refreshed)).toContain(${JSON.stringify(cellB)});
+    });`, `export function register(on) {
+      let starts = 0;
+      let timers = 0;
+      let submitted = '';
+      let picked = '';
+      let blitOk = false;
+      let blittedCells = ${JSON.stringify(cellA)};
+      on('session.start', ($, e, next) => {
+        starts += 1;
+        $.clock.after(10, () => { timers += 1; });
+        return next(e);
+      });
+      on('ui.render', ($, e) => {
+        const { Box, Text, Button, Input, Select, Raster } = $.ui.resolve(e);
+        return Box({
+          key: 'band',
+          children: [
+            Text({ children: 'cols:' + e.viewport?.columns + ':label:' + e.props?.label + ':starts:' + starts + ':timers:' + timers + ':submitted:' + submitted + ':picked:' + picked + ':blitOk:' + blitOk }),
+            Button({
+              key: 'act',
+              label: 'Act',
+              onPress: async () => {
+                const blit = await $.ui.blit({ requestId: e.requestId, key: 'grid', columns: 1, rows: 1, cells: ${JSON.stringify(cellB)} });
+                blitOk = blit !== null && typeof blit === 'object' && Object.keys(blit).length === 0;
+                blittedCells = ${JSON.stringify(cellB)};
+              },
+            }),
+            Input({ key: 'edit', value: '', onSubmit: value => { submitted = typeof value === 'string' ? value : value?.value ?? ''; } }),
+            Select({ key: 'pick', options: [{ label: 'One', value: 'one' }, { label: 'Two', value: 'two' }], onSelect: value => { picked = typeof value === 'string' ? value : value?.value ?? ''; } }),
+            Raster({ key: 'grid', columns: 1, rows: 1, cells: blittedCells }),
+          ],
+        });
+      });
+    }`)
+  expect(failures(result)).toEqual([])
+  expect(passed(result)).toBe(1)
+  expect(status).toBe(0)
+}, 20000)
+

@@ -218,7 +218,7 @@ OpenAI provider 的 `apply_patch` 工具在 `PreToolUse` / `PostToolUse` / `Post
 
 ## 异步 hook
 
-`"async": true` 的 hook 在后台运行，不等它结束；`"asyncRewake": true` 的 hook 在后台运行，结束时如果退出码是 `2`，会显示 `Stop hook feedback`，并把它的输出交给 Claude 继续处理。
+`"async": true` 的 hook 在后台运行，不等它结束；`"asyncRewake": true` 的 hook 在后台运行，结束时如果退出码是 `2`，会显示 `"rewakeSummary"`（默认 `Stop hook feedback`），并按 `"rewakeMessage"`（默认 `Stop hook blocking error from command "..."`）把它的输出交给 Claude 继续处理（command hook 配置同时兼容 `"holdsTools"` 字段）。
 
 - `claude -p` 结束时，还没跑完的 `async` hook 会被终止，后面的命令不再执行。
 - 单次 `claude -p`（不是 `--input-format stream-json`）没有下一轮可以唤醒，所以 `asyncRewake` hook 改为同步运行，等它跑完再结束。

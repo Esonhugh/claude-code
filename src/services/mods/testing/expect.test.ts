@@ -1,5 +1,6 @@
 import { describe, expect as bunExpect, test } from 'bun:test'
 import { AssertionError } from 'node:assert'
+import * as vm from 'node:vm'
 import { expect } from './expect'
 
 function caught(body: () => unknown): Error {
@@ -171,5 +172,29 @@ describe('mod testing expect', () => {
 
     expect(received).toEqual(expected)
     expect(received).toMatchObject({ self: expect.objectContaining({ name: 'cycle' }) })
+  })
+
+  test('supports nested array partial matching in toMatchObject and cross-realm RegExp values', () => {
+    expect({
+      result: [
+        {
+          type: 'text',
+          text: 'bar chart · crates · from CSV',
+          _meta: { zone: 'UTC' },
+        },
+      ],
+    }).toMatchObject({
+      result: [{ type: 'text', text: expect.stringContaining('bar chart') }],
+    })
+
+    bunExpect(() => expect({ result: [{ a: 1 }, { b: 2 }] }).toMatchObject({ result: [{ a: 1 }] })).toThrow(AssertionError)
+
+    const realmRegex = vm.runInNewContext('/PHA-\\d+/i')
+    expect('alpha-123').toMatch(realmRegex)
+    expect(realmRegex).toEqual(/PHA-\d+/i)
+    expect(realmRegex).toBeInstanceOf(RegExp)
+    expect(() => {
+      throw new Error('alpha-456')
+    }).toThrow(vm.runInNewContext('/alpha-\\d+/'))
   })
 })

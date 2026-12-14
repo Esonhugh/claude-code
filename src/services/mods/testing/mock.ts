@@ -24,7 +24,7 @@ export type Mock = {
 
 type Wait = { due: number; finish(error?: unknown): void }
 
-export function createMock(): Mock {
+export function createMock(options: { settle?: () => Promise<void> } = {}): Mock {
   return {
     env(on, variables) {
       const values = new Map(Object.entries(variables))
@@ -62,8 +62,8 @@ export function createMock(): Mock {
       })
       on('store.keys', (_$, _e, next) => ({ value: [...store(next).keys()] }))
     },
-    clock(on, options = {}) {
-      let now = options.now ?? 0
+    clock(on, clockOptions = {}) {
+      let now = clockOptions.now ?? 0
       if (!Number.isFinite(now)) throw new Error('Invalid clock time')
       const waits = new Set<Wait>()
       let revision = 0
@@ -92,11 +92,12 @@ export function createMock(): Mock {
       }
 
       async function drain() {
-        // A turn drains arbitrary promise chains, rather than guessing a microtask count.
+        // A turn drains arbitrary promise chains and pending Worker turns before reading waits.
         let previous: number
         do {
           previous = revision
           await new Promise<void>(resolve => setImmediate(resolve))
+          await options.settle?.()
         } while (previous !== revision)
       }
 

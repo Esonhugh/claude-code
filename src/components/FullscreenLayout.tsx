@@ -25,9 +25,11 @@ import { useShortcutDisplay } from '../keybindings/useShortcutDisplay.js'
 import ScrollBox, { type ScrollBoxHandle } from '../ink/components/ScrollBox.js'
 import { TerminalSizeContext } from '../ink/components/TerminalSizeContext.js'
 import instances from '../ink/instances.js'
-import { Box, Text } from '../ink.js'
+import { Box, Text, useTheme } from '../ink.js'
 import { subscribeLayout, type DOMElement } from '../ink/dom.js'
 import { ModsBandBudgetContext, ModsPaneHostRowsContext } from '../context/modsPaneHostContext.js'
+import { resolveModPaneBackground } from './ModsPane.js'
+import { getTheme } from '../utils/theme.js'
 import type { Message } from '../types/message.js'
 import { openBrowser, openPath } from '../utils/browser.js'
 import { isFullscreenEnvEnabled } from '../utils/fullscreen.js'
@@ -69,6 +71,8 @@ type Props = {
   dockWidth?: number
   /** Whether the visible Mods dock currently owns focus. */
   dockFocused?: boolean
+  /** Background color requested by the shown Mods dock pane. */
+  dockBackgroundColor?: string
   /** Native sidebar content beside the transcript and above the full-width composer. */
   sidebarPane?: ReactNode
   /** Width of the native sidebar in terminal columns. */
@@ -328,6 +332,7 @@ export function FullscreenLayout({
   dockPane,
   dockWidth,
   dockFocused = false,
+  dockBackgroundColor,
   sidebarPane,
   sidebarWidth,
   inlinePane,
@@ -341,6 +346,12 @@ export function FullscreenLayout({
   onPillClick,
 }: Props): React.ReactNode {
   const { rows: terminalRows, columns } = useTerminalSize()
+  const [themeName] = useTheme()
+  const dockBg = resolveModPaneBackground(
+    dockBackgroundColor,
+    getTheme(themeName),
+    'composerSidebarBackground',
+  )
   const hasDock = React.Children.toArray(dockPane).length > 0
   const [dockHovered, setDockHovered] = useState(false)
   const dockLit = dockFocused || dockHovered
@@ -502,7 +513,7 @@ export function FullscreenLayout({
           overflowY="hidden"
         >
           <PromptDockColumnsContext value={dockColumns}>{bottom}</PromptDockColumnsContext>
-          {hasDock && <DockTail width={dockColumns} isLit={dockLit} />}
+          {hasDock && <DockTail width={dockColumns} isLit={dockLit} backgroundColor={dockBg} />}
         </Box>
       </Box>
     )
@@ -558,7 +569,7 @@ export function FullscreenLayout({
             {hasDock && (
               <TerminalSizeContext value={dockSize}>
                 <Box flexDirection="row" flexShrink={0} width={dockColumns}
-                  backgroundColor="composerSidebarBackground" overflow="hidden">
+                  backgroundColor={dockBg} overflow="hidden">
                   <Box flexShrink={0} width={1} borderStyle="single" borderLeft
                     borderRight={false} borderTop={false} borderBottom={false}
                     borderLeftDimColor={!dockLit} borderLeftColor={dockLit ? 'suggestion' : undefined}
@@ -644,11 +655,19 @@ export function FullscreenLayout({
   )
 }
 
-function DockTail({ width, isLit }: { width: number; isLit: boolean }): React.ReactNode {
+function DockTail({
+  width,
+  isLit,
+  backgroundColor,
+}: {
+  width: number
+  isLit: boolean
+  backgroundColor?: React.ComponentProps<typeof Box>['backgroundColor']
+}): React.ReactNode {
   const rows = usePromptOverlayGap()
   return rows > 0 ? (
     <Box position="absolute" top={0} right={0} width={width} height={rows}
-      backgroundColor="composerSidebarBackground" borderStyle="single" borderLeft
+      backgroundColor={backgroundColor} borderStyle="single" borderLeft
       borderRight={false} borderTop={false} borderBottom={false}
       borderLeftDimColor={!isLit} borderLeftColor={isLit ? 'suggestion' : undefined} />
   ) : null

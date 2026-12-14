@@ -63,9 +63,10 @@ export function createModRemoteUIControl(options: {
   const paneState = (runtime: ModsRuntime): SDKControlUIPanesResponse => {
     const state = runtime.ui.paneState()
     return {
-      panes: state.panes.map(({closeOnEscape, holdToasts, ...pane}) => ({...pane,
+      panes: state.panes.map(({closeOnEscape, holdToasts, backgroundColor, ...pane}) => ({...pane,
         ...(closeOnEscape ? {close_on_escape: true as const} : {}),
         ...(holdToasts ? {hold_toasts: true as const} : {}),
+        ...(backgroundColor === undefined ? {} : {background_color: backgroundColor}),
       })),
       shown_id: state.shownId, focused_id: state.focusedId, focus_requested_id: state.focusRequestedId,
     }

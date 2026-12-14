@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'bun:test'
-import { canvasTabMods, closeCanvasTab, isSelfFramedModTree, modColor, modStyle, safeModLink } from './Mods'
+import { canvasTabMods, closeCanvasTab, isSelfFramedModTree, modColor, modPaneBackground, modStyle, safeModLink } from './Mods'
 
 describe('Mods drawing', () => {
   it('takes terminal colour names, hex and rgb, and drops anything else', () => {
@@ -95,5 +95,12 @@ describe('Mods visual parity helpers', () => {
     expect(isSelfFramedModTree({ type: 'Box', props: { borderStyle: 'round' }, children: [] })).toBe(true)
     expect(isSelfFramedModTree({ type: 'Box', props: {}, children: [{ type: 'Text', children: ['plain'] }] })).toBe(false)
     expect(isSelfFramedModTree(null)).toBe(false)
+  })
+  it('resolves modPaneBackground for transparent, CSS colors, and unknown theme keys', () => {
+    expect(modPaneBackground('transparent')).toBe('transparent')
+    expect(modPaneBackground('#112233')).toBe('#112233')
+    expect(modPaneBackground('cyan')).toBe('var(--mod-cyan, #1b7c83)')
+    expect(modPaneBackground('composerSidebarBackground')).toBeUndefined()
+    expect(modPaneBackground(undefined)).toBeUndefined()
   })
 })
