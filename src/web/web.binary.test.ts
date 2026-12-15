@@ -3826,8 +3826,13 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       expect(await dock.textContent()).toContain('Which storage backend should we use?')
       expect(await dock.textContent()).not.toContain('"questions"')
 
+      expect(await dock.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+
       const otherInput = dock.locator('.aq-in')
-      await otherInput.fill('Bun SQLite 3 with WAL')
+      await otherInput.fill('Bun SQLite 3')
+      await otherInput.press('Shift+Enter')
+      await otherInput.pressSequentially('with WAL')
+      await dock.getByText('Which storage backend should we use?').waitFor()
       await otherInput.press('Enter')
 
       await dock.getByText('Which capabilities do you need?').waitFor({ timeout: 10_000 })
@@ -3838,7 +3843,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       const feed = page.locator('.feed')
       await showing(feed.getByText('ASK_ANSWERED:').waitFor({ timeout: 30_000 }), feed)
       const reply = (await feed.locator('.msg.assistant').last().textContent()) ?? ''
-      expect(reply).toContain('"Which storage backend should we use?"="Bun SQLite 3 with WAL"')
+      expect(reply).toContain('"Which storage backend should we use?"="Bun SQLite 3\nwith WAL"')
       expect(reply).toContain('"Which capabilities do you need?"="Audit log, Custom S3 backup"')
 
       const card = feed.locator('.toolcard', { hasText: 'AskUserQuestion' }).last()

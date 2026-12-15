@@ -2043,7 +2043,7 @@ export function App() {
   )
   modAnswer.current = async (id, request) => {
     const text = draftsRef.current[id] ?? ''
-    const box = id === view ? document.querySelector<HTMLTextAreaElement>('.composer textarea') : null
+    const box = id === view ? document.querySelector<HTMLTextAreaElement>('.cbox textarea') : null
     const cursor = Math.min(box?.selectionStart ?? text.length, text.length)
     switch (request.subtype) {
       case 'ui_prompt_read':
@@ -2118,7 +2118,7 @@ export function App() {
     typed.current = undefined
     const mine = ++lastEdit.current
     const at = () => {
-      const box = document.querySelector<HTMLTextAreaElement>('.composer textarea')
+      const box = document.querySelector<HTMLTextAreaElement>('.cbox textarea')
       return Math.min(box?.selectionStart ?? draft.length, draft.length)
     }
     const send = () => {
@@ -2134,7 +2134,7 @@ export function App() {
             const text = res.text
             // The caret goes in with the text: a frame later could land after the person's next edit.
             flushSync(() => setDrafts(d => (d[view] === draft ? { ...d, [view]: text } : d)))
-            const box = document.querySelector<HTMLTextAreaElement>('.composer textarea')
+            const box = document.querySelector<HTMLTextAreaElement>('.cbox textarea')
             const caret = typeof res.cursor === 'number' ? res.cursor : text.length
             if (box?.value === text) box.setSelectionRange(caret, caret)
           }
@@ -2168,7 +2168,7 @@ export function App() {
       : undefined
   const takeModRow = (row: ModRow) => {
     if (!view) return
-    const box = document.querySelector<HTMLTextAreaElement>('.composer textarea')
+    const box = document.querySelector<HTMLTextAreaElement>('.cbox textarea')
     // The rows are for the token the edit that asked for them ended in.
     const cursor = Math.min(modBox?.end ?? draft.length, draft.length)
     const from = Math.min(modBox?.start ?? cursor, cursor)

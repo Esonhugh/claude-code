@@ -358,6 +358,11 @@ describe('AskUserQuestion helpers and AskDock rendering', () => {
         'Which capabilities?': { multi: ['Audit log'] },
       }).summary,
     ).toBe('Storage: Postgres · Features: Audit log')
+    const multiline = buildAskQuestionPayload(input, [q1], {
+      'Which backend?': { single: '__other__', otherText: '  line 1\nline 2  ' },
+    })
+    expect(multiline.updatedInput?.answers).toEqual({ 'Which backend?': 'line 1\nline 2' })
+    expect(multiline.summary).toBe('line 1 line 2')
   })
 
   it('renders AskUserQuestion interactive dock in English and Chinese and falls back when questions are absent', () => {
@@ -372,6 +377,8 @@ describe('AskUserQuestion helpers and AskDock rendering', () => {
     )
     expect(enHtml).toContain('class="askdock askq"')
     expect(enHtml).toContain('Which backend?')
+    expect(enHtml).toContain('<textarea')
+    expect(enHtml).toContain('class="aq-txt"')
     expect(enHtml).toContain('class="aq-in"')
     expect(enHtml).toContain('Other')
     expect(enHtml).not.toContain('Allow once')

@@ -1522,7 +1522,7 @@ function AskQuestionDock({
   const [drafts, setDrafts] = useState<Record<string, QuestionDraft>>({})
   const titleId = useId()
   const dockRef = useRef<HTMLDivElement>(null)
-  const otherRef = useRef<HTMLInputElement>(null)
+  const otherRef = useRef<HTMLTextAreaElement>(null)
 
   const q = questions[Math.min(step, questions.length - 1)]!
   const multi = !!q.multiSelect
@@ -1538,6 +1538,13 @@ function AskQuestionDock({
     setSel(0)
     setDrafts({})
   }, [approval.requestId])
+
+  useLayoutEffect(() => {
+    const el = otherRef.current
+    if (!el) return
+    el.style.height = '0px'
+    el.style.height = `${Math.min(el.scrollHeight, 108)}px`
+  }, [draft?.otherText, step])
 
   useDockFocus(dockRef, approval.requestId, questions[0]?.options.length ? '.opt2' : '.aq-in')
 
@@ -1597,7 +1604,7 @@ function AskQuestionDock({
 
   const decline = () => {
     onAnswer('deny', { message: 'The user declined to answer the questions.' })
-    setTimeout(() => document.querySelector<HTMLTextAreaElement>('.main .composer textarea, .composer textarea')?.focus())
+    setTimeout(() => document.querySelector<HTMLTextAreaElement>('.main .cbox textarea, .cbox textarea')?.focus())
   }
 
   useDockKey(dockRef, (e, target) => {
@@ -1641,10 +1648,10 @@ function AskQuestionDock({
   })
 
   const onFieldKey =
-    (patchFor: (v: string) => Partial<QuestionDraft>, blurRow?: boolean) =>
-    (e: KeyboardEvent<HTMLInputElement>) => {
+    (patchFor: (v: string) => Partial<QuestionDraft>, multiLine?: boolean, blurRow?: boolean) =>
+    (e: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
       if (e.nativeEvent.isComposing || e.keyCode === 229) return
-      if (e.key === 'Enter') {
+      if (e.key === 'Enter' && (!multiLine || !e.shiftKey)) {
         e.preventDefault()
         submitOrAdvance(updateDraft(patchFor(e.currentTarget.value)))
       } else if (e.key === 'Escape') {
@@ -1700,8 +1707,10 @@ function AskQuestionDock({
               <button type="button" key={opt.label} {...rowProps(i, chosen)} onClick={() => pickOption(i)}>
                 <span className="k">{i + 1}</span>
                 <span className="aq-mark" aria-hidden="true">{mark(chosen)}</span>
-                <b className="aq-lbl">{opt.label}</b>
-                {opt.description && <span className="aq-desc" title={opt.description}>{opt.description}</span>}
+                <span className="aq-txt">
+                  <b className="aq-lbl">{opt.label}</b>
+                  {opt.description && <span className="aq-desc">{opt.description}</span>}
+                </span>
               </button>
             )
           })}
@@ -1724,9 +1733,9 @@ function AskQuestionDock({
             <span className="k">{otherIdx + 1}</span>
             <span className="aq-mark" aria-hidden="true">{mark(multi ? !!draft?.otherChecked : otherSelected)}</span>
             {q.options.length > 0 && <b className="aq-lbl">{t('aqOther')}</b>}
-            <input
+            <textarea
               ref={otherRef}
-              type="text"
+              rows={1}
               className="aq-in"
               value={draft?.otherText ?? ''}
               placeholder={t('aqOtherPh')}
@@ -1737,7 +1746,7 @@ function AskQuestionDock({
                 if (!multi && draft?.single !== '__other__') updateDraft({ single: '__other__' })
               }}
               onChange={e => updateDraft(otherPatch(e.target.value))}
-              onKeyDown={onFieldKey(otherPatch, true)}
+              onKeyDown={onFieldKey(otherPatch, true, true)}
             />
           </div>
         </div>

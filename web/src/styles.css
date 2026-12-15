@@ -592,11 +592,9 @@ body.nosess .col-drag.right, body.art .col-drag.right, body:not(.art) .col-drag.
   .composer { padding-bottom: max(10px, env(safe-area-inset-bottom, 0px)) }
   .meta, .teambar, .feed, .composer { padding-left: 16px; padding-right: 16px }
 }
-.compact-mark { max-width: var(--col); width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 8px }
-.compact-mark .rule { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12.5px }
+.compact-mark { max-width: var(--col); width: 100%; margin: 0 auto; display: flex; flex-direction: column; align-items: center; gap: 4px }
+.compact-mark .rule { display: flex; align-items: center; gap: 10px; color: var(--muted); width: 100%; font-size: 12px }
 .compact-mark .rule::before, .compact-mark .rule::after { content: ""; flex: 1; border-top: 1px dashed var(--line) }
-.compact-mark { align-items: center; gap: 4px }
-.compact-mark .rule { width: 100%; font-size: 12px }
 .compact-mark .think { font-size: 12px }
 .compact-mark .think[open] { align-self: stretch }
 .compact-mark .cm-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center }
@@ -1185,18 +1183,17 @@ body.proj .main, body.proj .side, body.proj .artview, body.proj #panel-btn { dis
 .pv-chat .feed { padding: 16px 18px; gap: 14px }
 .pv-chat .composer { padding: 6px 18px 12px }
 .pv-head { display: flex; align-items: center; gap: 8px; padding: 0 12px 0 18px; height: 44px; border-bottom: 1px solid var(--line); font-size: 12.5px; color: var(--muted); min-width: 0; flex: none }
-.pv-head b { color: var(--fg); font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0 }
+.pv-head b { color: var(--fg); font-size: 13.5px; font-weight: 600; flex: 0 1 auto; max-width: 60%; min-width: 64px }
 .pv-head .chip { flex: none } .pv-head .sp { margin-left: auto }
 .pv-head-actions { display: flex; align-items: center; gap: 8px }
 /* A narrow column cuts the folder chip before the project name, then the name; the buttons stay. */
-.pv-head b { flex: 0 1 auto; max-width: 60%; min-width: 64px }
 .pv-head > :not(b):not(.chip.mono):not(.pv-crumb) { flex: none }
 .pv-chat .status-line { flex-wrap: wrap; row-gap: 2px }
 .pv-head .ib, .pv-tabs-bar .ib { border: 0; background: transparent; color: var(--muted); width: 28px; height: 28px; border-radius: 6px; display: grid; place-items: center; cursor: pointer; flex: none; font-size: 14px; padding: 0 }
 .pv-head .ib:hover, .pv-tabs-bar .ib:hover { background: var(--sunken); color: var(--fg) } .pv-head .ib:disabled, .pv-tabs-bar .ib:disabled { opacity: .35; cursor: default; background: transparent }
 .pv-crumb { display: flex; align-items: center; gap: 6px; min-width: 0 }
 .pv-crumb button { border: 0; background: transparent; padding: 0; font: inherit; font-weight: 600; color: var(--fg); cursor: pointer; white-space: nowrap }
-.pv-crumb span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); min-width: 0 }
+.pv-crumb span { color: var(--muted) }
 .pv-side { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid var(--line); background: var(--surface); position: relative }
 .pv-tab-pane:not([hidden]) { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0 }
 .pv-side .feed { padding: 16px 24px; gap: 14px }
@@ -1205,8 +1202,8 @@ body.proj .main, body.proj .side, body.proj .artview, body.proj #panel-btn { dis
 .pv-drag:hover, .pv-drag.on, .pv-drag:focus-visible { background: color-mix(in srgb, var(--accent) 25%, transparent) }
 .pjcard { border: 1px solid var(--line); background: var(--surface); border-radius: 10px; padding: 8px 12px; display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; gap: 2px 10px; align-items: center; text-align: left; width: 100%; font: inherit; color: var(--fg); cursor: pointer }
 .pjcard:hover { border-color: var(--accent) } .pjcard[aria-current="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset }
-.pjcard .tt { font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-.pjcard .sm { grid-column: 2 / 4; color: var(--muted); font-size: 12px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.pjcard .tt { font-weight: 500 }
+.pjcard .sm { grid-column: 2 / 4; color: var(--muted); font-size: 12px }
 .pjcard .mt { grid-column: 2 / 4; color: var(--muted); font-size: 11.5px; font-family: var(--f-mono); font-variant-numeric: tabular-nums }
 .pjcard .bar { grid-column: 2 / 4; height: 4px; margin-top: 3px }
 .pjbadge { font-size: 11px; padding: 0 7px; border-radius: 999px; background: var(--sunken); color: var(--muted); white-space: nowrap }
@@ -1217,7 +1214,7 @@ body.proj .main, body.proj .side, body.proj .artview, body.proj #panel-btn { dis
 .tasklink { position: relative; display: inline-flex; align-items: center; gap: 6px; max-width: 100%; font-size: 13.5px; color: var(--muted); white-space: nowrap }
 .tasklink .g { font-family: var(--f-mono); color: var(--accent) }
 .tl-chip { display: inline-flex; align-items: center; gap: 6px; min-width: 0; height: 24px; border: 1px solid transparent; border-radius: 999px; background: var(--accent-soft); padding: 0 10px 0 8px; font: inherit; font-size: 12.5px; font-weight: 500; color: var(--accent); cursor: pointer }
-.tl-chip .tt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.pv-crumb span, .pjcard :is(.tt, .sm), .tl-chip .tt { min-width: 0 }
 .tl-chip:hover, .tl-chip[aria-current="true"] { border-color: var(--accent) }
 .tl-card { position: fixed; z-index: 20; width: max-content; min-width: min(240px, var(--tl-width)); max-width: min(420px, var(--tl-width)); max-height: min(16rem, 40dvh, var(--tl-space)); padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: 0 6px 20px rgb(0 0 0 / .12); color: var(--fg); font-size: 12.5px; flex-direction: column; gap: 4px; white-space: normal }
 .tl-card:not([hidden]) { display: flex }
@@ -1275,7 +1272,6 @@ body.proj .main, body.proj .side, body.proj .artview, body.proj #panel-btn { dis
 @media (max-width: 760px) { .pv-tabs-bar > .menu-btn { margin-left: 8px } }
 @media (min-width: 761px) { .pv-side .pv-head .menu-btn, .pv-side .pv-tabs-bar .menu-btn { display: none } }
 /* Every sidebar row keeps a fixed lead slot (live/unread dot, ⌗, folder caret) so titles line up across sections and states. */
-.history .sess .t .lead { display: inline-block; width: 12px; margin-right: 6px; text-align: center; vertical-align: middle; line-height: 1 }
 .history .sess .t .lead > * { margin-right: 0 }
 .history .proj-t { padding: 4px 8px }
 
@@ -1319,18 +1315,18 @@ body.proj .main, body.proj .side, body.proj .artview, body.proj #panel-btn { dis
 /* Grows to its content so the details panel scrolls it, instead of shrinking and clipping it. */
 .mod-pane { flex-shrink: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); overflow: hidden }
 .mod-pane > header { display: flex; gap: 8px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--line) }
-.mod-pane > header b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px }
+.mod-pane > header b { font-size: 13px }
 .mod-pane > header .btn { padding: 2px 8px; font-size: 12px }
 .mod-pane > .mod-view, .mod-pane > .note { padding: 8px 10px }
 .mod-pane.self-framed { border: 0; border-radius: 0; background: transparent }
 .mod-pane.self-framed > header { justify-content: flex-end; padding: 0 2px 4px; border-bottom: 0 }
 .mod-pane.self-framed > .mod-view { padding: 0 }
-.mod-band-wrap { position: relative; max-width: var(--col); width: 100%; margin: 0 auto }
+.mod-band-wrap { position: relative }
 .mod-band-toggle { position: absolute; top: 0; right: 2px; z-index: 2; border: 0; background: transparent; color: var(--muted); font-family: var(--f-mono); font-size: 11.5px; line-height: 1.45; padding: 0 3px; border-radius: 3px; opacity: .78 }
 .mod-band-toggle:hover { opacity: 1; background: var(--sunken); color: var(--fg) }
-.mod-band-collapsed { display: flex; justify-content: flex-end; max-width: var(--col); width: 100%; margin: 0 auto; padding-bottom: 2px }
+.mod-band-collapsed { display: flex; justify-content: flex-end; padding-bottom: 2px }
 .mod-band-collapsed .mod-band-toggle { position: static }
-.mod-band { max-width: var(--col); width: 100%; margin: 0 auto }
+.mod-band-wrap, .mod-band-collapsed, .mod-band { max-width: var(--col); width: 100%; margin: 0 auto }
 .mod-band:not(:empty) { padding: 0; border: 0; background: transparent }
 .mod-band .mod-svg { display: block; width: 100%; height: auto }
 .mod-placed { max-width: var(--col); width: 100%; margin: 6px auto }
@@ -1345,36 +1341,18 @@ body.proj .main, body.proj .side, body.proj .artview, body.proj #panel-btn { dis
   --sunken: var(--mod-glass-sunken, color-mix(in srgb, var(--bg) 68%, transparent));
   --line: color-mix(in srgb, var(--fg) 16%, transparent);
 }
-.app.has-mod-backdrop .sessions,
-.app.has-mod-backdrop .side,
-.app.has-mod-backdrop .pv-side,
-.app.has-mod-backdrop .meta,
-.app.has-mod-backdrop .side-tabs-bar,
-.app.has-mod-backdrop .pv-tabs-bar,
-.app.has-mod-backdrop .teambar {
-  background: var(--mod-glass-bg, color-mix(in srgb, var(--surface) 60%, transparent));
+.app.has-mod-backdrop :is(.sessions, .side, .pv-side, .meta, .side-tabs-bar, .pv-tabs-bar, .teambar, .composer, .cbox, .pop, .dialog > div, .ctx-menu) {
   backdrop-filter: blur(var(--mod-glass-blur, 16px));
   -webkit-backdrop-filter: blur(var(--mod-glass-blur, 16px));
+}
+.app.has-mod-backdrop :is(.sessions, .side, .pv-side, .meta, .side-tabs-bar, .pv-tabs-bar, .teambar) {
+  background: var(--mod-glass-bg, color-mix(in srgb, var(--surface) 60%, transparent));
 }
 .app.has-mod-backdrop .main { background: var(--mod-glass-main-bg, transparent) }
 .app.has-mod-backdrop .feed { background: transparent }
-.app.has-mod-backdrop .composer {
-  background: var(--mod-glass-bg, color-mix(in srgb, var(--bg) 55%, transparent));
-  backdrop-filter: blur(var(--mod-glass-blur, 16px));
-  -webkit-backdrop-filter: blur(var(--mod-glass-blur, 16px));
-}
-.app.has-mod-backdrop .cbox {
-  background: var(--mod-glass-box-bg, var(--mod-glass-bg, color-mix(in srgb, var(--surface) 64%, transparent)));
-  backdrop-filter: blur(var(--mod-glass-blur, 16px));
-  -webkit-backdrop-filter: blur(var(--mod-glass-blur, 16px));
-}
-.app.has-mod-backdrop .pop,
-.app.has-mod-backdrop .dialog > div,
-.app.has-mod-backdrop .ctx-menu {
-  background: var(--mod-glass-pop-bg, rgba(16, 20, 32, 0.92));
-  backdrop-filter: blur(var(--mod-glass-blur, 16px));
-  -webkit-backdrop-filter: blur(var(--mod-glass-blur, 16px));
-}
+.app.has-mod-backdrop .composer { background: var(--mod-glass-bg, color-mix(in srgb, var(--bg) 55%, transparent)) }
+.app.has-mod-backdrop .cbox { background: var(--mod-glass-box-bg, var(--mod-glass-bg, color-mix(in srgb, var(--surface) 64%, transparent))) }
+.app.has-mod-backdrop :is(.pop, .dialog > div, .ctx-menu) { background: var(--mod-glass-pop-bg, rgba(16, 20, 32, 0.92)) }
 .mod-canvas-view { flex: 1; min-height: 0 }
 .canvas-tabs { display: flex; gap: 2px; padding: 6px 10px 0; border-bottom: 1px solid var(--line); background: var(--surface); overflow-x: auto }
 .canvas-tabs button { border: 1px solid transparent; border-bottom: 0; background: none; padding: 4px 10px; font-size: 12.5px; border-radius: 6px 6px 0 0; color: var(--muted); white-space: nowrap }
@@ -1403,7 +1381,7 @@ body.proj .main, body.proj .side, body.proj .artview, body.proj #panel-btn { dis
 .chev-svg { display: block; flex: none; color: var(--muted); transition: transform .14s ease }
 .chev-svg.open { transform: rotate(90deg) }
 .sb-h .caret, .proj-t .caret { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px }
-.history .sess .t .lead { display: inline-flex; align-items: center; justify-content: center; width: 12px; height: 12px; margin-right: 6px; vertical-align: -1.5px }
+.history .sess .t .lead { display: inline-flex; align-items: center; justify-content: center; width: 12px; height: 12px; margin-right: 6px; vertical-align: -1.5px; line-height: 1 }
 .sess-ico { width: 12px; height: 12px; color: var(--muted); opacity: .78; display: block }
 
 /* Editable right sidebar new-tab picker */
@@ -1414,7 +1392,6 @@ body.proj .main, body.proj .side, body.proj .artview, body.proj #panel-btn { dis
 .nt-item { border: 0; background: transparent; text-align: left; padding: 7px 9px; border-radius: 7px; display: flex; align-items: center; gap: 9px; width: 100%; font: inherit; font-size: 13px; color: var(--fg) }
 .nt-item:hover { background: var(--sunken) }
 .nt-ico { width: 18px; text-align: center; color: var(--muted); font-family: var(--f-mono); font-size: 12px; flex: none }
-.nt-lbl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .nt-item .count { font-size: 11px; background: var(--sunken); border-radius: 999px; padding: 0 6px; color: var(--muted) }
 .nt-open { font-size: 11px; color: var(--muted); flex: none }
 
@@ -1426,7 +1403,7 @@ body.proj .main, body.proj .side, body.proj .artview, body.proj #panel-btn { dis
 .web-term-slot:not([hidden]) { display: flex; flex-direction: column; flex: 1; min-height: 0 }
 .web-term { display: flex; flex-direction: column; gap: 8px; flex: 1; min-height: 0 }
 .web-term-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap }
-.web-term-cwd { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--muted) }
+.web-term-cwd { font-size: 11.5px; color: var(--muted) }
 .web-term-bar .btn { padding: 2px 8px; font-size: 11.5px }
 .web-term-wrap { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 240px; cursor: text }
 .web-term-screen { flex: 1; min-height: 240px; margin: 0; overflow: auto; cursor: text }
@@ -1441,28 +1418,39 @@ body.proj .main, body.proj .side, body.proj .artview, body.proj #panel-btn { dis
 .memlist button.skill-group-h:hover { background: var(--sunken); color: var(--fg) }
 .memlist button.skill-group-h > .cnt { margin-left: auto; font-size: 11px; font-family: var(--f-mono); color: var(--muted) }
 
-.askdock.askq { padding: 8px 12px; gap: 6px }
-.askdock.askq .opts2 { gap: 2px }
-.askq-tabs, .aq-foot, .aq-acts, .aq-hm { display: flex; align-items: center; gap: 6px; flex-wrap: wrap }
-.aq-foot { justify-content: space-between } .aq-acts { margin-left: auto }
+.askq { padding: 8px 12px; gap: 6px; width: 100%; max-height: min(56vh, 420px); overflow: hidden }
+.askq .opts2 { gap: 2px }
+.askq .ahead { align-items: flex-start }
+.askq .ahead > small { flex: 0 1 auto; max-width: 34% }
+.askq-tabs, .aq-foot, .aq-acts, .aq-hm { display: flex; align-items: center; gap: 6px }
+.askq-tabs { overflow-x: auto; scrollbar-width: none; flex: none }
+.aq-foot, .aq-acts, .aq-hm { flex-wrap: wrap }
+.aq-hm, .aq-txt, .aq-in, .nt-lbl, .web-term-cwd, .mod-pane > header b { flex: 1 }
+.askq, .aq-hm, .aq-h, .aq-txt, .aq-in, .nt-lbl, .web-term-cwd, .mod-pane > header b { min-width: 0 }
+.aq-h, .aq-txt, .aq-in, .aq-pre { overflow-wrap: anywhere }
+.aq-h, .aq-txt { white-space: pre-line }
+.pv-head b, .pv-crumb span, .pjcard :is(.tt, .sm), .tl-chip .tt, .mod-pane > header b, .nt-lbl, .web-term-cwd, .askq .ahead > small, .aq-tab > span:last-child, .aq-chip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.aq-foot { justify-content: space-between; flex: none }
+.aq-acts { margin-left: auto }
 .aq-acts .btn { padding: 3px 10px; font-size: 12px }
-.aq-tab { border: 1px solid var(--line); background: var(--bg); border-radius: 999px; padding: 2px 9px; display: inline-flex; align-items: center; gap: 5px }
+.aq-tab { border: 1px solid var(--line); background: var(--bg); border-radius: 999px; padding: 2px 9px; display: inline-flex; align-items: center; gap: 5px; flex: none; max-width: 200px }
+.aq-tab > span:last-child, .aq-chip { max-width: 180px }
 .aq-tab .k { font-family: var(--f-mono); font-size: 11px }
-.aq-tab, .aq-chip, .aq-hint, .aq-desc, .aq-skip { font-size: 12px; color: var(--muted) }
+.aq-tab, .aq-chip, .aq-hint, .aq-desc, .aq-skip, .aq-in::placeholder, .aq-pre { font-size: 12px }
+.aq-tab, .aq-chip, .aq-hint, .aq-desc, .aq-skip, .aq-in::placeholder { color: var(--muted) }
 .aq-chip { padding: 1px 7px }
 .aq-tab.done:not([aria-selected="true"]) { color: var(--ok); border-color: var(--ok) }
 .aq-tab[aria-selected="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--fg) }
-.aq-h { font-size: 13.5px; line-height: 1.35; overflow-wrap: anywhere }
+.askq b.aq-h { flex: 1 1 auto; font-size: 13.5px; line-height: 1.35; max-height: 16vh; overflow-y: auto }
 .aq-body, .aq-prew { display: flex; flex-direction: column; gap: 5px }
-.askdock.askq .opt2 { flex-wrap: nowrap; gap: 8px; padding: 4px 8px; min-height: 28px; line-height: 1.3; border-radius: 6px }
-.askdock.askq .opt2 .k { flex: none }
-.aq-mark { font-size: 12px; color: var(--accent); line-height: 1; flex: none }
-.aq-lbl, .aq-desc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-.aq-lbl { font-weight: 500; font-size: 13px; flex: none; max-width: 45% }
-.aq-desc, .aq-in { flex: 1; min-width: 0 }
-.askdock.askq .opt2.chosen:not([aria-selected="true"]) { background: var(--accent-soft); border-color: var(--line) }
-.askdock.askq .opt2:focus-visible, .aq-tab:focus-visible { border-color: var(--accent) }
-.aq-in { border: 0; background: transparent; color: var(--fg); font: inherit; font-size: 13px; line-height: 1.3; padding: 0; outline: none }
-.aq-in::placeholder { color: var(--muted); font-size: 12px }
+.aq-body { min-height: 0; overflow-y: auto }
+.askq .opt2 { align-items: baseline; flex-wrap: nowrap; gap: 8px; padding: 4px 8px; min-height: 28px; line-height: 1.35; border-radius: 6px }
+.askq .opt2 .k, .aq-mark, .aq-other .aq-lbl { flex: none }
+.aq-mark { font-size: 12px; color: var(--accent); line-height: 1 }
+.aq-lbl { font-weight: 500; font-size: 13px }
+.aq-lbl + .aq-desc { margin-left: 8px }
+.askq .opt2.chosen:not([aria-selected="true"]) { background: var(--accent-soft); border-color: var(--line) }
+.askq .opt2:focus-visible, .aq-tab:focus-visible { border-color: var(--accent) }
+.askq .aq-in { border: 0; border-radius: 0; background: transparent; color: var(--fg); font: inherit; font-size: 13px; line-height: 1.35; height: auto; padding: 0; margin: 0; outline: none; resize: none; overflow-y: auto; max-height: 108px }
 .aq-notes { width: 100%; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); font: inherit; font-size: 12.5px; padding: 4px 8px }
-.aq-pre { margin: 0; background: var(--sunken); border: 1px solid var(--line); border-radius: 6px; padding: 6px 9px; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 22vh; overflow: auto }
+.aq-pre { margin: 0; background: var(--sunken); border: 1px solid var(--line); border-radius: 6px; padding: 6px 9px; white-space: pre-wrap; max-height: 18vh; overflow: auto }
