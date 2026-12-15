@@ -1522,7 +1522,7 @@ function AskQuestionDock({
   const [drafts, setDrafts] = useState<Record<string, QuestionDraft>>({})
   const titleId = useId()
   const dockRef = useRef<HTMLDivElement>(null)
-  const otherRef = useRef<HTMLTextAreaElement>(null)
+  const otherRef = useRef<HTMLInputElement>(null)
 
   const q = questions[Math.min(step, questions.length - 1)]!
   const multi = !!q.multiSelect
@@ -1595,7 +1595,10 @@ function AskQuestionDock({
     }
   }
 
-  const decline = () => onAnswer('deny', { message: 'The user declined to answer the questions.' })
+  const decline = () => {
+    onAnswer('deny', { message: 'The user declined to answer the questions.' })
+    setTimeout(() => document.querySelector<HTMLTextAreaElement>('.main .composer textarea, .composer textarea')?.focus())
+  }
 
   useDockKey(dockRef, (e, target) => {
     if (target?.closest?.('.aq-acts, .askq-tabs') && (e.key === 'Enter' || e.key === ' ')) return
@@ -1638,10 +1641,10 @@ function AskQuestionDock({
   })
 
   const onFieldKey =
-    (patchFor: (v: string) => Partial<QuestionDraft>, multiLine?: boolean, blurRow?: boolean) =>
-    (e: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+    (patchFor: (v: string) => Partial<QuestionDraft>, blurRow?: boolean) =>
+    (e: KeyboardEvent<HTMLInputElement>) => {
       if (e.nativeEvent.isComposing || e.keyCode === 229) return
-      if (e.key === 'Enter' && (!multiLine || !e.shiftKey)) {
+      if (e.key === 'Enter') {
         e.preventDefault()
         submitOrAdvance(updateDraft(patchFor(e.currentTarget.value)))
       } else if (e.key === 'Escape') {
@@ -1657,6 +1660,14 @@ function AskQuestionDock({
     : undefined
   const otherSelected = multi ? !!draft?.otherChecked : !q.options.length || draft?.single === '__other__'
   const mark = (on: boolean) => (multi ? (on ? '☑' : '☐') : on ? '●' : '○')
+  const otherPatch = (v: string): Partial<QuestionDraft> =>
+    multi ? { otherText: v, otherChecked: !!v.trim() } : { single: '__other__', otherText: v }
+  const rowProps = (idx: number, chosen: boolean, extra = '') => ({
+    className: `opt2${chosen ? ' chosen' : ''}${extra}`,
+    role: (multi ? 'checkbox' : 'option') as 'checkbox' | 'option',
+    'aria-checked': multi ? chosen : undefined,
+    'aria-selected': multi ? undefined : sel === idx,
+  })
 
   return (
     <div className="askdock askq" role="dialog" aria-labelledby={titleId} ref={dockRef}>
@@ -1686,30 +1697,17 @@ function AskQuestionDock({
           {q.options.map((opt, i) => {
             const chosen = multi ? (draft?.multi ?? []).includes(opt.label) : draft?.single === opt.label
             return (
-              <button
-                type="button"
-                key={opt.label}
-                className={`opt2 aq-opt${chosen ? ' chosen' : ''}`}
-                role={multi ? 'checkbox' : 'option'}
-                aria-checked={multi ? chosen : undefined}
-                aria-selected={multi ? undefined : sel === i}
-                onClick={() => pickOption(i)}
-              >
+              <button type="button" key={opt.label} {...rowProps(i, chosen)} onClick={() => pickOption(i)}>
                 <span className="k">{i + 1}</span>
                 <span className="aq-mark" aria-hidden="true">{mark(chosen)}</span>
-                <span className="aq-main">
-                  <b>{opt.label}</b>
-                  {opt.description && <span className="aq-desc">{opt.description}</span>}
-                </span>
+                <b className="aq-lbl">{opt.label}</b>
+                {opt.description && <span className="aq-desc" title={opt.description}>{opt.description}</span>}
               </button>
             )
           })}
           <div
-            className={`opt2 aq-opt aq-other${otherSelected ? ' chosen' : ''}`}
+            {...rowProps(otherIdx, otherSelected, ' aq-other')}
             tabIndex={0}
-            role={multi ? 'checkbox' : 'option'}
-            aria-checked={multi ? !!draft?.otherChecked : undefined}
-            aria-selected={multi ? undefined : sel === otherIdx}
             onClick={() => activateOther(true)}
             onKeyDown={e => {
               if (e.target !== e.currentTarget) return
@@ -1723,14 +1721,12 @@ function AskQuestionDock({
               }
             }}
           >
-            <div className="aq-oh">
-              <span className="k">{otherIdx + 1}</span>
-              <span className="aq-mark" aria-hidden="true">{mark(multi ? !!draft?.otherChecked : otherSelected)}</span>
-              <b>{t('aqOther')}</b>
-            </div>
-            <textarea
+            <span className="k">{otherIdx + 1}</span>
+            <span className="aq-mark" aria-hidden="true">{mark(multi ? !!draft?.otherChecked : otherSelected)}</span>
+            {q.options.length > 0 && <b className="aq-lbl">{t('aqOther')}</b>}
+            <input
               ref={otherRef}
-              rows={1}
+              type="text"
               className="aq-in"
               value={draft?.otherText ?? ''}
               placeholder={t('aqOtherPh')}
@@ -1740,11 +1736,8 @@ function AskQuestionDock({
                 setSel(otherIdx)
                 if (!multi && draft?.single !== '__other__') updateDraft({ single: '__other__' })
               }}
-              onChange={e => {
-                const v = e.target.value
-                updateDraft(multi ? { otherText: v, otherChecked: !!v.trim() } : { single: '__other__', otherText: v })
-              }}
-              onKeyDown={onFieldKey(v => (multi ? { otherText: v, otherChecked: !!v.trim() } : { single: '__other__', otherText: v }), true, true)}
+              onChange={e => updateDraft(otherPatch(e.target.value))}
+              onKeyDown={onFieldKey(otherPatch, true)}
             />
           </div>
         </div>
@@ -1763,11 +1756,12 @@ function AskQuestionDock({
           </div>
         )}
       </div>
-      <div className="aq-acts">
-        <button type="button" className="btn aq-skip" onClick={decline}>
-          {t('aqSkip')}
-        </button>
-        <div className="aq-ar">
+      <div className="aq-foot">
+        <span className="afoot">{t('askKeys', { n: String(Math.min(rowCount, 9)) })}</span>
+        <div className="aq-acts">
+          <button type="button" className="btn aq-skip" onClick={decline}>
+            {t('aqSkip')}
+          </button>
           {questions.length > 1 && step > 0 && (
             <button type="button" className="btn" onClick={() => goStep(step - 1)}>
               {t('back')}
@@ -1782,9 +1776,6 @@ function AskQuestionDock({
             {allAnswered || questions.length === 1 ? t('aqSub') : t('aqNext')}
           </button>
         </div>
-      </div>
-      <div className="afoot">
-        <span>{t('askKeys', { n: String(Math.min(rowCount, 9)) })}</span>
       </div>
     </div>
   )

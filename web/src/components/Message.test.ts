@@ -347,8 +347,8 @@ describe('decisionText', () => {
 
   it('shows recorded answer summaries and localized AskUserQuestion skip badges', () => {
     expect(decisionText({ toolName: 'AskUserQuestion', choice: 'allow', summary: 'Custom SQLite WAL' }, t)).toBe('Custom SQLite WAL')
-    expect(decisionText({ toolName: 'AskUserQuestion', choice: 'deny' }, t)).toBe('Skipped')
-    expect(decisionText({ toolName: 'AskUserQuestion', choice: 'deny' }, tZh)).toBe('已跳过')
+    expect(decisionText({ toolName: 'AskUserQuestion', choice: 'deny' }, t)).toBe('Dismissed')
+    expect(decisionText({ toolName: 'AskUserQuestion', choice: 'deny' }, tZh)).toBe('已忽略')
     expect(decisionText({ toolName: 'Bash', choice: 'deny' }, t)).toBe('Denied')
   })
 })

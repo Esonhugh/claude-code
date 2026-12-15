@@ -1441,23 +1441,28 @@ body.proj .main, body.proj .side, body.proj .artview, body.proj #panel-btn { dis
 .memlist button.skill-group-h:hover { background: var(--sunken); color: var(--fg) }
 .memlist button.skill-group-h > .cnt { margin-left: auto; font-size: 11px; font-family: var(--f-mono); color: var(--muted) }
 
-.askq-tabs, .aq-acts, .aq-ar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap }
-.aq-acts { justify-content: space-between; gap: 8px } .aq-ar { margin-left: auto }
-.aq-tab { border: 1px solid var(--line); background: var(--bg); color: var(--muted); border-radius: 999px; padding: 3px 10px; font-size: 12px; display: inline-flex; align-items: center; gap: 6px }
+.askdock.askq { padding: 8px 12px; gap: 6px }
+.askdock.askq .opts2 { gap: 2px }
+.askq-tabs, .aq-foot, .aq-acts, .aq-hm { display: flex; align-items: center; gap: 6px; flex-wrap: wrap }
+.aq-foot { justify-content: space-between } .aq-acts { margin-left: auto }
+.aq-acts .btn { padding: 3px 10px; font-size: 12px }
+.aq-tab { border: 1px solid var(--line); background: var(--bg); border-radius: 999px; padding: 2px 9px; display: inline-flex; align-items: center; gap: 5px }
 .aq-tab .k { font-family: var(--f-mono); font-size: 11px }
+.aq-tab, .aq-chip, .aq-hint, .aq-desc, .aq-skip { font-size: 12px; color: var(--muted) }
+.aq-chip { padding: 1px 7px }
 .aq-tab.done:not([aria-selected="true"]) { color: var(--ok); border-color: var(--ok) }
 .aq-tab[aria-selected="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--fg) }
-.aq-hm { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; min-width: 0 }
-.aq-chip { font-size: 11.5px; padding: 1px 8px; color: var(--muted) }
-.aq-h { font-size: 14px; overflow-wrap: anywhere } .aq-hint, .aq-desc { font-size: 12px; color: var(--muted); overflow-wrap: anywhere }
-.aq-body, .aq-main, .aq-prew { display: flex; flex-direction: column }
-.aq-body { gap: 8px } .aq-prew { gap: 6px } .aq-main { gap: 1px; min-width: 0; flex: 1 } .aq-main b { font-weight: 500 }
-.askdock .aq-opt { align-items: flex-start }
-.aq-opt.chosen:not([aria-selected="true"]) { background: var(--accent-soft); border-color: var(--line) }
-.aq-opt:focus-visible, .aq-tab:focus-visible { border-color: var(--accent) }
-.aq-mark { font-size: 12px; color: var(--accent); line-height: 1.5; flex: none }
-.askdock .aq-other { flex-direction: column; align-items: stretch; gap: 6px } .aq-oh { display: flex; gap: 10px; align-items: center }
-.aq-in, .aq-notes { width: 100%; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); font: inherit; font-size: 13px; padding: 6px 9px }
-.aq-in { resize: vertical; min-height: 34px }
-.aq-pre { margin: 0; background: var(--sunken); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 24vh; overflow: auto }
-.aq-skip { color: var(--muted) }
+.aq-h { font-size: 13.5px; line-height: 1.35; overflow-wrap: anywhere }
+.aq-body, .aq-prew { display: flex; flex-direction: column; gap: 5px }
+.askdock.askq .opt2 { flex-wrap: nowrap; gap: 8px; padding: 4px 8px; min-height: 28px; line-height: 1.3; border-radius: 6px }
+.askdock.askq .opt2 .k { flex: none }
+.aq-mark { font-size: 12px; color: var(--accent); line-height: 1; flex: none }
+.aq-lbl, .aq-desc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.aq-lbl { font-weight: 500; font-size: 13px; flex: none; max-width: 45% }
+.aq-desc, .aq-in { flex: 1; min-width: 0 }
+.askdock.askq .opt2.chosen:not([aria-selected="true"]) { background: var(--accent-soft); border-color: var(--line) }
+.askdock.askq .opt2:focus-visible, .aq-tab:focus-visible { border-color: var(--accent) }
+.aq-in { border: 0; background: transparent; color: var(--fg); font: inherit; font-size: 13px; line-height: 1.3; padding: 0; outline: none }
+.aq-in::placeholder { color: var(--muted); font-size: 12px }
+.aq-notes { width: 100%; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); font: inherit; font-size: 12.5px; padding: 4px 8px }
+.aq-pre { margin: 0; background: var(--sunken); border: 1px solid var(--line); border-radius: 6px; padding: 6px 9px; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 22vh; overflow: auto }

@@ -379,9 +379,10 @@ describe('AskUserQuestion helpers and AskDock rendering', () => {
     const zhHtml = renderToStaticMarkup(
       react.createElement(AskDock, { approval: askApproval, more: 0, t: tZh, onAnswer: () => {} }),
     )
-    expect(zhHtml).toContain('其他（自定义输入）')
+    expect(zhHtml).toContain('其他')
     expect(zhHtml).toContain('输入自定义回答…')
-    expect(zhHtml).toContain('跳过并在输入框说明')
+    expect(zhHtml).toContain('Dismiss')
+    expect(zhHtml).toContain('下一个')
 
     const malformed = {
       requestId: 'r2',
