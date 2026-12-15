@@ -542,6 +542,54 @@ describe('reduce', () => {
     })
   })
 
+  it('forwards updatedInput answers, annotations, decline message, and decision summary for AskUserQuestion', () => {
+    const input = {
+      questions: [
+        { question: 'Which DB?', header: 'DB', options: [{ label: 'Postgres', description: '' }, { label: 'Redis', description: '' }], multiSelect: false },
+      ],
+    }
+    const approval = fold([
+      {
+        type: 'control_request',
+        request_id: 'rq1',
+        request: { subtype: 'can_use_tool', tool_name: 'AskUserQuestion', input, tool_use_id: 'tuq1' },
+      },
+    ]).approvals[0]!
+
+    const updatedInput = {
+      ...input,
+      answers: { 'Which DB?': 'Custom SQLite WAL' },
+      annotations: { 'Which DB?': { notes: 'local first' } },
+    }
+    expect(permissionResponse(approval, 'allow', { updatedInput, summary: 'Custom SQLite WAL' })).toEqual({
+      type: 'control_response',
+      response: {
+        subtype: 'success',
+        request_id: 'rq1',
+        response: { behavior: 'allow', updatedInput },
+      },
+    })
+    expect(
+      permissionResponse(approval, 'deny', { message: 'The user declined to answer the questions.' }),
+    ).toEqual({
+      type: 'control_response',
+      response: {
+        subtype: 'success',
+        request_id: 'rq1',
+        response: {
+          behavior: 'deny',
+          message: 'The user declined to answer the questions.',
+          interrupt: true,
+        },
+      },
+    })
+    expect(answerApproval(fold([]), approval, 'allow', 'Custom SQLite WAL').decisions.tuq1).toEqual({
+      toolName: 'AskUserQuestion',
+      choice: 'allow',
+      summary: 'Custom SQLite WAL',
+    })
+  })
+
   it('records models, context usage, mode changes and cost', () => {
     const state = fold([
       { type: 'system', subtype: 'init', model: 'claude-opus-5-5', permissionMode: 'default' },

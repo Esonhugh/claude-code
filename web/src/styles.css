@@ -441,7 +441,7 @@ h1, h2, h3 { text-wrap: balance; margin: 0 }
 .steps > summary .sdot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--ok) }
 .steps > summary .sdot.bad { background: var(--bad) }
 .steps > summary .sdot.run { background: var(--accent) }
-.toolcard .tdec { font-size: 11.5px; color: var(--muted); white-space: nowrap }
+.toolcard .tdec { font-size: 11.5px; color: var(--muted); white-space: nowrap; max-width: min(220px, 38vw); overflow: hidden; text-overflow: ellipsis }
 .steps > summary .sd.bad { color: var(--bad) }
 .new-below { position: sticky; bottom: 10px; align-self: center; z-index: 5; border: 1px solid var(--line); background: var(--surface); color: var(--fg); border-radius: 999px; padding: 5px 14px; font: inherit; font-size: 12.5px; cursor: pointer; box-shadow: 0 4px 14px rgb(0 0 0 / .1) }
 .uquote { margin-bottom: 6px; padding-left: 9px; border-left: 3px solid color-mix(in srgb, var(--accent) 55%, var(--line)); color: var(--muted); font-size: 12.5px; white-space: pre-wrap; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden }
@@ -1440,3 +1440,24 @@ body.proj .main, body.proj .side, body.proj .artview, body.proj #panel-btn { dis
 .memlist button.skill-group-h:first-child { margin-top: 0 }
 .memlist button.skill-group-h:hover { background: var(--sunken); color: var(--fg) }
 .memlist button.skill-group-h > .cnt { margin-left: auto; font-size: 11px; font-family: var(--f-mono); color: var(--muted) }
+
+.askq-tabs, .aq-acts, .aq-ar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap }
+.aq-acts { justify-content: space-between; gap: 8px } .aq-ar { margin-left: auto }
+.aq-tab { border: 1px solid var(--line); background: var(--bg); color: var(--muted); border-radius: 999px; padding: 3px 10px; font-size: 12px; display: inline-flex; align-items: center; gap: 6px }
+.aq-tab .k { font-family: var(--f-mono); font-size: 11px }
+.aq-tab.done:not([aria-selected="true"]) { color: var(--ok); border-color: var(--ok) }
+.aq-tab[aria-selected="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--fg) }
+.aq-hm { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; min-width: 0 }
+.aq-chip { font-size: 11.5px; padding: 1px 8px; color: var(--muted) }
+.aq-h { font-size: 14px; overflow-wrap: anywhere } .aq-hint, .aq-desc { font-size: 12px; color: var(--muted); overflow-wrap: anywhere }
+.aq-body, .aq-main, .aq-prew { display: flex; flex-direction: column }
+.aq-body { gap: 8px } .aq-prew { gap: 6px } .aq-main { gap: 1px; min-width: 0; flex: 1 } .aq-main b { font-weight: 500 }
+.askdock .aq-opt { align-items: flex-start }
+.aq-opt.chosen:not([aria-selected="true"]) { background: var(--accent-soft); border-color: var(--line) }
+.aq-opt:focus-visible, .aq-tab:focus-visible { border-color: var(--accent) }
+.aq-mark { font-size: 12px; color: var(--accent); line-height: 1.5; flex: none }
+.askdock .aq-other { flex-direction: column; align-items: stretch; gap: 6px } .aq-oh { display: flex; gap: 10px; align-items: center }
+.aq-in, .aq-notes { width: 100%; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); font: inherit; font-size: 13px; padding: 6px 9px }
+.aq-in { resize: vertical; min-height: 34px }
+.aq-pre { margin: 0; background: var(--sunken); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 24vh; overflow: auto }
+.aq-skip { color: var(--muted) }

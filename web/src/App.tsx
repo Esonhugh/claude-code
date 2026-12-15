@@ -66,6 +66,7 @@ import { initialLang, type Lang, saveLang, translate } from './i18n'
 import {
   type Approval,
   type ApprovalChoice,
+  type ApprovalExtra,
   controlRequest,
   currentTodos,
   MOD_ANSWERS,
@@ -1896,11 +1897,14 @@ export function App() {
     request(id, REQUEST_PREFIX.interrupt, { subtype: 'interrupt' })
   }
 
-  const answer = (id: string, approval: Approval, choice: ApprovalChoice) => {
-    send(id, permissionResponse(approval, choice))
-    dispatch({ type: 'chat', id, action: { type: 'answered', approval, choice } })
+  const answer = (id: string, approval: Approval, choice: ApprovalChoice, extra?: ApprovalExtra) => {
+    send(id, permissionResponse(approval, choice, extra))
+    dispatch({ type: 'chat', id, action: { type: 'answered', approval, choice, summary: extra?.summary } })
     // "Deny and tell Claude what to do": the answer goes in the input box.
-    if (choice === 'deny') document.querySelector<HTMLTextAreaElement>('.cbox textarea')?.focus()
+    if (choice === 'deny') {
+      const sel = approval.agentId ? '.pv-side .cbox textarea, .cbox textarea' : '.cbox textarea'
+      document.querySelector<HTMLTextAreaElement>(sel)?.focus()
+    }
   }
 
   const changeMode = (id: string, mode: string) => {
@@ -2556,13 +2560,14 @@ export function App() {
                   questions: Array.isArray(approval.input.questions) ? approval.input.questions : [],
                 }}
               >
-                {() => (
+                {p => (
                   <AskDock
                     approval={approval}
                     more={chat.approvals.length - 1}
                     cwd={chat.cwd ?? chat.workDir}
                     t={t}
-                    onAnswer={choice => answer(view, approval, choice)}
+                    questionsOverride={p.questions}
+                    onAnswer={(choice, extra) => answer(view, approval, choice, extra)}
                   />
                 )}
               </ModSite>
@@ -2851,7 +2856,7 @@ export function App() {
             onModel={model => changeModel(view, model)}
             onEffort={effort => changeEffort(view, effort)}
             onContextWindow={tokens => changeContextWindow(view, tokens)}
-            onAnswer={(approval, choice) => answer(view, approval, choice)}
+            onAnswer={(approval, choice, extra) => answer(view, approval, choice, extra)}
             onSettings={() => setProjectDialog(project)}
             onStopTask={taskId => requestAsync(view, REQUEST_PREFIX.stopTask, { subtype: 'stop_task', task_id: taskId })}
             onSendTask={async (taskId, text, pick) => {

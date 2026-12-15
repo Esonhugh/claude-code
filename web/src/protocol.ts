@@ -102,7 +102,19 @@ export type Approval = {
 }
 
 /** The user's answer to an approval, shown where the request was. */
-export type Decision = { toolName: string; choice: ApprovalChoice; rules?: string; scope?: 'session' | 'project' | 'user' }
+export type Decision = {
+  toolName: string
+  choice: ApprovalChoice
+  rules?: string
+  scope?: 'session' | 'project' | 'user'
+  summary?: string
+}
+
+export type ApprovalExtra = {
+  updatedInput?: Record<string, unknown>
+  message?: string
+  summary?: string
+}
 
 /** `/goal` as `system/goal_state_changed` reports it. `checks`: reasons the condition was not met yet. */
 export type Goal = {
@@ -577,7 +589,12 @@ export function approvalRules(approval: Approval): { rules: string[]; directorie
 }
 
 /** Drops an answered approval and remembers the answer for its place in the chat. */
-export function answerApproval(state: ChatState, approval: Approval, choice: ApprovalChoice): ChatState {
+export function answerApproval(
+  state: ChatState,
+  approval: Approval,
+  choice: ApprovalChoice,
+  summary?: string,
+): ChatState {
   const added = approvalRules(approval)
   const rules = choice === 'always' ? [...added.rules, ...added.directories].join(', ') : ''
   return {
@@ -589,6 +606,7 @@ export function answerApproval(state: ChatState, approval: Approval, choice: App
         choice,
         ...(rules && { rules }),
         ...(choice === 'always' && { scope: approvalScope(approval) }),
+        ...(summary && { summary }),
       },
     },
   }
@@ -1643,19 +1661,20 @@ export type ApprovalChoice = 'allow' | 'always' | 'deny'
 export function permissionResponse(
   approval: Approval,
   choice: ApprovalChoice,
+  extra?: ApprovalExtra,
 ): Json {
   const response =
     choice === 'deny'
       ? {
           behavior: 'deny',
-          message: 'The user denied this tool use.',
+          message: extra?.message ?? 'The user denied this tool use.',
           // The session's own tool: the turn stops, like the TUI's "No", so the
           // user's next message says what to do instead. A worker's goes on.
           ...(!approval.agentId && { interrupt: true }),
         }
       : {
           behavior: 'allow',
-          updatedInput: approval.input,
+          updatedInput: extra?.updatedInput ?? approval.input,
           ...(choice === 'always' && approvalUpdates(approval).length
             ? { updatedPermissions: approvalUpdates(approval) }
             : {}),

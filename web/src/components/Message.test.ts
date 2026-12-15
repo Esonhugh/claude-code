@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import { translate } from '../i18n'
 import { type Block, type ChatState, initialState, type Item, type ModelOption, reduce } from '../protocol'
-import { imageTarget, joinTurns, modelName, quotePrompt, relativeTo, splitQuote, stepActions, turnSegments } from './Message'
+import { decisionText, imageTarget, joinTurns, modelName, quotePrompt, relativeTo, splitQuote, stepActions, turnSegments } from './Message'
 
 const models: ModelOption[] = [
   {
@@ -338,5 +338,17 @@ describe('reply quotes', () => {
     expect(splitQuote('see\n> not leading\n\nx')).toEqual({ rest: 'see\n> not leading\n\nx' })
     // Only a quote, nothing typed after it: not a reply.
     expect(splitQuote('> only\n\n')).toEqual({ rest: '> only\n\n' })
+  })
+})
+
+describe('decisionText', () => {
+  const t = (key: Parameters<typeof translate>[1], vars?: Record<string, string>) => translate('en', key, vars)
+  const tZh = (key: Parameters<typeof translate>[1], vars?: Record<string, string>) => translate('zh-Hans', key, vars)
+
+  it('shows recorded answer summaries and localized AskUserQuestion skip badges', () => {
+    expect(decisionText({ toolName: 'AskUserQuestion', choice: 'allow', summary: 'Custom SQLite WAL' }, t)).toBe('Custom SQLite WAL')
+    expect(decisionText({ toolName: 'AskUserQuestion', choice: 'deny' }, t)).toBe('Skipped')
+    expect(decisionText({ toolName: 'AskUserQuestion', choice: 'deny' }, tZh)).toBe('已跳过')
+    expect(decisionText({ toolName: 'Bash', choice: 'deny' }, t)).toBe('Denied')
   })
 })

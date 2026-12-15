@@ -24,6 +24,46 @@ export function toolMessage(name: string, input: string): string | undefined {
   }
 }
 
+export type AskQuestionOption = { label: string; description?: string; preview?: string }
+export type AskQuestion = { question: string; header?: string; options: AskQuestionOption[]; multiSelect?: boolean }
+
+export function parseAskQuestions(raw: unknown): AskQuestion[] {
+  let obj = raw
+  if (typeof raw === 'string') {
+    try {
+      obj = JSON.parse(raw)
+    } catch {
+      return []
+    }
+  }
+  if (typeof obj !== 'object' || obj === null) return []
+  const list = (obj as { questions?: unknown }).questions
+  if (!Array.isArray(list)) return []
+  return list.flatMap(item => {
+    if (typeof item !== 'object' || item === null) return []
+    const q = item as Record<string, unknown>
+    if (typeof q.question !== 'string' || !q.question.trim()) return []
+    const options = Array.isArray(q.options)
+      ? q.options.flatMap(o => {
+          if (typeof o !== 'object' || o === null) return []
+          const opt = o as Record<string, unknown>
+          if (typeof opt.label !== 'string' || !opt.label.trim()) return []
+          return [{
+            label: opt.label,
+            ...(typeof opt.description === 'string' && opt.description ? { description: opt.description } : {}),
+            ...(typeof opt.preview === 'string' && opt.preview ? { preview: opt.preview } : {}),
+          }]
+        })
+      : []
+    return [{
+      question: q.question,
+      ...(typeof q.header === 'string' && q.header.trim() ? { header: q.header.trim() } : {}),
+      options,
+      ...(q.multiSelect === true ? { multiSelect: true } : {}),
+    }]
+  })
+}
+
 export function toolSummary(name: string, input: string): string {
   let parsed: unknown
   try {
@@ -33,6 +73,10 @@ export function toolSummary(name: string, input: string): string {
   }
   if (typeof parsed !== 'object' || parsed === null) return input
   const fields = parsed as Record<string, unknown>
+  if (name === 'AskUserQuestion') {
+    const qs = parseAskQuestions(fields)
+    if (qs.length) return qs.map(q => (q.header ? `${q.header}: ${q.question}` : q.question)).join(' · ')
+  }
   if (name === 'SendMessage' && typeof fields.to === 'string') {
     const about = [fields.summary, fields.message].find(v => typeof v === 'string' && v.trim()) as string | undefined
     return about ? `→ ${fields.to} · ${about.split('\n')[0]}` : `→ ${fields.to}`

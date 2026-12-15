@@ -40,7 +40,7 @@ import {
   workerItems,
   workerTaskNotes,
 } from '../projects'
-import { type Approval, type ApprovalChoice, type Block, type ChatState, currentTodos, initialState, type Item, type ModelOption, type ModPane, reduce, type TaskNote } from '../protocol'
+import { type Approval, type ApprovalChoice, type ApprovalExtra, type Block, type ChatState, currentTodos, initialState, type Item, type ModelOption, type ModPane, reduce, type TaskNote } from '../protocol'
 import type { HistoryEntry, SessionChat } from '../store'
 import { toolMessage } from '../tools'
 import type { HostRequest } from './BackgroundPanes'
@@ -386,7 +386,7 @@ function TaskPane({
   sent: SentMessage[]
   dropSent: (ids: string[]) => void
   onSend: () => void
-  onAnswer: (approval: Approval, choice: ApprovalChoice) => void
+  onAnswer: (approval: Approval, choice: ApprovalChoice, extra?: ApprovalExtra) => void
   /** The coordinator and the other tasks this box's `@` can address. */
   targets: MentionTarget[]
   picked: MentionTarget[]
@@ -472,7 +472,7 @@ function TaskPane({
             more={approvals.length - 1}
             cwd={task.worktree ?? project.cwd}
             t={t}
-            onAnswer={choice => onAnswer(approval, choice)}
+            onAnswer={(choice, extra) => onAnswer(approval, choice, extra)}
           />
         )}
         <ChatComposer
@@ -588,7 +588,7 @@ export function ProjectView({
   onModel: (model: string) => void
   onEffort: (effort: string) => void
   onContextWindow: (tokens: number | null) => void
-  onAnswer: (approval: Approval, choice: ApprovalChoice) => void
+  onAnswer: (approval: Approval, choice: ApprovalChoice, extra?: ApprovalExtra) => void
   onSettings: () => void
   /** Rejects when the coordinator is gone or refuses the stop. */
   onStopTask: (taskId: string) => Promise<unknown>
@@ -1339,7 +1339,7 @@ export function ProjectView({
               more={ownApprovals.length - 1}
               cwd={chat.cwd ?? chat.workDir}
               t={t}
-              onAnswer={choice => onAnswer(approval, choice)}
+              onAnswer={(choice, extra) => onAnswer(approval, choice, extra)}
             />
           )}
           <ChatComposer

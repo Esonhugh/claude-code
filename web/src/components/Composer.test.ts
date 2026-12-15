@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import * as react from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { translate } from '../i18n'
-import { contextWindowChoices, decoratedRuns, effectiveEffort, effortChoices, filterWebModels, formatWindow, InputBox, isValidCustomModel, matchApps, matchTargets, ModeButton, modelButtonLabel, ModelMenu, pinText, PlusMenu, shownModels } from './Composer'
+import { AskDock, buildAskQuestionPayload, contextWindowChoices, decoratedRuns, effectiveEffort, effortChoices, filterWebModels, formatWindow, InputBox, isValidCustomModel, matchApps, matchTargets, ModeButton, modelButtonLabel, ModelMenu, pinText, PlusMenu, resolveQuestionAnswer, shownModels } from './Composer'
 import { nextMode, offeredModes, type T } from './ui'
 
 ;(globalThis as { React?: unknown }).React ??= react
@@ -300,5 +300,98 @@ describe('ModeButton and PlusMenu i18n', () => {
 
     const zhHtml = renderToStaticMarkup(react.createElement(PlusMenu, { ...props, t: tZh }))
     expect(zhHtml).toContain('commit、review、test…')
+  })
+})
+
+describe('AskUserQuestion helpers and AskDock rendering', () => {
+  const q1 = {
+    header: 'Storage',
+    question: 'Which backend?',
+    options: [
+      { label: 'Postgres', description: 'Relational', preview: 'CREATE TABLE ...' },
+      { label: 'SQLite', description: 'Embedded' },
+    ],
+  }
+  const q2 = {
+    header: 'Features',
+    question: 'Which capabilities?',
+    options: [
+      { label: 'Audit log', description: 'Events' },
+      { label: 'Webhooks', description: 'Callbacks' },
+    ],
+    multiSelect: true,
+  }
+
+  it('resolves single-select, trimmed custom Other text, empty blocking, and multi-select combinations', () => {
+    expect(resolveQuestionAnswer(q1, { single: 'Postgres' })).toBe('Postgres')
+    expect(resolveQuestionAnswer(q1, { single: '__other__', otherText: '   ' })).toBe('')
+    expect(resolveQuestionAnswer(q1, { single: '__other__', otherText: '  Bun SQLite WAL  ' })).toBe('Bun SQLite WAL')
+    expect(resolveQuestionAnswer({ question: 'Why?', options: [] }, { otherText: '  free text  ' })).toBe('free text')
+    expect(
+      resolveQuestionAnswer(q2, { multi: ['Webhooks', 'Audit log'], otherChecked: true, otherText: '  Custom S3 backup  ' }),
+    ).toBe('Audit log, Webhooks, Custom S3 backup')
+    expect(resolveQuestionAnswer(q2, { multi: ['Audit log'], otherChecked: true, otherText: '   ' })).toBe('Audit log')
+  })
+
+  it('builds z.strictObject-compatible updatedInput, annotations, and clean summary', () => {
+    const input = { questions: [q1, q2], metadata: { source: 'plan' } }
+    const payload = buildAskQuestionPayload(input, [q1, q2], {
+      'Which backend?': { single: 'Postgres', notes: 'prefer pgvector' },
+      'Which capabilities?': { multi: ['Audit log'], otherChecked: true, otherText: 'Custom S3 backup' },
+    })
+    expect(payload.updatedInput).toEqual({
+      questions: [q1, q2],
+      metadata: { source: 'plan' },
+      answers: {
+        'Which backend?': 'Postgres',
+        'Which capabilities?': 'Audit log, Custom S3 backup',
+      },
+      annotations: {
+        'Which backend?': { preview: 'CREATE TABLE ...', notes: 'prefer pgvector' },
+      },
+    })
+    expect(Object.keys(payload.updatedInput!).sort()).toEqual(['annotations', 'answers', 'metadata', 'questions'])
+    expect(payload.summary).toBe('Storage: Postgres · Features: Audit log, Custom S3 back…')
+    expect(
+      buildAskQuestionPayload(input, [q1, q2], {
+        'Which backend?': { single: 'Postgres' },
+        'Which capabilities?': { multi: ['Audit log'] },
+      }).summary,
+    ).toBe('Storage: Postgres · Features: Audit log')
+  })
+
+  it('renders AskUserQuestion interactive dock in English and Chinese and falls back when questions are absent', () => {
+    const askApproval = {
+      requestId: 'r1',
+      toolName: 'AskUserQuestion',
+      input: { questions: [q1, q2] },
+      suggestions: [],
+    }
+    const enHtml = renderToStaticMarkup(
+      react.createElement(AskDock, { approval: askApproval, more: 0, t, onAnswer: () => {} }),
+    )
+    expect(enHtml).toContain('class="askdock askq"')
+    expect(enHtml).toContain('Which backend?')
+    expect(enHtml).toContain('class="aq-in"')
+    expect(enHtml).toContain('Other')
+    expect(enHtml).not.toContain('Allow once')
+
+    const zhHtml = renderToStaticMarkup(
+      react.createElement(AskDock, { approval: askApproval, more: 0, t: tZh, onAnswer: () => {} }),
+    )
+    expect(zhHtml).toContain('其他（自定义输入）')
+    expect(zhHtml).toContain('输入自定义回答…')
+    expect(zhHtml).toContain('跳过并在输入框说明')
+
+    const malformed = {
+      requestId: 'r2',
+      toolName: 'AskUserQuestion',
+      input: { bad: true },
+      suggestions: [],
+    }
+    const fallbackHtml = renderToStaticMarkup(
+      react.createElement(AskDock, { approval: malformed, more: 0, t, onAnswer: () => {} }),
+    )
+    expect(fallbackHtml).toContain('Allow once')
   })
 })

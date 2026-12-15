@@ -66,7 +66,7 @@ export type ChatAction =
   /** Send now: a queued message goes again under a new uuid. */
   | { type: 'requeue'; from: string; to: string }
   | { type: 'error'; text: string }
-  | { type: 'answered'; approval: Approval; choice: ApprovalChoice }
+  | { type: 'answered'; approval: Approval; choice: ApprovalChoice; summary?: string }
   | { type: 'recap'; away?: number }
   | { type: 'rewound'; userId: string; note: string }
   | { type: 'local'; patch: Parameters<typeof setLocal>[1] }
@@ -140,7 +140,7 @@ function reduceChat(state: ChatState, action: ChatAction): ChatState {
     case 'error':
       return addError(state, action.text)
     case 'answered':
-      return answerApproval(state, action.approval, action.choice)
+      return answerApproval(state, action.approval, action.choice, action.summary)
     case 'recap':
       return startRecap(state, action.away)
     case 'rewound':
