@@ -3208,6 +3208,61 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
     }
   }, 180_000)
 
+  it('queues /compact from the right sidebar Status pane while a turn is running', async () => {
+    const playwrightPath = Bun.spawnSync(['node', '-p', "require.resolve('playwright')"]).stdout.toString().trim()
+    const { chromium } = await import(playwrightPath)
+    const browser = await chromium.launch()
+    try {
+      const page = await (await browser.newContext({ locale: 'en-US', viewport: { width: 1440, height: 900 } })).newPage()
+      const errors: string[] = []
+      page.on('pageerror', (e: Error) => errors.push(e.message))
+      await page.goto(signInUrl)
+      await page.locator('.wl-hi').waitFor()
+
+      await page.getByLabel('Message', { exact: true }).fill('COMPACT_CTX_READY')
+      await page.getByLabel('Message', { exact: true }).press('Enter')
+      const input = page.locator('.main').getByLabel('Message', { exact: true })
+      await input.waitFor({ timeout: 30_000 })
+      await page.locator('.main .feed').getByText('CTX_READY_DONE').waitFor({ timeout: 30_000 })
+      const panel = page.locator('aside.side')
+      await panel.getByRole('tab', { name: 'Status' }).click()
+      const sidebarCompact = panel.locator('.status-pane .st-compact button', { hasText: '/compact now' })
+      await sidebarCompact.waitFor({ timeout: 30_000 })
+
+      // Start a held turn so chat.busy is true.
+      await input.fill('COMPACT_HOLD_TURN')
+      await input.press('Enter')
+      for (let i = 0; i < 100 && !promptsSeen.some(p => p.includes('COMPACT_HOLD_TURN')); i++) await Bun.sleep(100)
+      await page.locator('.main .stop-btn').waitFor({ timeout: 15_000 })
+
+      // Both top-bar and right-sidebar compact buttons stay enabled while a normal turn runs.
+      expect(await sidebarCompact.isDisabled()).toBe(false)
+      await page.locator('#ctx-chip').click()
+      const topCompact = page.locator('#ctxpop #do-compact')
+      await topCompact.waitFor()
+      expect(await topCompact.isDisabled()).toBe(false)
+      await page.keyboard.press('Escape')
+
+      // Clicking right-sidebar /compact queues it behind the running turn and prevents duplicates.
+      await sidebarCompact.click()
+      await page.locator('.main .msg.user.queued', { hasText: '/compact' }).waitFor({ timeout: 10_000 })
+      expect(await sidebarCompact.isDisabled()).toBe(true)
+      await page.locator('#ctx-chip').click()
+      expect(await page.locator('#ctxpop #do-compact').isDisabled()).toBe(true)
+      await page.keyboard.press('Escape')
+
+      // Releasing the running turn drains the queued /compact and marks compaction in the feed.
+      longGates.COMPACT!()
+      await page.locator('.main .feed .compact-mark').waitFor({ timeout: 30_000 })
+      await page.locator('.main .msg.user.queued').waitFor({ state: 'detached', timeout: 10_000 })
+      await page.locator('.main .composer button.send:not(.stop-btn)').waitFor({ timeout: 15_000 })
+      expect(await page.locator('.main .feed').textContent()).toContain('COMPACT_HOLD_DONE')
+      expect(errors).toEqual([])
+    } finally {
+      await browser.close()
+    }
+  }, 120_000)
+
   it('starts with an empty attachment, unarchives, drops uploads on delete and withdraws approvals when the server goes', async () => {
     const playwrightPath = Bun.spawnSync(['node', '-p', "require.resolve('playwright')"])
       .stdout.toString()
@@ -3769,61 +3824,6 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await page.locator('.ctxmenu').getByRole('menuitem', { name: /Branch session/ }).click()
       await page.locator('#sessions .history .sess', { hasText: 'Custom Branch (Branch)' }).waitFor({ timeout: 15_000 })
       await feed.getByText('FORK_FOLLOWUP_DONE').waitFor({ timeout: 15_000 })
-      expect(errors).toEqual([])
-    } finally {
-      await browser.close()
-    }
-  }, 120_000)
-
-  it('queues /compact from the right sidebar Status pane while a turn is running', async () => {
-    const playwrightPath = Bun.spawnSync(['node', '-p', "require.resolve('playwright')"]).stdout.toString().trim()
-    const { chromium } = await import(playwrightPath)
-    const browser = await chromium.launch()
-    try {
-      const page = await (await browser.newContext({ locale: 'en-US', viewport: { width: 1440, height: 900 } })).newPage()
-      const errors: string[] = []
-      page.on('pageerror', (e: Error) => errors.push(e.message))
-      await page.goto(signInUrl)
-      await page.locator('.wl-hi').waitFor()
-
-      await page.getByLabel('Message', { exact: true }).fill('COMPACT_CTX_READY')
-      await page.getByLabel('Message', { exact: true }).press('Enter')
-      const input = page.locator('.main').getByLabel('Message', { exact: true })
-      await input.waitFor({ timeout: 30_000 })
-      await page.locator('.main .feed').getByText('CTX_READY_DONE').waitFor({ timeout: 30_000 })
-      const panel = page.locator('aside.side')
-      await panel.getByRole('tab', { name: 'Status' }).click()
-      const sidebarCompact = panel.locator('.status-pane .st-compact button', { hasText: '/compact now' })
-      await sidebarCompact.waitFor({ timeout: 30_000 })
-
-      // Start a held turn so chat.busy is true.
-      await input.fill('COMPACT_HOLD_TURN')
-      await input.press('Enter')
-      for (let i = 0; i < 100 && !promptsSeen.some(p => p.includes('COMPACT_HOLD_TURN')); i++) await Bun.sleep(100)
-      await page.locator('.main .stop-btn').waitFor({ timeout: 15_000 })
-
-      // Both top-bar and right-sidebar compact buttons stay enabled while a normal turn runs.
-      expect(await sidebarCompact.isDisabled()).toBe(false)
-      await page.locator('#ctx-chip').click()
-      const topCompact = page.locator('#ctxpop #do-compact')
-      await topCompact.waitFor()
-      expect(await topCompact.isDisabled()).toBe(false)
-      await page.keyboard.press('Escape')
-
-      // Clicking right-sidebar /compact queues it behind the running turn and prevents duplicates.
-      await sidebarCompact.click()
-      await page.locator('.main .msg.user.queued', { hasText: '/compact' }).waitFor({ timeout: 10_000 })
-      expect(await sidebarCompact.isDisabled()).toBe(true)
-      await page.locator('#ctx-chip').click()
-      expect(await page.locator('#ctxpop #do-compact').isDisabled()).toBe(true)
-      await page.keyboard.press('Escape')
-
-      // Releasing the running turn drains the queued /compact and marks compaction in the feed.
-      longGates.COMPACT!()
-      await page.locator('.main .feed .compact-mark').waitFor({ timeout: 30_000 })
-      await page.locator('.main .msg.user.queued').waitFor({ state: 'detached', timeout: 10_000 })
-      await page.locator('.main .composer button.send:not(.stop-btn)').waitFor({ timeout: 15_000 })
-      expect(await page.locator('.main .feed').textContent()).toContain('COMPACT_HOLD_DONE')
       expect(errors).toEqual([])
     } finally {
       await browser.close()
