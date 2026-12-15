@@ -3,7 +3,7 @@ import { type AgentTask, isFinished } from '../agents'
 import { getPeers, getUsage, type Peer } from '../api'
 import { type Groups, usedPanes } from '../background'
 import { sessionFiles, tilde } from '../files'
-import type { Block, ModelOption, ModPane, Todo } from '../protocol'
+import { type Block, isCompactPending, type ModelOption, type ModPane, type Todo } from '../protocol'
 import type { SessionChat } from '../store'
 import { selectedTmuxTool, tmuxCall, type TmuxSelection } from '../tmux'
 import { type AgentInput, type AgentPick, AgentsTab, type AgentsView, agentTasks, WorkflowTab } from './Agents'
@@ -368,7 +368,7 @@ function StatusPane({
                 </small>
               )}
               {suggestCompact && (
-                <button type="button" className="btn" disabled={chat.busy} onClick={onCompact}>
+                <button type="button" className="btn" disabled={isCompactPending(chat)} onClick={onCompact}>
                   {t('compactNow')}
                 </button>
               )}

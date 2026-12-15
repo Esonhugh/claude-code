@@ -1592,12 +1592,14 @@ export function ContextChip({
   context,
   onOpen,
   onCompact,
+  compactDisabled,
 }: {
   t: T
   percent: number
   context?: ContextUsage
   onOpen: () => void
   onCompact?: () => void
+  compactDisabled?: boolean
 }) {
   const [open, setOpen] = useState(false)
   const [pos, setPos] = useState<{ top: number; left: number }>()
@@ -1694,6 +1696,7 @@ export function ContextChip({
                 className="btn primary"
                 type="button"
                 id="do-compact"
+                disabled={compactDisabled}
                 onClick={() => {
                   setOpen(false)
                   onCompact()

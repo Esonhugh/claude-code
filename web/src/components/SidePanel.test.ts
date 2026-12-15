@@ -92,13 +92,13 @@ describe('peerAddress', () => {
 })
 
 describe('Status compact button', () => {
-  const render = async (contextPercent: number | undefined, busy = false) => {
+  const render = async (contextPercent: number | undefined, busy = false, extra: Record<string, unknown> = {}) => {
     const react = await import('react')
     ;(globalThis as { React?: unknown }).React ??= react
     const { renderToStaticMarkup } = await import('react-dom/server')
     const { SidePanel } = await import('./SidePanel')
     const { initialState } = await import('../protocol')
-    const chat = { ...initialState, contextPercent, busy, mode: 'live' } as never
+    const chat = { ...initialState, contextPercent, busy, mode: 'live', ...extra } as never
     return renderToStaticMarkup(
       react.createElement(SidePanel, {
         t: (key => key) as T,
@@ -133,8 +133,15 @@ describe('Status compact button', () => {
     expect(await render(undefined)).not.toContain('compactNow')
   })
 
-  it('keeps the button but disables it while a turn runs', async () => {
-    expect(await render(80, true)).toMatch(/<button[^>]*disabled[^>]*>compactNow/)
+  it('keeps the button enabled while a normal turn runs so /compact can queue', async () => {
+    const html = await render(80, true, { items: [{ kind: 'user', id: 'u1', text: 'hello' }] })
+    expect(html).toContain('compactNow')
+    expect(html).not.toMatch(/<button[^>]*disabled[^>]*>compactNow/)
+  })
+
+  it('disables the button while /compact is queued or actively running', async () => {
+    expect(await render(80, true, { queued: [{ kind: 'user', id: 'q1', text: '/compact' }] })).toMatch(/<button[^>]*disabled[^>]*>compactNow/)
+    expect(await render(80, true, { items: [{ kind: 'user', id: 'u2', text: '/compact' }] })).toMatch(/<button[^>]*disabled[^>]*>compactNow/)
   })
 })
 
