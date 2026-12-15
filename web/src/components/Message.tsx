@@ -333,7 +333,8 @@ function DiffBody({
 
 /** "Allowed once" where an answered approval was asked. */
 export function decisionText(decision: Decision, t: T): string {
-  if (decision.choice === 'deny') return t('decisionDeny')
+  if (decision.summary) return decision.summary
+  if (decision.choice === 'deny') return t(decision.toolName === 'AskUserQuestion' ? 'aqSkipped' : 'decisionDeny')
   if (decision.choice === 'allow') return t('decisionAllow')
   const always = decision.scope === 'user' ? 'decisionAlwaysUser' : decision.scope === 'project' ? 'decisionAlwaysProject' : 'decisionAlways'
   return [t(always), decision.rules].filter(Boolean).join(' ')

@@ -79,7 +79,7 @@ Sessions start in ~/.claude/web/workspace and run with your local credentials an
 
 ![起始页](images/web-tour-start.png)
 
-**第 3 步：确认工具调用。** 需要你确认的工具调用从输入框上方弹出，写明 Claude 想运行什么命令、在哪个目录。按 `1`–`3` 直接选，或者 `↑` `↓` 加 `Enter`；`Esc` 拒绝。选“拒绝，并告诉 Claude 怎么做”后光标回到输入框，下一句话就是给它的说明。确认结果会留在对话里（例如“已允许一次”）。
+**第 3 步：确认工具调用。** 需要你确认的工具调用从输入框上方弹出，写明 Claude 想运行什么命令、在哪个目录。按 `1`–`3` 直接选，或者 `↑` `↓` 加 `Enter`；`Esc` 拒绝。选“拒绝，并告诉 Claude 怎么做”后光标回到输入框，下一句话就是给它的说明。确认结果会留在对话里（例如“已允许一次”）。当 Claude 通过 `AskUserQuestion` 提问时，输入框上方会直接展示单行选项、多题标签页、选项预览与备注，以及内联“其他”自定义输入框，回答后会把选择结果记在工具卡片上。
 
 ![审批](images/web-tour-approval.png)
 

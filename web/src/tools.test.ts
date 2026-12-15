@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { approvalText } from './tools'
+import { approvalText, parseAskQuestions, toolSummary } from './tools'
 
 describe('approvalText', () => {
   test('shows every line of a command, not only the first', () => {
@@ -14,5 +14,55 @@ describe('approvalText', () => {
 
   test('falls back to the summary for other tools', () => {
     expect(approvalText('WebFetch', JSON.stringify({ url: 'https://x.example', prompt: 'p' }))).toBe('https://x.example')
+  })
+})
+
+describe('parseAskQuestions and toolSummary for AskUserQuestion', () => {
+  test('parses valid questions with options, previews, and multiSelect flags', () => {
+    const questions = parseAskQuestions({
+      questions: [
+        {
+          header: 'Storage',
+          question: 'Which backend?',
+          options: [
+            { label: 'Postgres', description: 'Relational', preview: 'CREATE TABLE ...' },
+            { label: 'SQLite', description: 'Embedded' },
+          ],
+          multiSelect: false,
+        },
+        {
+          header: 'Open',
+          question: 'Any extra context?',
+          options: [],
+        },
+        { question: '' },
+      ],
+    })
+    expect(questions).toEqual([
+      {
+        header: 'Storage',
+        question: 'Which backend?',
+        options: [
+          { label: 'Postgres', description: 'Relational', preview: 'CREATE TABLE ...' },
+          { label: 'SQLite', description: 'Embedded' },
+        ],
+      },
+      {
+        header: 'Open',
+        question: 'Any extra context?',
+        options: [],
+      },
+    ])
+    expect(parseAskQuestions('not json')).toEqual([])
+  })
+
+  test('summarizes AskUserQuestion cleanly instead of dumping raw JSON', () => {
+    const raw = JSON.stringify({
+      questions: [
+        { header: 'Storage', question: 'Which DB?', options: [{ label: 'Postgres', description: '' }, { label: 'Redis', description: '' }] },
+        { question: 'Enable audit?', options: [{ label: 'Yes', description: '' }, { label: 'No', description: '' }] },
+      ],
+    })
+    expect(toolSummary('AskUserQuestion', raw)).toBe('Storage: Which DB? · Enable audit?')
   })
 })

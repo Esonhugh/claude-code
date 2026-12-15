@@ -581,9 +581,42 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
         } else if (/PREVIEW_URLS ([^"\\\s]+) ([^"\\\s]+)/.test(lastText)) {
           const [, dev, own] = /PREVIEW_URLS ([^"\\\s]+) ([^"\\\s]+)/.exec(lastText)!
           blocks = [{ type: 'text', text: `Dev server: ${dev} and this UI: ${own}` }]
+        } else if (lastBlocks.some(b => b.type === 'tool_result' && b.tool_use_id === 'toolu_ask_q')) {
+          const resultBlock = lastBlocks.find(b => b.type === 'tool_result' && b.tool_use_id === 'toolu_ask_q')
+          const rawContent = typeof resultBlock?.content === 'string' ? resultBlock.content : JSON.stringify(resultBlock?.content ?? '')
+          blocks = [{ type: 'text', text: `ASK_ANSWERED: ${rawContent}` }]
         } else if (lastBlocks.some(b => b.type === 'tool_result') && !lastText.includes('Request interrupted by user')) {
           // A tool's result continues the turn; a denied one that interrupted it arrives with the next prompt.
           blocks = [{ type: 'text', text: 'WEB_DONE' }]
+        } else if (lastText.includes('ASK_CUSTOM_Q')) {
+          blocks = [{
+            type: 'tool_use',
+            id: 'toolu_ask_q',
+            name: 'AskUserQuestion',
+            input: {
+              questions: [
+                {
+                  header: 'Storage',
+                  question: 'Which storage backend should we use?',
+                  options: [
+                    { label: 'Postgres', description: 'Managed relational store' },
+                    { label: 'Redis', description: 'In-memory key/value cache' },
+                  ],
+                  multiSelect: false,
+                },
+                {
+                  header: 'Features',
+                  question: 'Which capabilities do you need?',
+                  options: [
+                    { label: 'Audit log', description: 'Record security events' },
+                    { label: 'Webhooks', description: 'Deliver async notifications' },
+                  ],
+                  multiSelect: true,
+                },
+              ],
+            },
+          }]
+          stop = 'tool_use'
         } else if (lastText.includes('OPEN_TERMINAL_TWO')) {
           blocks = [{
             type: 'tool_use',
@@ -3829,6 +3862,63 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await browser.close()
     }
   }, 120_000)
+
+  it('answers AskUserQuestion with custom Other free-text and multi-select choices', async () => {
+    const playwrightPath = Bun.spawnSync(['node', '-p', "require.resolve('playwright')"])
+      .stdout.toString()
+      .trim()
+    const { chromium } = await import(playwrightPath)
+    const browser = await chromium.launch()
+    try {
+      const page = await (await browser.newContext({ locale: 'en-US' })).newPage()
+      const errors: string[] = []
+      page.on('pageerror', e => errors.push(e.message))
+      page.on('console', m => {
+        if (m.type() === 'error') errors.push(m.text())
+      })
+      await page.goto(signInUrl)
+      await page.locator('.wl-hi').waitFor()
+
+      const input = page.getByLabel('Message', { exact: true })
+      await input.fill('ASK_CUSTOM_Q')
+      await input.press('Enter')
+
+      const dock = page.locator('.askdock.askq')
+      await dock.waitFor({ timeout: 30_000 })
+      await dock.getByRole('tab', { name: /Storage/ }).waitFor()
+      await dock.getByRole('tab', { name: /Features/ }).waitFor()
+      expect(await dock.textContent()).toContain('Which storage backend should we use?')
+      expect(await dock.textContent()).not.toContain('"questions"')
+
+      expect(await dock.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+
+      const otherInput = dock.locator('.aq-in')
+      await otherInput.fill('Bun SQLite 3')
+      await otherInput.press('Shift+Enter')
+      await otherInput.pressSequentially('with WAL')
+      await dock.getByText('Which storage backend should we use?').waitFor()
+      await otherInput.press('Enter')
+
+      await dock.getByText('Which capabilities do you need?').waitFor({ timeout: 10_000 })
+      await dock.getByRole('checkbox', { name: /Audit log/ }).click()
+      await dock.locator('.aq-in').fill('Custom S3 backup')
+      await dock.locator('.aq-sub').click()
+
+      const feed = page.locator('.feed')
+      await showing(feed.getByText('ASK_ANSWERED:').waitFor({ timeout: 30_000 }), feed)
+      const reply = (await feed.locator('.msg.assistant').last().textContent()) ?? ''
+      expect(reply).toContain('"Which storage backend should we use?"="Bun SQLite 3\nwith WAL"')
+      expect(reply).toContain('"Which capabilities do you need?"="Audit log, Custom S3 backup"')
+
+      const card = feed.locator('.toolcard', { hasText: 'AskUserQuestion' }).last()
+      await card.waitFor({ timeout: 10_000 })
+      expect(await card.textContent()).toContain('Storage: Which storage backend should we use?')
+      expect(await card.locator('.tdec').textContent()).toContain('Storage: Bun SQLite 3 with WAL')
+      expect(errors).toEqual([])
+    } finally {
+      await browser.close()
+    }
+  }, 90_000)
 
   it.skipIf(process.platform === 'win32')('shuts down on SIGTERM and removes the lock', async () => {
     web.kill('SIGTERM')

@@ -16,9 +16,9 @@ import {
 import { agentCommands, filterCommands, moveSelection, paletteQuery, recallList, recallPrompt, type SlashCommand, typedInFull } from '../commands'
 import { type Daybreak, type HistoryScope, loadPromptHistory, recordPrompt } from '../api'
 import { formatBytes, mentionPath } from '../files'
-import { type Approval, type ApprovalChoice, approvalRules, approvalScope, approvalUpdates, type CodexAppMention, type ContextUsage, type Goal, type ModelOption, type PromptDecoration, type Todo } from '../protocol'
+import { type Approval, type ApprovalChoice, type ApprovalExtra, approvalRules, approvalScope, approvalUpdates, type CodexAppMention, type ContextUsage, type Goal, type ModelOption, type PromptDecoration, type Todo } from '../protocol'
 import { modColor } from './Mods'
-import { approvalText } from '../tools'
+import { approvalText, type AskQuestion, parseAskQuestions } from '../tools'
 import { modelName, modelOption } from './Message'
 import { FootMenu, modeOf, nextMode, offeredModes, SendIcon, type T } from './ui'
 
@@ -1390,6 +1390,406 @@ function approvalOptions(approval: Approval, t: T): { key: ApprovalChoice; label
   ]
 }
 
+export type QuestionDraft = {
+  single?: string
+  multi?: string[]
+  otherChecked?: boolean
+  otherText?: string
+  notes?: string
+}
+
+export function resolveQuestionAnswer(q: AskQuestion, draft?: QuestionDraft): string {
+  const custom = (draft?.otherText ?? '').trim()
+  if (q.multiSelect) {
+    const picked = q.options.map(o => o.label).filter(l => draft?.multi?.includes(l))
+    const values = draft?.otherChecked && custom ? [...picked, custom] : picked
+    return values.join(', ')
+  }
+  if (q.options.length === 0) return custom
+  if (draft?.single === '__other__') return custom
+  if (draft?.single && q.options.some(o => o.label === draft.single)) return draft.single
+  return ''
+}
+
+export function buildAskQuestionPayload(
+  input: Record<string, unknown>,
+  questions: AskQuestion[],
+  drafts: Record<string, QuestionDraft>,
+): ApprovalExtra {
+  const origList = Array.isArray(input.questions) ? input.questions : []
+  const keyOf = (q: AskQuestion, i: number) => {
+    const o = origList[i] as { question?: unknown } | undefined
+    return typeof o?.question === 'string' && o.question.trim() ? o.question : q.question
+  }
+  const answers: Record<string, string> = {}
+  const annotations: Record<string, { preview?: string; notes?: string }> = {}
+  const parts: string[] = []
+  questions.forEach((q, i) => {
+    const draft = drafts[q.question]
+    const ans = resolveQuestionAnswer(q, draft)
+    const key = keyOf(q, i)
+    if (ans) answers[key] = ans
+    parts.push(questions.length === 1 ? ans : `${q.header || q.question}: ${ans}`)
+    const opt = !q.multiSelect && ans && draft?.single !== '__other__' ? q.options.find(o => o.label === ans) : undefined
+    const notes = draft?.notes?.trim()
+    if (opt?.preview || notes) {
+      annotations[key] = { ...(opt?.preview && { preview: opt.preview }), ...(notes && { notes }) }
+    }
+  })
+  const clean = parts.join(' · ').replace(/\s+/g, ' ').trim()
+  const limit = questions.length === 1 ? 48 : 56
+  const summary = clean.length > limit ? `${clean.slice(0, limit - 1)}…` : clean
+  return {
+    updatedInput: { ...input, answers, ...(Object.keys(annotations).length && { annotations }) },
+    ...(summary && { summary }),
+  }
+}
+
+function dockHandlesKey(dock: HTMLElement | null, target: HTMLElement | null): boolean {
+  if (!dock || dock.closest('[hidden]')) return false
+  if (target?.closest?.('textarea, input, select, [contenteditable], .sessions, .side, .artview, .dialog, .workspace-files')) return false
+  const hit = target?.closest?.('.askdock')
+  if (hit && hit !== dock) return false
+  const inPv = !!dock.closest('.pv-side')
+  if (inPv && !target?.closest?.('.pv-side')) return false
+  return inPv || !target?.closest?.('.pv-side') || !document.querySelector('.pv-side .askdock:not([hidden])')
+}
+
+function nextPendingStep(questions: AskQuestion[], step: number, drafts: Record<string, QuestionDraft>): number {
+  const open = (item: AskQuestion) => !resolveQuestionAnswer(item, drafts[item.question])
+  const after = questions.findIndex((item, i) => i > step && open(item))
+  return after >= 0 ? after : questions.findIndex((item, i) => i !== step && open(item))
+}
+
+function useDockFocus(
+  dockRef: { current: HTMLDivElement | null },
+  requestId: string,
+  selector: string,
+  skip?: boolean,
+) {
+  useEffect(() => {
+    if (skip) return
+    const active = document.activeElement
+    if (!(active instanceof HTMLTextAreaElement) || active.value.trim()) return
+    dockRef.current?.querySelector<HTMLElement>(selector)?.focus()
+    return () => {
+      if (!document.activeElement || document.activeElement === document.body) active.focus()
+    }
+  }, [requestId, skip])
+}
+
+function useDockKey(
+  dockRef: { current: HTMLDivElement | null },
+  handler: (e: globalThis.KeyboardEvent, target: HTMLElement | null) => void,
+  skip?: boolean,
+) {
+  const ref = useRef(handler)
+  ref.current = handler
+  useEffect(() => {
+    if (skip) return
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.isComposing || e.keyCode === 229) return
+      const target = e.target as HTMLElement | null
+      if (dockHandlesKey(dockRef.current, target)) ref.current(e, target)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [skip])
+}
+
+function askMeta(approval: Approval, cwd: string | undefined, more: number, t: T): string {
+  const base = [approval.toolName, cwd].filter(Boolean).join(' · ')
+  return more > 0 ? `${base} · ${t('moreWaiting', { n: String(more) })}` : base
+}
+
+function AskQuestionDock({
+  approval,
+  questions,
+  more,
+  cwd,
+  t,
+  onAnswer,
+}: {
+  approval: Approval
+  questions: AskQuestion[]
+  more: number
+  cwd?: string
+  t: T
+  onAnswer: (choice: ApprovalChoice, extra?: ApprovalExtra) => void
+}) {
+  const [step, setStep] = useState(0)
+  const [sel, setSel] = useState(0)
+  const [drafts, setDrafts] = useState<Record<string, QuestionDraft>>({})
+  const titleId = useId()
+  const dockRef = useRef<HTMLDivElement>(null)
+  const otherRef = useRef<HTMLTextAreaElement>(null)
+
+  const q = questions[Math.min(step, questions.length - 1)]!
+  const multi = !!q.multiSelect
+  const hasPreview = !multi && q.options.some(o => !!o.preview)
+  const otherIdx = q.options.length
+  const rowCount = otherIdx + 1
+  const draft = drafts[q.question]
+  const currentAnswer = resolveQuestionAnswer(q, draft)
+  const allAnswered = questions.every(item => !!resolveQuestionAnswer(item, drafts[item.question]))
+
+  useEffect(() => {
+    setStep(0)
+    setSel(0)
+    setDrafts({})
+  }, [approval.requestId])
+
+  useLayoutEffect(() => {
+    const el = otherRef.current
+    if (!el) return
+    el.style.height = '0px'
+    el.style.height = `${Math.min(el.scrollHeight, 108)}px`
+  }, [draft?.otherText, step])
+
+  useDockFocus(dockRef, approval.requestId, questions[0]?.options.length ? '.opt2' : '.aq-in')
+
+  const updateDraft = (patch: Partial<QuestionDraft>): Record<string, QuestionDraft> => {
+    const next: Record<string, QuestionDraft> = { ...drafts, [q.question]: { ...drafts[q.question], ...patch } }
+    setDrafts(next)
+    return next
+  }
+
+  const goStep = (next: number) => {
+    setStep(next)
+    setSel(0)
+  }
+
+  const submitAll = (source: Record<string, QuestionDraft>) =>
+    onAnswer('allow', buildAskQuestionPayload(approval.input, questions, source))
+
+  const submitOrAdvance = (source: Record<string, QuestionDraft>) => {
+    if (!resolveQuestionAnswer(q, source[q.question])) {
+      const d = source[q.question]
+      if (sel === otherIdx || d?.single === '__other__' || d?.otherChecked || !q.options.length) otherRef.current?.focus()
+      return
+    }
+    const next = nextPendingStep(questions, step, source)
+    if (next >= 0) goStep(next)
+    else submitAll(source)
+  }
+
+  const pickOption = (i: number) => {
+    const opt = q.options[i]
+    if (!opt) return
+    setSel(i)
+    if (multi) {
+      const cur = draft?.multi ?? []
+      updateDraft({ multi: cur.includes(opt.label) ? cur.filter(x => x !== opt.label) : [...cur, opt.label] })
+      return
+    }
+    const next = updateDraft({ single: opt.label })
+    if (questions.length === 1 && !hasPreview) submitAll(next)
+    else if (!hasPreview && questions.length > 1) {
+      const nextStep = nextPendingStep(questions, step, next)
+      if (nextStep >= 0) goStep(nextStep)
+    }
+  }
+
+  const activateOther = (toggle = true) => {
+    setSel(otherIdx)
+    if (multi) {
+      const checked = toggle ? !draft?.otherChecked : true
+      updateDraft({ otherChecked: checked })
+      if (checked) setTimeout(() => otherRef.current?.focus())
+    } else {
+      updateDraft({ single: '__other__' })
+      setTimeout(() => otherRef.current?.focus())
+    }
+  }
+
+  const decline = () => {
+    onAnswer('deny', { message: 'The user declined to answer the questions.' })
+    setTimeout(() => document.querySelector<HTMLTextAreaElement>('.main .cbox textarea, .cbox textarea')?.focus())
+  }
+
+  useDockKey(dockRef, (e, target) => {
+    if (target?.closest?.('.aq-acts, .askq-tabs') && (e.key === 'Enter' || e.key === ' ')) return
+    const n = Number(e.key)
+    if (e.key >= '1' && e.key <= '9' && n >= 1 && n <= rowCount) {
+      e.preventDefault()
+      if (n <= q.options.length) pickOption(n - 1)
+      else activateOther(false)
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      setSel(s => moveSelection(s, e.key === 'ArrowDown' ? 1 : -1, rowCount))
+    } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && questions.length > 1) {
+      e.preventDefault()
+      goStep(moveSelection(step, e.key === 'ArrowRight' ? 1 : -1, questions.length))
+    } else if (e.key === ' ' && multi) {
+      e.preventDefault()
+      if (sel < q.options.length) pickOption(sel)
+      else activateOther(true)
+    } else if (e.key === 'Enter') {
+      e.preventDefault()
+      if (sel === otherIdx) {
+        const active = multi ? !!draft?.otherChecked : draft?.single === '__other__'
+        if (active && (draft?.otherText ?? '').trim()) submitOrAdvance(drafts)
+        else activateOther(false)
+      } else if (multi) {
+        if (currentAnswer) submitOrAdvance(drafts)
+        else pickOption(sel)
+      } else if (hasPreview) {
+        const opt = q.options[sel]
+        if (opt) submitOrAdvance(updateDraft({ single: opt.label }))
+      } else if (questions.length > 1 && allAnswered && draft?.single === q.options[sel]?.label) {
+        submitOrAdvance(drafts)
+      } else {
+        pickOption(sel)
+      }
+    } else if (e.key === 'Escape') {
+      e.preventDefault()
+      decline()
+    }
+  })
+
+  const onFieldKey =
+    (patchFor: (v: string) => Partial<QuestionDraft>, multiLine?: boolean, blurRow?: boolean) =>
+    (e: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      if (e.nativeEvent.isComposing || e.keyCode === 229) return
+      if (e.key === 'Enter' && (!multiLine || !e.shiftKey)) {
+        e.preventDefault()
+        submitOrAdvance(updateDraft(patchFor(e.currentTarget.value)))
+      } else if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        e.currentTarget.blur()
+        if (blurRow) dockRef.current?.querySelector<HTMLElement>('.aq-other')?.focus()
+      }
+    }
+
+  const previewOpt = hasPreview
+    ? (sel < q.options.length ? q.options[sel] : q.options.find(o => o.label === draft?.single) ?? q.options[0])
+    : undefined
+  const otherSelected = multi ? !!draft?.otherChecked : !q.options.length || draft?.single === '__other__'
+  const mark = (on: boolean) => (multi ? (on ? '☑' : '☐') : on ? '●' : '○')
+  const otherPatch = (v: string): Partial<QuestionDraft> =>
+    multi ? { otherText: v, otherChecked: !!v.trim() } : { single: '__other__', otherText: v }
+  const rowProps = (idx: number, chosen: boolean, extra = '') => ({
+    className: `opt2${chosen ? ' chosen' : ''}${extra}`,
+    role: (multi ? 'checkbox' : 'option') as 'checkbox' | 'option',
+    'aria-checked': multi ? chosen : undefined,
+    'aria-selected': multi ? undefined : sel === idx,
+  })
+
+  return (
+    <div className="askdock askq" role="dialog" aria-labelledby={titleId} ref={dockRef}>
+      {questions.length > 1 && (
+        <div className="askq-tabs" role="tablist">
+          {questions.map((item, i) => {
+            const done = !!resolveQuestionAnswer(item, drafts[item.question])
+            return (
+              <button type="button" role="tab" key={item.question} className={`aq-tab${done ? ' done' : ''}`} aria-selected={i === step} onClick={() => goStep(i)}>
+                <span className="k">{done ? '✓' : i + 1}</span>
+                <span>{item.header || `#${i + 1}`}</span>
+              </button>
+            )
+          })}
+        </div>
+      )}
+      <div className="ahead">
+        <div className="aq-hm">
+          {questions.length === 1 && q.header && <span className="chip aq-chip">{q.header}</span>}
+          <b id={titleId} className="aq-h">{q.question}</b>
+          {multi && <span className="aq-hint">{t('aqMulti')}</span>}
+        </div>
+        <small>{askMeta(approval, cwd, more, t)}</small>
+      </div>
+      <div className="aq-body">
+        <div key={q.question} className="opts2" role={multi ? 'group' : 'listbox'} aria-labelledby={titleId}>
+          {q.options.map((opt, i) => {
+            const chosen = multi ? (draft?.multi ?? []).includes(opt.label) : draft?.single === opt.label
+            return (
+              <button type="button" key={opt.label} {...rowProps(i, chosen)} onClick={() => pickOption(i)}>
+                <span className="k">{i + 1}</span>
+                <span className="aq-mark" aria-hidden="true">{mark(chosen)}</span>
+                <span className="aq-txt">
+                  <b className="aq-lbl">{opt.label}</b>
+                  {opt.description && <span className="aq-desc">{opt.description}</span>}
+                </span>
+              </button>
+            )
+          })}
+          <div
+            {...rowProps(otherIdx, otherSelected, ' aq-other')}
+            tabIndex={0}
+            onClick={() => activateOther(true)}
+            onKeyDown={e => {
+              if (e.target !== e.currentTarget) return
+              if (e.key === ' ' && multi) {
+                e.preventDefault()
+                activateOther(true)
+              } else if (e.key === 'Enter') {
+                e.preventDefault()
+                if (otherSelected && (draft?.otherText ?? '').trim()) submitOrAdvance(drafts)
+                else activateOther(false)
+              }
+            }}
+          >
+            <span className="k">{otherIdx + 1}</span>
+            <span className="aq-mark" aria-hidden="true">{mark(multi ? !!draft?.otherChecked : otherSelected)}</span>
+            {q.options.length > 0 && <b className="aq-lbl">{t('aqOther')}</b>}
+            <textarea
+              ref={otherRef}
+              rows={1}
+              className="aq-in"
+              value={draft?.otherText ?? ''}
+              placeholder={t('aqOtherPh')}
+              aria-label={t('aqOther')}
+              onClick={e => e.stopPropagation()}
+              onFocus={() => {
+                setSel(otherIdx)
+                if (!multi && draft?.single !== '__other__') updateDraft({ single: '__other__' })
+              }}
+              onChange={e => updateDraft(otherPatch(e.target.value))}
+              onKeyDown={onFieldKey(otherPatch, true, true)}
+            />
+          </div>
+        </div>
+        {hasPreview && (
+          <div className="aq-prew">
+            {previewOpt?.preview && <pre className="aq-pre">{previewOpt.preview}</pre>}
+            <input
+              type="text"
+              className="aq-notes"
+              value={draft?.notes ?? ''}
+              placeholder={t('aqNotesPh')}
+              aria-label={t('aqNotesPh')}
+              onChange={e => updateDraft({ notes: e.target.value })}
+              onKeyDown={onFieldKey(v => ({ notes: v }))}
+            />
+          </div>
+        )}
+      </div>
+      <div className="aq-foot">
+        <span className="afoot">{t('askKeys', { n: String(Math.min(rowCount, 9)) })}</span>
+        <div className="aq-acts">
+          <button type="button" className="btn aq-skip" onClick={decline}>
+            {t('aqSkip')}
+          </button>
+          {questions.length > 1 && step > 0 && (
+            <button type="button" className="btn" onClick={() => goStep(step - 1)}>
+              {t('back')}
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn primary aq-sub"
+            disabled={allAnswered || questions.length === 1 ? !allAnswered : !currentAnswer}
+            onClick={() => (allAnswered ? submitAll(drafts) : submitOrAdvance(drafts))}
+          >
+            {allAnswered || questions.length === 1 ? t('aqSub') : t('aqNext')}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 /**
  * The pending approval, docked above the input box: one at a time, the rest
  * counted. Number keys, ↑↓ and Enter answer it, Esc denies, unless focus is in
@@ -1400,35 +1800,34 @@ export function AskDock({
   more,
   cwd,
   t,
+  questionsOverride,
   onAnswer,
 }: {
   approval: Approval
   more: number
   cwd?: string
   t: T
-  onAnswer: (choice: ApprovalChoice) => void
+  questionsOverride?: unknown
+  onAnswer: (choice: ApprovalChoice, extra?: ApprovalExtra) => void
 }) {
+  const askQuestions =
+    approval.toolName === 'AskUserQuestion'
+      ? parseAskQuestions(
+          Array.isArray(questionsOverride) && questionsOverride.length ? { questions: questionsOverride } : approval.input,
+        )
+      : []
+  const isAsk = askQuestions.length > 0
   const options = approvalOptions(approval, t)
   const [sel, setSel] = useState(0)
   const titleId = useId()
   const dockRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    setSel(0)
-    // Just after sending, focus is still in the empty input box, where these keys would type or interrupt instead.
-    const active = document.activeElement
-    if (!(active instanceof HTMLTextAreaElement) || active.value.trim()) return
-    dockRef.current?.querySelector<HTMLButtonElement>('.opt2')?.focus()
-    // Once answered, typing goes back to the input box.
-    return () => {
-      if (!document.activeElement || document.activeElement === document.body) active.focus()
-    }
-  }, [approval.requestId])
-  useEffect(() => {
-    const onKey = (e: globalThis.KeyboardEvent) => {
-      const target = e.target as HTMLElement | null
-      if (target?.closest?.('textarea, input, select, .sessions, .side, .artview, .dialog, .workspace-files')) return
-      // A dock in a hidden pane (another tab of the panel is shown) must not answer.
-      if (dockRef.current?.closest('[hidden]')) return
+    if (!isAsk) setSel(0)
+  }, [approval.requestId, isAsk])
+  useDockFocus(dockRef, approval.requestId, '.opt2', isAsk)
+  useDockKey(
+    dockRef,
+    e => {
       const n = Number(e.key)
       if (n >= 1 && n <= options.length) {
         e.preventDefault()
@@ -1443,10 +1842,21 @@ export function AskDock({
         e.preventDefault()
         onAnswer('deny')
       }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [options, sel, onAnswer])
+    },
+    isAsk,
+  )
+  if (isAsk) {
+    return (
+      <AskQuestionDock
+        approval={approval}
+        questions={askQuestions}
+        more={more}
+        cwd={cwd}
+        t={t}
+        onAnswer={onAnswer}
+      />
+    )
+  }
   const summary = approvalText(approval.toolName, JSON.stringify(approval.input))
   return (
     <div className="askdock" role="dialog" aria-labelledby={titleId} ref={dockRef}>
@@ -1456,10 +1866,7 @@ export function AskDock({
             ? t('wantsToRunCommand')
             : t('wantsToUse', { tool: approval.toolName })}
         </b>
-        <small>
-          {[approval.toolName, cwd].filter(Boolean).join(' · ')}
-          {more > 0 && ` · ${t('moreWaiting', { n: String(more) })}`}
-        </small>
+        <small>{askMeta(approval, cwd, more, t)}</small>
       </div>
       {summary && <code>{summary}</code>}
       <div className="opts2" role="listbox" aria-label={approval.toolName}>
