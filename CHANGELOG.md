@@ -9,6 +9,43 @@
 - `变更内容` 按 `#### 新功能` / `#### 变更与对齐` / `#### 修复` / `#### 文档与工具` 分组，每条 release note 独立成行并以 `- ` 开头。
 - `## 2.1.88 base` 固定放在文件末尾作为基线；`bun run check:changelog` 为格式与版本一致性的可执行门禁。
 
+## 2026-12-15 - Web 与桌面端可编辑侧栏标签、交互式终端、Mods 官方展示对齐及交互修复（#1736–#1745）
+
+### 版本状态
+
+- 开发分支（`dev`）：汇总 `v2.1.299` 发布后合入 `dev` 的 Web 与桌面端侧栏及终端重构、Mods 官方运行时与市场插件兼容对齐、功能文档同步及交互修复（PR #1736、#1738–#1743，Issue #1737、#1744、#1745）。
+
+### 关联提交
+
+- 核心 PR / Issue（`v2.1.299..dev`）：#1736 Web 与桌面端可编辑右侧标签栏、交互式 PTY 终端、侧栏折叠图标、活跃会话右键 Exit、Skills 来源分组折叠、`/branch` 与 `/fork` 及焦点黑框清理；#1737/#1738 官方 Mods 运行时契约与 Web / Desktop 展示对齐；#1739 Mods 截断缩进保留、自边框面板去重、毛玻璃背景与终端行高优化；#1740 官方 Marketplace 异步 Hooks 与 Mods 插件兼容及 `plugin test` 扩展；#1741 Web / Desktop / Mods 功能文档与差异基线同步；#1742/#1744 Web / Desktop 交互式 `AskUserQuestion` 单行紧凑选项、多行自定义输入与溢出防护；#1743/#1745 右侧边栏 Status 运行中手动 `/compact` 排队触发。
+
+### 变更内容
+
+#### 新功能
+
+- **Web 与桌面端可编辑右侧标签栏及固定 Worker 页签（#1736）**：右侧详情栏升级为单行可横向滑动的可编辑标签组，支持通过 `+` 选择器按需打开或切换会话文件（`Files`）、工作区文件（`Workspace`）、`Agent`、交互式终端（`Terminal`）、`Tmux`、监视器（`Monitor`）、`Workflow`、后台任务、`Mods` 及各 Mod 自定义面板；非固定页签均支持关闭且全部关闭后自动收起右侧分栏，项目模式与 Coordinator 模式下首个标签固定为不可关闭的 `Worker`（`Agent`、`Tmux`、`Worker` 中英文统一保留英文原名，「监控」统一调整为「监视器」）。
+- **Web 与桌面端用户交互式 PTY 终端与会话分叉闭环（#1736）**：右侧边栏拆分面向用户临时命令操作的交互式 xterm PTY `Terminal` 页签（支持在终端屏幕内直接键入、光标同步、清屏与重启，取代底部输入框发送模式）与面向 Agent 工具会话的 `Tmux` 页签；完整打通 Web 与 Electron 桌面端（含 `--stdio` sidecar）的 `/branch`、`/fork`（后台分叉执行）、消息回退分叉及左侧历史会话右键分支能力。
+- **Web 与桌面端交互式 AskUserQuestion 问答卡片（#1742、#1744）**：在主会话、项目 Coordinator 与 Worker 任务输入框上方新增 `AskQuestionDock`，采用单行紧凑选项排版与 `Dismiss`（拒绝并将焦点交还输入框）/ `下一个` / `提交` 导航；支持单选、多选复选框、横向滚动多题标签页、选项预览与备注，以及内联无边框自适应多行「其他」自定义 `<textarea>`（最高 `108px` 滚动、`Shift+Enter` 换行、`Enter` 确认/步进，完整通过 `updatedInput` 回传 `answers` 与 `annotations` 并更新工具卡片摘要与多语言文案）。
+
+#### 变更与对齐
+
+- **Status 后台任务表格与左侧栏 / Skills 体验升级（#1736）**：状态页后台分段重做为三列表格（`后台任务类型 / Type`、`运行中数量 / Running`、`全部数量 / Total`）并去掉待确认行；左侧栏为未启动会话补齐默认会话图标、增大最近目录与项目 SVG 折叠箭头，仅对运行中活跃会话提供右键 `Exit` 终止进程；`Skills` 弹窗支持按用户 / 内置 / 插件来源折叠展开并移除名称前导 `/`；同时合并项目 Worker 冗余二级标题栏并使 `AbovePrompt` Mod 横幅紧贴输入框。
+- **官方 Mods 运行时、展示对齐与 Marketplace 插件兼容（#1737、#1738、#1740）**：对齐官方 Mods `AbovePrompt`（保留 `pre-wrap` 与折叠切换）、全屏 `Backdrop` 毛玻璃样式与 `<Svg>`、`Placed` 对话行及自边框 `Pane`（`backgroundColor`、`placement: 'widget'`、`plain` 与快捷键按钮）；补齐 `security-guidance` 异步 command hook 字段（`holdsTools` / `rewakeMessage` / `rewakeSummary`）以及 `claude-code/testing` 对 `.tsx`、`index.*` barrel 导入、`.js` 到 `.ts`/`.tsx` 映射、`ui.blit`、跨 realm `expect` 与 `mock.clock` 的兼容支持。
+
+#### 修复
+
+- **焦点外框、终端行距条纹感与 Mods 视觉细节修复（#1736、#1739）**：去除模型选择、目录选择器、弹窗与摘要控件的默认外部黑色焦点边框；修复 Mods 截断文本丢失前导缩进、自边框面板标题栏重复渲染与毛玻璃遮罩层级错位，并将终端渲染行高收紧至 `1.2` 消除 TUI / Web 字符块横向条纹缝隙。
+- **AskUserQuestion 大文本溢出与输入框选择器隔离修复（#1742、#1744）**：修复基础 `.askdock .ahead b` 规则阻止长题目收缩及单行省略号截断大文本选项的问题，限制整卡高度 `min(56vh, 420px)` 并在 `.aq-body` 内纵向滚动，支持长题目、多行选项说明与无空格长 URL 自动折行（`white-space: pre-line`、`overflow-wrap: anywhere`）；提高 `.askq .aq-in` 优先级消除 `.composer textarea` 内边框，并将 `App.tsx` 与 `Composer.tsx` 提示词输入框查询收窄至 `.cbox textarea`。
+- **右侧边栏运行中手动 /compact 按钮禁用修复（#1743、#1745）**：修复右侧 `StatusPane` 中「立即 `/compact`」在回合运行期间因 `busy` 被禁用置灰的问题，与顶栏 `ContextChip` 统一为运行中可点击并将 `/compact` 入队等待本轮结束后执行，仅在已存在待执行 `/compact` 排队或压缩中时防重禁用。
+
+#### 文档与工具
+
+- 同步更新 `docs/features/web-ui.md`、`docs/features/web-projects.md`、`docs/features/desktop-app.md`、`docs/features/mods.md` 与 `docs/research/mods-parity.md`，记录可编辑右侧标签、交互式终端、官方 Marketplace 57 个插件与官方 Mods 校验结果、`AskUserQuestion` 多行问答交互及运行中手动 `/compact` 行为（#1741–#1743）。
+
+### 测试覆盖
+
+- 合并前 GitHub Actions 全套 CI（`lint`、`linux-sandbox-tests`、`unit-tests (1/5..5/5)`、`web-e2e`、`windows-e2e`、`macos-e2e`、`official`）与官方插件校验（`anthropics/claude-plugins-official` `plugin validate` 57/57 通过；`code-modernization` `143/143`、`examples/mods` `14/14`、官方 `agents-md` `5/5`、`easel` `3/3`、`hipaa-default` `6/6` 通过）均全绿；合并入 `dev` 后本地验证 Web 单元测试（`bun test web/src` 35 文件 364/364 通过）、Web 构建与大小门禁（`web/dist/assets.json` 14,417,739 字节，低于 13.75 MiB 预算）、Web TypeScript 类型检查及 PR 阶段构建二进制 Playwright E2E（`src/web/web.binary.test.ts` 38/38 通过）与 `bun run check:changelog` 均通过。
+
 ## 2026-12-07 - v2.1.299 - Google Gemini 全栈支持、Electron 桌面端、Web 扩展与会话配置、插件与 Mods 全面升级
 
 ### 版本状态
