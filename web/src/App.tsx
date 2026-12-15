@@ -84,6 +84,8 @@ import {
   teamName,
   type Todo,
   unsupportedControlResponse,
+  isCompactCommand,
+  isCompactPending,
   isConnectionDrop,
   userMessage,
   usesTaskList,
@@ -1366,11 +1368,17 @@ export function App() {
   /** Sends a prompt the page writes itself (`/compact`, `/goal clear`, a retry); `recap` sends `/recap` with no bubble. */
   const sendPrompt = async (id: string, text: string, recap?: { away?: number }, images?: string[]) => {
     const current = stateRef.current.chats[id]
-    if (!current || current.busy || current.mode === 'elsewhere') return
+    if (!current || current.mode === 'elsewhere' || (recap && current.busy)) return
+    if (isCompactCommand(text) && isCompactPending(current)) return
     if (current.mode !== 'live' && !(await resume(id))) return
     pinToBottom()
     const uuid = newUuid()
-    dispatch({ type: 'chat', id, action: recap ? { type: 'recap', away: recap.away } : { type: 'user', text, images, uuid } })
+    const busy = stateRef.current.chats[id]?.busy
+    dispatch({
+      type: 'chat',
+      id,
+      action: recap ? { type: 'recap', away: recap.away } : { type: busy ? 'queue' : 'user', text, images, uuid },
+    })
     send(id, userMessage(text, images, uuid))
   }
 
@@ -2347,6 +2355,7 @@ export function App() {
                 context={chat.context}
                 onOpen={() => view && sockets.current.has(view) && request(view, REQUEST_PREFIX.context, { subtype: 'get_context_usage' })}
                 onCompact={chat.mode === 'elsewhere' ? undefined : () => view && void sendPrompt(view, '/compact')}
+                compactDisabled={isCompactPending(chat)}
               />
             )}
             <span className="sp" />

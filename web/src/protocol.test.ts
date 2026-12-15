@@ -17,6 +17,7 @@ import {
   taskListTodos,
   usesTaskList,
   initialState,
+  isCompactPending,
   MOD_ANSWERS,
   permissionResponse,
   queueUserMessage,
@@ -726,6 +727,21 @@ describe('conversation extras', () => {
       { type: 'assistant', message: { id: 'l1', model: '<synthetic>', content: [{ type: 'text', text: 'Compacted' }] } },
     ].reduce(reduce, sent)
     expect(state.items.slice(1).map(i => i.kind)).toEqual(['compact'])
+  })
+
+  it('tracks pending /compact while queued or actively running', () => {
+    expect(isCompactPending(initialState)).toBe(false)
+    const normalTurn = addUserMessage(initialState, 'hello', undefined, 'u1')
+    expect(isCompactPending(normalTurn)).toBe(false)
+    const queued = queueUserMessage(normalTurn, '/compact', 'q1')
+    expect(isCompactPending(queued)).toBe(true)
+    const afterTurn = reduce(queued, { type: 'result', subtype: 'success' })
+    expect(isCompactPending(afterTurn)).toBe(true)
+    const compacted = [
+      { type: 'system', subtype: 'compact_boundary', uuid: 'c1', compact_metadata: { trigger: 'manual' } },
+      { type: 'result', subtype: 'success' },
+    ].reduce(reduce, afterTurn)
+    expect(isCompactPending(compacted)).toBe(false)
   })
 
   it('lets the mark stand for the /compact a reloaded transcript has after it', () => {

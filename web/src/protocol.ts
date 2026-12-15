@@ -548,6 +548,17 @@ export function queueUserMessage(state: ChatState, text: string, uuid: string, i
   return { ...state, queued: [...state.queued, { kind: 'user', id: uuid, text, ...(images?.length && { images }) }] }
 }
 
+export function isCompactCommand(text: string): boolean {
+  return /^\/compact(\s|$)/.test(text.trim())
+}
+
+/** True while `/compact` is queued behind the current turn or actively compacting. */
+export function isCompactPending(state: Pick<ChatState, 'busy' | 'queued' | 'items'>): boolean {
+  if (state.queued.some(q => isCompactCommand(q.text))) return true
+  const last = state.items.at(-1)
+  return state.busy && last?.kind === 'user' && isCompactCommand(last.text)
+}
+
 /**
  * The updates an "always allow" answer applies. As the TUI, a shell command's
  * suggested mode switch is left out: its option names rules and folders only.
@@ -1035,7 +1046,7 @@ export function reduce(state: ChatState, raw: unknown): ChatState {
         const at = typeof raw.timestamp === 'string' ? Date.parse(raw.timestamp) : Date.now()
         // The mark stands for a typed `/compact`, as the `※` line does for `/recap`.
         const last = state.items.at(-1)
-        const typed = last?.kind === 'user' && /^\/compact(\s|$)/.test(last.text.trim())
+        const typed = last?.kind === 'user' && isCompactCommand(last.text)
         return {
           ...state,
           items: [
@@ -1223,7 +1234,7 @@ export function reduce(state: ChatState, raw: unknown): ChatState {
           // System-injected (a cron prompt): the TUI does not show it as typed.
         } else if (command !== undefined) {
           // A reloaded transcript has the `/compact` after its mark; the mark stands for it.
-          const marked = /^\/compact(\s|$)/.test(command) && next.items.at(-1)?.kind === 'compact'
+          const marked = isCompactCommand(command) && next.items.at(-1)?.kind === 'compact'
           if (!marked) next = { ...next, items: [...next.items, { kind: 'user', id: itemId, text: command }] }
         } else if (text || images.length) {
           next = {
