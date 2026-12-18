@@ -44,9 +44,9 @@ ${bootLang}
 </head>
 <body>
 <div class="banner"><div class="wrap">
-  <span class="en">v2.1.299 is out on npm &amp; GitHub Releases (CLI + Electron desktop app): Google Gemini provider, Mods 2.1.329 contract, claude web session profiles, plugin eval &amp; --json CLI, Recall/Remember memory, /fork.</span>
-  <span class="hant">v2.1.299 已發佈到 npm 與 GitHub Releases（CLI + Electron 桌面應用）：Google Gemini provider、Mods 2.1.329 契約、claude web 會話配置方案、plugin eval 與 --json CLI、Recall/Remember 記憶、/fork。</span>
-  <span class="hans">v2.1.299 已发布到 npm 与 GitHub Releases（CLI + Electron 桌面应用）：Google Gemini provider、Mods 2.1.329 契约、claude web 会话配置方案、plugin eval 与 --json CLI、Recall/Remember 记忆、/fork。</span>
+  <span class="en">v2.1.300 is out on npm &amp; GitHub Releases (CLI + 4-platform Electron desktop installers): editable Web/Desktop sidebar tabs &amp; interactive PTY Terminal, interactive AskUserQuestion cards, official Mods &amp; Marketplace compatibility, /branch &amp; /fork, and pinned Agent SDK version matrix.</span>
+  <span class="hant">v2.1.300 已發佈到 npm 與 GitHub Releases（CLI + 四平台 Electron 桌面安裝包）：可編輯 Web/Desktop 側欄分頁與互動式 PTY 終端、互動式 AskUserQuestion 問答卡、官方 Mods 與 Marketplace 相容對齊、/branch 與 /fork，以及 Agent SDK 鎖定版本對照表。</span>
+  <span class="hans">v2.1.300 已发布到 npm 与 GitHub Releases（CLI + 四平台 Electron 桌面安装包）：可编辑 Web/Desktop 侧栏标签与交互式 PTY 终端、交互式 AskUserQuestion 问答卡、官方 Mods 与 Marketplace 兼容对齐、/branch 与 /fork，以及 Agent SDK 锁定版本对照表。</span>
   <a href="${BLOB}/CHANGELOG.md">CHANGELOG</a>
 </div></div>
 <header class="top"><div class="wrap">
