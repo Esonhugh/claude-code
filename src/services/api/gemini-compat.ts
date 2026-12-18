@@ -719,6 +719,20 @@ export function anthropicMessagesToGeminiContents(
     }
   }
 
+  // Gemini 3/4 requires the first functionCall part in every model turn to
+  // carry a thoughtSignature (parallel sibling functionCalls in the same turn
+  // omit it). Real Gemini responses round-trip geminiThoughtSignature verbatim;
+  // for unsigned turns (cross-provider resumed history, credential rotation
+  // after stripSignatureBlocks, or synthetic virtual tool turns), backfill
+  // Google's documented validator-bypass sentinel on the first functionCall.
+  for (const turn of contents) {
+    if (turn.role !== 'model') continue
+    const firstFc = turn.parts.find(p => p.functionCall !== undefined)
+    if (firstFc && !firstFc.thoughtSignature) {
+      firstFc.thoughtSignature = 'skip_thought_signature_validator'
+    }
+  }
+
   return contents
 }
 

@@ -433,4 +433,137 @@ describe('Mods scheduler admission', () => {
     await Array.fromAsync(executor.getRemainingResults())
     expect(f.releases()).toBe(1)
   })
+
+  test('deferUntilStreamComplete waits for stream end, runs siblings concurrently, and merges full turn blocks (Gemini parallel fork signature parity)', async () => {
+    const { AgentTool } = await import('../../tools/AgentTool/AgentTool.js')
+    expect(
+      AgentTool.deferUntilStreamComplete?.({
+        prompt: 'a',
+        description: 'b',
+        subagent_type: 'fork',
+      } as never),
+    ).toBe(true)
+    expect(
+      AgentTool.deferUntilStreamComplete?.({
+        prompt: 'a',
+        description: 'b',
+        subagent_type: 'Explore',
+      } as never),
+    ).toBe(false)
+
+    const f = fixture(undefined)
+    const receivedParents: Array<{ uuid: string; content: unknown[] }> = []
+    const gates = [
+      Promise.withResolvers<void>(),
+      Promise.withResolvers<void>(),
+      Promise.withResolvers<void>(),
+    ]
+    const entered = [
+      Promise.withResolvers<void>(),
+      Promise.withResolvers<void>(),
+      Promise.withResolvers<void>(),
+    ]
+    const forkLikeTool = {
+      ...f.tool,
+      deferUntilStreamComplete: (input: { value: string }) =>
+        input.value !== 'immediate',
+      call: async (
+        input: { value: string },
+        _ctx: ToolUseContext,
+        _canUse: unknown,
+        parentMessage: { uuid: string; message: { content: unknown[] } },
+      ) => {
+        const idx = Number(input.value)
+        receivedParents[idx] = {
+          uuid: parentMessage.uuid,
+          content: parentMessage.message.content,
+        }
+        entered[idx]!.resolve()
+        await gates[idx]!.promise
+        return { data: input }
+      },
+    } as unknown as Tool
+
+    const executor = new StreamingToolExecutor([forkLikeTool], allow, {
+      ...f.context,
+      options: { ...f.context.options, tools: [forkLikeTool] },
+    })
+
+    // Simulate per-block streaming chunks sharing one turn message.id (like Gemini parallel fork calls)
+    const turnMsg = (content: unknown[]) => {
+      const m = createAssistantMessage({ content: content as never })
+      m.message.id = 'gemini_msg_parallel_fork'
+      return m
+    }
+    const thinkingMsg = turnMsg([
+      {
+        type: 'thinking',
+        thinking: 'plan 3 forks',
+        signature: 'sig-thought-1',
+      },
+    ])
+    const textMsg = turnMsg([{ type: 'text', text: 'Spawning 3 forks.' }])
+    const b0 = {
+      type: 'tool_use' as const,
+      id: 'call_fork_0',
+      name: 'SchedulerFixture',
+      input: { value: '0' },
+      geminiThoughtSignature: 'sig-fc-first',
+    }
+    const b1 = {
+      type: 'tool_use' as const,
+      id: 'call_fork_1',
+      name: 'SchedulerFixture',
+      input: { value: '1' },
+    }
+    const b2 = {
+      type: 'tool_use' as const,
+      id: 'call_fork_2',
+      name: 'SchedulerFixture',
+      input: { value: '2' },
+    }
+    const m0 = turnMsg([b0])
+    const m1 = turnMsg([b1])
+    const m2 = turnMsg([b2])
+
+    ;(executor as unknown as { recordAssistantMessage?: (m: unknown) => void }).recordAssistantMessage?.(thinkingMsg)
+    ;(executor as unknown as { recordAssistantMessage?: (m: unknown) => void }).recordAssistantMessage?.(textMsg)
+    ;(executor as unknown as { recordAssistantMessage?: (m: unknown) => void }).recordAssistantMessage?.(m0)
+    executor.addTool(b0 as never, m0)
+    ;(executor as unknown as { recordAssistantMessage?: (m: unknown) => void }).recordAssistantMessage?.(m1)
+    executor.addTool(b1 as never, m1)
+    ;(executor as unknown as { recordAssistantMessage?: (m: unknown) => void }).recordAssistantMessage?.(m2)
+    executor.addTool(b2 as never, m2)
+
+    // Must NOT execute mid-stream before getRemainingResults() closes admission
+    await Bun.sleep(10)
+    expect(executor.getStartedToolUseIds()).toEqual([])
+
+    const drain = Array.fromAsync(executor.getRemainingResults())
+    // All 3 deferred tools launch concurrently once streaming ends
+    await Promise.all(entered.map(e => e.promise))
+    for (const g of gates) g.resolve()
+    const updates = await drain
+
+    // Each fork receives the complete 5-block turn content while keeping its own per-block UUID for tool_result attribution
+    expect(receivedParents).toHaveLength(3)
+    for (const [idx, m] of [
+      [0, m0],
+      [1, m1],
+      [2, m2],
+    ] as const) {
+      expect(receivedParents[idx]!.uuid).toBe(m.uuid)
+      expect(receivedParents[idx]!.content).toEqual([
+        ...thinkingMsg.message.content,
+        ...textMsg.message.content,
+        b0,
+        b1,
+        b2,
+      ])
+    }
+    const resultSourceUuids = updates
+      .filter(u => u.message?.type === 'user')
+      .map(u => (u.message as { sourceToolAssistantUUID?: string }).sourceToolAssistantUUID)
+    expect(resultSourceUuids).toEqual([m0.uuid, m1.uuid, m2.uuid])
+  })
 })

@@ -1679,6 +1679,7 @@ async function* queryLoop(
             if (message.type === 'assistant') {
               // @ts-ignore - recovered code
               assistantMessages.push(message)
+              streamingToolExecutor.recordAssistantMessage(message)
 
               // @ts-ignore - recovered code
               const msgToolUseBlocks = message.message.content.filter(

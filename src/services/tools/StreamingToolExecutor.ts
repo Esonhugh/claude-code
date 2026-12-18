@@ -42,6 +42,7 @@ type TrackedTool = {
   assistantMessage: AssistantMessage
   status: ToolStatus
   isConcurrencySafe: boolean
+  deferUntilStreamComplete?: boolean
   promise?: Promise<void>
   results?: Message[]
   // Progress messages are stored separately and yielded immediately
@@ -138,6 +139,7 @@ function isResultFor(message: Message, toolUseId: string): boolean {
  */
 export class StreamingToolExecutor {
   private tools: TrackedTool[] = []
+  private turnAssistantMessages: AssistantMessage[] = []
   private toolUseContext: ToolUseContext
   private hasErrored = false
   private erroredToolDescription = ''
@@ -202,9 +204,40 @@ export class StreamingToolExecutor {
   }
 
   /**
+   * Record every streamed AssistantMessage chunk of the current turn (thinking,
+   * text, and tool_use blocks) in arrival order so deferred tools such as
+   * `Agent(subagent_type: "fork")` receive the complete parent turn content.
+   */
+  recordAssistantMessage(assistantMessage: AssistantMessage): void {
+    if (!this.turnAssistantMessages.some(m => m.uuid === assistantMessage.uuid)) {
+      this.turnAssistantMessages.push(assistantMessage)
+    }
+  }
+
+  private mergeTurnAssistantMessage(
+    assistantMessage: AssistantMessage,
+  ): AssistantMessage {
+    const turnId = assistantMessage.message.id
+    const matching = turnId
+      ? this.turnAssistantMessages.filter(m => m.message.id === turnId)
+      : this.turnAssistantMessages
+    if (matching.length <= 1) return assistantMessage
+    return {
+      ...assistantMessage,
+      message: {
+        ...assistantMessage.message,
+        content: matching.flatMap(m =>
+          Array.isArray(m.message.content) ? m.message.content : [],
+        ),
+      },
+    }
+  }
+
+  /**
    * Add a tool to the execution queue. Will start executing immediately if conditions allow.
    */
   addTool(block: ToolUseBlock, assistantMessage: AssistantMessage): void {
+    this.recordAssistantMessage(assistantMessage)
     if (this.toolUseContext.mods) {
       if (this.admissionClosed || this.discarded)
         throw new Error('Tool executor admission is closed')
@@ -283,12 +316,24 @@ export class StreamingToolExecutor {
           }
         })()
       : false
+    const deferUntilStreamComplete = parsedInput?.success
+      ? (() => {
+          try {
+            return Boolean(
+              toolDefinition.deferUntilStreamComplete?.(parsedInput.data),
+            )
+          } catch {
+            return false
+          }
+        })()
+      : false
     this.tools.push({
       id: block.id,
       block,
       assistantMessage,
       status: 'queued',
       isConcurrencySafe,
+      deferUntilStreamComplete,
       pendingProgress: [],
     })
 
@@ -329,8 +374,18 @@ export class StreamingToolExecutor {
    */
   private async processQueue(): Promise<void> {
     if (this.discarded && this.toolUseContext.mods) return
+    let sawDeferredQueuedTool = false
     for (const tool of this.tools) {
       if (tool.status !== 'queued') continue
+
+      if (tool.deferUntilStreamComplete && !this.admissionClosed) {
+        sawDeferredQueuedTool = true
+        if (!tool.isConcurrencySafe) break
+        continue
+      }
+      if (sawDeferredQueuedTool && !tool.isConcurrencySafe) {
+        break
+      }
 
       if (this.canExecuteTool(tool.isConcurrencySafe)) {
         await this.executeTool(tool)
@@ -603,9 +658,12 @@ export class StreamingToolExecutor {
         : undefined
       if (onStop) querySignal.addEventListener('abort', onStop, { once: true })
 
+      const effectiveAssistantMessage = tool.deferUntilStreamComplete
+        ? this.mergeTurnAssistantMessage(tool.assistantMessage)
+        : tool.assistantMessage
       const generator = runToolUse(
         tool.block,
-        tool.assistantMessage,
+        effectiveAssistantMessage,
         this.canUseTool,
         {
           ...this.toolUseContext,
