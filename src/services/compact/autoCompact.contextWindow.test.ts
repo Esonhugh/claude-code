@@ -56,10 +56,12 @@ test('uses the configured auto compact window in the production threshold', () =
 
   process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = '180000'
   expect(getEffectiveContextWindowSize('custom-model')).toBe(175_904)
-  // Official environment parsing takes the integer prefix, then clamps to 100K.
+  // Official 2.1.339: `k` unit suffix scales by 1000; duration suffixes like `60s` are ignored.
   process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = '180k'
-  expect(getEffectiveContextWindowSize('custom-model')).toBe(95_904)
-  expect(getAutoCompactThreshold('custom-model')).toBe(82_904)
+  expect(getEffectiveContextWindowSize('custom-model')).toBe(175_904)
+  expect(getAutoCompactThreshold('custom-model')).toBe(162_904)
+  process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = '60s'
+  expect(getEffectiveContextWindowSize('custom-model')).toBe(145_904)
 })
 
 // Exercise the production enforcement selector, including the reactive branch.

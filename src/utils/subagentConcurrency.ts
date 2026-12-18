@@ -4,7 +4,6 @@ import { getFeatureValue_CACHED_MAY_BE_STALE } from '../services/analytics/growt
 import { isWorkflowScriptsFeatureEnabled, shouldEnableWorkflows } from '../tools/WorkflowTool/workflowFeatureFlags.js'
 import { logForDebugging } from './debug.js'
 import { modelSupportsXHighEffort } from './effort.js'
-import { parseNumericEnvVar } from './envValidation.js'
 
 const FOUR_GIB_BYTES = 4 * 1024 * 1024 * 1024
 
@@ -19,8 +18,8 @@ export function getMaxConcurrentSubagents(
   totalMemoryBytes: number = totalmem(),
 ): number {
   const raw = process.env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS?.trim() ?? ''
-  const parsed = parseNumericEnvVar(raw)
-  if (Number.isFinite(parsed) && parsed >= 1) {
+  const parsed = Number(raw)
+  if (/^[+-]?\d+$/.test(raw) && Number.isFinite(parsed) && parsed >= 1) {
     return parsed
   }
   return totalMemoryBytes <= FOUR_GIB_BYTES ? 32 : 64
