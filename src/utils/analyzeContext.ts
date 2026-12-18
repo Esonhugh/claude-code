@@ -1190,6 +1190,7 @@ export interface BuildContextUsageDataInput {
   estimatedTokensAfterLastApiUsage: number
   skipReservedBuffer: boolean
   autoCompactThreshold?: number
+  includeDetails?: boolean
 }
 
 export function buildContextUsageData({
@@ -1222,6 +1223,7 @@ export function buildContextUsageData({
   estimatedTokensAfterLastApiUsage,
   skipReservedBuffer,
   autoCompactThreshold: resolvedAutoCompactThreshold,
+  includeDetails,
 }: BuildContextUsageDataInput): ContextData {
   const cats: ContextCategory[] = []
   const addCategory = (
@@ -1436,9 +1438,9 @@ export function buildContextUsageData({
       isLoaded: tool.isLoaded === true,
     })),
     ...(mcpInstructionsDetails && { mcpInstructions: mcpInstructionsDetails }),
-    deferredBuiltinTools: isAnt() ? deferredBuiltinDetails : undefined,
-    systemTools: isAnt() ? systemToolDetails : undefined,
-    systemPromptSections: isAnt() ? systemPromptSections : undefined,
+    deferredBuiltinTools: isAnt() || includeDetails ? deferredBuiltinDetails : undefined,
+    systemTools: isAnt() || includeDetails ? systemToolDetails : undefined,
+    systemPromptSections: isAnt() || includeDetails ? systemPromptSections : undefined,
     agents: agentDetails,
     slashCommands:
       slashCommandTokens > 0
@@ -1495,7 +1497,11 @@ export async function analyzeContextUsage(
   mainThreadAgentDefinition?: AgentDefinition,
   /** Original messages before microcompact, used to extract API usage */
   originalMessages?: Message[],
-  analysisOptions: { detail?: ContextBreakdownDetail; signal?: AbortSignal } = {},
+  analysisOptions: {
+    detail?: ContextBreakdownDetail
+    signal?: AbortSignal
+    includeDetails?: boolean
+  } = {},
 ): Promise<ContextData> {
   const { signal } = analysisOptions
   signal?.throwIfAborted()
@@ -1647,5 +1653,6 @@ export async function analyzeContextUsage(
     autoCompactThreshold: isAutoCompact
       ? getEffectiveContextWindowSize(runtimeModel) - AUTOCOMPACT_BUFFER_TOKENS
       : undefined,
+    includeDetails: analysisOptions.includeDetails,
   })
 }

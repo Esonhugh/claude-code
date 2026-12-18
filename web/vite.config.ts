@@ -5,6 +5,10 @@ export default defineConfig({
   root: import.meta.dirname,
   base: '/',
   plugins: [react()],
+  resolve: {
+    // Deduplicate katex between direct web imports and mermaid so only one copy ships.
+    dedupe: ['katex'],
+  },
   build: {
     outDir: 'dist',
     emptyOutDir: true,

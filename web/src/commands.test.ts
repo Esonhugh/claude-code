@@ -117,6 +117,7 @@ describe('nativeCommand', () => {
     expect(nativeCommand('/constructor')).toBeUndefined()
     expect(nativeCommand('/reload-plugins')).toEqual({ reload: true })
     expect(nativeCommand('/status')).toEqual({ panel: 'status' })
+    expect(nativeCommand('/context')).toEqual({ panel: 'context' })
     expect(nativeCommand('/diff')).toEqual({ panel: 'files' })
     expect(nativeCommand('/tasks')).toEqual({ panel: 'bg' })
     expect(nativeCommand('/bashes')).toEqual({ panel: 'bg' })

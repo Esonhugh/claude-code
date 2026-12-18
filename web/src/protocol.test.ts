@@ -912,6 +912,7 @@ describe('conversation extras', () => {
       autoCompact: true,
       threshold: 187000,
     })
+    expect(state.contextDetail?.categories.find(c => c.id === 'mcp_tools')?.tokens).toBe(4000)
   })
 
   it('keeps the latest rate limit per window', () => {

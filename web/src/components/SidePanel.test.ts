@@ -392,8 +392,125 @@ describe('Tmux in the chat details sidebar', () => {
     const picker = render({ coordinatorMode: false, tab: 'new' })
     expect(picker).toContain('class="nt-pane"')
     expect(picker).toContain('class="nt-search"')
+    expect(picker).toContain('>Context<')
     expect(picker).toContain('>Terminal<')
     expect(picker).toContain('>Tmux<')
     expect(picker).toContain('>Workspace Files<')
+  })
+
+  it('renders ContextPane visual breakdown and places Visual breakdown button beside /compact in StatusPane', async () => {
+    const react = await import('react')
+    ;(globalThis as { React?: unknown }).React ??= react
+    const { renderToStaticMarkup } = await import('react-dom/server')
+    const { SidePanel } = await import('./SidePanel')
+    const { initialState } = await import('../protocol')
+    const { translate } = await import('../i18n')
+    const nop = () => {}
+    const richChat = {
+      ...initialState,
+      mode: 'readonly' as const,
+      start: 0,
+      model: 'claude-opus-5-5',
+      contextPercent: 68,
+      context: {
+        total: 136_000,
+        max: 200_000,
+        percent: 68,
+        system: 5800,
+        tools: 24_200,
+        messages: 106_000,
+        autoCompact: true,
+        threshold: 167_000,
+      },
+      contextDetail: {
+        model: 'claude-opus-5-5',
+        categories: [
+          { id: 'system_prompt', name: 'System prompt', tokens: 2600, kind: 'used' as const },
+          { id: 'memory_files', name: 'Memory files', tokens: 1200, kind: 'used' as const },
+          { id: 'system_tools', name: 'System tools', tokens: 12_400, kind: 'used' as const },
+          { id: 'mcp_tools', name: 'MCP tools', tokens: 8200, kind: 'used' as const },
+          { id: 'skills', name: 'Skills', tokens: 5600, kind: 'used' as const },
+          { id: 'messages', name: 'Messages', tokens: 106_000, kind: 'used' as const },
+          { id: 'free_space', name: 'Free space', tokens: 31_000, kind: 'free' as const },
+          { id: 'autocompact_buffer', name: 'Autocompact buffer', tokens: 33_000, kind: 'buffer' as const },
+        ],
+        systemPromptSections: [{ name: 'Core instructions', tokens: 2600 }],
+        systemTools: [{ name: 'Bash', tokens: 2400 }],
+        deferredBuiltinTools: [],
+        mcpTools: [{ name: 'mcp__github__get_pr', serverName: 'github', tokens: 1800, isLoaded: true }],
+        mcpInstructions: [],
+        memoryFiles: [{ path: 'CLAUDE.md', type: 'Project', tokens: 1200 }],
+        agents: [{ agentType: 'Explore', source: 'built-in', tokens: 900 }],
+        skills: { totalSkills: 10, includedSkills: 6, tokens: 4700, items: [{ name: 'dataviz', source: 'built-in', tokens: 1100 }] },
+        messageBreakdown: {
+          userMessageTokens: 12_000,
+          assistantMessageTokens: 34_000,
+          toolCallTokens: 18_000,
+          toolResultTokens: 38_000,
+          attachmentTokens: 4000,
+          unattributedTokens: 0,
+          toolCallsByType: [{ name: 'Read', callTokens: 4000, resultTokens: 28_000 }],
+          attachmentsByType: [{ name: 'system-reminder', tokens: 4000 }],
+        },
+        apiUsage: { input: 22_000, output: 14_000, cacheWrite: 6000, cacheRead: 108_000 },
+      },
+    }
+
+    const statusHtml = renderToStaticMarkup(react.createElement(SidePanel, {
+      t: ((key, vars) => translate('zh-Hans', key, vars)) as T,
+      open: true,
+      tab: 'status',
+      setTab: nop,
+      sessionId: 's1',
+      chat: richChat,
+      title: 'chat',
+      models: [],
+      statusText: 'idle',
+      agentsView: { kind: 'tree' },
+      setAgentsView: nop,
+      setWorkflowId: nop,
+      onOpenFile: nop,
+      onStopTask: nop,
+      onSendTask: async () => {},
+      agentInput: { tools: {} as never, models: [] } as never,
+      onCompact: nop,
+      onRequest: async () => ({}),
+      onModsRequest: async () => ({}),
+      onModCanvas: nop,
+      onCloseTmux: nop,
+      onClose: nop,
+    }))
+    expect(statusHtml).toContain('立即 /compact')
+    expect(statusHtml).toContain('可视化分析占用')
+
+    const ctxHtml = renderToStaticMarkup(react.createElement(SidePanel, {
+      t: ((key, vars) => translate('zh-Hans', key, vars)) as T,
+      open: true,
+      tab: 'context',
+      setTab: nop,
+      sessionId: 's1',
+      chat: richChat,
+      title: 'chat',
+      models: [],
+      statusText: 'idle',
+      agentsView: { kind: 'tree' },
+      setAgentsView: nop,
+      setWorkflowId: nop,
+      onOpenFile: nop,
+      onStopTask: nop,
+      onSendTask: async () => {},
+      agentInput: { tools: {} as never, models: [] } as never,
+      onCompact: nop,
+      onRequest: async () => ({}),
+      onModsRequest: async () => ({}),
+      onModCanvas: nop,
+      onCloseTmux: nop,
+      onClose: nop,
+    }))
+    expect(ctxHtml).toContain('data-context-inspector')
+    expect(ctxHtml).toContain('上下文统计')
+    expect(ctxHtml).toContain('Token 统计')
+    expect(ctxHtml).toContain('上下文浏览器')
+    expect(ctxHtml).toContain('79.41%')
   })
 })

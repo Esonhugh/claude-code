@@ -2000,6 +2000,7 @@ export function ContextChip({
   onOpen,
   onCompact,
   compactDisabled,
+  onInspect,
 }: {
   t: T
   percent: number
@@ -2007,6 +2008,7 @@ export function ContextChip({
   onOpen: () => void
   onCompact?: () => void
   compactDisabled?: boolean
+  onInspect?: () => void
 }) {
   const [open, setOpen] = useState(false)
   const [pos, setPos] = useState<{ top: number; left: number }>()
@@ -2097,20 +2099,35 @@ export function ContextChip({
               </span>
             </>
           )}
-          {onCompact && (
-            <span className="cm-row" style={{ display: 'flex', gap: 8 }}>
-              <button
-                className="btn primary"
-                type="button"
-                id="do-compact"
-                disabled={compactDisabled}
-                onClick={() => {
-                  setOpen(false)
-                  onCompact()
-                }}
-              >
-                {t('compactNow')}
-              </button>
+          {(onCompact || onInspect) && (
+            <span className="cm-row" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              {onCompact && (
+                <button
+                  className="btn primary"
+                  type="button"
+                  id="do-compact"
+                  disabled={compactDisabled}
+                  onClick={() => {
+                    setOpen(false)
+                    onCompact()
+                  }}
+                >
+                  {t('compactNow')}
+                </button>
+              )}
+              {onInspect && (
+                <button
+                  className="btn"
+                  type="button"
+                  id="inspect-context"
+                  onClick={() => {
+                    setOpen(false)
+                    onInspect()
+                  }}
+                >
+                  {t('ctxAnalyzeBtn')}
+                </button>
+              )}
             </span>
           )}
         </div>
