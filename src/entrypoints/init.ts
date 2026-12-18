@@ -54,10 +54,29 @@ import { setShellIfWindows } from '../utils/windowsPaths.js'
 // Track if telemetry has been initialized to prevent double initialization
 let telemetryInitialized = false
 
+export function warnIfUnexpandedClaudeConfigDir(
+  env: NodeJS.ProcessEnv = process.env,
+  writeWarning: (msg: string) => void = msg => process.stderr.write(msg),
+): boolean {
+  const raw = env.CLAUDE_CONFIG_DIR
+  if (
+    raw !== undefined &&
+    (raw === '~' || raw.startsWith('~/') || raw.startsWith('~\\'))
+  ) {
+    writeWarning(
+      `Warning: CLAUDE_CONFIG_DIR is set to "${raw}" (starts with "~", which is not expanded outside a shell, so each working directory gets its own literal "${raw}" config folder). Use "$HOME/..." or an absolute path instead.\n`,
+    )
+    return true
+  }
+  return false
+}
+
 export const init = memoize(async (): Promise<void> => {
   const initStartTime = Date.now()
   logForDiagnosticsNoPII('info', 'init_started')
   profileCheckpoint('init_function_start')
+
+  warnIfUnexpandedClaudeConfigDir()
 
   // Validate configs are valid and enable configuration system
   try {

@@ -4,7 +4,11 @@ import { unwatchFile, watchFile, type Stats } from 'fs'
 import memoize from 'lodash-es/memoize.js'
 import pickBy from 'lodash-es/pickBy.js'
 import { basename, dirname, join, resolve } from 'path'
-import { getOriginalCwd, getSessionTrustAccepted } from '../bootstrap/state.js'
+import {
+  getIsNonInteractiveSession,
+  getOriginalCwd,
+  getSessionTrustAccepted,
+} from '../bootstrap/state.js'
 import { getAutoMemEntrypoint } from '../memdir/paths.js'
 import { logEvent } from '../services/analytics/index.js'
 import type { McpServerConfig } from '../services/mcp/types.js'
@@ -1198,8 +1202,27 @@ function saveConfigWithLock<A extends object>(
   const dir = dirname(file)
   const fs = getFsImplementation()
 
-  // Ensure directory exists (mkdirSync is already recursive in FsOperations)
-  fs.mkdirSync(dir)
+  // Ensure directory exists when missing; ignore read-only errors if the
+  // directory already exists (e.g. writable ~/.claude.json inside a read-only
+  // sandboxed home directory, official 2.1.348).
+  try {
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir)
+    }
+  } catch (mkdirErr) {
+    const mkdirCode = getErrnoCode(mkdirErr)
+    if (
+      mkdirCode !== 'EEXIST' &&
+      !(
+        (mkdirCode === 'EROFS' ||
+          mkdirCode === 'EACCES' ||
+          mkdirCode === 'EPERM') &&
+        fs.existsSync(file)
+      )
+    ) {
+      throw mkdirErr
+    }
+  }
 
   let release
   try {
@@ -1207,17 +1230,36 @@ function saveConfigWithLock<A extends object>(
     const startTime = Date.now()
     // Several CLIs write this file (e.g. parallel `claude mcp add`): wait for the
     // holder instead of falling back to an unlocked write that drops its change.
-    release = lockfile.lockSyncWaiting(file, {
-      // The file may not exist yet; the lock is the separate `.lock` path.
-      realpath: false,
-      lockfilePath: lockFilePath,
-      onCompromised: err => {
-        // Default onCompromised throws from a setTimeout callback, which
-        // becomes an unhandled exception. Log instead -- the lock being
-        // stolen (e.g. after a 10s event-loop stall) is recoverable.
-        logForDebugging(`Config lock compromised: ${err}`, { level: 'error' })
-      },
-    })
+    // When the parent directory is read-only (e.g. Linux sandbox mounting only
+    // ~/.claude.json writable), creating `${file}.lock` fails with EROFS/EACCES;
+    // proceed unlocked so in-place write fallback can still persist the file.
+    try {
+      release = lockfile.lockSyncWaiting(file, {
+        // The file may not exist yet; the lock is the separate `.lock` path.
+        realpath: false,
+        lockfilePath: lockFilePath,
+        onCompromised: err => {
+          // Default onCompromised throws from a setTimeout callback, which
+          // becomes an unhandled exception. Log instead -- the lock being
+          // stolen (e.g. after a 10s event-loop stall) is recoverable.
+          logForDebugging(`Config lock compromised: ${err}`, { level: 'error' })
+        },
+      })
+    } catch (lockErr) {
+      const lockCode = getErrnoCode(lockErr)
+      if (
+        (lockCode === 'EROFS' ||
+          lockCode === 'EACCES' ||
+          lockCode === 'EPERM') &&
+        fs.existsSync(file)
+      ) {
+        logForDebugging(
+          `Skipping config lockfile in read-only parent directory (${lockCode}): ${file}`,
+        )
+      } else {
+        throw lockErr
+      }
+    }
     const lockTime = Date.now() - startTime
     if (lockTime > 100) {
       logForDebugging(
@@ -1496,6 +1538,97 @@ function findMostRecentBackup(file: string): string | null {
   return null
 }
 
+/**
+ * List candidate backup paths for `file` from newest to oldest.
+ */
+function listCandidateBackups(file: string): string[] {
+  const fs = getFsImplementation()
+  const fileBase = basename(file)
+  const backupDir = getConfigBackupDir()
+  const candidates: string[] = []
+
+  try {
+    const backups = fs
+      .readdirStringSync(backupDir)
+      .filter(f => f.startsWith(`${fileBase}.backup.`))
+      .sort()
+      .reverse()
+    for (const b of backups) {
+      candidates.push(join(backupDir, b))
+    }
+  } catch {
+    // Backup dir doesn't exist yet
+  }
+
+  const fileDir = dirname(file)
+  try {
+    const backups = fs
+      .readdirStringSync(fileDir)
+      .filter(f => f.startsWith(`${fileBase}.backup.`))
+      .sort()
+      .reverse()
+    for (const b of backups) {
+      const full = join(fileDir, b)
+      if (!candidates.includes(full)) candidates.push(full)
+    }
+    const legacyBackup = `${file}.backup`
+    try {
+      fs.statSync(legacyBackup)
+      if (!candidates.includes(legacyBackup)) candidates.push(legacyBackup)
+    } catch {
+      // Legacy backup doesn't exist
+    }
+  } catch {
+    // Ignore errors reading directory
+  }
+
+  return candidates
+}
+
+/**
+ * Restore a corrupted config file from its newest valid JSON backup when
+ * `CLAUDE_CODE_RESTORE_CONFIG_FROM_BACKUP` is truthy in non-interactive (`-p` /
+ * SDK) mode (official 2.1.348).
+ */
+export function tryRestoreConfigFromBackup(
+  file: string,
+): Record<string, unknown> | null {
+  const fs = getFsImplementation()
+  const candidates = listCandidateBackups(file)
+  for (const backupPath of candidates) {
+    try {
+      const content = fs.readFileSync(backupPath, { encoding: 'utf-8' })
+      const parsed = jsonParse(stripBOM(content))
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        continue
+      }
+      try {
+        const corruptedDir = getConfigBackupDir()
+        if (!fs.existsSync(corruptedDir)) {
+          fs.mkdirSync(corruptedDir)
+        }
+        fs.copyFileSync(
+          file,
+          join(corruptedDir, `${basename(file)}.corrupted.${Date.now()}`),
+        )
+      } catch {
+        // Ignore corrupted-snapshot failure (e.g. read-only directory)
+      }
+      writeFileSyncAndFlush_DEPRECATED(file, content, {
+        encoding: 'utf-8',
+        mode: 0o600,
+      })
+      process.stderr.write(
+        `Restored corrupted configuration file ${file} from backup ${backupPath}\n`,
+      )
+      return parsed as Record<string, unknown>
+    } catch {
+      // Try older backup
+    }
+  }
+  return null
+}
+
 function getConfig<A>(
   file: string,
   createDefault: () => A,
@@ -1569,6 +1702,21 @@ function getConfig<A>(
         )
       }
       return createDefault()
+    }
+
+    if (
+      error instanceof ConfigParseError &&
+      isEnvTruthy(process.env.CLAUDE_CODE_RESTORE_CONFIG_FROM_BACKUP) &&
+      getIsNonInteractiveSession()
+    ) {
+      const restored = tryRestoreConfigFromBackup(file)
+      if (restored) {
+        if (onDiskRead) onDiskRead()
+        return {
+          ...createDefault(),
+          ...(restored as Partial<A>),
+        }
+      }
     }
 
     // Re-throw ConfigParseError if throwOnInvalid is true

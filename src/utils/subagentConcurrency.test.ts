@@ -10,7 +10,11 @@ import { createSubagentContext } from './forkedAgent.js'
 import { createFileStateCacheWithSizeLimit } from './fileStateCache.js'
 import { createAssistantMessage } from './messages.js'
 import { AbortError } from './errors.js'
-import { assertSubagentCapacity, takeSubagentConcurrencySlot } from './subagentConcurrency.js'
+import {
+  assertSubagentCapacity,
+  getMaxConcurrentSubagents,
+  takeSubagentConcurrencySlot,
+} from './subagentConcurrency.js'
 
 function setup() {
   const state = getDefaultAppState()
@@ -102,5 +106,26 @@ test('ultracode bypass requires an available Workflow runtime and a supported ma
   } finally {
     if (originalLimit === undefined) delete process.env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS; else process.env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS = originalLimit
     if (originalFeatures === undefined) delete process.env.CLAUDE_CODE_RECOVER_FEATURES; else process.env.CLAUDE_CODE_RECOVER_FEATURES = originalFeatures
+  }
+})
+
+test('getMaxConcurrentSubagents defaults to 64 (>4 GiB) or 32 (<=4 GiB) and honors valid env overrides (2.1.349)', () => {
+  const originalLimit = process.env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS
+  try {
+    delete process.env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS
+    const fourGiB = 4 * 1024 * 1024 * 1024
+    expect(getMaxConcurrentSubagents(fourGiB)).toBe(32)
+    expect(getMaxConcurrentSubagents(2 * 1024 * 1024 * 1024)).toBe(32)
+    expect(getMaxConcurrentSubagents(fourGiB + 1)).toBe(64)
+    expect(getMaxConcurrentSubagents(16 * 1024 * 1024 * 1024)).toBe(64)
+
+    process.env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS = '12'
+    expect(getMaxConcurrentSubagents(fourGiB)).toBe(12)
+
+    process.env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS = '60s'
+    expect(getMaxConcurrentSubagents(fourGiB + 1)).toBe(64)
+  } finally {
+    if (originalLimit === undefined) delete process.env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS
+    else process.env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS = originalLimit
   }
 })

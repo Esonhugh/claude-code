@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, spyOn } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
 import { spawn, type ChildProcess } from 'child_process'
 import { EventEmitter } from 'events'
 import { PassThrough } from 'stream'
@@ -101,8 +101,28 @@ type Running = {
 
 const running: Running[] = []
 
+const PROVIDER_ENV_KEYS = [
+  'CLAUDE_CODE_USE_GEMINI',
+  'CLAUDE_CODE_USE_OPENAI',
+  'CLAUDE_CODE_USE_BEDROCK',
+  'CLAUDE_CODE_USE_VERTEX',
+  'CLAUDE_CODE_USE_FOUNDRY',
+] as const
+const savedProviderEnv = new Map<string, string | undefined>()
+
+beforeEach(() => {
+  for (const key of PROVIDER_ENV_KEYS) {
+    savedProviderEnv.set(key, process.env[key])
+    delete process.env[key]
+  }
+})
+
 afterEach(async () => {
   await Promise.all(running.splice(0).map(r => r.stop()))
+  for (const [key, val] of savedProviderEnv) {
+    if (val === undefined) delete process.env[key]
+    else process.env[key] = val
+  }
 })
 
 function start(overrides: Partial<WebServerConfig> = {}, spawnFixture?: (options: SpawnSessionOptions) => ChildProcess): Running {
