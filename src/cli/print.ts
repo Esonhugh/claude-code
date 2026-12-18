@@ -4112,17 +4112,20 @@ function runHeadlessStreaming(
         } else if (message.request.subtype === 'get_context_usage') {
           try {
             const appState = getAppState()
-            const data = await collectContextData({
-              messages: mutableMessages,
-              getAppState,
-              options: {
-                mainLoopModel: getMainLoopModel(),
-                tools: buildAllTools(appState),
-                agentDefinitions: appState.agentDefinitions,
-                customSystemPrompt: options.systemPrompt,
-                appendSystemPrompt: options.appendSystemPrompt,
+            const data = await collectContextData(
+              {
+                messages: mutableMessages,
+                getAppState,
+                options: {
+                  mainLoopModel: getMainLoopModel(),
+                  tools: buildAllTools(appState),
+                  agentDefinitions: appState.agentDefinitions,
+                  customSystemPrompt: options.systemPrompt,
+                  appendSystemPrompt: options.appendSystemPrompt,
+                },
               },
-            })
+              { includeDetails: true },
+            )
             sendControlResponseSuccess(message, { ...data })
           } catch (error) {
             sendControlResponseError(message, errorMessage(error))

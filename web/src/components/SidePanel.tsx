@@ -9,6 +9,7 @@ import { selectedTmuxTool, tmuxCall, type TmuxSelection } from '../tmux'
 import { type AgentInput, type AgentPick, AgentsTab, type AgentsView, agentTasks, WorkflowTab } from './Agents'
 import { BackgroundPane, type HostRequest, MonitorPane, TerminalsPane, useBackground } from './BackgroundPanes'
 import { shortTokens } from './Composer'
+import { ContextPane } from './ContextPane'
 import { type DetailTabItem, DetailTabs, useCompactDetailPanel } from './DetailTabs'
 import { MOD_CLIENT, ModPaneTab, ModsTab } from './Mods'
 import { modelName } from './Message'
@@ -19,6 +20,7 @@ import { WorkspaceFiles } from './WorkspaceFiles'
 
 export type SideTab =
   | 'status'
+  | 'context'
   | 'files'
   | 'workspace'
   | 'agents'
@@ -297,6 +299,7 @@ function StatusPane({
   request,
   groups,
   onCompact,
+  onInspectContext,
 }: {
   t: T
   chat: SessionChat
@@ -308,6 +311,7 @@ function StatusPane({
   request?: (body: Json) => Promise<Json>
   groups: Groups
   onCompact?: () => void
+  onInspectContext?: () => void
 }) {
   const data = useStatusData(sessionId, chat.mode === 'live', chat.busy, request)
   // The socket lives only as long as the session process.
@@ -358,7 +362,7 @@ function StatusPane({
           <div className="bar">
             <i style={{ width: `${Math.min(100, pct ?? 0)}%` }} />
           </div>
-          {(context || suggestCompact) && (
+          {(context || suggestCompact || onInspectContext) && (
             <div className="st-compact">
               {context && (
                 <small>
@@ -367,10 +371,19 @@ function StatusPane({
                     : `${t('autoCompactLabel')} ${t('off')}`}
                 </small>
               )}
-              {suggestCompact && (
-                <button type="button" className="btn" disabled={isCompactPending(chat)} onClick={onCompact}>
-                  {t('compactNow')}
-                </button>
+              {(suggestCompact || onInspectContext) && (
+                <span className="st-compact-btns">
+                  {suggestCompact && (
+                    <button type="button" className="btn" disabled={isCompactPending(chat)} onClick={onCompact}>
+                      {t('compactNow')}
+                    </button>
+                  )}
+                  {onInspectContext && (
+                    <button type="button" className="btn" data-inspect-context onClick={onInspectContext}>
+                      {t('ctxAnalyzeBtn')}
+                    </button>
+                  )}
+                </span>
               )}
             </div>
           )}
@@ -659,6 +672,7 @@ export function SidePanel({
   onRequest,
   onStatusRequest,
   onCompact,
+  onRefreshContext,
   todos = [],
   onModsRequest,
   onModCanvas,
@@ -693,6 +707,7 @@ export function SidePanel({
   onStatusRequest?: HostRequest
   /** Sends `/compact`; Status shows the button once the context passes SUGGEST_COMPACT_PERCENT. */
   onCompact?: () => void
+  onRefreshContext?: () => void
   todos?: Todo[]
   onRequest: HostRequest
   /** The Mods remote UI requests (render, press…) of this session. */
@@ -744,6 +759,7 @@ export function SidePanel({
       ? [{ id: 'agents' as SideTab, label: t('pvTasks'), count: agents, pinned: true, closable: false, defaultOpen: true, icon: '◈' }]
       : []),
     { id: 'status', label: t('sideStatus'), closable: true, defaultOpen: true, icon: '◎' },
+    { id: 'context', label: t('sideContext'), closable: true, icon: '◔' },
     { id: 'files', label: t('sideFiles'), count: files, closable: true, defaultOpen: true, icon: '◫' },
     ...(workspaceTreeSupported
       ? [{ id: 'workspace' as SideTab, label: t('workspaceFilesTab'), closable: true, defaultOpen: true, icon: '⌗' }]
@@ -878,6 +894,16 @@ export function SidePanel({
             todos={todos}
             request={onStatusRequest}
             groups={bg.groups}
+            onCompact={onCompact}
+            onInspectContext={() => pickTab('context')}
+          />
+        )}
+        {tab === 'context' && (
+          <ContextPane
+            t={t}
+            chat={chat}
+            models={models}
+            onRefresh={onRefreshContext}
             onCompact={onCompact}
           />
         )}

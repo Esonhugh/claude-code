@@ -1442,6 +1442,9 @@ export function App() {
       return true
     }
     if ('panel' in native) {
+      if (native.panel === 'context' && sockets.current.has(key)) {
+        request(key, REQUEST_PREFIX.context, { subtype: 'get_context_usage' })
+      }
       selectSideTab(native.panel)
       openPanel()
       return true
@@ -2360,6 +2363,13 @@ export function App() {
                 onOpen={() => view && sockets.current.has(view) && request(view, REQUEST_PREFIX.context, { subtype: 'get_context_usage' })}
                 onCompact={chat.mode === 'elsewhere' ? undefined : () => view && void sendPrompt(view, '/compact')}
                 compactDisabled={isCompactPending(chat)}
+                onInspect={() => {
+                  if (view && sockets.current.has(view)) {
+                    request(view, REQUEST_PREFIX.context, { subtype: 'get_context_usage' })
+                  }
+                  selectSideTab('context')
+                  openPanel()
+                }}
               />
             )}
             <span className="sp" />
@@ -2884,6 +2894,11 @@ export function App() {
             onModsRequest={modsRequest}
             onModCanvas={openModCanvas}
             canvasMod={previewing && preview && 'mod' in preview ? preview.mod : undefined}
+            contextTabRequest={sideTab === 'context' ? sideTabReq : 0}
+            onRefreshContext={() => {
+              if (sockets.current.has(view)) request(view, REQUEST_PREFIX.context, { subtype: 'get_context_usage' })
+            }}
+            onCompact={chat.mode === 'elsewhere' ? undefined : () => void sendPrompt(view, '/compact')}
           />,
         )}
       <main
@@ -2931,6 +2946,9 @@ export function App() {
           onStopTask={taskId => stopTask(view, taskId)}
           onStatusRequest={statusRequest}
           onCompact={chat.mode === 'elsewhere' ? undefined : () => void sendPrompt(view, '/compact')}
+          onRefreshContext={() => {
+            if (sockets.current.has(view)) request(view, REQUEST_PREFIX.context, { subtype: 'get_context_usage' })
+          }}
           todos={todos}
           onSendTask={(taskId, text, pick) => sendToTask(view, taskId, text, pick)}
           agentInput={{

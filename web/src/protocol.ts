@@ -137,6 +137,43 @@ export type ContextUsage = {
   threshold?: number
 }
 
+export type ContextCategoryItem = {
+  id: string
+  name: string
+  tokens: number
+  kind: 'used' | 'free' | 'buffer' | 'deferred'
+  isDeferred?: boolean
+}
+
+export type ContextDetail = {
+  model?: string
+  categories: ContextCategoryItem[]
+  systemPromptSections: { name: string; tokens: number }[]
+  systemTools: { name: string; tokens: number }[]
+  deferredBuiltinTools: { name: string; tokens: number; isLoaded: boolean }[]
+  mcpTools: { name: string; serverName: string; tokens: number; isLoaded: boolean }[]
+  mcpInstructions: { serverName: string; tokens: number }[]
+  memoryFiles: { path: string; type: string; tokens: number }[]
+  agents: { agentType: string; source: string; tokens: number }[]
+  skills?: {
+    totalSkills: number
+    includedSkills: number
+    tokens: number
+    items: { name: string; source: string; tokens: number }[]
+  }
+  messageBreakdown?: {
+    userMessageTokens: number
+    assistantMessageTokens: number
+    toolCallTokens: number
+    toolResultTokens: number
+    attachmentTokens: number
+    unattributedTokens: number
+    toolCallsByType: { name: string; callTokens: number; resultTokens: number }[]
+    attachmentsByType: { name: string; tokens: number }[]
+  }
+  apiUsage?: Usage
+}
+
 export type RateLimit = { type?: string; utilization?: number; resetsAt?: number }
 
 export type ModelOption = {
@@ -220,6 +257,7 @@ export type ChatState = {
   decisions: Record<string, Decision>
   goal?: Goal
   context?: ContextUsage
+  contextDetail?: ContextDetail
   /** Latest `rate_limit_event` per window type. */
   rateLimits: Record<string, RateLimit>
   /** Tasks that ended, in order, each after the item that was last when it did (a project's notice lines). */
@@ -724,6 +762,93 @@ export function contextUsage(body: Json): ContextUsage | undefined {
     messages,
     autoCompact: body.isAutoCompactEnabled === true,
     ...(typeof body.autoCompactThreshold === 'number' && { threshold: body.autoCompactThreshold }),
+  }
+}
+
+/** Detailed drill-down breakdown of a `get_context_usage` answer. */
+export function contextDetail(body: Json): ContextDetail {
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0)
+  const named = (raw: unknown) =>
+    (Array.isArray(raw) ? raw.filter(isObj) : [])
+      .map(x => ({ name: str(x.name) ?? '', tokens: num(x.tokens) }))
+      .filter(x => x.name && x.tokens > 0)
+
+  const categories: ContextCategoryItem[] = (Array.isArray(body.categories) ? body.categories.filter(isObj) : []).map(c => {
+    const rawKind = str(c.kind)
+    const kind: ContextCategoryItem['kind'] =
+      rawKind === 'free' || rawKind === 'buffer' || rawKind === 'deferred'
+        ? rawKind
+        : c.isDeferred === true
+          ? 'deferred'
+          : 'used'
+    return {
+      id: str(c.id) ?? str(c.name) ?? 'unknown',
+      name: str(c.name) ?? str(c.id) ?? '',
+      tokens: num(c.tokens),
+      kind,
+      ...(c.isDeferred === true && { isDeferred: true }),
+    }
+  })
+
+  const rawSkills = isObj(body.skills) ? body.skills : undefined
+  const skills = rawSkills
+    ? {
+        totalSkills: num(rawSkills.totalSkills),
+        includedSkills: num(rawSkills.includedSkills),
+        tokens: num(rawSkills.tokens),
+        items: (Array.isArray(rawSkills.skillFrontmatter) ? rawSkills.skillFrontmatter.filter(isObj) : [])
+          .map(s => ({ name: str(s.name) ?? '', source: str(s.source) ?? '', tokens: num(s.tokens) }))
+          .filter(s => s.name)
+          .sort((a, b) => b.tokens - a.tokens),
+      }
+    : undefined
+
+  const rawMb = isObj(body.messageBreakdown) ? body.messageBreakdown : undefined
+  const messageBreakdown = rawMb
+    ? {
+        userMessageTokens: num(rawMb.userMessageTokens),
+        assistantMessageTokens: num(rawMb.assistantMessageTokens),
+        toolCallTokens: num(rawMb.toolCallTokens),
+        toolResultTokens: num(rawMb.toolResultTokens),
+        attachmentTokens: num(rawMb.attachmentTokens),
+        unattributedTokens: num(rawMb.unattributedTokens),
+        toolCallsByType: (Array.isArray(rawMb.toolCallsByType) ? rawMb.toolCallsByType.filter(isObj) : [])
+          .map(t => ({ name: str(t.name) ?? '', callTokens: num(t.callTokens), resultTokens: num(t.resultTokens) }))
+          .filter(t => t.name),
+        attachmentsByType: named(rawMb.attachmentsByType),
+      }
+    : undefined
+
+  return {
+    ...(str(body.model) && { model: str(body.model) }),
+    categories,
+    systemPromptSections: named(body.systemPromptSections),
+    systemTools: named(body.systemTools).sort((a, b) => b.tokens - a.tokens),
+    deferredBuiltinTools: (Array.isArray(body.deferredBuiltinTools) ? body.deferredBuiltinTools.filter(isObj) : [])
+      .map(t => ({ name: str(t.name) ?? '', tokens: num(t.tokens), isLoaded: t.isLoaded === true }))
+      .filter(t => t.name),
+    mcpTools: (Array.isArray(body.mcpTools) ? body.mcpTools.filter(isObj) : [])
+      .map(t => ({
+        name: str(t.name) ?? '',
+        serverName: str(t.serverName) ?? '',
+        tokens: num(t.tokens),
+        isLoaded: t.isLoaded === true,
+      }))
+      .filter(t => t.name)
+      .sort((a, b) => b.tokens - a.tokens),
+    mcpInstructions: (Array.isArray(body.mcpInstructions) ? body.mcpInstructions.filter(isObj) : [])
+      .map(m => ({ serverName: str(m.serverName) ?? '', tokens: num(m.tokens) }))
+      .filter(m => m.serverName && m.tokens > 0),
+    memoryFiles: (Array.isArray(body.memoryFiles) ? body.memoryFiles.filter(isObj) : [])
+      .map(m => ({ path: str(m.path) ?? '', type: str(m.type) ?? '', tokens: num(m.tokens) }))
+      .filter(m => m.path),
+    agents: (Array.isArray(body.agents) ? body.agents.filter(isObj) : [])
+      .map(a => ({ agentType: str(a.agentType) ?? '', source: str(a.source) ?? '', tokens: num(a.tokens) }))
+      .filter(a => a.agentType)
+      .sort((a, b) => b.tokens - a.tokens),
+    ...(skills && { skills }),
+    ...(messageBreakdown && { messageBreakdown }),
+    ...(usageOf(body.apiUsage) && { apiUsage: usageOf(body.apiUsage) }),
   }
 }
 
@@ -1611,7 +1736,14 @@ function reduceControlResponse(state: ChatState, raw: Json): ChatState {
   }
   if (id.startsWith(REQUEST_PREFIX.context)) {
     const context = contextUsage(body)
-    if (context) return { ...state, context, contextPercent: context.percent }
+    if (context) {
+      return {
+        ...state,
+        context,
+        contextDetail: contextDetail(body),
+        contextPercent: context.percent,
+      }
+    }
     return typeof body.percentUsed === 'number'
       ? { ...state, contextPercent: body.percentUsed }
       : state

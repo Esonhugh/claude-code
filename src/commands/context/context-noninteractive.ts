@@ -36,7 +36,11 @@ type CollectContextDataInput = {
 
 export async function collectContextData(
   context: CollectContextDataInput,
-  options: { detail?: ContextBreakdownDetail; columns?: number } = {},
+  options: {
+    detail?: ContextBreakdownDetail
+    columns?: number
+    includeDetails?: boolean
+  } = {},
   signal?: AbortSignal,
 ): Promise<ContextData> {
   signal?.throwIfAborted()
@@ -85,7 +89,7 @@ export async function collectContextData(
     >,
     undefined, // mainThreadAgentDefinition
     apiView, // original messages for API usage extraction
-    { detail: options.detail, signal },
+    { detail: options.detail, includeDetails: options.includeDetails, signal },
   )
 }
 

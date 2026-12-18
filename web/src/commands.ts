@@ -79,7 +79,7 @@ const NATIVE_COMMANDS: Record<
   | { menu: 'model' }
   | { clear: true }
   | { reload: true }
-  | { panel: 'status' | 'files' | 'bg' | 'workflow' }
+  | { panel: 'status' | 'context' | 'files' | 'bg' | 'workflow' }
   | { search: true }
   | { export: true }
   | { branch: true; title?: string }
@@ -108,6 +108,7 @@ const NATIVE_COMMANDS: Record<
   'reload-plugins': { reload: true },
   // The CLI's dialogs that the page has as a side panel, the session search or a download.
   status: { panel: 'status' },
+  context: { panel: 'context' },
   diff: { panel: 'files' },
   tasks: { panel: 'bg' },
   bashes: { panel: 'bg' },
