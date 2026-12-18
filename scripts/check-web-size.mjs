@@ -5,8 +5,8 @@ import fs from 'node:fs';
 import process from 'node:process';
 import { URL } from 'node:url';
 
-// About 15% above the measured 11.95 MiB (with the bundled IBM Plex fonts).
-const BUDGET_BYTES = 13.75 * 1024 * 1024;
+// Brotli-compressed base64 manifest budget (~4.04 MiB measured; 6.00 MiB cap).
+const BUDGET_BYTES = 6 * 1024 * 1024;
 const manifest = new URL('../web/dist/assets.json', import.meta.url);
 
 let size;

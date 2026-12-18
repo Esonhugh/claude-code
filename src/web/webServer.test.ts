@@ -18,6 +18,7 @@ import { STDIO_FRAME_PREFIX, STDIO_HOST } from './stdioTransport.js'
 import {
   cliWebTheme,
   contentSecurityPolicy,
+  decodeWebManifest,
   normalizeProjectDir,
   openLocal,
   parsePreviewOrigin,
@@ -2290,6 +2291,31 @@ describe('branch and background fork endpoint', () => {
     } finally {
       if (prior === undefined) delete process.env.CLAUDE_CONFIG_DIR
       else process.env.CLAUDE_CONFIG_DIR = prior
+    }
+  })
+
+  it('decodes Brotli-compressed and legacy web asset manifests identically', async () => {
+    const { brotliCompressSync } = await import('node:zlib')
+
+    const rawEntries = {
+      '/index.html': { type: 'text/html; charset=utf-8', text: '<!doctype html><title>Claude</title>' },
+      '/font.woff2': { type: 'font/woff2', base64: Buffer.from([0x77, 0x4f, 0x46, 0x32]).toString('base64') },
+    }
+    const compressed = {
+      brotli: brotliCompressSync(Buffer.from(JSON.stringify(rawEntries), 'utf8')).toString('base64'),
+    }
+
+    const fromBrotli = decodeWebManifest(compressed)
+    const fromLegacy = decodeWebManifest(rawEntries)
+    expect(fromBrotli.get('/index.html')).toEqual(fromLegacy.get('/index.html'))
+    expect(Buffer.from(fromBrotli.get('/font.woff2')!.body as Uint8Array)).toEqual(Buffer.from([0x77, 0x4f, 0x46, 0x32]))
+
+    if (existsSync(new URL('../../web/dist/assets.json', import.meta.url))) {
+      const { loadWebAssets } = await import('./assets.js')
+      const realAssets = loadWebAssets()
+      const indexHtml = realAssets.get('/index.html')
+      expect(indexHtml?.type).toBe('text/html; charset=utf-8')
+      expect(String(indexHtml?.body)).toContain('<div id="root">')
     }
   })
 })
