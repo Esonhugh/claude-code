@@ -151,7 +151,7 @@ try {
     messages: [{ role: 'user', content: 'test' }],
   })
   const oauthHeaders = oauthRequests[0]!.headers
-  assert.equal(oauthHeaders.get('user-agent'), 'claude-cli/2.1.327 (external, cli)')
+  assert.equal(oauthHeaders.get('user-agent'), 'claude-cli/2.1.352 (external, cli)')
   assert.equal(oauthHeaders.get('x-stainless-lang'), 'js')
   assert.equal(oauthHeaders.get('x-stainless-package-version'), '0.128.0')
   assert.equal(oauthHeaders.get('x-stainless-runtime'), 'node')
@@ -177,7 +177,7 @@ try {
     messages: [{ role: 'user', content: 'test' }],
   })
   assert.equal(oauthRequests[1]!.headers.get('user-agent'),
-    'claude-cli/2.1.327 (external, sdk-cli, agent-sdk/test-sdk, client-app/test-app, workload/cron)')
+    'claude-cli/2.1.352 (external, sdk-cli, agent-sdk/test-sdk, client-app/test-app, workload/cron)')
   delete process.env.CLAUDE_CODE_ENTRYPOINT
   delete process.env.CLAUDE_AGENT_SDK_VERSION
   delete process.env.CLAUDE_AGENT_SDK_CLIENT_APP
@@ -239,7 +239,7 @@ try {
   })
   const apiKeyHeaders = apiKeyRequests[0]!.headers
   assert.equal(apiKeyHeaders.get('x-api-key'), 'test-api-key')
-  assert.equal(apiKeyHeaders.get('user-agent'), 'claude-cli/2.1.327 (external, cli)')
+  assert.equal(apiKeyHeaders.get('user-agent'), 'claude-cli/2.1.352 (external, cli)')
   assert.equal(apiKeyHeaders.get('x-stainless-package-version'), '0.128.0')
   setSessionSettingsCache({ settings: { versionNumber: { ClaudeApiClientVersion: 'api-custom', ClaudeSDKVersion: 'sdk-api-custom' } }, errors: [] })
   const customApiClient = await getAnthropicClient({
@@ -277,7 +277,7 @@ try {
     return captured[0]!.headers
   }
   const assertApiHeaders = (headers: Headers, label: string) => {
-    assert.equal(headers.get('user-agent'), 'claude-cli/2.1.327 (external, cli)', label)
+    assert.equal(headers.get('user-agent'), 'claude-cli/2.1.352 (external, cli)', label)
     assert.equal(headers.get('x-stainless-package-version'), '0.128.0', label)
     assert.notEqual(headers.get('x-stainless-runtime-version'), 'v26.12.1', label)
   }

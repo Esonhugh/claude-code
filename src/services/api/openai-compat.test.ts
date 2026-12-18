@@ -459,7 +459,7 @@ try {
   // What getAnthropicClient passes as defaultHeaders for the Anthropic SDK.
   const anthropicDefaultHeaders = {
     'x-app': 'cli',
-    'User-Agent': 'claude-cli/2.1.327 (external, cli)',
+    'User-Agent': 'claude-cli/2.1.352 (external, cli)',
     'X-Stainless-Package-Version': '0.128.0',
     'X-Stainless-Lang': 'js',
     'X-Stainless-Runtime-Version': 'v26.12.1',

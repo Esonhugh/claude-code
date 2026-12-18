@@ -33,6 +33,7 @@ import {
 } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 import { JSONRPCMessageSchema } from '@modelcontextprotocol/core'
+import { parseNumericEnvVar } from '../../utils/envValidation.js'
 import mapValues from 'lodash-es/mapValues.js'
 import memoize from 'lodash-es/memoize.js'
 import zipObject from 'lodash-es/zipObject.js'
@@ -281,12 +282,12 @@ function getMcpServerInstructions(
  * otherwise defaults to ~27.8 hours.
  */
 export function getMcpToolTimeoutMs(config?: ScopedMcpServerConfig): number {
+  const envTimeout = parseNumericEnvVar(process.env.MCP_TOOL_TIMEOUT)
   return (
     (config?.timeout !== undefined && config.timeout >= 1000
       ? config.timeout
       : undefined) ??
-    (parseInt(process.env.MCP_TOOL_TIMEOUT || '', 10) ||
-      DEFAULT_MCP_TOOL_TIMEOUT_MS)
+    (envTimeout > 0 ? envTimeout : DEFAULT_MCP_TOOL_TIMEOUT_MS)
   )
 }
 
@@ -527,7 +528,8 @@ const IMAGE_MIME_TYPES = new Set([
 ])
 
 export function getConnectionTimeoutMs(): number {
-  return parseInt(process.env.MCP_TIMEOUT || '', 10) || 30000
+  const envTimeout = parseNumericEnvVar(process.env.MCP_TIMEOUT)
+  return envTimeout > 0 ? envTimeout : 30000
 }
 
 // A StdioClientTransport subclass makes the SDK probe server/discover on the

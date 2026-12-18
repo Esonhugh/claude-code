@@ -32,6 +32,7 @@ import {
   getVertexRegionForModel,
   isEnvTruthy,
 } from '../../utils/envUtils.js'
+import { parseNumericEnvVar } from '../../utils/envValidation.js'
 import { isAnt } from 'src/utils/userType.js'
 import { checkAndRefreshOpenAITokenIfNeeded } from '../openai-oauth/refresh.js'
 import {
@@ -168,10 +169,11 @@ export async function getAnthropicClient({
 
   const resolvedFetch = buildFetch(fetchOverride, source)
 
+  const parsedApiTimeout = parseNumericEnvVar(process.env.API_TIMEOUT_MS)
   const ARGS = {
     defaultHeaders,
     maxRetries,
-    timeout: parseInt(process.env.API_TIMEOUT_MS || String(600 * 1000), 10),
+    timeout: parsedApiTimeout > 0 ? parsedApiTimeout : 600 * 1000,
     dangerouslyAllowBrowser: true,
     fetchOptions: getProxyFetchOptions({
       forAnthropicAPI: true,

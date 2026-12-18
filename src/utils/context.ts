@@ -5,6 +5,7 @@ import { getFeatureValue_CACHED_MAY_BE_STALE } from '../services/analytics/growt
 import { getSubscriptionType } from './auth.js'
 import { getGlobalConfig } from './config.js'
 import { isEnvTruthy } from './envUtils.js'
+import { parseNumericEnvVar } from './envValidation.js'
 import { logForDebugging } from './debug.js'
 import { getFirstPartyModelCacheKey } from './model/firstPartyModelCacheKey.js'
 import { CANONICAL_MODEL_IDS } from './model/configs.js'
@@ -66,18 +67,10 @@ export function parseCompactionWindow(value: unknown): number | undefined {
   return Math.round(result)
 }
 
-// Official 2.1.292 ld/fDe: environment values use integer prefixes, not k/m units.
+// Official 2.1.339: numeric environment variables honor `k` units (e.g. 200k -> 200000)
+// and reject trailing duration/garbage suffixes instead of truncating via parseInt.
 function parseEnvironmentCompactionWindow(value: string): number | undefined {
-  const normalized = value.trim()
-  let parsed: number
-  if (normalized.length <= 32 && /^[+-]?(\d+(\.\d*)?|\.\d+)[eE][+-]?\d+$/.test(normalized)) {
-    const scientific = Number(normalized)
-    parsed = Number.isInteger(scientific) ? scientific : NaN
-  } else if (normalized.length <= 32 && /^[+-]?\d{1,3}([_,\u00A0\u202F ])\d{3}(?:\1\d{3})*$/.test(normalized)) {
-    parsed = parseInt(normalized.replace(/[_,\u00A0\u202F ]/g, ''), 10)
-  } else {
-    parsed = parseInt(normalized, 10)
-  }
+  const parsed = parseNumericEnvVar(value)
   if (Number.isNaN(parsed) || parsed <= 0) {
     logForDebugging(`CLAUDE_CODE_AUTO_COMPACT_WINDOW Invalid value "${value}" (using default: ${MIN_COMPACTION_WINDOW})`)
     return undefined
