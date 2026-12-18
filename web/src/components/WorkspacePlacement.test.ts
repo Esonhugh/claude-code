@@ -31,10 +31,15 @@ it('leaves Workspace out of the projects and chats navigation', () => {
   }
   const html = renderToStaticMarkup(createElement(Sidebar, props))
   expect(html).toContain('class="sessions sidebar open"')
+  expect(html).toContain('class="sess-ico"')
+  expect(html).toContain('class="chev-svg')
   expect(html).not.toContain('workspace-files')
   expect(html).toContain('claude web')
   expect(html).toContain('class="foot-settings"')
   expect(html).toContain('aria-label="sessionActions"')
+
+  const liveHtml = renderToStaticMarkup(createElement(Sidebar, { ...props, running: { [sessionId]: true } }))
+  expect(liveHtml).toContain('class="live"')
 
   const original = Object.getOwnPropertyDescriptor(globalThis, 'window')
   try {
@@ -60,6 +65,8 @@ it('keeps Status and session Files, and browses Workspace in the same right pane
   expect(status).toContain('status-pane')
   expect(status).toContain('>sideFiles<span class="count">1</span>')
   expect(status).toContain('workspaceFilesTab')
+  expect(status).toContain('class="tab-close"')
+  expect(status).toContain('class="tab-add"')
   expect(status).not.toContain('workspace-files')
   const files = render('files')
   expect(files).toContain('title="/fixture/referenced.md"')
@@ -96,7 +103,13 @@ it('offers Workspace in the project Tasks rail without replacing its initial con
   expect(left).not.toContain('workspaceFilesTab')
   expect(right).toContain('workspaceFilesTab')
   expect(right).toMatch(/aria-selected="true"[^>]*>pvTasks</)
+  expect(right).toMatch(/class="tab-item active pinned"><button[^>]*>pvTasks<\/button><\/div>/)
+  expect(right).toContain('class="tab-close"')
+  expect(right).toContain('class="tab-add"')
+  expect(right).not.toContain('class="pv-head"')
+  expect(right).toContain('class="pv-tabs-actions"')
   expect(right).toContain('aria-label="taskBoard"')
+  expect(right).toContain('data-pv-wide=""')
   expect(right).not.toContain('workspace-files')
   expect(render(false)).not.toContain('workspaceFilesTab')
 })

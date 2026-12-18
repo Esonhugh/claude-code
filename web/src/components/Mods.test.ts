@@ -1,5 +1,6 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'bun:test'
-import { canvasTabMods, closeCanvasTab, modColor, modStyle, safeModLink } from './Mods'
+import { canvasTabMods, closeCanvasTab, isSelfFramedModTree, modColor, modPaneBackground, modStyle, safeModLink } from './Mods'
 
 describe('Mods drawing', () => {
   it('takes terminal colour names, hex and rgb, and drops anything else', () => {
@@ -51,5 +52,55 @@ describe('Mods canvas tabs', () => {
     expect(canvasTabMods(['cal', 'notes'], { path: 'a.md' })).toEqual(['cal', 'notes'])
     expect(canvasTabMods(['cal'], { mod: 'cal' })).toEqual(['cal'])
     expect(canvasTabMods(undefined, { mod: 'notes' })).toEqual(['notes'])
+  })
+})
+
+describe('AbovePrompt band chrome', () => {
+  it('renders .mod-band frameless and flush above the composer without a border card', () => {
+    const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8')
+    expect(css).toContain('.mod-band { max-width: var(--col); width: 100%; margin: 0 auto }')
+    expect(css).toContain('.mod-band:not(:empty) { padding: 0; border: 0; background: transparent }')
+    expect(css).toContain('.mod-band .mod-svg { display: block; width: 100%; height: auto }')
+    expect(css).not.toMatch(/\.mod-band:not\(:empty\)\s*\{[^}]*1px solid/)
+  })
+  it('preserves multi-space alignment in .mod-view while keeping Markdown normal wrapping', () => {
+    const css = readFileSync(new URL('../styles.css', import.meta.url), 'utf8')
+    expect(css).toMatch(/\.mod-view\s*\{[^}]*white-space:\s*pre-wrap/)
+    expect(css).toMatch(/\.mod-md\s*\{[^}]*white-space:\s*normal/)
+    expect(css).toMatch(/\.screen\s*\{[^}]*line-height:\s*1\.2/)
+    expect(css).toMatch(/\.app\.has-mod-backdrop \.feed\s*\{\s*background:\s*transparent\s*\}/)
+  })
+})
+
+describe('Mods visual parity helpers', () => {
+  it('maps string spacing steps and typography props in modStyle', () => {
+    expect(modStyle('Box', { flexDirection: 'column', gap: 'xl', paddingX: 'md' })).toMatchObject({
+      rowGap: '2.9em',
+      columnGap: '4ch',
+      paddingLeft: '2ch',
+      paddingRight: '2ch',
+    })
+    expect(modStyle('Text', { weight: 'semibold', size: 'title', mono: true, tabular: true, wrap: 'truncate-end' })).toMatchObject({
+      fontWeight: 600,
+      fontSize: '16px',
+      fontFamily: 'var(--f-mono)',
+      fontVariantNumeric: 'tabular-nums',
+      overflow: 'hidden',
+      textOverflow: 'ellipsis',
+      whiteSpace: 'pre',
+      minWidth: 0,
+    })
+  })
+  it('detects self-framed mod pane trees on bordered root Box', () => {
+    expect(isSelfFramedModTree({ type: 'Box', props: { borderStyle: 'round' }, children: [] })).toBe(true)
+    expect(isSelfFramedModTree({ type: 'Box', props: {}, children: [{ type: 'Text', children: ['plain'] }] })).toBe(false)
+    expect(isSelfFramedModTree(null)).toBe(false)
+  })
+  it('resolves modPaneBackground for transparent, CSS colors, and unknown theme keys', () => {
+    expect(modPaneBackground('transparent')).toBe('transparent')
+    expect(modPaneBackground('#112233')).toBe('#112233')
+    expect(modPaneBackground('cyan')).toBe('var(--mod-cyan, #1b7c83)')
+    expect(modPaneBackground('composerSidebarBackground')).toBeUndefined()
+    expect(modPaneBackground(undefined)).toBeUndefined()
   })
 })

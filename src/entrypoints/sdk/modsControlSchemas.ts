@@ -533,6 +533,7 @@ export const SDKUIPaneSchema = lazySchema(() =>
     plugin: z.string(),
     close_on_escape: z.literal(true).optional(),
     hold_toasts: z.literal(true).optional(),
+    background_color: z.string().optional(),
     rows: z.number().int().optional(),
     columns: z.number().int().optional(),
   }),

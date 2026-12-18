@@ -6,7 +6,7 @@
 
 ## 这是什么
 
-`desktop/` 子项目用 Electron 把 [Claude Web](web-ui.md) 打包成 Windows、macOS 和 Linux 桌面应用。窗口里就是 claude web 的界面，功能和浏览器里一样。应用内带一份 `claude` binary，启动时以 `claude web --stdio` 运行它，页面和它之间的请求、会话连接都走这个进程的 stdin/stdout，不监听任何端口，也不需要终端里打印的登录地址。
+`desktop/` 子项目用 Electron 把 [Claude Web](web-ui.md) 打包成 Windows、macOS 和 Linux 桌面应用。窗口里就是 claude web 的界面，包含可左右滑动与增删的右侧标签栏、交互式 xterm `Terminal` 与 `Tmux`、项目/协调者模式下默认固定的 `Worker` 首标签、`/branch` 与 `/fork`，以及对齐终端体验的 [Mods](mods.md) `AbovePrompt` / `PromptHint` / `Backdrop` / `<Svg>` / `ModPaneTab` 显示支持。应用内带一份 `claude` binary，启动时以 `claude web --stdio` 运行它，页面和它之间的请求、会话连接都走这个进程的 stdin/stdout，不监听任何端口，也不需要终端里打印的登录地址。
 
 目前是实验性功能：随 `v*` tag 自动发布四平台安装包到 GitHub Release（也可从源码构建）；安装包未签名。
 
@@ -16,7 +16,7 @@
 
 ## What it is
 
-The `desktop/` subproject packages [Claude Web](web-ui.md) as a Windows, macOS and Linux desktop app with Electron. The window shows the claude web UI and works as it does in the browser. The app ships its own `claude` binary and runs it as `claude web --stdio`: the page's requests and session connections go over that process's stdin and stdout, so nothing listens on a port and there is no login URL to open.
+The `desktop/` subproject packages [Claude Web](web-ui.md) as a Windows, macOS and Linux desktop app with Electron. The window provides the full Claude Web UI—including the editable, horizontally scrollable right-panel tab bar, interactive xterm `Terminal` and untranslated `Tmux`, pinned non-closable `Worker` tab in Project/Coordinator mode, `/branch` and `/fork` over the sidecar stdio transport, and aligned [Mods](mods.md) rendering (`AbovePrompt`, `PromptHint`, `Backdrop`, `<Svg>`, and `ModPaneTab`). The app ships its own `claude` binary and runs it as `claude web --stdio`: requests and session connections flow over stdin/stdout without listening on any port or opening a login URL.
 
 It is experimental: unsigned installers for macOS arm64, Linux x64/arm64 and Windows x64 are published to GitHub Releases on each `v*` tag (and can also be built from source).
 
@@ -27,7 +27,7 @@ It is experimental: unsigned installers for macOS arm64, Linux x64/arm64 and Win
 
 ## 這是什麼
 
-`desktop/` 子專案用 Electron 把 [Claude Web](web-ui.md) 打包成 Windows、macOS 和 Linux 桌面應用。視窗裡就是 claude web 的介面，功能和瀏覽器裡一樣。應用內帶一份 `claude` binary，啟動時以 `claude web --stdio` 執行它，頁面和它之間的請求、會話連線都走這個行程的 stdin/stdout，不監聽任何埠，也不需要終端裡印出的登入網址。
+`desktop/` 子專案用 Electron 把 [Claude Web](web-ui.md) 打包成 Windows、macOS 和 Linux 桌面應用。視窗裡提供完整的 Claude Web 介面，包含可左右滑動與增刪的右側標籤列、互動式 xterm `Terminal` 與 `Tmux`、專案/協調者模式下預設固定的 `Worker` 首標籤、經由 sidecar stdio 的 `/branch` 與 `/fork`，以及與終端對齊的 [Mods](mods.md) `AbovePrompt` / `PromptHint` / `Backdrop` / `<Svg>` / `ModPaneTab` 顯示支援。應用內帶一份 `claude` binary，啟動時以 `claude web --stdio` 執行它，頁面和它之間的請求、會話連線都走這個行程的 stdin/stdout，不監聽任何埠，也不需要終端裡印出的登入網址。
 
 目前是實驗性功能：隨 `v*` tag 自動發佈四平台安裝包到 GitHub Release（也可從原始碼建置）；安裝包未簽名。
 
@@ -121,17 +121,19 @@ CLAUDE_DESKTOP_SIDECAR=../built-claude bun run start
 
 ## 实际输出
 
-以下来自 PR #1448 的验证（macOS arm64，Electron 45.4.1，`make build` 的 binary）：
+以下来自 PR #1448、PR #1736、PR #1738、PR #1739 与 PR #1740 的验证（桌面构建与 Playwright E2E `src/web/web.binary.test.ts`）：
 
 - 应用运行时 claude 没有 TCP 监听（`lsof` 确认）。
 - 从预览 iframe（`http://127.0.0.1:*`）向 `claude-app://app/api/sessions` 发 no-cors fetch 或表单 POST，服务端返回 403（`untrusted origin`）；带 CORS 的 fetch 被 Chromium 直接拦下。
 - 页面加载后控制台没有 CSP 报错；新建会话发消息能收到回复；`electron-builder --mac` 产出 dmg 和 zip，打包后的 `.app` 从 `Resources/sidecar/` 启动 claude；强制结束应用后没有残留进程。
+- 通过 Electron sidecar stdio 传输验证了 `/branch`、后台 `/fork` 会话派生、右侧可编辑横滑标签栏（`Terminal`、`Tmux`、`Agent`、`Worker`、Mods 标签与关闭全标签收起右栏）、无黑框焦点样式、`line-height: 1.2` 终端行高收紧与 `AbovePrompt` / `PromptHint` / `Backdrop` / `<Svg>` / `ModPaneTab` 桌面显示对齐。
 
 `desktop/e2e.mjs`（`make desktop-e2e`）在 CI 的四个平台上用临时配置目录打开应用，检查页面渲染、新建会话、会话连接开关、Mod 和 MCP App 在各自的框架里运行、登录页交给系统浏览器、MCP App 读不到应用 API 和 `window.claudeDesktop`、预览页面的写请求被拒绝、`setTheme` 改变原生外观。
 
 ## 已知限制
 
 - 实验性，安装包未签名，没有自动更新。
+- 桌面端与网页共享 DOM/CSS Mods 渲染通道：专有 GPU `Shader` 仍走 `<Svg>` 回退，完整 GPU 着色管线尚未独立接入。
 - 只在 macOS 实机上手动验证过；Windows 和 Linux 只跑过 CI 的构建、测试和端到端检查。
 - 下载和打印没有在桌面应用里专门验证过。
 - Windows 上结束应用时，会话的子进程可能残留。

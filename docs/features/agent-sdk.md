@@ -8,7 +8,26 @@
 
 [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview) 让你在自己的 TypeScript / Python 程序里使用 Claude Code：发一个任务，逐条收到 Claude 的思考、工具调用、工具结果和最终结果。SDK 在底层启动 `claude` 进程，用 **stream-json**（一行一个 JSON）和它通信。
 
-本 fork 的 CLI 可以直接作为 SDK 的执行程序，只要把 `pathToClaudeCodeExecutable` 指过来。已用官方 TS SDK 0.3.303 和 Python SDK 验证，并补齐了 SDK 会发的几个控制请求（见下方「和官方的区别」）。
+本 fork 的 CLI 可以直接作为 SDK 的执行程序，只要把 `pathToClaudeCodeExecutable`（Python 为 `cli_path`）指过来。补齐了 SDK 0.3 会发的控制请求（见下方「和官方的区别」）。
+
+### 版本对应与锁定建议（防止版本号迷路）
+
+本 fork 采用独立的 `2.1.2xx` / `2.1.300` 发行版本号，**与官方 Claude Code CLI 的 `2.1.3xx` 版本号不是 1:1 同号对应关系**：
+
+- **不要按数字尾号误装旧版 SDK**：例如本 fork `v2.1.300` 的 stream-json 协议与插件/设置契约对齐的是官方 **`2.1.329`–`2.1.332`**，**切勿**误装成 10 月份的 `@anthropic-ai/claude-agent-sdk@0.3.300`。
+- **不要不锁版本直接装 `@latest`**：官方每次发布新版 CLI `2.1.X` 都会同步推送同尾号的 `@anthropic-ai/claude-agent-sdk@0.3.X`，较新的 SDK 可能传入尚未移植到本 fork 的新隐藏 CLI 参数或 `control_request` 子类型。生产项目请按下方对照表**精确锁定 SDK 版本**：
+
+```sh
+# 面向本 fork v2.1.300 / v2.1.299 推荐精确锁定：
+bun add --exact @anthropic-ai/claude-agent-sdk@0.3.332   # TypeScript / JS
+pip install claude-agent-sdk==0.2.189                    # Python
+```
+
+| 本 fork 版本 (`@esonhugh/claude-code`) | 对齐的官方 CLI 协议基线 | 推荐锁定 TS SDK (`@anthropic-ai/claude-agent-sdk`) | 推荐锁定 Python SDK (`claude-agent-sdk`) | 兼容说明 |
+| --- | --- | --- | --- | --- |
+| **`v2.1.300`**（当前）/ `v2.1.299` | 官方 `2.1.329` – `2.1.332` | **`0.3.332`**（或 `0.3.329`） | **`0.2.189`**（或 `0.2.186`） | 完整对齐 `2.1.329` stream-json 事件与 `2.1.332` 插件/设置契约；基础查询会话亦实测兼容至 `0.3.352` |
+| `v2.1.298` | 官方 `2.1.325` – `2.1.327` | **`0.3.327`** | **`0.2.184`** | Code Mode / Advisor / 客户端版本 `2.1.327` 基线 |
+| `v2.1.297` | 官方 `2.1.318` – `2.1.319` | **`0.3.319`** | **`0.2.179`** | `reload_plugins` 与 `-p` 后台任务等待上限基线 |
 
 <details lang="en"><summary>English</summary>
 
@@ -18,7 +37,26 @@
 
 The [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview) lets you use Claude Code from your own TypeScript or Python program: send a task and receive Claude's thinking, tool calls, tool results and final result one message at a time. Under the hood the SDK starts a `claude` process and talks to it over **stream-json** (one JSON object per line).
 
-This fork's CLI works as the SDK's executable: point `pathToClaudeCodeExecutable` at it. It has been checked with the official TS SDK 0.3.303 and the Python SDK, and it adds the control requests the SDK sends that were missing (see the 和官方的区别 section below).
+This fork's CLI works as the SDK's executable: point `pathToClaudeCodeExecutable` (Python: `cli_path`) at it. It implements the control requests SDK 0.3 sends (see the 和官方的区别 section below).
+
+### Version mapping and SDK pinning (avoid version mismatches)
+
+This fork maintains its own `2.1.2xx` / `2.1.300` release line, which **does not map 1:1 by patch number to official Claude Code `2.1.3xx`**:
+
+- **Do not match patch numbers literally**: this fork's `v2.1.300` aligns its stream-json protocol and plugin/settings contracts with official **`2.1.329`–`2.1.332`** — do **not** install the much older `@anthropic-ai/claude-agent-sdk@0.3.300` from October.
+- **Do not install unpinned `@latest`**: each official CLI `2.1.X` release ships a matching `@anthropic-ai/claude-agent-sdk@0.3.X` that may pass newly added hidden CLI flags or `control_request` subtypes before this fork ports them. Pin the exact SDK version from the matrix below:
+
+```sh
+# Recommended exact pin for fork v2.1.300 / v2.1.299:
+bun add --exact @anthropic-ai/claude-agent-sdk@0.3.332   # TypeScript / JS
+pip install claude-agent-sdk==0.2.189                    # Python
+```
+
+| Fork release (`@esonhugh/claude-code`) | Aligned official CLI baseline | Pinned TS SDK (`@anthropic-ai/claude-agent-sdk`) | Pinned Python SDK (`claude-agent-sdk`) | Notes |
+| --- | --- | --- | --- | --- |
+| **`v2.1.300`** (current) / `v2.1.299` | Official `2.1.329` – `2.1.332` | **`0.3.332`** (or `0.3.329`) | **`0.2.189`** (or `0.2.186`) | Full `2.1.329` stream-json events + `2.1.332` plugin/settings contracts; basic `query()` sessions also smoke-tested through `0.3.352` |
+| `v2.1.298` | Official `2.1.325` – `2.1.327` | **`0.3.327`** | **`0.2.184`** | Code Mode / Advisor / `2.1.327` client-version baseline |
+| `v2.1.297` | Official `2.1.318` – `2.1.319` | **`0.3.319`** | **`0.2.179`** | `reload_plugins` and `-p` background-task wait ceiling baseline |
 
 </details>
 <details lang="zh-Hant"><summary>繁體中文</summary>
@@ -29,7 +67,26 @@ This fork's CLI works as the SDK's executable: point `pathToClaudeCodeExecutable
 
 [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview) 讓你在自己的 TypeScript / Python 程式裡使用 Claude Code：發一個任務，逐條收到 Claude 的思考、工具呼叫、工具結果和最終結果。SDK 在底層啟動 `claude` 程序，用 **stream-json**（一行一個 JSON）和它通訊。
 
-本 fork 的 CLI 可以直接作為 SDK 的執行程式，只要把 `pathToClaudeCodeExecutable` 指過來。已用官方 TS SDK 0.3.303 和 Python SDK 驗證，並補齊了 SDK 會發的幾個控制請求（見下方「和官方的區別」）。
+本 fork 的 CLI 可以直接作為 SDK 的執行程式，只要把 `pathToClaudeCodeExecutable`（Python 為 `cli_path`）指過來。補齊了 SDK 0.3 會發的控制請求（見下方「和官方的區別」）。
+
+### 版本對應與鎖定建議（防止版本號迷路）
+
+本 fork 採用獨立的 `2.1.2xx` / `2.1.300` 發行版本號，**與官方 Claude Code CLI 的 `2.1.3xx` 版本號不是 1:1 同號對應關係**：
+
+- **不要按數字尾號誤裝舊版 SDK**：例如本 fork `v2.1.300` 的 stream-json 協議與外掛/設定契約對齊的是官方 **`2.1.329`–`2.1.332`**，**切勿**誤裝成 10 月份的 `@anthropic-ai/claude-agent-sdk@0.3.300`。
+- **不要不鎖版本直接裝 `@latest`**：官方每次發佈新版 CLI `2.1.X` 都會同步推送同尾號的 `@anthropic-ai/claude-agent-sdk@0.3.X`，較新的 SDK 可能傳入尚未移植到本 fork 的新隱藏 CLI 參數或 `control_request` 子類型。正式專案請按下方對照表**精確鎖定 SDK 版本**：
+
+```sh
+# 面向本 fork v2.1.300 / v2.1.299 推薦精確鎖定：
+bun add --exact @anthropic-ai/claude-agent-sdk@0.3.332   # TypeScript / JS
+pip install claude-agent-sdk==0.2.189                    # Python
+```
+
+| 本 fork 版本 (`@esonhugh/claude-code`) | 對齊的官方 CLI 協議基線 | 推薦鎖定 TS SDK (`@anthropic-ai/claude-agent-sdk`) | 推薦鎖定 Python SDK (`claude-agent-sdk`) | 相容說明 |
+| --- | --- | --- | --- | --- |
+| **`v2.1.300`**（目前）/ `v2.1.299` | 官方 `2.1.329` – `2.1.332` | **`0.3.332`**（或 `0.3.329`） | **`0.2.189`**（或 `0.2.186`） | 完整對齊 `2.1.329` stream-json 事件與 `2.1.332` 外掛/設定契約；基礎查詢會話亦實測相容至 `0.3.352` |
+| `v2.1.298` | 官方 `2.1.325` – `2.1.327` | **`0.3.327`** | **`0.2.184`** | Code Mode / Advisor / 客戶端版本 `2.1.327` 基線 |
+| `v2.1.297` | 官方 `2.1.318` – `2.1.319` | **`0.3.319`** | **`0.2.179`** | `reload_plugins` 與 `-p` 背景任務等待上限基線 |
 
 </details>
 
@@ -94,7 +151,7 @@ result success $0.0003 完成。
 
 ```sh
 cd examples/agent-sdk
-bun add @anthropic-ai/claude-agent-sdk
+bun add --exact @anthropic-ai/claude-agent-sdk@0.3.332
 CLAUDE_FORK_BIN=/path/to/built-claude bun openai-provider.mjs
 ```
 

@@ -231,3 +231,39 @@ describe('queued messages sent now', () => {
     expect(state.chats.s!.items.filter(i => i.kind === 'user').map(i => i.id)).toEqual(['u1', 'n2'])
   })
 })
+
+describe('session exit and coordinator mode', () => {
+  it('clears running status and moves exited session to readonly while keeping transcript items', () => {
+    let state = appReducer(initialAppState, {
+      type: 'created',
+      id: 's1',
+      workDir: '/w',
+      title: 'Run',
+      start: { mode: 'default' },
+      coordinatorMode: true,
+    })
+    state = appReducer(state, { type: 'mode', id: 's1', mode: 'live' })
+    state = appReducer(state, { type: 'chat', id: 's1', action: { type: 'user', text: 'hi', uuid: 'u1' } })
+    expect(state.running.s1).toBe(true)
+    expect(state.chats.s1!.coordinatorMode).toBe(true)
+
+    state = appReducer(state, { type: 'exited', id: 's1' })
+    expect(state.running.s1).toBeUndefined()
+    expect(state.chats.s1!.mode).toBe('readonly')
+    expect(state.chats.s1!.busy).toBe(false)
+    expect(state.chats.s1!.approvals).toEqual([])
+    expect(state.chats.s1!.items.map(i => i.id)).toEqual(['u1'])
+    expect(state.chats.s1!.coordinatorMode).toBe(true)
+  })
+
+  it('stores coordinatorMode when loading a coordinator transcript', () => {
+    const state = appReducer(initialAppState, {
+      type: 'loaded',
+      id: 's2',
+      messages: [],
+      start: 0,
+      sessionMode: 'coordinator',
+    })
+    expect(state.chats.s2!.coordinatorMode).toBe(true)
+  })
+})

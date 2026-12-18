@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, rmdir, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, rmdir, stat, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { isNativeError, isRegExp, isProxy } from 'node:util/types'
@@ -8,8 +8,10 @@ import { createPluginFromPath } from '../../../utils/plugins/pluginLoader.js'
 import { validateUserConfig, type UserConfigValues } from '../../../utils/plugins/mcpbHandler.js'
 import { errorMessage } from '../../../utils/errors.js'
 import { createModsRuntime, type ModDiagnostic, type ModPluginInput } from '../runtime.js'
-import type { ModInput, ModContinuation, ModTier, ModRegistration } from '../types.js'
+import { loadModDeclaration } from '../loader.js'
+import type { ModDeclaration, ModInput, ModContinuation, ModTier, ModRegistration } from '../types.js'
 import type { ModRenderComponent, ModRenderInput, ModRenderSite, ModRenderSurface, ModUiCallback } from '../ui.js'
+import { createModUiRealm } from '../uiRealm.js'
 import { expect } from './expect.js'
 import { createMock } from './mock.js'
 import { modStateLibrarySource } from '../stateLibrary.js'
@@ -67,7 +69,7 @@ function replayTestClause(runtime: ReturnType<typeof createModsRuntime>, clause:
   if (!isModEventPattern(event)) throw new TypeError('Invalid hook registration event')
   const hook = checkHandler(callback, false)
   const matcher = rest.length === 1 || rest[0] === undefined ? {} : normalizeModMatcher(structuredClone(rest[0]))
-  if (!matcher || typeof matcher !== 'object' || Array.isArray(matcher) || matcher instanceof RegExp)
+  if (!matcher || typeof matcher !== 'object' || Array.isArray(matcher) || isRegExp(matcher))
     throw new TypeError('Invalid registration matcher')
   if (caught !== undefined && event === 'engine.create')
     throw new TypeError('Invalid hook catch registration: engine.create has no budget')
@@ -182,7 +184,13 @@ function createRegistry(): TestRegistry {
   return { tests: [], suite: [], tier: 'user', timers: new Set() }
 }
 
-async function loadTestFile(file: string, root: string, registry: TestRegistry): Promise<void> {
+async function loadTestFile(
+  file: string,
+  root: string,
+  registry: TestRegistry,
+  settleRef: { current?: () => Promise<void> },
+): Promise<void> {
+  const testUiRealm = createModUiRealm('claude-code/testing', isProxy)
   const context = vm.createContext({
     AbortController,
     AbortSignal,
@@ -191,8 +199,15 @@ async function loadTestFile(file: string, root: string, registry: TestRegistry):
     Blob,
     Boolean,
     Buffer,
+    DataView,
     Date,
     Error,
+    Float32Array,
+    Float64Array,
+    Fragment: testUiRealm.Fragment,
+    Int8Array,
+    Int16Array,
+    Int32Array,
     JSON,
     Map,
     Math,
@@ -208,8 +223,14 @@ async function loadTestFile(file: string, root: string, registry: TestRegistry):
     URL,
     URLSearchParams,
     Uint8Array,
+    Uint8ClampedArray,
+    Uint16Array,
+    Uint32Array,
+    atob,
+    btoa,
     console,
     crypto,
+    h: testUiRealm.h,
     performance,
     queueMicrotask,
     structuredClone,
@@ -226,7 +247,6 @@ async function loadTestFile(file: string, root: string, registry: TestRegistry):
       return handle
     },
   })
-  const cache = new Map<string, vm.Module>()
   const testing = new vm.SyntheticModule(
     ['describe', 'test', 'expect', 'mock', 'tier'],
     function () {
@@ -265,11 +285,10 @@ async function loadTestFile(file: string, root: string, registry: TestRegistry):
       this.setExport('test', test)
       this.setExport('expect', expect)
       this.setExport('tier', tier)
-      this.setExport('mock', createMock())
+      this.setExport('mock', createMock({ settle: () => settleRef.current?.() ?? Promise.resolve() }))
     },
     { context, identifier: 'claude-code/testing' },
   )
-  cache.set('claude-code/testing', testing)
   const state = new vm.SourceTextModule(modStateLibrarySource, { context, identifier: 'claude-code' })
   await state.link(() => { throw new Error('Unexpected state library import') })
 
@@ -277,36 +296,86 @@ async function loadTestFile(file: string, root: string, registry: TestRegistry):
     const child = relative(root, path)
     return child === '' || child !== '..' && !child.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`)
   }
-  async function load(path: string): Promise<vm.Module> {
-    const canonical = await realpath(path)
-    if (!inside(canonical)) throw new Error(`Test import escapes plugin root: ${path}`)
-    const known = cache.get(canonical)
-    if (known) return known
-    const source = await readFile(canonical, 'utf8')
-    const loader = canonical.endsWith('x') ? 'tsx' : canonical.endsWith('.ts') ? 'ts' : 'js'
-    const transformed = await new Bun.Transpiler({ loader }).transform(source)
-    const module = new vm.SourceTextModule(transformed, {
-      context,
-      identifier: pathToFileURL(canonical).href,
-      initializeImportMeta(meta) { meta.url = pathToFileURL(canonical).href },
-    })
-    cache.set(canonical, module)
-    await module.link(async (specifier, referencing) => {
-      if (specifier === 'claude-code/testing') return testing
-      if (specifier === 'claude-code') return state
-      if (!specifier.startsWith('.') && !isAbsolute(specifier))
-        throw new Error(`Unsupported test import: ${specifier}`)
-      const base = resolve(dirname(new URL(referencing.identifier).pathname), specifier)
-      for (const candidate of [base, `${base}.ts`, `${base}.tsx`, `${base}.js`, join(base, 'index.ts')]) {
-        try { return await load(candidate) } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-        }
-      }
-      throw new Error(`Cannot resolve test import ${specifier}`)
-    })
-    return module
+  const transpilers = {
+    ts: new Bun.Transpiler({ loader: 'ts' }),
+    tsx: new Bun.Transpiler({
+      loader: 'tsx',
+      tsconfig: JSON.stringify({
+        compilerOptions: {
+          jsx: 'react',
+          jsxFactory: 'h',
+          jsxFragmentFactory: 'Fragment',
+        },
+      }),
+    }),
+    js: new Bun.Transpiler({ loader: 'js' }),
   }
-  const entry = await load(file)
+  const instantiated = new Map<string, Promise<vm.Module>>()
+  async function resolveTestImport(referencingPath: string, specifier: string): Promise<string> {
+    if (!specifier.startsWith('.') && !isAbsolute(specifier))
+      throw new Error(`Unsupported test import: ${specifier}`)
+    const base = resolve(dirname(referencingPath), specifier)
+    const candidates = /\.[cm]?js$/i.test(base)
+      ? (() => {
+          const stem = base.replace(/\.[cm]?js$/i, '')
+          return [base, `${stem}.ts`, `${stem}.tsx`, `${stem}.mts`, `${stem}.cts`]
+        })()
+      : /\.jsx$/i.test(base)
+        ? [base, `${base.slice(0, -4)}.tsx`]
+        : [
+            base,
+            `${base}.ts`,
+            `${base}.tsx`,
+            `${base}.js`,
+            `${base}.mjs`,
+            join(base, 'index.ts'),
+            join(base, 'index.tsx'),
+            join(base, 'index.js'),
+          ]
+    for (const candidate of candidates) {
+      try {
+        const info = await stat(candidate)
+        if (!info.isFile()) continue
+        const canonical = await realpath(candidate)
+        if (!inside(canonical)) throw new Error(`Test import escapes plugin root: ${candidate}`)
+        return canonical
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        if (code === 'ENOENT' || code === 'ENOTDIR') continue
+        throw error
+      }
+    }
+    throw new Error(`Cannot resolve test import ${specifier}`)
+  }
+  function instantiate(canonical: string): Promise<vm.Module> {
+    const known = instantiated.get(canonical)
+    if (known) return known
+    if (!inside(canonical)) return Promise.reject(new Error(`Test import escapes plugin root: ${canonical}`))
+    const pending = (async () => {
+      const source = await readFile(canonical, 'utf8')
+      const syntax = canonical.endsWith('.tsx') || canonical.endsWith('.jsx')
+        ? 'tsx'
+        : canonical.endsWith('.ts') || canonical.endsWith('.mts') || canonical.endsWith('.cts')
+          ? 'ts'
+          : 'js'
+      const transformed = await transpilers[syntax].transform(source)
+      return new vm.SourceTextModule(transformed, {
+        context,
+        identifier: pathToFileURL(canonical).href,
+        initializeImportMeta(meta) { meta.url = pathToFileURL(canonical).href },
+      })
+    })()
+    instantiated.set(canonical, pending)
+    return pending
+  }
+  const entryCanonical = await realpath(file)
+  const entry = await instantiate(entryCanonical)
+  await entry.link(async (specifier, referencing) => {
+    if (specifier === 'claude-code/testing') return testing
+    if (specifier === 'claude-code') return state
+    const resolved = await resolveTestImport(new URL(referencing.identifier).pathname, specifier)
+    return instantiate(resolved)
+  })
   await entry.evaluate()
 }
 
@@ -360,8 +429,28 @@ function queryElements(tree: unknown, query: ElementQuery): FoundElement[] {
   return found
 }
 
+type ActiveSiteRecord = {
+  surface: string
+  requestId: string
+  site: ModRenderSite
+  getTree(): unknown
+  getDrawing(): number
+}
+
+type RenderSiteRecord = {
+  surface: string
+  requestId: string
+  site: ModRenderSite
+  lastRequest: ModRenderInput
+  tree: unknown
+  drawing: number
+  activeRecord: ActiveSiteRecord
+}
+
 function uiHelper(runtime: ReturnType<typeof createModsRuntime>, mounts: Set<MountedUi>) {
   const invalidations = new Set<Promise<void>>()
+  const activeSites = new Set<ActiveSiteRecord>()
+  const renderSites = new Map<string, RenderSiteRecord>()
   // State invalidations are fire-and-forget in production; acts await their actual drawings.
   function trackInvalidation<Args extends unknown[]>(original: (...args: Args) => Promise<void>) {
     return (...args: Args): Promise<void> => {
@@ -373,8 +462,52 @@ function uiHelper(runtime: ReturnType<typeof createModsRuntime>, mounts: Set<Mou
   }
   runtime.ui.invalidate = trackInvalidation(runtime.ui.invalidate.bind(runtime.ui))
   runtime.ui.invalidateInstance = trackInvalidation(runtime.ui.invalidateInstance.bind(runtime.ui))
+
+  async function settleUi(): Promise<void> {
+    await runtime.settle()
+    while (invalidations.size) await Promise.all([...invalidations])
+  }
+
+  async function interactTarget(
+    type: 'Button' | 'Markdown' | 'Input' | 'Select',
+    target: Record<string, unknown>,
+    interaction: 'press' | 'link.press' | 'input.change' | 'input.submit' | 'select',
+    value?: string,
+  ): Promise<unknown> {
+    if (!isRecord(target) || typeof target.plugin !== 'string' || !target.plugin ||
+        typeof target.key !== 'string' || !target.key) {
+      throw new TypeError(`UI ${type} target requires plugin and key`)
+    }
+    if (target.requestId !== undefined && typeof target.requestId !== 'string')
+      throw new TypeError('UI target requestId must be a string')
+    if (target.surface !== undefined && typeof target.surface !== 'string')
+      throw new TypeError('UI target surface must be a string')
+    await settleUi()
+    const matches: { site: ModRenderSite; callback: ModUiCallback; drawing: number }[] = []
+    for (const record of activeSites) {
+      if (target.requestId !== undefined && record.requestId !== target.requestId) continue
+      if (target.surface !== undefined && record.surface !== target.surface) continue
+      const tree = record.getTree()
+      if (tree === undefined) continue
+      for (const node of elementNodes(tree)) {
+        if (node.type === type && isRecord(node.props) && node.props.key === target.key &&
+            isRecord(node.press) && node.press.plugin === target.plugin) {
+          matches.push({ site: record.site, callback: node.press as ModUiCallback, drawing: record.getDrawing() })
+        }
+      }
+    }
+    if (matches.length === 0) throw new Error(`UI ${type} not found: ${target.plugin}:${target.key}`)
+    if (matches.length > 1) throw new Error(`UI ${type} is ambiguous across multiple drawings: ${target.plugin}:${target.key}`)
+    const match = matches[0]!
+    const result = await match.site.interact(match.drawing, match.callback, interaction, target.key, value)
+    await settleUi()
+    return structuredClone(result)
+  }
+
   return {
-    async mount(input: (Omit<ModRenderInput, 'requestId'> & { requestId?: string; plugin?: string }) | ModRenderComponent, props: ModInput = {}): Promise<MountedUi> {
+    async mount(rawInput: (Omit<ModRenderInput, 'requestId'> & { requestId?: string; plugin?: string }) | ModRenderComponent, rawProps: ModInput = {}): Promise<MountedUi> {
+      const input = structuredClone(rawInput)
+      const props = structuredClone(rawProps)
       const request: ModRenderInput = typeof input === 'string'
         ? { surface: 'terminal', component: input, requestId: `test-${mounts.size + 1}`, props }
         : { ...input, requestId: input.requestId ?? `test-${mounts.size + 1}` }
@@ -391,6 +524,14 @@ function uiHelper(runtime: ReturnType<typeof createModsRuntime>, mounts: Set<Mou
         render(nextTree, nextDrawing) { tree = nextTree; drawing = nextDrawing; resolveDrawn?.(); resolveDrawn = undefined },
         unmount() { tree = undefined; resolveDrawn?.(); resolveDrawn = undefined },
       })
+      const activeRecord: ActiveSiteRecord = {
+        surface: request.surface,
+        requestId: request.requestId,
+        site,
+        getTree: () => site.getTree(),
+        getDrawing: () => drawing,
+      }
+      activeSites.add(activeRecord)
       async function act<T>(operation: () => Promise<T>): Promise<T> {
         if (disposed) throw new Error('UI mount is unmounted')
         const result = await operation()
@@ -459,13 +600,14 @@ function uiHelper(runtime: ReturnType<typeof createModsRuntime>, mounts: Set<Mou
         },
         async redraw(nextProps = request.props) {
           if (disposed) throw new Error('UI mount is unmounted')
-          request.props = nextProps
+          request.props = structuredClone(nextProps)
           await site.update(request)
         },
         async unmount() {
           if (disposed) return
           disposed = true
           mounts.delete(mounted)
+          activeSites.delete(activeRecord)
           await site.dispose()
         },
       }
@@ -473,35 +615,121 @@ function uiHelper(runtime: ReturnType<typeof createModsRuntime>, mounts: Set<Mou
       await drawn
       return mounted
     },
+    async render(rawInput: ModRenderInput): Promise<unknown> {
+      const request = structuredClone(rawInput)
+      const key = isRecord(request) && typeof request.surface === 'string' &&
+        typeof request.component === 'string' && typeof request.requestId === 'string'
+        ? `${request.surface}\0${request.component}\0${request.requestId}`
+        : undefined
+      const existing = key === undefined ? undefined : renderSites.get(key)
+      if (existing) {
+        const previousRequest = existing.lastRequest
+        existing.lastRequest = request
+        try {
+          await existing.site.update(request, true)
+        } catch (error) {
+          existing.lastRequest = previousRequest
+          throw error
+        }
+        await settleUi()
+        return structuredClone(existing.tree)
+      }
+      const record: RenderSiteRecord = {
+        surface: typeof request?.surface === 'string' ? request.surface : '',
+        requestId: typeof request?.requestId === 'string' ? request.requestId : '',
+        site: undefined as unknown as ModRenderSite,
+        lastRequest: request,
+        tree: undefined,
+        drawing: 0,
+        activeRecord: undefined as unknown as ActiveSiteRecord,
+      }
+      const site = await runtime.ui.mount(request, {
+        surface: request?.surface as ModRenderSurface,
+        externalClients: true,
+        render(nextTree, nextDrawing) { record.tree = nextTree; record.drawing = nextDrawing },
+        invalidate() {
+          const work = record.site.update(record.lastRequest, true)
+          invalidations.add(work)
+          void work.then(() => invalidations.delete(work), () => invalidations.delete(work))
+        },
+        unmount() { record.tree = undefined },
+      })
+      record.site = site
+      record.activeRecord = {
+        surface: record.surface,
+        requestId: record.requestId,
+        site,
+        getTree: () => record.tree,
+        getDrawing: () => record.drawing,
+      }
+      activeSites.add(record.activeRecord)
+      if (key !== undefined) renderSites.set(key, record)
+      await settleUi()
+      return structuredClone(record.tree)
+    },
+    async press(rawTarget: unknown): Promise<unknown> {
+      const target = structuredClone(rawTarget) as Record<string, unknown>
+      if (isRecord(target) && target.link !== undefined) {
+        if (!isRecord(target.link) || typeof target.link.href !== 'string')
+          throw new TypeError('UI link target requires { href: string }')
+        return interactTarget('Markdown', target, 'link.press', target.link.href)
+      }
+      return interactTarget('Button', target, 'press')
+    },
+    async input(rawTarget: unknown): Promise<unknown> {
+      const target = structuredClone(rawTarget) as Record<string, unknown>
+      if (!isRecord(target) || typeof target.text !== 'string')
+        throw new TypeError('UI input target requires a string text')
+      const kind = target.kind ?? 'submit'
+      if (kind !== 'change' && kind !== 'submit')
+        throw new TypeError('UI input kind must be change or submit')
+      return interactTarget('Input', target, `input.${kind}`, target.text)
+    },
+    async select(rawTarget: unknown): Promise<unknown> {
+      const target = structuredClone(rawTarget) as Record<string, unknown>
+      if (!isRecord(target) || typeof target.value !== 'string')
+        throw new TypeError('UI select target requires a string value')
+      return interactTarget('Select', target, 'select', target.value)
+    },
+    async disposeRenderSites(): Promise<void> {
+      const sites = [...renderSites.values()]
+      renderSites.clear()
+      for (const entry of sites) activeSites.delete(entry.activeRecord)
+      await Promise.all(sites.map(entry => entry.site.dispose()))
+    },
   }
 }
 
 function createEngine(
   runtime: ReturnType<typeof createModsRuntime>,
   initialize: () => Promise<void>,
-  mounts: Set<MountedUi>,
-  session: { sessionId: string; cwd: string },
+  isStarted: () => boolean,
+  ui: ReturnType<typeof uiHelper>,
+  session: { sessionId: string; cwd: string; surface: ModRenderSurface | null; isInteractive: boolean },
   signal: AbortSignal,
   track: <T>(operation: () => Promise<T>) => Promise<T>,
 ): Record<string, unknown> {
-  const ui = uiHelper(runtime, mounts)
+  const uiMethods = new Set(['mount', 'render', 'press', 'input', 'select'])
   const engine: Record<string, unknown> = new Proxy({}, {
     get(_target, noun: string) {
       if (noun === 'classic') return new Proxy({}, {
         get: (_noun, event: string) => event !== 'PreToolUse' && (HOOK_EVENTS as readonly string[]).includes(event)
           ? (input: ModInput = {}) => capability(`classic.${event}`)({
               session_id: session.sessionId, transcript_path: '', cwd: session.cwd,
-              ...input, hook_event_name: event,
+              ...structuredClone(input), hook_event_name: event,
             })
           : undefined,
       })
       if (noun === 'ui') return new Proxy(ui, {
         get(target, method: string) {
-          if (method in target) return (...args: Parameters<typeof target.mount>) => track(async () => {
-            await initialize()
-            signal.throwIfAborted()
-            return target.mount(...args)
-          })
+          if (uiMethods.has(method)) {
+            const fn = target[method as keyof typeof target] as (...args: unknown[]) => Promise<unknown>
+            return (...args: unknown[]) => track(async () => {
+              await initialize()
+              signal.throwIfAborted()
+              return fn(...args)
+            })
+          }
           return capability(`ui.${method}`)
         },
       })
@@ -511,7 +739,34 @@ function createEngine(
   return engine
 
   function capability(event: string) {
-    if (event === 'turn.step' || event === 'process.spawn') return (input: ModInput = {}) => {
+    if (event === 'session.start') return (rawInput: ModInput = {}) => {
+      const normalized = (rawInput === undefined ? {} : structuredClone(rawInput)) as ModInput
+      if (normalized !== undefined && !isRecord(normalized))
+        throw new TypeError('session.start input must be an object')
+      const wasStarted = isStarted()
+      if (typeof normalized.cwd === 'string') session.cwd = normalized.cwd
+      if (normalized.surface === null || normalized.surface === 'terminal' ||
+          normalized.surface === 'desktop' || normalized.surface === 'mobile' || normalized.surface === 'vscode')
+        session.surface = normalized.surface as ModRenderSurface | null
+      if (typeof normalized.isInteractive === 'boolean') session.isInteractive = normalized.isInteractive
+      const init = initialize()
+      return track(async () => {
+        await init
+        signal.throwIfAborted()
+        if (!wasStarted) {
+          await runtime.settle()
+          return { cwd: session.cwd }
+        }
+        return runtime.dispatch(
+          event,
+          { cwd: session.cwd, surface: session.surface, isInteractive: session.isInteractive, ...normalized },
+          async rewritten => ({ cwd: typeof rewritten.cwd === 'string' ? rewritten.cwd : session.cwd }),
+          { origin: { plugin: 'engine', tier: 'core' }, signal },
+        )
+      })
+    }
+    if (event === 'turn.step' || event === 'process.spawn') return (rawInput: ModInput = {}) => {
+      const input = structuredClone(rawInput)
       let pending: Promise<ReturnType<typeof runtime.stream>> | undefined
       let closedBeforeStart = false
       const start = () => pending ??= track(async () => {
@@ -538,11 +793,14 @@ function createEngine(
       stream.next = value => { if (!closedBeforeStart) start(); return next(value) }
       return stream
     }
-    return (input: ModInput = {}) => track(async () => {
-      await initialize()
-      signal.throwIfAborted()
-      return runtime.dispatch(event, input, async () => { throw new Error(`Unhandled plugin test event: ${event}`) }, { origin: {plugin:'engine', tier:'core'}, signal })
-    })
+    return (rawInput: ModInput = {}) => {
+      const input = structuredClone(rawInput)
+      return track(async () => {
+        await initialize()
+        signal.throwIfAborted()
+        return runtime.dispatch(event, input, async () => { throw new Error(`Unhandled plugin test event: ${event}`) }, { origin: {plugin:'engine', tier:'core'}, signal })
+      })
+    }
   }
 
 }
@@ -556,13 +814,42 @@ export async function runPluginTestFile(
   if (child === '..' || child.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`))
     throw new Error(`Test file is outside plugin root: ${file}`)
   const registry = createRegistry()
+  const settleRef: { current?: () => Promise<void> } = {}
   const tests: PluginTestCaseResult[] = []
   try {
-    await loadTestFile(target, root, registry)
+    await loadTestFile(target, root, registry, settleRef)
   } catch (error) {
     for (const handle of registry.timers) { clearTimeout(handle); clearInterval(handle) }
     registry.timers.clear()
     return { file: target, tests: [], loadFailure: failure(error) }
+  }
+  const cachedBaseInputs = new Map<string, Promise<ModPluginInput>>()
+  const getBaseInput = (optionsValue: UserConfigValues | undefined): Promise<ModPluginInput> => {
+    const key = JSON.stringify([registry.tier, optionsValue ?? {}])
+    let pending = cachedBaseInputs.get(key)
+    if (!pending) {
+      pending = (async () => {
+        const base = await pluginInput(root, registry.tier, optionsValue)
+        let declaration: ModDeclaration | undefined
+        try {
+          declaration = await loadModDeclaration(base)
+        } catch {
+          // Leave declaration unset so runtime.reconcile reports loadFailed inside the test case.
+        }
+        return declaration ? { ...base, declaration } : base
+      })()
+      cachedBaseInputs.set(key, pending)
+    }
+    return pending
+  }
+  if (registry.tests.length) {
+    const seenKeys = new Set<string>()
+    for (const item of registry.tests) {
+      const key = JSON.stringify([registry.tier, item.options.options ?? {}])
+      if (seenKeys.has(key)) continue
+      seenKeys.add(key)
+      await getBaseInput(item.options.options).catch(() => {})
+    }
   }
   for (const item of registry.tests) {
     const startedAt = performance.now()
@@ -591,7 +878,13 @@ export async function runPluginTestFile(
       return pending
     }
     const runtime = createModsRuntime({ testing: true, onDiagnostic: event => diagnostics.push(event), services: { appendMessage: () => {} } })
-    const session = { cwd: root, surface: 'terminal' as const, isInteractive: true, sessionId: `plugin-test-${Date.now()}` }
+    const ui = uiHelper(runtime, mounts)
+    const session: { cwd: string; surface: ModRenderSurface | null; isInteractive: boolean; sessionId: string } = {
+      cwd: root,
+      surface: 'terminal',
+      isInteractive: true,
+      sessionId: `plugin-test-${Date.now()}`,
+    }
     // The test's tool mocks are core hooks too; register the classic bridge before them.
     runtime.registerHostCallback({
       tier: 'core',
@@ -621,6 +914,12 @@ export async function runPluginTestFile(
     process.on('uncaughtException', crash)
     try {
       let started = false
+      settleRef.current = async () => {
+        if (started && initialization) {
+          await initialization
+          await runtime.settle()
+        }
+      }
       const clauses: TestClause[] = []
       const initialize = () => {
         lifetime.signal.throwIfAborted()
@@ -632,7 +931,7 @@ export async function runPluginTestFile(
             tier: 'core',
             registration: { id: ++registrationId, event: 'classic.*', matcher: {}, hasCatch: false },
           }, () => ({}))
-          const plugins = [await pluginInput(root, registry.tier, item.options.options)]
+          const plugins = [{ ...await getBaseInput(item.options.options) }]
           if (item.options.plugins?.length) {
             const directory = process.env.CLAUDE_CODE_PLUGIN_TEST_DIRECTORY ?? join(root, '.claude-test-environment')
             createdInlineDirectory = await mkdir(directory, { recursive: true }) !== undefined
@@ -655,7 +954,7 @@ export async function runPluginTestFile(
           await runtime.bind(session)
         })()
       }
-      const engine = createEngine(runtime, initialize, mounts, session, lifetime.signal, track)
+      const engine = createEngine(runtime, initialize, () => started, ui, session, lifetime.signal, track)
       const on: TestOn = (event, ...rest) => {
         if (started) throw new TypeError('on() must be called before the test first called $')
         if (typeof event !== 'string' || rest.length < 1 || rest.length > 2)
@@ -671,6 +970,7 @@ export async function runPluginTestFile(
     } catch (error) {
       messages.push(failure(error))
     } finally {
+      settleRef.current = undefined
       try {
         for (const handle of registry.timers) { clearTimeout(handle); clearInterval(handle) }
         registry.timers.clear()
@@ -686,6 +986,9 @@ export async function runPluginTestFile(
           try { await mount.unmount() } catch (error) {
             messages.push(`unmount: ${failure(error)}`)
           }
+        }
+        try { await ui.disposeRenderSites() } catch (error) {
+          messages.push(`unmount: ${failure(error)}`)
         }
         try { await runtime.dispose() } catch (error) {
           messages.push(`dispose: ${failure(error)}`)

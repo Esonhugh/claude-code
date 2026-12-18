@@ -5385,4 +5385,75 @@ describe('ModsPane 2.1.303 Text and Box props', () => {
       app.unmount()
     }
   })
+
+  test('validates optional single-line key on Text, Link, Code, and Svg without counting toward text budget', async () => {
+    const terminalValid = {
+      type: 'Box' as const,
+      children: [
+        { type: 'Text' as const, props: { key: 't-1' }, children: ['alpha'] },
+        { type: 'Link' as const, props: { key: 'l-1', href: 'https://example.com/' }, children: ['beta'] },
+        { type: 'Code' as const, props: { key: 'c-1', source: 'const x = 1', language: 'ts' } },
+      ],
+    }
+    const desktopValid = {
+      type: 'Box' as const,
+      children: [
+        ...terminalValid.children,
+        { type: 'Svg' as const, props: { key: 's-1', source: '<svg></svg>', alt: 'icon' } },
+      ],
+    }
+    expect(() => validateModRenderTree(terminalValid)).not.toThrow()
+    expect(() => validateModRenderTree(desktopValid, 'desktop')).not.toThrow()
+    expect(() =>
+      validateModRenderTree(
+        {
+          type: 'Svg',
+          props: {
+            source: '<svg><style>.a{fill:#fff}.b{fill:url(#sky)}</style><defs><linearGradient id="sky"/></defs><rect fill="url(#sky)"/></svg>',
+            alt: 'sky',
+          },
+        },
+        'desktop',
+      ),
+    ).not.toThrow()
+    for (const badSvg of [
+      '<svg><style>.bg{background:url(https://example.com/a.png)}</style></svg>',
+      '<svg><style>@import url(https://example.com/x.css)</style></svg>',
+    ]) {
+      expect(() => validateModRenderTree({ type: 'Svg', props: { source: badSvg, alt: 'bad' } }, 'desktop')).toThrow(
+        /active content/,
+      )
+    }
+    expect(() =>
+      validateModRenderTree(
+        { type: 'Svg', props: { source: `<svg>${'a'.repeat(60_000)}</svg>`, alt: 'large' } },
+        'desktop',
+      ),
+    ).not.toThrow()
+    expect(() =>
+      validateModRenderTree(
+        { type: 'Svg', props: { source: `<svg>${'a'.repeat(131_073)}</svg>`, alt: 'too-large' } },
+        'desktop',
+      ),
+    ).toThrow(/131072/)
+    for (const type of ['Text', 'Link', 'Code', 'Svg'] as const) {
+      const extra = type === 'Link' ? { href: 'https://example.com/' } : type === 'Code' ? { source: 'x' } : type === 'Svg' ? { source: '<svg></svg>', alt: 'icon' } : {}
+      expect(() => validateModRenderTree({ type, props: { ...extra, key: '' } }, 'desktop')).toThrow(/key/)
+      expect(() => validateModRenderTree({ type, props: { ...extra, key: 'a\nb' } }, 'desktop')).toThrow(/key/)
+    }
+    const longKeys = Array.from({ length: 8 }, (_, i) => ({
+      type: 'Text' as const,
+      props: { key: `${i}-${'k'.repeat(8_000)}` },
+      children: ['ok'],
+    }))
+    expect(() => validateModRenderTree({ type: 'Box', children: longKeys })).not.toThrow()
+    const stdout = new Output()
+    const app = await modsPane(terminalValid, stdout)
+    try {
+      await settle()
+      expect(renderedElement(stdout, 'alpha', 'ink-text').nodeName).toBe('ink-text')
+    } finally {
+      app.unmount()
+    }
+  })
 })

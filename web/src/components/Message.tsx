@@ -333,7 +333,8 @@ function DiffBody({
 
 /** "Allowed once" where an answered approval was asked. */
 export function decisionText(decision: Decision, t: T): string {
-  if (decision.choice === 'deny') return t('decisionDeny')
+  if (decision.summary) return decision.summary
+  if (decision.choice === 'deny') return t(decision.toolName === 'AskUserQuestion' ? 'aqSkipped' : 'decisionDeny')
   if (decision.choice === 'allow') return t('decisionAllow')
   const always = decision.scope === 'user' ? 'decisionAlwaysUser' : decision.scope === 'project' ? 'decisionAlwaysProject' : 'decisionAlways'
   return [t(always), decision.rules].filter(Boolean).join(' ')
@@ -727,6 +728,7 @@ export const Message = memo(MessageView, sameMessage)
 
 function MessageView({
   item,
+  lastId,
   t,
   fallbackModel,
   models = [],
@@ -738,6 +740,8 @@ function MessageView({
   queued,
 }: {
   item: Item
+  /** Last API message id when consecutive assistant items were joined into one bubble. */
+  lastId?: string
   t: T
   fallbackModel?: string
   models?: ModelOption[]
@@ -1124,7 +1128,7 @@ function MessageView({
             </button>
           )}
           {turn && (
-            <button type="button" onClick={() => turn.fork(item.id)}>
+            <button type="button" onClick={() => turn.fork(lastId ?? item.id)}>
               {t('forkHere')}
             </button>
           )}

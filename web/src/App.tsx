@@ -35,7 +35,21 @@ import { Dialog } from './components/Dialog'
 import { AppDialog, type Motion, type Palette, type Theme } from './components/Dialogs'
 import type { ContextUsage } from './components/Settings'
 import { AgentsContext, ChatContext, FilesContext, joinTurns, Message, modelOption, QuoteContext, QuoteOnSelect, replyPrompt, TeamBar } from './components/Message'
-import { canvasTabMods, closeCanvasTab, MOD_CLIENT, MOD_LAYOUT, MOD_SURFACE, ModCanvas, ModSite, ModSitesProvider, ModToasts, ModView } from './components/Mods'
+import {
+  canvasTabMods,
+  closeCanvasTab,
+  MOD_CLIENT,
+  MOD_LAYOUT,
+  MOD_SURFACE,
+  ModAbovePromptBand,
+  ModCanvas,
+  ModSite,
+  ModSitesProvider,
+  type ModThemeBackdropState,
+  ModThemeLayer,
+  ModToasts,
+  ModView,
+} from './components/Mods'
 import { Preview } from './components/Preview'
 import { ProjectDialog } from './components/ProjectDialog'
 import { SessionConfigDialog } from './components/SessionConfig'
@@ -52,12 +66,14 @@ import { initialLang, type Lang, saveLang, translate } from './i18n'
 import {
   type Approval,
   type ApprovalChoice,
+  type ApprovalExtra,
   controlRequest,
   currentTodos,
   MOD_ANSWERS,
   mergeTaskNotes,
   type ModelOption,
   type ModPane,
+  type ModPlacedRow,
   type PromptDecoration,
   newUuid,
   permissionResponse,
@@ -69,6 +85,8 @@ import {
   teamName,
   type Todo,
   unsupportedControlResponse,
+  isCompactCommand,
+  isCompactPending,
   isConnectionDrop,
   userMessage,
   usesTaskList,
@@ -189,6 +207,45 @@ function mergeModelLists(primary: ModelOption[], extra: ModelOption[]): ModelOpt
   return [...primary, ...extra.filter(m => !seen.has(m.value))]
 }
 
+function buildPlacedGroups(
+  items: readonly { id: string; kind: string; parts?: string[] }[],
+  placed: readonly ModPlacedRow[],
+  agentNotesHas: (id: string) => boolean,
+) {
+  const rawToItemId = new Map<string, string>()
+  const splitIds = new Set<string>()
+  for (const item of items) {
+    rawToItemId.set(item.id, item.id)
+    if (item.kind === 'assistant' && item.parts) {
+      for (const part of item.parts) rawToItemId.set(part, item.id)
+    }
+  }
+  for (const row of placed) {
+    const itemId = row.afterUuid ? rawToItemId.get(row.afterUuid) : undefined
+    if (itemId) splitIds.add(itemId)
+  }
+  return {
+    splitAfter: (id: string) => agentNotesHas(id) || splitIds.has(id),
+    group: (turns: { ids: string[] }[]) => {
+      const itemToLastId = new Map<string, string>()
+      for (const turn of turns) {
+        const lastId = turn.ids.at(-1)
+        if (!lastId) continue
+        for (const id of turn.ids) itemToLastId.set(id, lastId)
+      }
+      const byAnchor = new Map<string, ModPlacedRow[]>()
+      for (const row of placed) {
+        const itemId = row.afterUuid ? rawToItemId.get(row.afterUuid) : undefined
+        const anchor = (itemId && itemToLastId.get(itemId)) ?? ''
+        const list = byAnchor.get(anchor)
+        if (list) list.push(row)
+        else byAnchor.set(anchor, [row])
+      }
+      return byAnchor
+    },
+  }
+}
+
 export function App() {
   const [state, dispatch] = useReducer(appReducer, initialAppState)
   const [lang, setLangState] = useState<Lang>(initialLang)
@@ -214,16 +271,18 @@ export function App() {
   // Per session: the Mod panes put on the canvas (tabs beside the file shown there), and that file.
   const [canvasMods, setCanvasMods] = useState<Record<string, string[]>>({})
   const [canvasFile, setCanvasFile] = useState<Record<string, Exclude<Canvas, { mod: string }>>>({})
-  const [info, setInfo] = useState<{ workspace?: string; tempRoot?: string; previewOrigins: string[]; version?: string; local?: boolean; brandIcon?: string; workspaceTree?: boolean }>({
+  const [info, setInfo] = useState<{ workspace?: string; tempRoot?: string; previewOrigins: string[]; version?: string; local?: boolean; brandIcon?: string; workspaceTree?: boolean; coordinatorMode?: boolean }>({
     previewOrigins: [],
   })
   const [brandIcon, setBrandIcon] = useState<string>()
   const [dragging, setDragging] = useState(false)
   const [sideTab, setSideTab] = useState<SideTab>('status')
+  const [sideTabReq, setSideTabReq] = useState(0)
   const [tmuxSelection, setTmuxSelection] = useState<TmuxSelection>()
   const selectSideTab = useCallback((tab: SideTab) => {
     setTmuxSelection(undefined)
     setSideTab(tab)
+    setSideTabReq(n => n + 1)
   }, [])
   const [sheetOpen, setSheetOpen] = useState(false)
   const [sideOpen, setSideOpen] = useState(() => !isNarrow(1080))
@@ -369,8 +428,20 @@ export function App() {
   const quote = quotes[draftKey]
   // What Mods did to a session's prompt box: a dim suggestion, marks on the text, typeahead rows.
   const [modPrompt, setModPrompt] = useState<
-    Record<string, { suggestion?: string; decorations?: PromptDecoration[]; rows?: ModRow[]; for?: string; start?: number; end?: number }>
+    Record<
+      string,
+      {
+        suggestion?: string
+        decorations?: PromptDecoration[]
+        paint?: Record<string, PromptDecoration[]>
+        rows?: ModRow[]
+        for?: string
+        start?: number
+        end?: number
+      }
+    >
   >({})
+  const [themeBackdrop, setThemeBackdrop] = useState<ModThemeBackdropState | null>(null)
   const draftsRef = useRef(drafts)
   draftsRef.current = drafts
   // The value the person typed last, so the edit the draft makes next is told to Mods as theirs.
@@ -471,12 +542,39 @@ export function App() {
     },
     [view],
   )
+  const lastFocusedModPane = useRef<Record<string, string | undefined>>({})
+  const modFocusTarget = chat?.mods.focusRequestedId ?? chat?.mods.shownId
+  const modPanes = chat?.mods.panes
+  useEffect(() => {
+    const activeSession = state.view
+    if (!activeSession || !modPanes || inProject) return
+    const tracked = lastFocusedModPane.current[activeSession]
+    if (tracked && !modPanes.some(p => p.id === tracked)) {
+      delete lastFocusedModPane.current[activeSession]
+    }
+    if (!modFocusTarget || !modPanes.some(p => p.id === modFocusTarget)) return
+    if (lastFocusedModPane.current[activeSession] === modFocusTarget) return
+    lastFocusedModPane.current[activeSession] = modFocusTarget
+    openPanel()
+    selectSideTab(`mod:${modFocusTarget}`)
+  }, [state.view, inProject, modFocusTarget, modPanes, openPanel, selectSideTab])
+
   const closeCanvas = (sessionId: string, closing: { mod: string } | 'file') => {
     const file = canvasFile[sessionId]
     const next = closeCanvasTab(canvasMods[sessionId] ?? [], !!file, closing)
     setCanvasMods(m => ({ ...m, [sessionId]: next.mods }))
     if (!next.keepFile) setCanvasFile(({ [sessionId]: _, ...rest }) => rest)
     setPreview(next.show === 'file' ? file : next.show && { sessionId, mod: next.show.mod })
+    if (typeof closing === 'object' && 'mod' in closing) {
+      if (lastFocusedModPane.current[sessionId] === closing.mod) {
+        delete lastFocusedModPane.current[sessionId]
+      }
+      void requestAsync(sessionId, REQUEST_PREFIX.mods, {
+        subtype: 'ui_close',
+        id: closing.mod,
+        client_id: MOD_CLIENT,
+      }).catch(() => {})
+    }
   }
   const tasks = chat?.tasks
   // The names Agent calls gave their agents, as a string so streaming does not rebuild the context.
@@ -594,7 +692,7 @@ export function App() {
     try {
       const edits = sidebarEdits.current
       const [data, running] = await Promise.all([loadSidebar(historyLimit.current), listRunning()])
-      if (edits !== sidebarEdits.current) return void refreshHistory()
+      if (edits !== sidebarEdits.current) return refreshHistory()
       dispatch({ type: 'history', entries: data.sessions, folders: data.folders, more: data.more })
       dispatch({ type: 'running', ids: running.map(r => r.id) })
       // A running session listed by its id has no turn in its transcript yet. A page that is not
@@ -657,7 +755,7 @@ export function App() {
           writeStored(CLI_THEME_KEY, res.theme)
           if (readStored<Theme | undefined>(THEME_KEY, undefined) === undefined) setThemeState(res.theme)
         }
-        setInfo({ workspace: res.workspace, tempRoot: res.temp_root, previewOrigins: res.preview_origins ?? [], version: res.version, local: res.local, brandIcon: res.brand_icon, workspaceTree: res.workspace_tree })
+        setInfo({ workspace: res.workspace, tempRoot: res.temp_root, previewOrigins: res.preview_origins ?? [], version: res.version, local: res.local, brandIcon: res.brand_icon, workspaceTree: res.workspace_tree, coordinatorMode: res.coordinator_mode })
       },
       () => {},
     )
@@ -941,13 +1039,14 @@ export function App() {
     sockets.current.set(id, socket)
     dispatch({ type: 'mode', id, mode: 'live' })
     request(id, REQUEST_PREFIX.initialize, { subtype: 'initialize' })
-    // This page draws Mods' panes, band and toasts (the session refuses when it runs no Mods).
+    // This page draws Mods' panes, band, themes and toasts (the session refuses when it runs no Mods).
     request(id, REQUEST_PREFIX.mods, {
       subtype: 'ui_attach',
       surface: MOD_SURFACE,
       client_id: MOD_CLIENT,
       viewport: MOD_LAYOUT,
       answers: MOD_ANSWERS,
+      draws: ['Theme'],
     })
     request(id, REQUEST_PREFIX.mods, { subtype: 'ui_panes', client_id: MOD_CLIENT })
     request(id, REQUEST_PREFIX.rewindPoints, { subtype: 'rewind_points' })
@@ -996,7 +1095,11 @@ export function App() {
       prepend: before !== undefined,
       rewindPoints: page.rewindPoints,
       settings: page.settings,
+      sessionMode: page.sessionMode,
     })
+    if (before === undefined && (page.sessionMode === 'coordinator' || info.coordinatorMode)) {
+      setSideTab('agents')
+    }
   }
 
   // A reload reopens the session or project in the address while a click on its row may open
@@ -1016,6 +1119,9 @@ export function App() {
     setProjectId(undefined)
     stickToBottom.current = true
     feedTop.current = 0
+    if (info.coordinatorMode || stateRef.current.chats[entry.id]?.coordinatorMode) {
+      setSideTab('agents')
+    }
     dispatch({ type: 'view', id: entry.id })
     return openOnce(`s:${entry.id}`, () => loadSession(entry))
   }
@@ -1263,11 +1369,17 @@ export function App() {
   /** Sends a prompt the page writes itself (`/compact`, `/goal clear`, a retry); `recap` sends `/recap` with no bubble. */
   const sendPrompt = async (id: string, text: string, recap?: { away?: number }, images?: string[]) => {
     const current = stateRef.current.chats[id]
-    if (!current || current.busy || current.mode === 'elsewhere') return
+    if (!current || current.mode === 'elsewhere' || (recap && current.busy)) return
+    if (isCompactCommand(text) && isCompactPending(current)) return
     if (current.mode !== 'live' && !(await resume(id))) return
     pinToBottom()
     const uuid = newUuid()
-    dispatch({ type: 'chat', id, action: recap ? { type: 'recap', away: recap.away } : { type: 'user', text, images, uuid } })
+    const busy = stateRef.current.chats[id]?.busy
+    dispatch({
+      type: 'chat',
+      id,
+      action: recap ? { type: 'recap', away: recap.away } : { type: busy ? 'queue' : 'user', text, images, uuid },
+    })
     send(id, userMessage(text, images, uuid))
   }
 
@@ -1295,11 +1407,35 @@ export function App() {
     }
   }
 
-  /** A bare `/stats`, `/config`, … opens the page's own panel instead of going to the session. */
+  /** A bare `/stats`, `/config`, … or `/branch [name]`, `/fork [prompt]` runs locally instead of going to `-p`. */
   const openNative = (text: string, key: string) => {
     const native = nativeCommand(text)
+    if (!native) return false
+    if ('branch' in native || 'fork' in native) {
+      const current = stateRef.current.chats[key]
+      if (!current) {
+        setStartError(t('nothingToFork'))
+        return true
+      }
+      if (current.busy) {
+        dispatch({ type: 'chat', id: key, action: { type: 'local', patch: { notice: t('forkWhileBusy') } } })
+        return true
+      }
+      const lastId = lastAssistantIdOf(key)
+      if (!lastId) {
+        dispatch({ type: 'chat', id: key, action: { type: 'local', patch: { notice: t('nothingToFork') } } })
+        return true
+      }
+      setDrafts(d => ({ ...d, [key]: '' }))
+      if ('branch' in native) {
+        void forkTurn(key, lastId, native.title)
+      } else {
+        void forkInBackground(key, text.trim(), native.prompt)
+      }
+      return true
+    }
     // These act on the session the page shows; the start page has none.
-    if (!native || (('reload' in native || 'panel' in native || 'export' in native) && !stateRef.current.chats[key])) return false
+    if (('reload' in native || 'panel' in native || 'export' in native) && !stateRef.current.chats[key]) return false
     setDrafts(d => ({ ...d, [key]: '' }))
     if ('reload' in native) {
       void reloadPlugins(key, text.trim())
@@ -1478,7 +1614,9 @@ export function App() {
         title: (text || pending[0]!.name).split('\n')[0]!.slice(0, 80),
         start: state.start,
         runs: startModel,
+        coordinatorMode: info.coordinatorMode,
       })
+      if (info.coordinatorMode) setSideTab('agents')
       await attach(id)
       if (effort) changeEffort(id, effort)
       if (contextWindow !== undefined) changeContextWindow(id, contextWindow)
@@ -1586,19 +1724,63 @@ export function App() {
     })
   }
 
-  /** Opens a new session holding the conversation up to this reply. */
-  const forkTurn = async (id: string, firstId: string) => {
-    const { last } = turnOf(id, firstId)
-    if (!last) return
+  const lastAssistantIdOf = (id: string) =>
+    stateRef.current.chats[id]?.items.findLast(i => i.kind === 'assistant')?.id
+
+  /** Opens a new branched session holding the conversation up to `targetMessageId` (or full session). */
+  const forkTurn = async (id: string, targetMessageId?: string, title?: string, rethrow = false) => {
     const target = navigation.current
     try {
-      const { session_id: forkId } = await forkSession(id, last)
+      const res = await forkSession(id, {
+        ...(targetMessageId && { messageId: targetMessageId }),
+        ...(title && { title }),
+      })
       await refreshHistory()
       if (navigation.current !== target) return
-      await openSession(stateRef.current.history.find(h => h.id === forkId) ?? { ...stateRef.current.history.find(h => h.id === id)!, id: forkId })
+      const parentEntry = stateRef.current.history.find(h => h.id === id)
+      const entry =
+        stateRef.current.history.find(h => h.id === res.session_id) ?? {
+          id: res.session_id,
+          title: res.title ?? parentEntry?.title ?? res.session_id,
+          cwd: res.cwd ?? stateRef.current.chats[id]?.workDir ?? parentEntry?.cwd,
+          lastModified: Date.now(),
+        }
+      await openSession(entry)
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err)
-      dispatch({ type: 'chat', id, action: { type: 'local', patch: { notice: t('forkFailed', { error }) } } })
+      if (stateRef.current.chats[id]) {
+        dispatch({ type: 'chat', id, action: { type: 'local', patch: { notice: t('forkFailed', { error }) } } })
+      }
+      if (rethrow) throw err
+    }
+  }
+
+  /** Copies this conversation into a new background session and stays in the current chat (`/fork`). */
+  const forkInBackground = async (id: string, rawCommand: string, prompt?: string) => {
+    const lastId = lastAssistantIdOf(id)
+    if (!lastId) {
+      dispatch({ type: 'chat', id, action: { type: 'local', patch: { notice: t('nothingToFork') } } })
+      return
+    }
+    pinToBottom()
+    try {
+      const res = await forkSession(id, {
+        messageId: lastId,
+        background: true,
+        ...(prompt && { prompt }),
+      })
+      await refreshHistory()
+      if (prompt) setTimeout(() => void refreshHistory(), 1000)
+      const status = t(prompt ? 'forkSessionRunning' : 'forkSessionWaiting')
+      const output = [status, res.title, res.session_id].filter(Boolean).join(' · ')
+      dispatch({ type: 'chat', id, action: { type: 'pageCommand', text: rawCommand, output } })
+    } catch (err) {
+      const error = err instanceof Error ? err.message : String(err)
+      dispatch({
+        type: 'chat',
+        id,
+        action: { type: 'pageCommand', text: rawCommand, output: t('forkFailed', { error }), isError: true },
+      })
     }
   }
 
@@ -1723,11 +1905,14 @@ export function App() {
     request(id, REQUEST_PREFIX.interrupt, { subtype: 'interrupt' })
   }
 
-  const answer = (id: string, approval: Approval, choice: ApprovalChoice) => {
-    send(id, permissionResponse(approval, choice))
-    dispatch({ type: 'chat', id, action: { type: 'answered', approval, choice } })
+  const answer = (id: string, approval: Approval, choice: ApprovalChoice, extra?: ApprovalExtra) => {
+    send(id, permissionResponse(approval, choice, extra))
+    dispatch({ type: 'chat', id, action: { type: 'answered', approval, choice, summary: extra?.summary } })
     // "Deny and tell Claude what to do": the answer goes in the input box.
-    if (choice === 'deny') document.querySelector<HTMLTextAreaElement>('.cbox textarea')?.focus()
+    if (choice === 'deny') {
+      const sel = approval.agentId ? '.pv-side .cbox textarea, .cbox textarea' : '.cbox textarea'
+      document.querySelector<HTMLTextAreaElement>(sel)?.focus()
+    }
   }
 
   const changeMode = (id: string, mode: string) => {
@@ -1866,7 +2051,7 @@ export function App() {
   )
   modAnswer.current = async (id, request) => {
     const text = draftsRef.current[id] ?? ''
-    const box = id === view ? document.querySelector<HTMLTextAreaElement>('.composer textarea') : null
+    const box = id === view ? document.querySelector<HTMLTextAreaElement>('.cbox textarea') : null
     const cursor = Math.min(box?.selectionStart ?? text.length, text.length)
     switch (request.subtype) {
       case 'ui_prompt_read':
@@ -1893,6 +2078,24 @@ export function App() {
           () => false,
         )
         return { copied: copied === true }
+      }
+      case 'ui_prompt_paint': {
+        const layer = typeof request.layer === 'string' ? request.layer : ''
+        if (!layer) return { painted: false }
+        if (typeof request.text === 'string' && request.text !== text) return { painted: false }
+        const list = Array.isArray(request.decorations) ? (request.decorations as PromptDecoration[]) : []
+        setModPrompt(m => {
+          const cur = m[id]
+          const nextPaint = { ...(cur?.paint ?? {}) }
+          if (list.length > 0) {
+            nextPaint[layer] = list
+          } else {
+            if (!cur?.paint || !(layer in cur.paint)) return m
+            delete nextPaint[layer]
+          }
+          return { ...m, [id]: { ...cur, paint: nextPaint } }
+        })
+        return { painted: true }
       }
       case 'ui_read_selection':
         return selection.current ? { text: selection.current } : {}
@@ -1923,7 +2126,7 @@ export function App() {
     typed.current = undefined
     const mine = ++lastEdit.current
     const at = () => {
-      const box = document.querySelector<HTMLTextAreaElement>('.composer textarea')
+      const box = document.querySelector<HTMLTextAreaElement>('.cbox textarea')
       return Math.min(box?.selectionStart ?? draft.length, draft.length)
     }
     const send = () => {
@@ -1939,7 +2142,7 @@ export function App() {
             const text = res.text
             // The caret goes in with the text: a frame later could land after the person's next edit.
             flushSync(() => setDrafts(d => (d[view] === draft ? { ...d, [view]: text } : d)))
-            const box = document.querySelector<HTMLTextAreaElement>('.composer textarea')
+            const box = document.querySelector<HTMLTextAreaElement>('.cbox textarea')
             const caret = typeof res.cursor === 'number' ? res.cursor : text.length
             if (box?.value === text) box.setSelectionRange(caret, caret)
           }
@@ -1973,7 +2176,7 @@ export function App() {
       : undefined
   const takeModRow = (row: ModRow) => {
     if (!view) return
-    const box = document.querySelector<HTMLTextAreaElement>('.composer textarea')
+    const box = document.querySelector<HTMLTextAreaElement>('.cbox textarea')
     // The rows are for the token the edit that asked for them ended in.
     const cursor = Math.min(modBox?.end ?? draft.length, draft.length)
     const from = Math.min(modBox?.start ?? cursor, cursor)
@@ -2156,6 +2359,7 @@ export function App() {
                 context={chat.context}
                 onOpen={() => view && sockets.current.has(view) && request(view, REQUEST_PREFIX.context, { subtype: 'get_context_usage' })}
                 onCompact={chat.mode === 'elsewhere' ? undefined : () => view && void sendPrompt(view, '/compact')}
+                compactDisabled={isCompactPending(chat)}
               />
             )}
             <span className="sp" />
@@ -2215,6 +2419,34 @@ export function App() {
             aria-busy={chat.busy}
             onDoubleClick={showChatImage}
             onContextMenu={showChatImage}
+            onClick={e => {
+              if (
+                !live ||
+                !view ||
+                !themeBackdrop?.active ||
+                !themeBackdrop.hearsPointer ||
+                !themeBackdrop.plugin ||
+                e.target !== e.currentTarget ||
+                window.getSelection()?.toString()
+              ) {
+                return
+              }
+              void modsRequest({
+                subtype: 'ui_message',
+                surface: MOD_SURFACE,
+                client_id: MOD_CLIENT,
+                plugin: themeBackdrop.plugin,
+                component: 'Theme',
+                instance_id: 'backdrop',
+                client: 'backdrop',
+                module: 'theme',
+                data: {
+                  type: 'click',
+                  x: Math.max(0, Math.min(1, e.clientX / Math.max(1, window.innerWidth))),
+                  y: Math.max(0, Math.min(1, e.clientY / Math.max(1, window.innerHeight))),
+                },
+              }).catch(() => {})
+            }}
             onScroll={e => {
               stickToBottom.current = followScroll(e.currentTarget, stickToBottom.current, feedTop)
               e.currentTarget.style.overflowAnchor = stickToBottom.current ? 'none' : ''
@@ -2235,20 +2467,48 @@ export function App() {
                 </button>
               </div>
             )}
-            {joinTurns(chat.items, id => agentNotes.has(id)).map(({ item, ids }) => (
-              <Fragment key={item.id}>
-                <Message
-                  item={item}
-                  t={t}
-                  fallbackModel={chat.model}
-                  models={models}
-                  streaming={chat.busy && ids.includes(chat.streamingId ?? '')}
-                  sources={ids.map(id => sourcesById.get(id)).find(Boolean)}
-                />
-                {agentNotes.get(ids.at(-1)!)?.map(agentNote)}
-              </Fragment>
-            ))}
-            {agentNotes.get('')?.map(agentNote)}
+            {(() => {
+              const helper = buildPlacedGroups(chat.items, chat.mods.placed, id => agentNotes.has(id))
+              const turns = joinTurns(chat.items, helper.splitAfter)
+              const placedByAnchor = live && view && chat.mods.placed.length ? helper.group(turns) : undefined
+              const renderPlaced = (anchor: string) =>
+                placedByAnchor?.get(anchor)?.map(row => (
+                  <div key={`placed:${row.requestId}`} className="mod-placed">
+                    <ModView
+                      request={modsRequest}
+                      component="Placed"
+                      instanceId={row.requestId}
+                      mods={chat.mods}
+                      t={t}
+                      rows={12}
+                    />
+                  </div>
+                ))
+              return (
+                <>
+                  {turns.map(({ item, ids }) => {
+                    const tail = ids.at(-1)!
+                    return (
+                      <Fragment key={item.id}>
+                        <Message
+                          item={item}
+                          lastId={tail}
+                          t={t}
+                          fallbackModel={chat.model}
+                          models={models}
+                          streaming={chat.busy && ids.includes(chat.streamingId ?? '')}
+                          sources={ids.map(id => sourcesById.get(id)).find(Boolean)}
+                        />
+                        {renderPlaced(tail)}
+                        {agentNotes.get(tail)?.map(agentNote)}
+                      </Fragment>
+                    )
+                  })}
+                  {renderPlaced('')}
+                  {agentNotes.get('')?.map(agentNote)}
+                </>
+              )
+            })()}
             {chat.queued.map(item => (
               <Message key={item.id} item={item} t={t} streaming={false} queued />
             ))}
@@ -2309,28 +2569,27 @@ export function App() {
                   questions: Array.isArray(approval.input.questions) ? approval.input.questions : [],
                 }}
               >
-                {() => (
+                {p => (
                   <AskDock
                     approval={approval}
                     more={chat.approvals.length - 1}
                     cwd={chat.cwd ?? chat.workDir}
                     t={t}
-                    onAnswer={choice => answer(view, approval, choice)}
+                    questionsOverride={p.questions}
+                    onAnswer={(choice, extra) => answer(view, approval, choice, extra)}
                   />
                 )}
               </ModSite>
             )}
             <Pins t={t} todos={todos} />
             {live && view && (
-              <ModView
+              <ModAbovePromptBand
                 key={view}
                 request={modsRequest}
-                component="AbovePrompt"
-                instanceId="main"
                 mods={chat.mods}
                 t={t}
                 rows={6}
-                className="mod-band"
+                isWorking={chat.busy}
               />
             )}
             <ModToasts toasts={chat.mods.toasts} />
@@ -2356,7 +2615,11 @@ export function App() {
               signedOut={signedOut}
               draft={draft}
               setDraft={setDraftByPerson}
-              decorations={modBox?.decorations}
+              decorations={
+                modBox?.paint && Object.keys(modBox.paint).length
+                  ? [...(modBox.decorations ?? []), ...Object.values(modBox.paint).flat()]
+                  : modBox?.decorations
+              }
               modRows={modRows}
               onModRow={takeModRow}
               onSend={() => void sendInChat()}
@@ -2398,11 +2661,23 @@ export function App() {
     )
   )
 
+  const backdropActive = Boolean(live && view && themeBackdrop?.active)
+
   return (
     <div
-      className="app"
-      style={columnVars(columns) as CSSProperties}
+      className={`app${backdropActive ? ' has-mod-backdrop' : ''}`}
+      data-mod-scheme={live && view ? themeBackdrop?.overrideColorScheme : undefined}
+      style={{ ...columnVars(columns), ...(backdropActive ? themeBackdrop!.vars : {}) } as CSSProperties}
     >
+      {live && view && chat && (
+        <ModThemeLayer
+          key={`theme:${view}`}
+          request={modsRequest}
+          mods={chat.mods}
+          t={t}
+          onBackdropChange={setThemeBackdrop}
+        />
+      )}
       <ColumnDrag side="left" label={t('resizeSessions')} columns={columns} onChange={setColumns} />
       {chat && view && !inProject && (
         <ColumnDrag side="right" label={t('resizePanel')} columns={columns} onChange={setColumns} />
@@ -2439,6 +2714,18 @@ export function App() {
           dispatch({ type: 'removed', id })
           if (stateRef.current.view === id) newChat()
         }}
+        onExited={id => {
+          const sock = sockets.current.get(id)
+          sockets.current.delete(id)
+          sock?.close()
+          for (const [requestId, pending] of pendingRequests.current) {
+            if (pending.id !== id) continue
+            pendingRequests.current.delete(requestId)
+            pending.settle({ subtype: 'error', error: t('sessionEnded') })
+          }
+          dispatch({ type: 'exited', id })
+          void refreshHistory()
+        }}
         onMore={() => void refreshHistory(true)}
         onDialog={kind => {
           setSidebarOpen(false)
@@ -2448,6 +2735,14 @@ export function App() {
           setSidebarOpen(false)
           setSessionConfigFor(entry)
         }}
+        onBranch={entry =>
+          forkTurn(
+            entry.id,
+            entry.id === stateRef.current.view ? lastAssistantIdOf(entry.id) : undefined,
+            undefined,
+            entry.id !== stateRef.current.view,
+          )
+        }
         projects={sidebarProjects}
         projectId={project?.id}
         onProject={p => void openProject(p)}
@@ -2570,7 +2865,7 @@ export function App() {
             onModel={model => changeModel(view, model)}
             onEffort={effort => changeEffort(view, effort)}
             onContextWindow={tokens => changeContextWindow(view, tokens)}
-            onAnswer={(approval, choice) => answer(view, approval, choice)}
+            onAnswer={(approval, choice, extra) => answer(view, approval, choice, extra)}
             onSettings={() => setProjectDialog(project)}
             onStopTask={taskId => requestAsync(view, REQUEST_PREFIX.stopTask, { subtype: 'stop_task', task_id: taskId })}
             onSendTask={async (taskId, text, pick) => {
@@ -2585,6 +2880,10 @@ export function App() {
             onOpenSession={entry => void openSession(entry)}
             onLoadEarlier={() => void loadInto(view, chat.start)}
             daybreak={daybreak}
+            onOpenFile={openFile}
+            onModsRequest={modsRequest}
+            onModCanvas={openModCanvas}
+            canvasMod={previewing && preview && 'mod' in preview ? preview.mod : undefined}
           />,
         )}
       <main
@@ -2612,6 +2911,7 @@ export function App() {
           open={sheetOpen}
           desktopOpen={sideOpen}
           tab={sideTab}
+          tabRequest={sideTabReq}
           setTab={selectSideTab}
           workspaceTreeSupported={info.workspaceTree}
           sessionId={view}

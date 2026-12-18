@@ -17,6 +17,8 @@ import {
   taskListTodos,
   usesTaskList,
   initialState,
+  isCompactPending,
+  MOD_ANSWERS,
   permissionResponse,
   queueUserMessage,
   reduce,
@@ -541,6 +543,54 @@ describe('reduce', () => {
     })
   })
 
+  it('forwards updatedInput answers, annotations, decline message, and decision summary for AskUserQuestion', () => {
+    const input = {
+      questions: [
+        { question: 'Which DB?', header: 'DB', options: [{ label: 'Postgres', description: '' }, { label: 'Redis', description: '' }], multiSelect: false },
+      ],
+    }
+    const approval = fold([
+      {
+        type: 'control_request',
+        request_id: 'rq1',
+        request: { subtype: 'can_use_tool', tool_name: 'AskUserQuestion', input, tool_use_id: 'tuq1' },
+      },
+    ]).approvals[0]!
+
+    const updatedInput = {
+      ...input,
+      answers: { 'Which DB?': 'Custom SQLite WAL' },
+      annotations: { 'Which DB?': { notes: 'local first' } },
+    }
+    expect(permissionResponse(approval, 'allow', { updatedInput, summary: 'Custom SQLite WAL' })).toEqual({
+      type: 'control_response',
+      response: {
+        subtype: 'success',
+        request_id: 'rq1',
+        response: { behavior: 'allow', updatedInput },
+      },
+    })
+    expect(
+      permissionResponse(approval, 'deny', { message: 'The user declined to answer the questions.' }),
+    ).toEqual({
+      type: 'control_response',
+      response: {
+        subtype: 'success',
+        request_id: 'rq1',
+        response: {
+          behavior: 'deny',
+          message: 'The user declined to answer the questions.',
+          interrupt: true,
+        },
+      },
+    })
+    expect(answerApproval(fold([]), approval, 'allow', 'Custom SQLite WAL').decisions.tuq1).toEqual({
+      toolName: 'AskUserQuestion',
+      choice: 'allow',
+      summary: 'Custom SQLite WAL',
+    })
+  })
+
   it('records models, context usage, mode changes and cost', () => {
     const state = fold([
       { type: 'system', subtype: 'init', model: 'claude-opus-5-5', permissionMode: 'default' },
@@ -725,6 +775,21 @@ describe('conversation extras', () => {
       { type: 'assistant', message: { id: 'l1', model: '<synthetic>', content: [{ type: 'text', text: 'Compacted' }] } },
     ].reduce(reduce, sent)
     expect(state.items.slice(1).map(i => i.kind)).toEqual(['compact'])
+  })
+
+  it('tracks pending /compact while queued or actively running', () => {
+    expect(isCompactPending(initialState)).toBe(false)
+    const normalTurn = addUserMessage(initialState, 'hello', undefined, 'u1')
+    expect(isCompactPending(normalTurn)).toBe(false)
+    const queued = queueUserMessage(normalTurn, '/compact', 'q1')
+    expect(isCompactPending(queued)).toBe(true)
+    const afterTurn = reduce(queued, { type: 'result', subtype: 'success' })
+    expect(isCompactPending(afterTurn)).toBe(true)
+    const compacted = [
+      { type: 'system', subtype: 'compact_boundary', uuid: 'c1', compact_metadata: { trigger: 'manual' } },
+      { type: 'result', subtype: 'success' },
+    ].reduce(reduce, afterTurn)
+    expect(isCompactPending(compacted)).toBe(false)
   })
 
   it('lets the mark stand for the /compact a reloaded transcript has after it', () => {
@@ -1158,6 +1223,31 @@ describe('mods panes answer', () => {
       response: { subtype: 'success', request_id: 'web-mods-3', response: { panes: [{ id: 'p', title: 'P', plugin: 'x' }], shown_id: 'p' } },
     })
     expect(state.mods.panes).toEqual([{ id: 'p', title: 'P', plugin: 'x' }])
+  })
+  it('records focus_requested_id and ui_placed rows in mods state', () => {
+    const s1 = reduce(initialState, {
+      type: 'control_response',
+      response: {
+        subtype: 'success',
+        request_id: 'web-mods-4',
+        response: { panes: [{ id: 'p', title: 'P', plugin: 'x' }], shown_id: 'p', focus_requested_id: 'p' },
+      },
+    })
+    expect(s1.mods.focusRequestedId).toBe('p')
+    const s2 = reduce(s1, {
+      type: 'system',
+      subtype: 'ui_placed',
+      rows: [{ plugin: 'x', id: 'row1', request_id: 'req1', after_uuid: 'u1' }],
+    })
+    expect(s2.mods.placed).toEqual([{ plugin: 'x', id: 'row1', requestId: 'req1', afterUuid: 'u1' }])
+    const s3 = reduce(s2, {
+      type: 'system',
+      subtype: 'ui_invalidate',
+      event: 'ui.render',
+      instances: [{ surface: 'desktop', component: 'Placed', instance_id: 'req1' }],
+    })
+    expect(s3.mods.seq['Placed:req1']).toBe(1)
+    expect(MOD_ANSWERS).toContain('ui_prompt_paint')
   })
   it('notes that the session took the page as a Mods client', () => {
     expect(initialState.mods.attached).toBeUndefined()

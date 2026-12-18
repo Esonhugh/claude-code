@@ -6,14 +6,14 @@
 
 ## 这是什么
 
-`claude web` 在本机起一个网页服务并打开浏览器，在浏览器里用 Claude Code：左边是会话列表和扩展入口，中间是对话，右边是 Status、Files、Agents、Terminals 等面板。页面背后跑的还是本机的 claude：每个会话是一个 `claude -p` 子进程，工具、权限、MCP、skills、插件、hooks 和终端里一样，凭据只留在本机，浏览器拿不到。
+`claude web` 在本机起一个网页服务并打开浏览器，在浏览器里用 Claude Code：左边是会话列表和扩展入口，中间是对话，右边是可编辑、可左右滑动的标签组（包含 `Status`、`会话文件`、`工作区文件`、不翻译的 `Agent`、交互式 `终端`（Terminal）、不翻译的 `Tmux`、`监视器`、工作流及 `Mods` 面板；项目或协调者模式下首标签固定为不可关闭的 `Worker`）。页面背后跑的还是本机的 claude：每个会话是一个 `claude -p` 子进程，工具、权限、MCP、skills、插件、hooks 和终端里一样，凭据只留在本机，浏览器拿不到。
 
 和终端相比，网页适合这些事：
 
 - 读长回复：Markdown 表格、代码高亮、LaTeX 公式、Mermaid 图按网页渲染，Edit / Write 直接显示 diff。
 - 看文件：上传或引用 PDF、Word、Excel、CSV、Markdown、HTML、图片，点一下在右侧预览。
-- 看后台：subagent、workflow、team 成员、终端、Monitor 和后台 shell 都在右侧面板里，可以直接给 agent 发消息、往终端里打字。
-- 管多个会话：置顶、按目录分组、悬停看详情、右键重命名 / 封存 / 删除。
+- 看后台：subagent（`Agent`）、workflow、team 成员、交互式 PTY 终端 / `Tmux`、`监视器`和后台 shell 都在右侧标签栏里，可以直接给 agent 发消息，也可以直接在终端区域键入与交互。
+- 管多个会话：置顶、按目录分组、悬停看详情、右键重命名 / 分支（`/branch`）/ 退出运行中的进程（`Exit`）/ 封存 / 删除，以及通过 `/fork` 后台分叉对话。
 - 分派一批任务：建一个“项目”，让协调者把活拆给多个 worker 并行做，见 [Claude Web 项目](web-projects.md)。
 
 想先看一遍实际界面，见按操作顺序截图的 [Claude Web 界面导览](web-ui-tour.md)。想在独立窗口里用、不占本机端口，见 [桌面应用](desktop-app.md)。
@@ -24,14 +24,14 @@
 
 ## What it is
 
-`claude web` starts a web server on your machine and opens the browser, so you can use Claude Code there: the session list and extensions on the left, the conversation in the middle, and panels such as Status, Files, Agents and Terminals on the right. Behind the page it is still your local claude: each session is a `claude -p` child process with the same tools, permissions, MCP servers, skills, plugins and hooks as in the terminal, and credentials stay on your machine where the browser cannot reach them.
+`claude web` starts a web server on your machine and opens the browser, so you can use Claude Code there: the session list and extensions on the left, the conversation in the middle, and a horizontally scrollable, editable right-panel tab bar (`Status`, `Files`, `Workspace`, untranslated `Agent`, interactive PTY `Terminal`, untranslated `Tmux`, `Monitor`, `Workflow`, `Background Tasks`, `Mods`, and Mod panes—with a pinned non-closable `Worker` tab first in Project/Coordinator mode). Behind the page it is still your local claude: each session is a `claude -p` child process with the same tools, permissions, MCP servers, skills, plugins and hooks as in the terminal, and credentials stay on your machine where the browser cannot reach them.
 
 Compared with the terminal, the web UI is better for:
 
 - Reading long replies: Markdown tables, highlighted code, LaTeX math and Mermaid diagrams render as web content, and Edit / Write show diffs directly.
 - Looking at files: upload or reference PDF, Word, Excel, CSV, Markdown, HTML and images, and preview them on the right with one click.
-- Watching background work: subagents, workflows, team members, terminals, Monitor and background shells are all in the right panel, where you can message an agent or type into a terminal.
-- Managing many sessions: pin, group by directory, hover for details, right-click to rename, archive or delete.
+- Watching background work: subagents (`Agent`), workflows, team members, interactive PTY `Terminal` and `Tmux` views, `Monitor`, and background shells live in the right panel tabs, where you can message an agent or interact directly in the terminal canvas.
+- Managing many sessions: pin, group by directory, hover for details, right-click to rename, branch (`/branch`), exit an active running process (`Exit`), archive or delete, or fork into the background with `/fork`.
 - Handing out a batch of tasks: create a project and let the coordinator split the work across several workers, see [Claude Web projects](web-projects.md).
 
 To see the real UI first, read the step-by-step [Claude Web tour](web-ui-tour.md). For a separate window that listens on no port, see the [desktop app](desktop-app.md).
@@ -43,14 +43,14 @@ To see the real UI first, read the step-by-step [Claude Web tour](web-ui-tour.md
 
 ## 這是什麼
 
-`claude web` 在本機起一個網頁服務並開啟瀏覽器，在瀏覽器裡用 Claude Code：左邊是會話列表和擴充入口，中間是對話，右邊是 Status、Files、Agents、Terminals 等面板。頁面背後跑的還是本機的 claude：每個會話是一個 `claude -p` 子程序，工具、權限、MCP、skills、插件、hooks 和終端裡一樣，憑據只留在本機，瀏覽器拿不到。
+`claude web` 在本機起一個網頁服務並開啟瀏覽器，在瀏覽器裡用 Claude Code：左邊是會話列表和擴充入口，中間是對話，右邊是可編輯、可左右滑動的標籤組（包含 `狀態`、`工作階段檔案`、`工作區檔案`、不翻譯的 `Agent`、互動式 `終端機`（Terminal）、不翻譯的 `Tmux`、`監視器`、工作流程及 `Mods` 面板；專案或協調者模式下首標籤固定為不可關閉的 `Worker`）。頁面背後跑的還是本機的 claude：每個會話是一個 `claude -p` 子程序，工具、權限、MCP、skills、插件、hooks 和終端裡一樣，憑據只留在本機，瀏覽器拿不到。
 
 和終端相比，網頁適合這些事：
 
 - 讀長回覆：Markdown 表格、程式碼高亮、LaTeX 公式、Mermaid 圖按網頁渲染，Edit / Write 直接顯示 diff。
 - 看檔案：上傳或引用 PDF、Word、Excel、CSV、Markdown、HTML、圖片，點一下在右側預覽。
-- 看後台：subagent、workflow、team 成員、終端、Monitor 和後台 shell 都在右側面板裡，可以直接給 agent 發訊息、往終端裡打字。
-- 管多個會話：置頂、按目錄分組、懸停看詳情、右鍵重新命名 / 封存 / 刪除。
+- 看後台：subagent（`Agent`）、workflow、team 成員、互動式 PTY 終端機 / `Tmux`、`監視器`和後台 shell 都在右側標籤列裡，可以直接給 agent 發訊息，也可以直接在終端機畫布內輸入互動。
+- 管多個會話：置頂、按目錄分組、懸停看詳情、右鍵重新命名 / 分支（`/branch`）/ 退出執行中的程序（`Exit`）/ 封存 / 刪除，以及透過 `/fork` 背景分叉對話。
 - 分派一批任務：建一個“專案”，讓協調者把活拆給多個 worker 並行做，見 [Claude Web 專案](web-projects.md)。
 
 想先看一遍實際介面，見按操作順序截圖的 [Claude Web 介面導覽](web-ui-tour.md)。想在獨立視窗裡用、不佔本機埠，見 [桌面應用](desktop-app.md)。
@@ -79,7 +79,7 @@ Sessions start in ~/.claude/web/workspace and run with your local credentials an
 
 ![起始页](images/web-tour-start.png)
 
-**第 3 步：确认工具调用。** 需要你确认的工具调用从输入框上方弹出，写明 Claude 想运行什么命令、在哪个目录。按 `1`–`3` 直接选，或者 `↑` `↓` 加 `Enter`；`Esc` 拒绝。选“拒绝，并告诉 Claude 怎么做”后光标回到输入框，下一句话就是给它的说明。确认结果会留在对话里（例如“已允许一次”）。
+**第 3 步：确认工具调用。** 需要你确认的工具调用从输入框上方弹出，写明 Claude 想运行什么命令、在哪个目录。按 `1`–`3` 直接选，或者 `↑` `↓` 加 `Enter`；`Esc` 拒绝。选“拒绝，并告诉 Claude 怎么做”后光标回到输入框，下一句话就是给它的说明。确认结果会留在对话里（例如“已允许一次”）。当 Claude 通过 `AskUserQuestion` 提问时，输入框上方会直接展示单行紧凑选项、`Dismiss`（拒绝并把焦点交还输入框）与 `下一个`/`提交` 按钮、可横向滚动的多题标签页、选项预览与备注，以及内联自适应高度的多行“其他”自定义输入框（`Shift+Enter` 换行、`Enter` 确认或步进）；长题目、多行内容、长选项说明与无空格长链接会自动折行并在问题卡片内纵向滚动，回答后会把选择结果记在工具卡片上。
 
 ![审批](images/web-tour-approval.png)
 
@@ -106,13 +106,13 @@ Sessions start in ~/.claude/web/workspace and run with your local credentials an
 
 ![文件预览](images/web-ui-preview.png)
 
-**第 6 步：命令和 skill。** 输入框里打 `/` 弹出命令和 skill 列表，按名字过滤，`↑` `↓` 选择、`Enter` 或 `Tab` 补全，`Esc` 关闭。列表来自会话自己报告的命令，只包含 `-p` 模式下能跑的；只对终端有意义的命令不列出。
+**第 6 步：命令和 skill。** 输入框里打 `/` 弹出命令和 skill 列表，按名字过滤，`↑` `↓` 选择、`Enter` 或 `Tab` 补全，`Esc` 关闭。列表来自会话自己报告的命令，只包含 `-p` 模式下能跑的；只对终端有意义的命令不列出。新增 `/branch`（创建当前对话的新分支并打开）和 `/fork`（将当前对话复制到新的后台会话中运行）。打开 **Skills** 弹窗时，来源分组（用户 / 内置 / 插件）可像目录一样折叠或展开，技能名直接展示名称而不带前导 `/`（例如直接显示 `ego-browser`）。
 
 ![命令面板](images/web-ui-palette.png)
 
-**第 7 步：看后台 agent。** 右侧 Agents 页签列出主会话和它派出的 subagent、workflow、team 成员，按运行中 / 已结束分组，每行有类型、描述、耗时和 tokens，运行中的可以停止。点一行看它的完整过程；底部输入框直接给它发消息：运行中的 subagent 在下一个工具间隙收到，已结束的带着原有上下文在后台恢复，运行中的 team 成员直接收到。对话里的 Agent 卡片也能点过来。
+**第 7 步：看后台 `Agent`。** 右侧 `Agent` 页签（各语言界面下均固定显示为 `Agent`）列出主会话和它派出的 subagent、workflow、team 成员，按运行中 / 已结束分组，每行有类型、描述、耗时和 tokens，运行中的可以停止。点一行看它的完整过程；底部输入框直接给它发消息：运行中的 subagent 在下一个工具间隙收到，已结束的带着原有上下文在后台恢复，运行中的 team 成员直接收到。对话里的 Agent 卡片也能点过来。
 
-![Agents 页签](images/web-ui-agents.png)
+![Agent 页签](images/web-ui-agents.png)
 
 ![和 agent 对话](images/web-tour-agents.png)
 
@@ -134,7 +134,9 @@ Sessions start in ~/.claude/web/workspace and run with your local credentials an
 
 ## 左侧栏
 
-从上到下：品牌、`+ 新会话`、搜索，MCP / Skills / 插件 / 记忆 / Hooks 五个入口（点开是对应的管理弹窗，记忆弹窗可以搜索全部记忆文件；Channels 是 MCP 弹窗里的页签，Mods 是 Hooks 弹窗里的页签；Hooks 弹窗和终端 `/hooks` 一样只读，增改 hook 请编辑 settings.json 或让 Claude 改），然后是 **置顶**、**项目**、**临时对话**、**最近目录**（按目录分组，最近改过的目录在前）。插件弹窗的市场列表里 Esonhugh-Marketplace 排第一（`claude web` 首次启动时和终端一样自动安装它，`CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1` 关闭）；用 ChatGPT 账号登录（OpenAI 模式）时多一个“ChatGPT 应用”页签，可以逐个开关 Codex 应用。Channels 页签可以给当前会话开启开发频道（本地开发中的 channel 插件或 MCP server），会先显示一次本地开发警告，再点一次才开启。每段标题可以折叠。每行一行标题；没有标题的会话显示最后一条消息，再没有就显示 session id。正在运行的会话前面有绿点，未读的加粗并带蓝点。
+从上到下：品牌、`+ 新会话`、搜索，MCP / Skills / 插件 / 记忆 / Hooks 五个入口（点开是对应的管理弹窗，Skills 按用户 / 内置 / 插件目录折叠或展开且不显示前导 `/`；记忆弹窗可以搜索全部记忆文件；Channels 是 MCP 弹窗里的页签，Mods 是 Hooks 弹窗里的页签；Hooks 弹窗和终端 `/hooks` 一样只读，增改 hook 请编辑 settings.json 或让 Claude 改），然后是 **置顶**、**项目**、**临时对话**、**最近目录**（按目录分组，最近改过的目录在前）。插件弹窗的市场列表里 Esonhugh-Marketplace 排第一（`claude web` 首次启动时和终端一样自动安装它，`CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1` 关闭）；用 ChatGPT 账号登录（OpenAI 模式）时多一个“ChatGPT 应用”页签，可以逐个开关 Codex 应用。Channels 页签可以给当前会话开启开发频道（本地开发中的 channel 插件或 MCP server），会先显示一次本地开发警告，再点一次才开启。
+
+每个分区标题（置顶 / 项目 / 临时对话 / 最近目录）和具体目录前面都带有清晰的矢量折叠箭头。每条会话行显示标题（没有标题显示最后一条消息或 session id）：正在运行的会话前显示绿点，未读会话加粗并带蓝点，未启动的普通会话前也带有默认的对话气泡图标。全站控件（模型选择器、工作目录选择器、对话列表、弹窗选项与摘要条目）在点击和键盘焦点时均使用干净的焦点样式，不出现外围黑框轮廓。
 
 鼠标停在一行上会出现提示卡片：标题、最近修改、目录、状态、改动的文件数、ID（拿不到的字段不显示）。鼠标可以移进卡片，选中里面的文字复制。行右侧的按钮置顶 / 取消置顶。
 
@@ -150,7 +152,9 @@ Sessions start in ~/.claude/web/workspace and run with your local credentials an
 | 会话 | 置顶此会话 / 取消置顶 | `P` | 移到“置顶”段，刷新后保留 |
 | 会话 | 重命名 | `R` | 行内编辑，`Enter` 保存，`Esc` 取消 |
 | 会话 | 会话配置 | `C` | 选配置方案、单独开关插件、MCP 服务器、channel 和 hooks，见 [Claude Web 会话配置](web-session-config.md) |
+| 会话 | 分支会话 | `B` | 从该会话创建新分支会话并打开 |
 | 会话 | 移至项目 › | | 子菜单里选一个项目；会话从“最近目录”移到项目的任务列表，搜索仍能找到 |
+| 运行中会话 | 退出进程（`Exit`） | `E` | 结束当前活跃运行中的会话子进程；未启动或不活跃的会话不展示该项 |
 | 会话 | 封存 / 取消封存 | `A` | 封存后从列表移走，搜索仍能找到；在搜索结果里右键已封存的会话，同一位置是“取消封存”，放回列表 |
 | 会话 | 删除 | `D` | 菜单里再确认一次；先结束会话，再删除它的 transcript 和上传目录 `~/.claude/web/uploads/<session id>/` |
 | 项目 | 重命名 / 项目设置 / 封存 / 删除 | `R` / `S` / `A` / `D` | 见 [Claude Web 项目](web-projects.md) |
@@ -164,21 +168,24 @@ Sessions start in ~/.claude/web/workspace and run with your local credentials an
 
 ## 右侧面板
 
-Status、Files、Agents 一直在；Workflow、Terminals、Monitor、Background Tasks 在这个会话用过对应工具后才出现（重新打开的历史会话按记录里的工具调用判断）。
+右侧采用**单行可左右滑动、可编辑标签栏**：点击标签栏右侧的 `+`（支持搜索面板与功能）按需打开 `会话文件`（Files）、`工作区文件`（Workspace 文件树）、`Agent`（各语言均不翻译）、`终端`（交互式临时操作 Terminal）、`Tmux`、`监视器`（原“监控”）、`Workflow`、`后台任务`、`Mods` 以及各个 Mod 自定义面板标签；每个非固定标签均带关闭按钮 `×`，全部标签关闭时右侧分栏自动收起。以项目模式或协调者模式启动时，右侧首标签默认固定为不可关闭的 `Worker`（中英文均显示为 `Worker`）。
 
 | 页签 | 内容 |
 | --- | --- |
-| Status | 顶部是状态、模型、思考强度、权限模式和上下文占用，用到 60% 时旁边直接给出“立即 /compact”；下面的分段可以折叠：本会话用量（tokens、缓存、费用）、后台（agent / 终端 / Monitor 数和待确认请求）、目标与待办、会话（名称、完整 ID 和 `uds:` 消息地址，都带复制按钮；工作目录、轮次）、环境（版本、账号、同一目录里正在运行的其他会话和它们的消息地址、API Base URL、代理、MCP、记忆、沙箱、Hooks）。ChatGPT 账号即使会话没在运行也显示 5 小时和每周额度 |
-| Files | 这个会话读写和上传过的文件，点开预览 |
-| Agents | subagent、workflow、team 成员的树，见第 7 步 |
+| `Worker` | 项目或协调者模式下固定置顶且不可关闭的第一个标签，集中展示 worker 任务列表、状态分组、审批与结果（见 [Claude Web 项目](web-projects.md)） |
+| Status | 顶部是状态、模型、思考强度、权限模式和上下文占用，用到 60% 时旁边直接给出“立即 /compact”（与顶栏上下文浮层一致，回合运行中也支持点击排队执行 `/compact`，仅在已排队或压缩中防重禁用）；下面的分段可以折叠：本会话用量（tokens、缓存、费用）、后台（三列表格，列为 **后台任务类型 / Type**、**运行中数量 / Running**、**全部数量 / Total**，其中 `Agent` 与 `Tmux` 不翻译，去掉待确认行数）、目标与待办、会话（名称、完整 ID 和 `uds:` 消息地址，都带复制按钮；工作目录、轮次）、环境（版本、账号、同一目录里正在运行的其他会话和它们的消息地址、API Base URL、代理、MCP、记忆、沙箱、Hooks）。ChatGPT 账号即使会话没在运行也显示 5 小时和每周额度 |
+| 会话文件（Files） | 这个会话读写和上传过的文件，点开预览 |
+| 工作区文件（Workspace） | 当前会话目录的文件树（支持在工作区内直接浏览与打开预览） |
+| `Agent` | subagent、workflow、team 成员的树（所有语言界面均显示为 `Agent`），见第 7 步 |
+| 终端（Terminal） | 基于 WebSocket PTY 的交互式 xterm 终端，支持直接在终端画面内键入、移动光标和触发终端快捷键临时执行命令，带“清屏”“重启”操作 |
+| `Tmux` | Agent 通过 Terminal 工具打开的 `Tmux` 会话（所有语言均显示为 `Tmux`），以交互式画布直接显示与输入操作，行内可发送 Ctrl+C 或停止 |
 | Workflow | 上方是所选 agent 的输出，下方每个阶段一个抽屉，列出这个阶段的 agent 卡片；结构化输出在弹窗里看；“展开”打开大弹窗，阶段排成看板列，点卡片在下方看它的输出；“停止 workflow”是红色按钮 |
-| Terminals | Terminal 工具开的终端，每个终端是一个抽屉，可以同时展开几个；彩色屏幕每秒刷新，下面的输入框回车把一行发进终端，Ctrl+C 按钮发中断，行上的“停止”结束它 |
-| Monitor | Monitor 任务和最近的事件 |
-| Background Tasks | 后台 shell、终端、Monitor 等任务的命令、状态、时长和最后一行输出，可以停止 |
-| Mod 面板 | 启用的 [Mod](mods.md) 用 `$.ui.open` 打开的每个面板各占一个页签，排在所有内置页签（含 Mods 状态汇总）之后，页签名是面板标题；面板关闭后页签消失，选着它时回到 Status。面板上的“Open on canvas”把它作为一个页签放进中间栏（和文件预览并列，切换页签时 Mod 保留自己的状态） |
+| 监视器（Monitor） | Monitor 任务和最近的事件 |
+| 后台任务 | 后台 shell、终端、监视器等任务的命令、状态、时长和最后一行输出，可以停止 |
+| Mod 面板 | 启用的 [Mod](mods.md) 用 `$.ui.open` 打开的每个面板各占一个可编辑页签，支持通过 `+` 选择器按需加入与关闭，也支持 `backgroundColor`、`placement: 'widget'` 与自带边框根盒子的标题去重；面板关闭后页签消失。面板上的“Open on canvas”把它作为一个页签放进中间栏（和文件预览并列，切换页签时 Mod 保留自己的状态） |
 | Mods | 有 Mod 写了状态条目时出现，列出这些条目 |
 
-Mod 画在终端里的东西在网页里也有对应位置：输入框上方的状态条（band）、输入框上方的 toast、对话里被 `ui.render` hook 改写的消息行、输入框的改写 / 补全 / 装饰，以及 Mod 自己的斜杠命令。Mod 用的终端颜色（red、gray 等）跟随当前配色和浅色 / 深色，输入框里的装饰和面板里的颜色一致。Mod 的 Client 代码在独立来源的沙箱 iframe + Worker 里运行，不能联网，不能 `eval`，卡住 2 秒就被停止。
+Mod 画在终端里的东西在网页和桌面端也有对应位置：`AbovePrompt` 状态条（无外框直接紧贴在输入框上方并与输入栏同宽）、输入框上方的 toast、`PromptHint`、`Backdrop`（随主题注入毛玻璃与颜色变量，透明背景穿透展示）及 `<Svg>` 图形渲染、对话里被 `ui.render` hook 改写的消息行、输入框的改写 / 补全 / 装饰，以及 Mod 自己的斜杠命令。Mod 文本节点保留多空格缩进对齐（`white-space: pre-wrap`），内置 xterm 与终端视图收紧 `line-height: 1.2` 以消除盒线字符之间的横向条纹缝隙；Mod 用的终端颜色（red、gray 等）跟随当前配色和浅色 / 深色。Mod 的 Client 代码在独立来源的沙箱 iframe + Worker 里运行，不能联网，不能 `eval`，卡住 2 秒就被停止。
 
 窗口窄于 1100px 时左侧栏收起成抽屉；760px 以下右侧面板也变成抽屉，从顶栏的按钮打开。
 
@@ -221,7 +228,7 @@ Mod 画在终端里的东西在网页里也有对应位置：输入框上方的�
 | 顶栏“导出” | 把当前对话存成 Markdown，或用浏览器打印成 PDF |
 | 输入框下方左边 / 右边 | 权限模式菜单 / 模型和思考强度菜单 |
 | 左中、中右两栏之间 | 拖动，或聚焦后按 `←` `→`，调整左栏 / 右栏宽度，双击恢复默认；刷新后保留 |
-| 输入 `/model` `/effort` `/stats` `/usage` `/cost` `/config` `/theme` `/mcp` `/hooks` `/plugins` `/memory` `/skills` `/keybindings` | 不发给模型，直接打开页面里对应的菜单或弹窗 |
+| 输入 `/model` `/effort` `/stats` `/usage` `/cost` `/config` `/theme` `/mcp` `/hooks` `/plugins` `/memory` `/skills` `/keybindings` `/branch` `/fork` | 不发给模型，直接打开菜单 / 弹窗或发起分支与后台分叉会话 |
 | 输入框左边“+” | 上传文件、添加图片、使用 skill、引用工作区文件 |
 
 ## 实际输出
@@ -301,7 +308,7 @@ Ctrl+C 或 SIGTERM 会停止服务、结束所有会话并删除 `~/.claude/web.
 ## 已知限制
 
 - 工具卡片不显示耗时（stream-json 里没有这个字段）。
-- Terminals 不列 Cron 任务；主会话开的终端显示“主会话”。
+- `Tmux` 不列 Cron 任务；主会话开的终端显示“主会话”。
 - 设置的用量页没有首 token 延迟和重试次数。
 - macOS 上 API key 存进登录钥匙串，所以 e2e 在 macOS 上跳过账号用例。
 

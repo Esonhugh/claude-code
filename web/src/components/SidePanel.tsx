@@ -1,22 +1,35 @@
-import { type ReactNode, useEffect, useMemo, useState } from 'react'
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { type AgentTask, isFinished } from '../agents'
 import { getPeers, getUsage, type Peer } from '../api'
-import { type Groups, type Pane, usedPanes } from '../background'
+import { type Groups, usedPanes } from '../background'
 import { sessionFiles, tilde } from '../files'
-import type { Block, ModelOption, ModPane, Todo } from '../protocol'
+import { type Block, isCompactPending, type ModelOption, type ModPane, type Todo } from '../protocol'
 import type { SessionChat } from '../store'
 import { selectedTmuxTool, tmuxCall, type TmuxSelection } from '../tmux'
 import { type AgentInput, type AgentPick, AgentsTab, type AgentsView, agentTasks, WorkflowTab } from './Agents'
 import { BackgroundPane, type HostRequest, MonitorPane, TerminalsPane, useBackground } from './BackgroundPanes'
 import { shortTokens } from './Composer'
-import { DetailTabs, useCompactDetailPanel } from './DetailTabs'
-import { ModPaneTab, ModsTab } from './Mods'
+import { type DetailTabItem, DetailTabs, useCompactDetailPanel } from './DetailTabs'
+import { MOD_CLIENT, ModPaneTab, ModsTab } from './Mods'
 import { modelName } from './Message'
 import { compactHint, formatElapsed, modeOf, type T } from './ui'
 import { FileIcon } from './FileIcon'
+import { WebTerminal } from './WebTerminal'
 import { WorkspaceFiles } from './WorkspaceFiles'
 
-export type SideTab = 'status' | 'files' | 'workspace' | 'agents' | 'workflow' | 'terminals' | 'monitor' | 'bg' | 'mods' | `mod:${string}`
+export type SideTab =
+  | 'status'
+  | 'files'
+  | 'workspace'
+  | 'agents'
+  | 'terminal'
+  | 'workflow'
+  | 'terminals'
+  | 'monitor'
+  | 'bg'
+  | 'mods'
+  | `mod:${string}`
+  | 'new'
 
 const runningCount = (tasks: AgentTask[]) => tasks.filter(task => !isFinished(task)).length
 
@@ -355,7 +368,7 @@ function StatusPane({
                 </small>
               )}
               {suggestCompact && (
-                <button type="button" className="btn" disabled={chat.busy} onClick={onCompact}>
+                <button type="button" className="btn" disabled={isCompactPending(chat)} onClick={onCompact}>
                   {t('compactNow')}
                 </button>
               )}
@@ -369,18 +382,37 @@ function StatusPane({
         </Section>
       )}
       <Section title={t('backgroundGroup')} summary={running ? t('nRunning', { n: String(running) }) : t('none')} open>
-        <Kv
-          rows={[
-            [t('sideAgents'), `${t('nRunning', { n: String(runningCount(agents)) })} / ${agents.length}`],
-            [t('sideTerminals'), `${t('nRunning', { n: String(runningCount(terminals)) })} / ${terminals.length}`],
-            [t('sideMonitor'), `${t('nRunning', { n: String(runningCount(monitors)) })} / ${monitors.length}`],
-            [t('sideBgShort'), `${t('nRunning', { n: String(runningCount(background)) })} / ${background.length}`],
-            [
-              t('pendingLabel'),
-              chat.approvals.length ? t('nRequests', { n: String(chat.approvals.length) }) : t('none'),
-            ],
-          ]}
-        />
+        <table className="utable status-bg-table">
+          <thead>
+            <tr>
+              <th>{t('bgColType')}</th>
+              <th>{t('bgColRunning')}</th>
+              <th>{t('bgColTotal')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>{t('sideAgents')}</td>
+              <td>{runningCount(agents)}</td>
+              <td>{agents.length}</td>
+            </tr>
+            <tr>
+              <td>{t('sideTerminals')}</td>
+              <td>{runningCount(terminals)}</td>
+              <td>{terminals.length}</td>
+            </tr>
+            <tr>
+              <td>{t('sideMonitor')}</td>
+              <td>{runningCount(monitors)}</td>
+              <td>{monitors.length}</td>
+            </tr>
+            <tr>
+              <td>{t('sideBgShort')}</td>
+              <td>{runningCount(background)}</td>
+              <td>{background.length}</td>
+            </tr>
+          </tbody>
+        </table>
       </Section>
       <Section title={t('goalsGroup')} summary={chat.goal ? chat.goal.condition : todosText}>
         <Kv
@@ -473,7 +505,7 @@ function StatusPane({
 const baseName = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path
 const dirName = (path: string) => path.slice(0, Math.max(0, path.length - baseName(path).length - 1))
 
-function FilesPane({
+export function FilesPane({
   t,
   chat,
   current,
@@ -555,12 +587,59 @@ export function ProjectWorkspacePanel({
   )
 }
 
-/** Status, Files and Agents always, Workspace when supported, runtime tabs as used. */
+export type TabCatalogItem<Id extends string> = {
+  id: Id
+  icon: string
+  label: string
+  count?: number
+}
+
+export function NewTabPicker<Id extends string>({
+  t,
+  items,
+  openIds,
+  onPick,
+}: {
+  t: T
+  items: readonly TabCatalogItem<Id>[]
+  openIds: ReadonlySet<string>
+  onPick: (id: Id) => void
+}) {
+  const [query, setQuery] = useState('')
+  const q = query.trim().toLowerCase()
+  const shown = q ? items.filter(x => x.label.toLowerCase().includes(q) || x.id.toLowerCase().includes(q)) : items
+  return (
+    <div className="nt-pane">
+      <input
+        className="nt-search"
+        value={query}
+        onChange={e => setQuery(e.target.value)}
+        placeholder={t('searchTabsPh')}
+        aria-label={t('searchTabsPh')}
+      />
+      <div className="nt-list">
+        {shown.map(item => (
+          <button key={item.id} type="button" className="nt-item" onClick={() => onPick(item.id)}>
+            <span className="nt-ico" aria-hidden="true">
+              {item.icon}
+            </span>
+            <span className="nt-lbl">{item.label}</span>
+            {!!item.count && <span className="count">{item.count}</span>}
+            {openIds.has(item.id) && <small className="nt-open">{t('tabAlreadyOpen')}</small>}
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+/** Editable right tabs: Status, Files, Workspace (when supported), Agent/Worker (pinned in coordinator), Terminal, runtime tabs and Mods. */
 export function SidePanel({
   t,
   open,
   desktopOpen = true,
   tab: requestedTab,
+  tabRequest,
   setTab,
   workspaceTreeSupported,
   sessionId,
@@ -592,6 +671,7 @@ export function SidePanel({
   open: boolean
   desktopOpen?: boolean
   tab: SideTab
+  tabRequest?: number
   setTab: (tab: SideTab) => void
   workspaceTreeSupported?: boolean
   sessionId: string
@@ -626,37 +706,135 @@ export function SidePanel({
 }) {
   const tmux = selectedTmuxTool(sessionId, chat.items, tmuxSelection)
   const compact = useCompactDetailPanel()
+  const [tabStateBySession, setTabStateBySession] = useState<Record<string, { opened: string[]; closed: string[] }>>({})
+  const lastReqRef = useRef<{ sessionId: string; req: number }>({ sessionId, req: tabRequest ?? 0 })
+  useEffect(() => {
+    const req = tabRequest ?? 0
+    if (lastReqRef.current.sessionId === sessionId && lastReqRef.current.req === req) return
+    lastReqRef.current = { sessionId, req }
+    if (requestedTab === 'new') return
+    setTabStateBySession(prev => {
+      const cur = prev[sessionId] ?? { opened: [], closed: [] }
+      const closed = cur.closed.filter(id => id !== requestedTab)
+      const opened = cur.opened.includes(requestedTab) ? cur.opened : [...cur.opened, requestedTab]
+      if (closed.length === cur.closed.length && opened.length === cur.opened.length) return prev
+      return { ...prev, [sessionId]: { opened, closed } }
+    })
+  }, [sessionId, tabRequest, requestedTab])
+
   const modPane = requestedTab.startsWith('mod:') ? chat.mods.panes.find(x => `mod:${x.id}` === requestedTab) : undefined
-  const baseTab =
-    (requestedTab === 'workspace' && !workspaceTreeSupported) || (requestedTab.startsWith('mod:') && !modPane) ? 'status' : requestedTab
-  const tab = tmux ? 'tmux' : baseTab
+  const baseTab: SideTab =
+    (requestedTab === 'workspace' && !workspaceTreeSupported) || (requestedTab.startsWith('mod:') && !modPane)
+      ? 'status'
+      : requestedTab
   const chatCwd = chat.cwd ?? chat.workDir
   const files = useMemo(() => sessionFiles(chat.items, chatCwd).length, [chat.items, chatCwd])
   const agents = Object.keys(agentTasks(chat.tasks)).length
-  const bg = useBackground(sessionId, chat.tasks, ['terminals', 'monitor', 'bg'].includes(tab), onRequest)
+  const bg = useBackground(sessionId, chat.tasks, ['terminals', 'monitor', 'bg'].includes(baseTab), onRequest)
   const { terminals, monitors, background } = bg.groups
   const used = useMemo(() => usedPanes(chat.tasks, chat.items, bg.groups), [chat.tasks, chat.items, bg.groups])
-  const tabs: { id: SideTab | 'tmux'; label: string; count?: number }[] = (
-    [
-      { id: 'status', label: t('sideStatus') },
-      { id: 'files', label: t('sideFiles'), count: files },
-      { id: 'workspace', label: t('workspaceFilesTab') },
-      { id: 'agents', label: t('sideAgents'), count: agents },
-      { id: 'workflow', label: t('sideWorkflow') },
-      { id: 'terminals', label: t('sideTerminals'), count: terminals.length },
-      { id: 'monitor', label: t('sideMonitor'), count: monitors.length },
-      { id: 'bg', label: t('sideBg'), count: background.length },
-    ] satisfies { id: SideTab; label: string; count?: number }[]
-  ).filter(
-    x =>
-      x.id === 'workspace' ? workspaceTreeSupported : (
-        ['status', 'files', 'agents', baseTab].includes(x.id) ||
-        used.includes(x.id as Pane)
-      ),
-  )
-  if (tmux) tabs.push({ id: 'tmux', label: tmux.name })
-  if (Object.keys(chat.mods.status).length > 0 || baseTab === 'mods') tabs.push({ id: 'mods', label: 'Mods' })
-  tabs.push(...chat.mods.panes.map(x => ({ id: `mod:${x.id}` as const, label: x.title })))
+
+  const sessState = tabStateBySession[sessionId] ?? { opened: [], closed: [] }
+  const closedSet = new Set(sessState.closed)
+  const openedSet = new Set(sessState.opened)
+  const isCoordinator = chat.coordinatorMode === true
+
+  const rawTabs: (DetailTabItem<SideTab> & { defaultOpen?: boolean; usedOpen?: boolean; icon: string })[] = [
+    ...(isCoordinator
+      ? [{ id: 'agents' as SideTab, label: t('pvTasks'), count: agents, pinned: true, closable: false, defaultOpen: true, icon: '◈' }]
+      : []),
+    { id: 'status', label: t('sideStatus'), closable: true, defaultOpen: true, icon: '◎' },
+    { id: 'files', label: t('sideFiles'), count: files, closable: true, defaultOpen: true, icon: '◫' },
+    ...(workspaceTreeSupported
+      ? [{ id: 'workspace' as SideTab, label: t('workspaceFilesTab'), closable: true, defaultOpen: true, icon: '⌗' }]
+      : []),
+    ...(!isCoordinator
+      ? [{ id: 'agents' as SideTab, label: t('sideAgents'), count: agents, closable: true, defaultOpen: true, icon: '◈' }]
+      : []),
+    { id: 'terminal', label: t('sideUserTerminal'), closable: true, icon: '>_' },
+    { id: 'workflow', label: t('sideWorkflow'), closable: true, usedOpen: used.includes('workflow'), icon: '⇄' },
+    { id: 'terminals', label: t('sideTerminals'), count: terminals.length, closable: true, usedOpen: used.includes('terminals'), icon: '▣' },
+    { id: 'monitor', label: t('sideMonitor'), count: monitors.length, closable: true, usedOpen: used.includes('monitor'), icon: '◉' },
+    { id: 'bg', label: t('sideBg'), count: background.length, closable: true, usedOpen: used.includes('bg'), icon: '⋯' },
+    { id: 'mods', label: 'Mods', closable: true, usedOpen: Object.keys(chat.mods.status).length > 0, icon: '⧉' },
+    ...chat.mods.panes.map(x => ({
+      id: `mod:${x.id}` as SideTab,
+      label: x.title,
+      closable: true,
+      usedOpen: true,
+      icon: '⧉',
+    })),
+  ]
+
+  const visibleTabs: DetailTabItem<SideTab>[] = rawTabs
+    .filter(x => x.pinned || (!closedSet.has(x.id) && (x.defaultOpen || x.usedOpen || openedSet.has(x.id) || x.id === baseTab)))
+    .map(x => ({ id: x.id, label: x.label, count: x.count, closable: x.closable, pinned: x.pinned }))
+
+  const tabs: DetailTabItem<SideTab | 'tmux'>[] = tmux
+    ? [...visibleTabs, { id: 'tmux', label: tmux.name, closable: false }]
+    : visibleTabs
+
+  const tab: SideTab | 'tmux' = tmux
+    ? 'tmux'
+    : baseTab === 'new' || tabs.length === 0
+      ? 'new'
+      : tabs.some(x => x.id === baseTab)
+        ? baseTab
+        : tabs[0]!.id
+
+  const closeTab = (id: SideTab | 'tmux') => {
+    if (id === 'tmux' || id === 'new') return
+    if (id === 'agents' && isCoordinator) return
+    if (id.startsWith('mod:')) {
+      void onModsRequest({ subtype: 'ui_close', id: id.slice(4), client_id: MOD_CLIENT }).catch(() => {})
+    }
+    const idx = visibleTabs.findIndex(x => x.id === id)
+    const remaining = visibleTabs.filter(x => x.id !== id)
+    setTabStateBySession(prev => {
+      const cur = prev[sessionId] ?? { opened: [], closed: [] }
+      return {
+        ...prev,
+        [sessionId]: {
+          opened: cur.opened.filter(x => x !== id),
+          closed: cur.closed.includes(id) ? cur.closed : [...cur.closed, id],
+        },
+      }
+    })
+    if (remaining.length === 0) {
+      onClose()
+      return
+    }
+    if (tab === id) {
+      setTab(remaining[Math.min(Math.max(0, idx), remaining.length - 1)]!.id)
+    }
+  }
+
+  const pickTab = (id: SideTab) => {
+    if (id === 'new') return
+    setTabStateBySession(prev => {
+      const cur = prev[sessionId] ?? { opened: [], closed: [] }
+      return {
+        ...prev,
+        [sessionId]: {
+          opened: cur.opened.includes(id) ? cur.opened : [...cur.opened, id],
+          closed: cur.closed.filter(x => x !== id),
+        },
+      }
+    })
+    setTab(id)
+    if (id === 'agents') setAgentsView({ kind: 'tree' })
+  }
+
+  const catalog: TabCatalogItem<SideTab>[] = rawTabs.map(({ id, icon, label, count }) => ({
+    id,
+    icon,
+    label,
+    count,
+  }))
+  const openIds = new Set<string>(visibleTabs.map(x => x.id))
+  const terminalOpen = visibleTabs.some(x => x.id === 'terminal')
+  const workspaceOpen = visibleTabs.some(x => x.id === 'workspace')
+
   return (
     <DetailPanel t={t} open={open} onClose={onClose}>
       <div className="side-tabs-bar">
@@ -670,6 +848,11 @@ export function SidePanel({
             setTab(id)
             if (id === 'agents') setAgentsView({ kind: 'tree' })
           }}
+          onCloseTab={closeTab}
+          onAddTab={() => setTab('new')}
+          closeLabel={name => t('closeTab', { name })}
+          addLabel={t('searchTabsPh')}
+          addActive={tab === 'new'}
         />
         <button
           type="button"
@@ -683,6 +866,7 @@ export function SidePanel({
       </div>
       <div className="pane" id="chat-details" role="tabpanel" aria-labelledby={`chat-details-${tab}`} tabIndex={0}>
         {tmux && <TmuxDetails key={tmux.id} block={tmux} t={t} onClose={onCloseTmux} />}
+        {tab === 'new' && <NewTabPicker t={t} items={catalog} openIds={openIds} onPick={pickTab} />}
         {tab === 'status' && (
           <StatusPane
             t={t}
@@ -698,7 +882,7 @@ export function SidePanel({
           />
         )}
         {tab === 'files' && <FilesPane t={t} chat={chat} current={currentFile} onOpen={onOpenFile} />}
-        {workspaceTreeSupported && (
+        {workspaceTreeSupported && workspaceOpen && (
           <WorkspaceFiles
             scope={{ kind: 'session', id: sessionId }}
             sessionMode={chat.mode}
@@ -707,6 +891,16 @@ export function SidePanel({
             active={tab === 'workspace' && (compact ? open : desktopOpen)}
             t={t}
           />
+        )}
+        {terminalOpen && (
+          <div className="web-term-slot" hidden={tab !== 'terminal'}>
+            <WebTerminal
+              active={tab === 'terminal' && (compact ? open : desktopOpen)}
+              sessionId={sessionId}
+              cwd={chatCwd}
+              t={t}
+            />
+          </div>
         )}
         {tab === 'agents' && (
           <AgentsTab
@@ -718,7 +912,7 @@ export function SidePanel({
             setView={setAgentsView}
             onWorkflow={id => {
               setWorkflowId(id)
-              setTab('workflow')
+              pickTab('workflow')
             }}
             onStop={onStopTask}
             onSend={onSendTask}

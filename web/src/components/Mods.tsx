@@ -35,7 +35,9 @@ type Node =
       type: string
       props?: Record<string, unknown>
       children?: Node[]
+      hover?: Record<string, unknown>
       press?: Handler
+      group?: { plugin: string }
       client?: { plugin: string }
     }
 /** What a drawing asks the session: a press, an input change or submit, a pick. */
@@ -54,6 +56,30 @@ const INK: Record<string, string> = {
   grey: '#6e7781',
 }
 
+/** Semantic spacing steps matching ModsPane.tsx spaceSteps (across ch, down em lines). */
+const SPACE_STEPS: Readonly<Record<string, readonly [number, number]>> = {
+  xs: [1, 0],
+  sm: [1, 0],
+  md: [2, 1],
+  lg: [3, 1],
+  xl: [4, 2],
+}
+
+const TEXT_SIZES: Readonly<Record<string, string>> = {
+  caption: '11px',
+  footnote: '11.5px',
+  body: '12.5px',
+  heading: '14px',
+  title: '16px',
+}
+
+const TEXT_WEIGHTS: Readonly<Record<string, number>> = {
+  regular: 400,
+  medium: 500,
+  semibold: 600,
+  bold: 700,
+}
+
 /** A terminal colour name, `#hex` or `rgb()`, as CSS; anything else is dropped. */
 export function modColor(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
@@ -63,9 +89,29 @@ export function modColor(value: unknown): string | undefined {
   return undefined
 }
 
-/** Cells across (`ch`) or rows down (`em`, a line each); a percentage stays one. */
-const across = (n: unknown) => (typeof n === 'number' ? `${n}ch` : typeof n === 'string' && /^\d+(\.\d+)?%$/.test(n) ? n : undefined)
-const down = (n: unknown) => (typeof n === 'number' ? `${n * 1.45}em` : typeof n === 'string' && /^\d+(\.\d+)?%$/.test(n) ? n : undefined)
+/** Pane background colour on Web/Desktop: `'transparent'` stays transparent, colours resolve via `modColor`. */
+export function modPaneBackground(value: unknown): string | undefined {
+  if (value === 'transparent') return 'transparent'
+  return modColor(value)
+}
+
+/** Cells across (`ch`), spacing step, or percentage; rows down (`em`), spacing step, or percentage. */
+const across = (n: unknown) => {
+  if (typeof n === 'number') return `${n}ch`
+  if (typeof n === 'string') {
+    if (Object.hasOwn(SPACE_STEPS, n)) return `${SPACE_STEPS[n]![0]}ch`
+    if (/^\d+(\.\d+)?%$/.test(n)) return n
+  }
+  return undefined
+}
+const down = (n: unknown) => {
+  if (typeof n === 'number') return `${n * 1.45}em`
+  if (typeof n === 'string') {
+    if (Object.hasOwn(SPACE_STEPS, n)) return `${SPACE_STEPS[n]![1] * 1.45}em`
+    if (/^\d+(\.\d+)?%$/.test(n)) return n
+  }
+  return undefined
+}
 const keyword = (v: unknown, allowed: string[]) => (typeof v === 'string' && allowed.includes(v) ? v : undefined)
 
 /** A Box's or Text's props as CSS, the way Ink lays them out. */
@@ -109,14 +155,23 @@ export function modStyle(type: string, p: Record<string, unknown> = {}): CSSProp
   if (bg) style.background = bg
   const fg = modColor(p.color)
   if (fg) style.color = fg
-  if (p.bold) style.fontWeight = 600
+  if (typeof p.weight === 'string' && Object.hasOwn(TEXT_WEIGHTS, p.weight)) style.fontWeight = TEXT_WEIGHTS[p.weight]
+  else if (p.bold) style.fontWeight = 600
+  if (typeof p.size === 'string' && Object.hasOwn(TEXT_SIZES, p.size)) style.fontSize = TEXT_SIZES[p.size]
+  if (p.mono) style.fontFamily = 'var(--f-mono)'
+  if (p.tabular) style.fontVariantNumeric = 'tabular-nums'
+  if (p.dir === 'ltr' || p.dir === 'rtl') style.direction = p.dir
   if (p.italic) style.fontStyle = 'italic'
   const lines = [p.underline && 'underline', p.strikethrough && 'line-through'].filter(Boolean)
   if (lines.length) style.textDecoration = lines.join(' ')
   if (p.dimColor) style.opacity = 0.6
   if (p.inverse) Object.assign(style, { background: fg ?? 'var(--fg)', color: bg ?? 'var(--surface)' })
-  if (type === 'Text' && (p.wrap === 'truncate' || p.wrap === 'truncate-end')) {
-    Object.assign(style, { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' })
+  if (type === 'Text' && typeof p.wrap === 'string') {
+    if (p.wrap === 'truncate' || p.wrap === 'truncate-end' || p.wrap === 'end' || p.wrap === 'truncate-middle' || p.wrap === 'middle') {
+      Object.assign(style, { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'pre', minWidth: 0 })
+    } else if (p.wrap === 'truncate-start') {
+      Object.assign(style, { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'pre', minWidth: 0, direction: 'rtl', textAlign: 'left' })
+    }
   }
   return style
 }
@@ -130,12 +185,132 @@ export function safeModLink(href: unknown): href is string {
   }
 }
 
+export function isSelfFramedModTree(node: unknown): boolean {
+  if (!node || typeof node !== 'object') return false
+  const el = node as { type?: unknown; props?: Record<string, unknown> }
+  return (el.type === 'Box' || el.type === 'div') && typeof el.props?.borderStyle === 'string'
+}
+
+type HoverCtx = {
+  counts: Record<string, number>
+  bump: (key: string, by: 1 | -1) => void
+}
+const ModHoverContext = createContext<HoverCtx | undefined>(undefined)
+const LocalHoverContext = createContext(false)
+
+function useHoverState(node: Extract<Node, object>) {
+  const hover = node.hover
+  const scoped = hover && typeof hover.scope === 'string' ? hover.scope : undefined
+  const scopeOwner = node.group?.plugin ?? node.press?.plugin ?? ''
+  const scopeKey = scoped ? `${scopeOwner}\0${scoped}` : undefined
+  const ctx = useContext(ModHoverContext)
+  const local = useContext(LocalHoverContext)
+  const [selfHovered, setSelfHovered] = useState(false)
+  const enteredScope = useRef<string | undefined>(undefined)
+  useEffect(() => () => {
+    if (enteredScope.current && ctx) ctx.bump(enteredScope.current, -1)
+  }, [ctx])
+  const handlers = hover
+    ? {
+        onMouseEnter: () => {
+          setSelfHovered(true)
+          if (scopeKey && ctx && enteredScope.current !== scopeKey) {
+            if (enteredScope.current) ctx.bump(enteredScope.current, -1)
+            enteredScope.current = scopeKey
+            ctx.bump(scopeKey, 1)
+          }
+        },
+        onMouseLeave: () => {
+          setSelfHovered(false)
+          if (enteredScope.current && ctx) {
+            ctx.bump(enteredScope.current, -1)
+            enteredScope.current = undefined
+          }
+        },
+      }
+    : {}
+  const active = scopeKey ? ((ctx?.counts[scopeKey] ?? 0) > 0) : selfHovered || local
+  return { active, selfHovered, handlers }
+}
+
+function ModHoverBox({ node, p, children }: { node: Extract<Node, object>; p: Record<string, unknown>; children: ReactNode }) {
+  const { active, selfHovered, handlers } = useHoverState(node)
+  const parentLocal = useContext(LocalHoverContext)
+  const hasBoxKey = typeof p.key === 'string' && p.key.length > 0
+  const localValue = hasBoxKey ? selfHovered : parentLocal
+  const style = node.hover && active ? { ...modStyle(node.type, p), ...modStyle(node.type, node.hover) } : modStyle(node.type, p)
+  const box = (
+    <div style={style} {...handlers}>
+      {children}
+    </div>
+  )
+  return hasBoxKey ? <LocalHoverContext.Provider value={localValue}>{box}</LocalHoverContext.Provider> : box
+}
+
+function ModHoverText({ node, p, children }: { node: Extract<Node, object>; p: Record<string, unknown>; children: ReactNode }) {
+  const { active, handlers } = useHoverState(node)
+  const style = node.hover && active ? { ...modStyle('Text', p), ...modStyle('Text', node.hover) } : modStyle('Text', p)
+  return (
+    <span style={style} {...handlers}>
+      {children}
+    </span>
+  )
+}
+
+function ModHoverButton({
+  node,
+  p,
+  act,
+  children,
+}: {
+  node: Extract<Node, object>
+  p: Record<string, unknown>
+  act: Act
+  children: ReactNode
+}) {
+  const { active, handlers } = useHoverState(node)
+  const hoverStyle = node.hover && active ? modStyle('Text', node.hover) : undefined
+  const style =
+    p.dimColor || hoverStyle
+      ? { ...(p.dimColor ? { opacity: 0.6 } : undefined), ...hoverStyle }
+      : undefined
+  const plain = p.plain === true
+  const dismiss = p.role === 'dismiss'
+  const cls = [
+    'btn mod-btn',
+    plain && 'plain',
+    !plain && p.variant === 'primary' && 'primary',
+    dismiss && 'mod-btn-dismiss',
+  ]
+    .filter(Boolean)
+    .join(' ')
+  const hotkey = typeof p.hotkey === 'string' && p.hotkey ? p.hotkey : undefined
+  const labelNode = children || String(p.label ?? '')
+  return (
+    <button
+      type="button"
+      className={cls}
+      style={style}
+      title={hotkey}
+      data-mod-hotkey={hotkey}
+      data-mod-autofocus={p.autoFocus === true ? 'true' : undefined}
+      onClick={() => act({ subtype: 'ui_press', key: p.key, ...node.press })}
+      {...handlers}
+    >
+      {plain && hotkey && <span className="mod-hotkey">{hotkey}: </span>}
+      {labelNode}
+      {!plain && hotkey && <kbd className="mod-kbd">{hotkey}</kbd>}
+    </button>
+  )
+}
+
 function ModInput({ node, act }: { node: Extract<Node, object>; act: Act }) {
   const p = node.props ?? {}
   const [value, setValue] = useState(typeof p.value === 'string' ? p.value : '')
   // A redraw that carries a new value (the Mod set it) replaces what was typed.
   useEffect(() => setValue(typeof p.value === 'string' ? p.value : ''), [p.value])
   const send = (kind: 'change' | 'submit', v: string) => act({ subtype: 'ui_input', kind, value: v, key: p.key, ...node.press })
+  const rows = typeof p.rows === 'number' && Number.isInteger(p.rows) && p.rows > 1 ? p.rows : undefined
   return (
     <form
       className="mod-input"
@@ -145,15 +320,34 @@ function ModInput({ node, act }: { node: Extract<Node, object>; act: Act }) {
       }}
     >
       {typeof p.label === 'string' && <span className="mod-label">{p.label}</span>}
-      <input
-        value={value}
-        placeholder={typeof p.placeholder === 'string' ? p.placeholder : undefined}
-        autoFocus={p.autoFocus === true}
-        onChange={e => {
-          setValue(e.target.value)
-          send('change', e.target.value)
-        }}
-      />
+      {rows ? (
+        <textarea
+          rows={rows}
+          value={value}
+          placeholder={typeof p.placeholder === 'string' ? p.placeholder : undefined}
+          autoFocus={p.autoFocus === true}
+          onChange={e => {
+            setValue(e.target.value)
+            send('change', e.target.value)
+          }}
+          onKeyDown={e => {
+            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+              e.preventDefault()
+              send('submit', value)
+            }
+          }}
+        />
+      ) : (
+        <input
+          value={value}
+          placeholder={typeof p.placeholder === 'string' ? p.placeholder : undefined}
+          autoFocus={p.autoFocus === true}
+          onChange={e => {
+            setValue(e.target.value)
+            send('change', e.target.value)
+          }}
+        />
+      )}
       {typeof p.submitLabel === 'string' && (
         <button type="submit" className="btn">
           {p.submitLabel}
@@ -194,6 +388,42 @@ function ModSelect({ node, act }: { node: Extract<Node, object>; act: Act }) {
   )
 }
 
+function ModCode({ p }: { p: Record<string, unknown> }) {
+  const source = String(p.source ?? '')
+  const path = typeof p.path === 'string' ? p.path : undefined
+  const startLine = typeof p.startLine === 'number' ? p.startLine : undefined
+  const head = path ? `${path}${startLine !== undefined ? `:${startLine}` : ''}` : startLine !== undefined ? `line ${startLine}` : undefined
+  if (p.format === 'diff') {
+    return (
+      <div className="code">
+        {head && <div className="mod-code-head">{head}</div>}
+        <pre>
+          {source.split('\n').map((line, idx) => {
+            const cls = line.startsWith('+') && !line.startsWith('+++')
+              ? 'mod-diff-add'
+              : line.startsWith('-') && !line.startsWith('---')
+                ? 'mod-diff-del'
+                : line.startsWith('@@')
+                  ? 'mod-diff-hunk'
+                  : undefined
+            return (
+              <div key={idx} className={cls}>
+                {line || ' '}
+              </div>
+            )
+          })}
+        </pre>
+      </div>
+    )
+  }
+  return (
+    <div>
+      {head && <div className="mod-code-head">{head}</div>}
+      <CodeBlock code={source} lang={typeof p.language === 'string' ? p.language : null} streaming={false} />
+    </div>
+  )
+}
+
 /** One element of a Mod's drawing, as the wire tree describes it. */
 export function ModNode({ node, act, t, slot }: { node: Node; act: Act; t: T; slot?: ReactNode }): ReactNode {
   if (typeof node === 'string') return node
@@ -203,23 +433,17 @@ export function ModNode({ node, act, t, slot }: { node: Node; act: Act; t: T; sl
   switch (node.type) {
     case 'Box':
     case 'div':
-      return <div style={modStyle(node.type, p)}>{kids}</div>
+      return <ModHoverBox node={node} p={p}>{kids}</ModHoverBox>
     case 'Text':
     case 'span':
-      return <span style={modStyle('Text', p)}>{kids}</span>
+      return <ModHoverText node={node} p={p}>{kids}</ModHoverText>
     case 'b':
       return <b>{kids}</b>
     case 'Button':
       return (
-        <button
-          type="button"
-          className={p.variant === 'primary' ? 'btn primary mod-btn' : 'btn mod-btn'}
-          style={p.dimColor ? { opacity: 0.6 } : undefined}
-          title={typeof p.hotkey === 'string' ? p.hotkey : undefined}
-          onClick={() => act({ subtype: 'ui_press', key: p.key, ...node.press })}
-        >
-          {String(p.label ?? '')}
-        </button>
+        <ModHoverButton node={node} p={p} act={act}>
+          {kids.length ? kids : null}
+        </ModHoverButton>
       )
     case 'Input':
       return <ModInput node={node} act={act} />
@@ -234,7 +458,7 @@ export function ModNode({ node, act, t, slot }: { node: Node; act: Act; t: T; sl
         <span>{kids.length ? kids : String(p.label ?? '')}</span>
       )
     case 'Code':
-      return <CodeBlock code={String(p.source ?? '')} lang={typeof p.language === 'string' ? p.language : null} streaming={false} />
+      return <ModCode p={p} />
     case 'Markdown': {
       const pressable = Array.isArray(p.pressableLinks) ? p.pressableLinks : []
       return (
@@ -315,9 +539,45 @@ export function useGrid(box: RefObject<HTMLElement | null>, rows?: number): Grid
   return grid
 }
 
+function useModHoverState() {
+  const [counts, setCounts] = useState<Record<string, number>>({})
+  const bumpRef = useRef((id: string, delta: number) => {
+    setCounts(prev => {
+      const next = (prev[id] ?? 0) + delta
+      if (next <= 0) {
+        if (!(id in prev)) return prev
+        const { [id]: _, ...rest } = prev
+        return rest
+      }
+      return { ...prev, [id]: next }
+    })
+  })
+  return { counts, bump: bumpRef.current }
+}
+
+function collectModHotkeys(node: Node | null | undefined, out: { key: string; raw: string }[] = []): { key: string; raw: string }[] {
+  if (!node || typeof node !== 'object') return out
+  const raw = typeof node.props?.hotkey === 'string' ? node.props.hotkey.trim() : ''
+  if (node.type === 'Button' && raw) {
+    const low = raw.toLowerCase()
+    const normalized = low === 'esc' ? 'escape' : low === 'return' ? 'enter' : low === 'space' ? ' ' : low
+    out.push({ key: normalized, raw })
+  }
+  if (Array.isArray(node.children)) {
+    for (const child of node.children) collectModHotkeys(child, out)
+  }
+  return out
+}
+
+function isEditableEventTarget(el: EventTarget | null): boolean {
+  if (!(el instanceof HTMLElement)) return false
+  const tag = el.tagName
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable
+}
+
 /**
- * A Mod's drawing of one render site (`Pane`, `AbovePrompt`), asked of the session and drawn
- * again whenever the session says it changed or the space it has does.
+ * A Mod's drawing of one render site (`Pane`, `AbovePrompt`, `Placed`), asked of the session
+ * and drawn again whenever the session says it changed or the space it has does.
  */
 export function ModView({
   request,
@@ -327,35 +587,69 @@ export function ModView({
   t,
   rows,
   className,
+  hidden,
+  title,
+  isWorking,
+  isCollapsed,
   onEmpty,
+  onTree,
 }: {
   request: HostRequest
-  component: 'Pane' | 'AbovePrompt'
+  component: 'Pane' | 'AbovePrompt' | 'Placed'
   instanceId: string
   mods: ModsState
   t: T
   rows?: number
   className?: string
+  hidden?: boolean
+  title?: string
+  isWorking?: boolean
+  isCollapsed?: boolean
   /** Told whether the site drew anything, so its frame can hide. */
   onEmpty?: (empty: boolean) => void
+  /** Told the latest non-empty rendered tree (or null when empty/error). */
+  onTree?: (tree: Node | null) => void
 }) {
   const box = useRef<HTMLDivElement>(null)
   const grid = useGrid(box, rows)
   const [tree, setTree] = useState<Node | null>()
   const [error, setError] = useState<string>()
   const [hashes, setHashes] = useState<Record<string, string>>()
+  const hover = useModHoverState()
+  const onEmptyRef = useRef(onEmpty)
+  onEmptyRef.current = onEmpty
+  const onTreeRef = useRef(onTree)
+  onTreeRef.current = onTree
   const seq = (mods.seq[`${component}:${instanceId}`] ?? 0) + (mods.seq['*'] ?? 0)
   const latest = useRef(0)
   useEffect(() => {
     if (!grid) return
     const mine = ++latest.current
+    const props: Record<string, unknown> = {
+      bodyColumns: grid.columns,
+      maxRows: grid.rows,
+    }
+    if (isWorking !== undefined) props.isWorking = isWorking
+    if (isCollapsed !== undefined) props.isCollapsed = isCollapsed
+    if (title !== undefined) props.title = title
+    if (component === 'AbovePrompt') {
+      props.hasSurvey = false
+    } else if (component === 'Pane') {
+      props.isFocused = true
+      props.placement = 'side'
+      props.scroll = false
+      props.view = 'pane'
+    } else if (component === 'Placed') {
+      props.placement = 'placed'
+      props.view = 'inline'
+    }
     request({
       subtype: 'ui_render',
       surface: MOD_SURFACE,
       client_id: MOD_CLIENT,
       component,
       instance_id: instanceId,
-      props: {},
+      props,
       viewport: grid,
     }).then(
       res => {
@@ -365,29 +659,136 @@ export function ModView({
         const modules = res.client_modules as Record<string, string> | undefined
         setHashes(h => (JSON.stringify(h) === JSON.stringify(modules) ? h : modules))
         setTree(next)
-        onEmpty?.(!next || (typeof next === 'object' && next.type === 'engine'))
+        const empty = !next || (typeof next === 'object' && next.type === 'engine')
+        onTreeRef.current?.(empty ? null : next)
+        onEmptyRef.current?.(empty)
       },
       (err: unknown) => {
         if (mine !== latest.current) return
         setError(err instanceof Error ? err.message : String(err))
-        onEmpty?.(true)
+        onTreeRef.current?.(null)
+        onEmptyRef.current?.(true)
       },
     )
-  }, [request, component, instanceId, seq, grid, onEmpty])
+  }, [request, component, instanceId, seq, grid, title, isWorking, isCollapsed])
+
+  useEffect(() => {
+    if (component !== 'Pane' || !tree || !box.current) return
+    if (box.current.closest('[hidden]')) return
+    if (isEditableEventTarget(document.activeElement)) return
+    const target = box.current.querySelector<HTMLElement>('[data-mod-autofocus="true"]')
+    if (target && document.activeElement !== target) {
+      target.focus({ preventScroll: true })
+    }
+  }, [component, tree])
+
   const act: Act = body => {
     void request({ surface: MOD_SURFACE, client_id: MOD_CLIENT, component, instance_id: instanceId, ...body }).catch(
       (err: unknown) => setError(err instanceof Error ? err.message : String(err)),
     )
   }
+
+  const hotkeys = collectModHotkeys(tree)
+  const onKeyDown = (e: { key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; target: EventTarget | null; preventDefault: () => void }) => {
+    if (hotkeys.length === 0) return
+    if (e.metaKey || e.ctrlKey || e.altKey) return
+    if (isEditableEventTarget(e.target)) return
+    const pressed = e.key.toLowerCase()
+    const match = hotkeys.find(h => h.key === pressed)
+    if (!match || !box.current) return
+    const btn = Array.from(box.current.querySelectorAll<HTMLButtonElement>('button[data-mod-hotkey]')).find(
+      b => (b.dataset.modHotkey ?? '').trim().toLowerCase() === match.raw.toLowerCase(),
+    )
+    if (btn && !btn.disabled) {
+      e.preventDefault()
+      btn.click()
+    }
+  }
+
   return (
-    <div ref={box} className={`mod-view ${className ?? ''}`}>
+    <div ref={box} tabIndex={-1} hidden={hidden} onKeyDown={onKeyDown} className={`mod-view ${className ?? ''}`}>
       {error && component === 'Pane' && <div className="mod-note">{error}</div>}
       {tree && (
-        <ModClientSite.Provider value={{ request, component, instanceId, hashes }}>
-          <ModNode node={tree} act={act} t={t} />
-        </ModClientSite.Provider>
+        <ModHoverContext.Provider value={hover}>
+          <ModClientSite.Provider value={{ request, component, instanceId, hashes }}>
+            <ModNode node={tree} act={act} t={t} />
+          </ModClientSite.Provider>
+        </ModHoverContext.Provider>
       )}
       {tree === undefined && !error && component === 'Pane' && <div className="mod-note">{t('loading')}</div>}
+    </div>
+  )
+}
+
+/**
+ * Collapsible `AbovePrompt` container with `[-]`/`[+]` toggle and `Ctrl+X` -> `Ctrl+A` shortcut.
+ * Keeps `ModView` mounted (with `hidden` when collapsed) so Mod client state stays alive.
+ */
+export function ModAbovePromptBand({
+  request,
+  mods,
+  t,
+  rows = 6,
+  isWorking,
+}: {
+  request: HostRequest
+  mods: ModsState
+  t: T
+  rows?: number
+  isWorking?: boolean
+}) {
+  const [empty, setEmpty] = useState(true)
+  const [collapsed, setCollapsed] = useState(false)
+  const emptyRef = useRef(true)
+  emptyRef.current = empty
+
+  useEffect(() => {
+    let chordUntil = 0
+    const onWindowKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (!e.ctrlKey || e.metaKey || e.altKey) return
+      const key = e.key.toLowerCase()
+      if (key === 'x') {
+        chordUntil = Date.now() + 800
+        return
+      }
+      if (key === 'a' && Date.now() <= chordUntil) {
+        chordUntil = 0
+        if (!emptyRef.current) {
+          e.preventDefault()
+          setCollapsed(c => !c)
+        }
+      }
+    }
+    window.addEventListener('keydown', onWindowKeyDown)
+    return () => window.removeEventListener('keydown', onWindowKeyDown)
+  }, [])
+
+  return (
+    <div className={`mod-band-wrap${collapsed && !empty ? ' mod-band-collapsed' : ''}`}>
+      {!empty && (
+        <button
+          type="button"
+          className="mod-band-toggle"
+          aria-expanded={!collapsed}
+          title={collapsed ? '+' : '-'}
+          onClick={() => setCollapsed(c => !c)}
+        >
+          {collapsed ? '[+]' : '[-]'}
+        </button>
+      )}
+      <ModView
+        request={request}
+        component="AbovePrompt"
+        instanceId="main"
+        mods={mods}
+        t={t}
+        rows={rows}
+        isWorking={isWorking}
+        isCollapsed={collapsed}
+        hidden={collapsed}
+        className="mod-band"
+        onEmpty={setEmpty}
+      />
     </div>
   )
 }
@@ -427,21 +828,304 @@ export function ModPaneTab({
   t: T
   onCanvas?: () => void
 }) {
+  const [selfFramed, setSelfFramed] = useState(false)
+  const hideTitle = selfFramed && Boolean(onCanvas)
+  const paneBg = modPaneBackground(pane.backgroundColor)
   return (
-    <section className="mods-tab mod-pane">
+    <section
+      className={`mods-tab mod-pane${selfFramed ? ' self-framed' : ''}`}
+      style={paneBg ? { background: paneBg } : undefined}
+    >
       <header>
-        <b>{pane.title}</b>
+        {!hideTitle && <b>{pane.title}</b>}
         <span className="mono mod-plugin">{pane.plugin}</span>
         <button type="button" className="btn" onClick={onCanvas} disabled={!onCanvas}>
           {t('modOpenCanvas')}
         </button>
       </header>
       {onCanvas ? (
-        <ModView request={request} component="Pane" instanceId={pane.id} mods={mods} t={t} rows={pane.rows ?? 16} />
+        <ModView
+          request={request}
+          component="Pane"
+          instanceId={pane.id}
+          mods={mods}
+          t={t}
+          rows={pane.rows ?? 16}
+          title={pane.title}
+          onTree={tree => setSelfFramed(isSelfFramedModTree(tree))}
+        />
       ) : (
         <p className="note">{t('modOnCanvas')}</p>
       )}
     </section>
+  )
+}
+
+export type ModThemeBackdropState = {
+  active: boolean
+  vars: Record<string, string>
+  overrideColorScheme?: 'dark' | 'light'
+  hearsPointer?: boolean
+  plugin?: string
+}
+
+type ThemeGlassSpec = {
+  blur?: number
+  tint?: string
+  opacity?: number
+}
+
+type ThemeSpec = {
+  overrideColorScheme?: 'dark' | 'light'
+  plugin?: string
+  backdrop?: {
+    scene?: string
+    id?: string
+    color?: string
+    gradient?: string
+    glass?: ThemeGlassSpec | false
+    hearsPointer?: boolean
+  }
+}
+
+function parseRgbColor(color: string | undefined, fallback: [number, number, number]): [number, number, number] {
+  if (!color || typeof color !== 'string') return fallback
+  const s = color.trim()
+  if (s.startsWith('#')) {
+    const hex = s.slice(1)
+    if (hex.length === 3 || hex.length === 4) {
+      const r = parseInt(hex[0]! + hex[0]!, 16)
+      const g = parseInt(hex[1]! + hex[1]!, 16)
+      const b = parseInt(hex[2]! + hex[2]!, 16)
+      if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b)) return [r, g, b]
+    } else if (hex.length === 6 || hex.length === 8) {
+      const r = parseInt(hex.slice(0, 2), 16)
+      const g = parseInt(hex.slice(2, 4), 16)
+      const b = parseInt(hex.slice(4, 6), 16)
+      if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b)) return [r, g, b]
+    }
+  }
+  const m = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(s)
+  if (m) {
+    return [Number(m[1]), Number(m[2]), Number(m[3])]
+  }
+  return fallback
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined
+}
+
+function extractCombinedThemeSpec(
+  tRes: Record<string, unknown> | undefined,
+  bRes: Record<string, unknown> | undefined,
+): { spec?: ThemeSpec; plugin?: string } {
+  const tp = asRecord(tRes?.props)
+  const bp = asRecord(bRes?.props)
+  const direct = asRecord(tRes?.theme)
+  const tb = asRecord(tp?.backdrop) ?? asRecord(direct?.backdrop)
+  const plugin =
+    (typeof bp?.plugin === 'string' && bp.plugin) ||
+    (typeof tp?.plugin === 'string' && tp.plugin) ||
+    (typeof bRes?.plugin === 'string' && bRes.plugin) ||
+    (typeof tRes?.plugin === 'string' && tRes.plugin) ||
+    (typeof direct?.plugin === 'string' && direct.plugin) ||
+    undefined
+  const rawScheme = bp?.overrideColorScheme ?? tp?.overrideColorScheme ?? direct?.overrideColorScheme
+  const overrideColorScheme = rawScheme === 'dark' || rawScheme === 'light' ? rawScheme : undefined
+  const scene =
+    (typeof bp?.scene === 'string' && bp.scene) ||
+    (typeof tb?.scene === 'string' && tb.scene) ||
+    undefined
+  const id =
+    (typeof bp?.id === 'string' && bp.id) ||
+    (typeof tb?.id === 'string' && tb.id) ||
+    undefined
+  const color = typeof tb?.color === 'string' ? tb.color : undefined
+  const gradient = typeof tb?.gradient === 'string' ? tb.gradient : undefined
+  const rawGlass =
+    bp?.glass === false || tb?.glass === false
+      ? false
+      : (asRecord(bp?.glass) ?? asRecord(tb?.glass))
+  const glass: ThemeGlassSpec | false | undefined =
+    rawGlass === false
+      ? false
+      : rawGlass
+        ? {
+            ...(typeof rawGlass.blur === 'number' ? { blur: rawGlass.blur } : {}),
+            ...(typeof rawGlass.tint === 'string' ? { tint: rawGlass.tint } : {}),
+            ...(typeof rawGlass.opacity === 'number' ? { opacity: rawGlass.opacity } : {}),
+          }
+        : undefined
+  const hearsPointer = bp?.isPointerHeard === true || tb?.hearsPointer === true
+  const hasBackdrop = Boolean(scene || id || color || gradient || tb || rawGlass !== undefined)
+  if (!hasBackdrop && !overrideColorScheme && !plugin) return {}
+  return {
+    plugin,
+    spec: {
+      ...(overrideColorScheme ? { overrideColorScheme } : {}),
+      ...(plugin ? { plugin } : {}),
+      ...(hasBackdrop
+        ? {
+            backdrop: {
+              ...(scene ? { scene } : {}),
+              ...(id ? { id } : {}),
+              ...(color ? { color } : {}),
+              ...(gradient ? { gradient } : {}),
+              ...(glass !== undefined ? { glass } : {}),
+              ...(hearsPointer ? { hearsPointer: true } : {}),
+            },
+          }
+        : {}),
+    },
+  }
+}
+
+function defaultBackdropGrid(): { columns: number; rows: number } {
+  if (typeof window === 'undefined') return { columns: 120, rows: 40 }
+  return {
+    columns: Math.max(80, Math.floor(window.innerWidth / 8)),
+    rows: Math.max(24, Math.floor(window.innerHeight / 16)),
+  }
+}
+
+/** Renders the active Mod `Theme` (`instance_id: 'theme'` + `'backdrop'`) and reports glass vars to App. */
+export function ModThemeLayer({
+  request,
+  mods,
+  t,
+  onBackdropChange,
+}: {
+  request: HostRequest
+  mods: ModsState
+  t: T
+  onBackdropChange?: (state: ModThemeBackdropState | null) => void
+}) {
+  const box = useRef<HTMLDivElement>(null)
+  const measured = useGrid(box)
+  const [viewport, setViewport] = useState(defaultBackdropGrid)
+  const [themeSpec, setThemeSpec] = useState<{ spec?: ThemeSpec; plugin?: string }>({})
+  const [backdropRes, setBackdropRes] = useState<{ tree: Node | null; hashes?: Record<string, string>; plugin?: string }>({
+    tree: null,
+  })
+  const onBackdropChangeRef = useRef(onBackdropChange)
+  onBackdropChangeRef.current = onBackdropChange
+
+  useEffect(() => {
+    const onResize = () => setViewport(defaultBackdropGrid())
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+
+  const seq = (mods.seq['Theme:theme'] ?? 0) + (mods.seq['Theme:backdrop'] ?? 0) + (mods.seq['*'] ?? 0)
+  const latest = useRef(0)
+
+  useEffect(() => {
+    const mine = ++latest.current
+    const g = measured ?? viewport
+    Promise.all([
+      request({
+        subtype: 'ui_render',
+        surface: MOD_SURFACE,
+        client_id: MOD_CLIENT,
+        component: 'Theme',
+        instance_id: 'theme',
+        props: {},
+        viewport: g,
+      }).catch(() => undefined),
+      request({
+        subtype: 'ui_render',
+        surface: MOD_SURFACE,
+        client_id: MOD_CLIENT,
+        component: 'Theme',
+        instance_id: 'backdrop',
+        props: { bodyColumns: g.columns, maxRows: g.rows },
+        viewport: g,
+      }).catch(() => undefined),
+    ]).then(([tRes, bRes]) => {
+      if (mine !== latest.current) return
+      const extracted = extractCombinedThemeSpec(tRes, bRes)
+      setThemeSpec(extracted)
+
+      const rawTree = (bRes?.tree ?? null) as Node | null
+      const validTree = rawTree && typeof rawTree === 'object' && rawTree.type !== 'engine' ? rawTree : null
+      const hashes = bRes?.client_modules as Record<string, string> | undefined
+      setBackdropRes({ tree: validTree, hashes, plugin: extracted.plugin })
+    })
+  }, [request, seq, measured?.columns, measured?.rows, viewport.columns, viewport.rows])
+
+  const backdropSpec = themeSpec.spec?.backdrop
+  const staticBg = backdropSpec?.gradient ?? backdropSpec?.color
+  const hasBackdropTree = Boolean(backdropRes.tree)
+  const active = Boolean(hasBackdropTree || staticBg || backdropSpec?.scene || backdropSpec?.id)
+
+  const glass = backdropSpec?.glass
+  const scheme =
+    themeSpec.spec?.overrideColorScheme === 'dark' || themeSpec.spec?.overrideColorScheme === 'light'
+      ? themeSpec.spec.overrideColorScheme
+      : undefined
+  const fallbackRgb: [number, number, number] = scheme === 'light' ? [246, 248, 252] : [14, 17, 24]
+  const vars: Record<string, string> = {}
+  if (active) {
+    if (glass === false) {
+      vars['--mod-glass-blur'] = '0px'
+    } else {
+      const blur = typeof glass?.blur === 'number' ? glass.blur : 12
+      const opacity = typeof glass?.opacity === 'number' ? Math.max(0, Math.min(1, glass.opacity)) : 0.72
+      const [r, g, b] = parseRgbColor(glass?.tint, fallbackRgb)
+      vars['--mod-glass-blur'] = `${blur}px`
+      vars['--mod-glass-bg'] = `rgba(${r}, ${g}, ${b}, ${opacity})`
+      vars['--mod-glass-box-bg'] = `rgba(${r}, ${g}, ${b}, ${Math.min(0.96, Number((opacity + 0.1).toFixed(3)))})`
+      vars['--mod-glass-main-bg'] = `rgba(${r}, ${g}, ${b}, ${Math.max(0.14, Number((opacity * 0.44).toFixed(3)))})`
+      vars['--mod-glass-surface'] = `rgba(${r}, ${g}, ${b}, ${Math.min(0.84, Number((opacity * 0.72).toFixed(3)))})`
+      vars['--mod-glass-sunken'] = `rgba(${r}, ${g}, ${b}, ${Math.min(0.9, Number((opacity * 0.9).toFixed(3)))})`
+      vars['--mod-glass-pop-bg'] = `rgba(${r}, ${g}, ${b}, 0.92)`
+    }
+  }
+
+  const nextState: ModThemeBackdropState | null =
+    active || scheme
+      ? {
+          active,
+          vars,
+          overrideColorScheme: scheme,
+          hearsPointer: Boolean(backdropSpec?.hearsPointer),
+          plugin: backdropRes.plugin ?? themeSpec.plugin,
+        }
+      : null
+  const serialized = JSON.stringify(nextState)
+  const lastSent = useRef<string>('')
+  useEffect(() => {
+    if (serialized === lastSent.current) return
+    lastSent.current = serialized
+    onBackdropChangeRef.current?.(nextState)
+  }, [serialized])
+
+  useEffect(() => {
+    return () => {
+      onBackdropChangeRef.current?.(null)
+    }
+  }, [])
+
+  if (!active) return <div ref={box} className="mod-backdrop mod-backdrop-inactive" hidden aria-hidden="true" />
+  const act: Act = body => {
+    void request({ surface: MOD_SURFACE, client_id: MOD_CLIENT, component: 'Theme', instance_id: 'backdrop', ...body }).catch(() => {})
+  }
+  return (
+    <div
+      ref={box}
+      className="mod-backdrop"
+      style={staticBg && !hasBackdropTree ? { background: staticBg } : undefined}
+      aria-hidden="true"
+    >
+      {backdropRes.tree && (
+        <ModClientSite.Provider
+          value={{ request, component: 'Theme', instanceId: 'backdrop', hashes: backdropRes.hashes }}
+        >
+          <ModNode node={backdropRes.tree} act={act} t={t} />
+        </ModClientSite.Provider>
+      )}
+    </div>
   )
 }
 
@@ -650,15 +1334,18 @@ export function ModSite({
       clearTimeout(timer)
     }
   }, [sites, component, id, key, seq, off, known])
+  const hover = useModHoverState()
   if (!sites || off || known === false || !drawn) return children(props)
   const act: Act = body => {
     void sites.request({ surface: MOD_SURFACE, client_id: MOD_CLIENT, component, instance_id: id, ...body }).catch(() => {})
   }
   return (
     <div className="mod-site">
-      <ModClientSite.Provider value={{ request: sites.request, component, instanceId: id, hashes: drawn.hashes }}>
-        <ModNode node={drawn.tree} act={act} t={sites.t} slot={children(drawn.key === key ? { ...props, ...drawn.props } : props)} />
-      </ModClientSite.Provider>
+      <ModHoverContext.Provider value={hover}>
+        <ModClientSite.Provider value={{ request: sites.request, component, instanceId: id, hashes: drawn.hashes }}>
+          <ModNode node={drawn.tree} act={act} t={sites.t} slot={children(drawn.key === key ? { ...props, ...drawn.props } : props)} />
+        </ModClientSite.Provider>
+      </ModHoverContext.Provider>
     </div>
   )
 }

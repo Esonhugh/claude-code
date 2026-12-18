@@ -7513,6 +7513,7 @@ export function REPL({
           dockPane={modDock.map(renderModPane)}
           dockWidth={shownModDock ? shownModDock.bodyColumns + 1 : undefined}
           dockFocused={Boolean(shownModDock?.focused)}
+          dockBackgroundColor={shownModDock?.backgroundColor}
           inlinePane={modInline.map(renderModPane)}
           sidebarWidth={Math.min(Math.floor(modTerminalSize.columns * 0.45), 90, modTerminalSize.columns - 70)}
           sidebarPane={nativeDiffVisible && canShowDiffSidebar ? (

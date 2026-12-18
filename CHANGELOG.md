@@ -9,6 +9,45 @@
 - `变更内容` 按 `#### 新功能` / `#### 变更与对齐` / `#### 修复` / `#### 文档与工具` 分组，每条 release note 独立成行并以 `- ` 开头。
 - `## 2.1.88 base` 固定放在文件末尾作为基线；`bun run check:changelog` 为格式与版本一致性的可执行门禁。
 
+## 2026-12-18 - v2.1.300 - Web 与桌面端可编辑侧栏标签、交互式 PTY 终端、交互式问答卡片与官方 Mods / Marketplace 兼容对齐
+
+### 版本状态
+
+- 发布候选：`dev` 合并到 `master` 后打 tag `v2.1.300`。汇总 `v2.1.299` 发布后合入的四平台 Electron 桌面安装包发布流水线、Web 与桌面端侧栏及终端重构、Mods 官方运行时与市场插件兼容对齐、交互修复及 Agent SDK 版本锁定文档（PR #1734–#1736、#1738–#1743、#1746，Issue #1733、#1737、#1744、#1745、#1747）；`Makefile`、`README.md`、`site/build.ts` 与构建文档同步至 `2.1.300`，`package.json` 保持 `0.0.0-dev`。
+
+### 关联提交
+
+- 核心 PR / Issue（`v2.1.299..dev`）：#1734 GitHub Release 自动构建并上传四平台 Electron 桌面安装包；#1733/#1735 TUI 搜索框 Ink `Esc` 刷新竞态修复与文档表格同步；#1736 Web 与桌面端可编辑右侧标签栏、交互式 PTY 终端、侧栏折叠图标、活跃会话右键 Exit、Skills 来源分组折叠、`/branch` 与 `/fork` 及焦点黑框清理；#1737/#1738 官方 Mods 运行时契约与 Web / Desktop 展示对齐；#1739 Mods 截断缩进保留、自边框面板去重、毛玻璃背景与终端行高优化；#1740 官方 Marketplace 异步 Hooks 与 Mods 插件兼容及 `plugin test` 扩展；#1741 Web / Desktop / Mods 功能文档与差异基线同步；#1742/#1744 Web / Desktop 交互式 `AskUserQuestion` 单行紧凑选项、多行自定义输入与溢出防护；#1743/#1745 右侧边栏 Status 运行中手动 `/compact` 排队触发；#1746 发布后变更日志整理；#1747 官方 `2.1.333`–`2.1.352` 增量 parity 追踪与 Wiki Agent SDK 版本锁定对照表。
+
+### 变更内容
+
+#### 新功能
+
+- **Web 与桌面端可编辑右侧标签栏及固定 Worker 页签（#1736）**：右侧详情栏升级为单行可横向滑动的可编辑标签组，支持通过 `+` 选择器按需打开或切换会话文件（`Files`）、工作区文件（`Workspace`）、`Agent`、交互式终端（`Terminal`）、`Tmux`、监视器（`Monitor`）、`Workflow`、后台任务、`Mods` 及各 Mod 自定义面板；非固定页签均支持关闭且全部关闭后自动收起右侧分栏，项目模式与 Coordinator 模式下首个标签固定为不可关闭的 `Worker`（`Agent`、`Tmux`、`Worker` 中英文统一保留英文原名，「监控」统一调整为「监视器」）。
+- **Web 与桌面端用户交互式 PTY 终端与会话分叉闭环（#1736）**：右侧边栏拆分面向用户临时命令操作的交互式 xterm PTY `Terminal` 页签（支持在终端屏幕内直接键入、光标同步、清屏与重启，取代底部输入框发送模式）与面向 Agent 工具会话的 `Tmux` 页签；完整打通 Web 与 Electron 桌面端（含 `--stdio` sidecar）的 `/branch`、`/fork`（后台分叉执行）、消息回退分叉及左侧历史会话右键分支能力。
+- **Web 与桌面端交互式 AskUserQuestion 问答卡片（#1742、#1744）**：在主会话、项目 Coordinator 与 Worker 任务输入框上方新增 `AskQuestionDock`，采用单行紧凑选项排版与 `Dismiss`（拒绝并将焦点交还输入框）/ `下一个` / `提交` 导航；支持单选、多选复选框、横向滚动多题标签页、选项预览与备注，以及内联无边框自适应多行「其他」自定义 `<textarea>`（最高 `108px` 滚动、`Shift+Enter` 换行、`Enter` 确认/步进，完整通过 `updatedInput` 回传 `answers` 与 `annotations` 并更新工具卡片摘要与多语言文案）。
+- **四平台 Electron 桌面应用随 GitHub Release 自动构建分发（#1734）**：`release.yml` 新增 Linux x64 / arm64（AppImage、deb）、macOS arm64（dmg、zip）与 Windows x64（exe）桌面安装包构建、sidecar 注入、Desktop 单元测试与 Electron E2E 验证，并将桌面安装包与 CLI 二进制一并上传至 GitHub Release 及 `SHA256SUMS.txt`。
+
+#### 变更与对齐
+
+- **Status 后台任务表格与左侧栏 / Skills 体验升级（#1736）**：状态页后台分段重做为三列表格（`后台任务类型 / Type`、`运行中数量 / Running`、`全部数量 / Total`）并去掉待确认行；左侧栏为未启动会话补齐默认会话图标、增大最近目录与项目 SVG 折叠箭头，仅对运行中活跃会话提供右键 `Exit` 终止进程；`Skills` 弹窗支持按用户 / 内置 / 插件来源折叠展开并移除名称前导 `/`；同时合并项目 Worker 冗余二级标题栏并使 `AbovePrompt` Mod 横幅紧贴输入框。
+- **官方 Mods 运行时、展示对齐与 Marketplace 插件兼容（#1737、#1738、#1740）**：对齐官方 Mods `AbovePrompt`（保留 `pre-wrap` 与折叠切换）、全屏 `Backdrop` 毛玻璃样式与 `<Svg>`、`Placed` 对话行及自边框 `Pane`（`backgroundColor`、`placement: 'widget'`、`plain` 与快捷键按钮）；补齐 `security-guidance` 异步 command hook 字段（`holdsTools` / `rewakeMessage` / `rewakeSummary`）以及 `claude-code/testing` 对 `.tsx`、`index.*` barrel 导入、`.js` 到 `.ts`/`.tsx` 映射、`ui.blit`、跨 realm `expect` 与 `mock.clock` 的兼容支持。
+
+#### 修复
+
+- **焦点外框、终端行距条纹感与 Mods 视觉细节修复（#1736、#1739）**：去除模型选择、目录选择器、弹窗与摘要控件的默认外部黑色焦点边框；修复 Mods 截断文本丢失前导缩进、自边框面板标题栏重复渲染与毛玻璃遮罩层级错位，并将终端渲染行高收紧至 `1.2` 消除 TUI / Web 字符块横向条纹缝隙。
+- **AskUserQuestion 大文本溢出与输入框选择器隔离修复（#1742、#1744）**：修复基础 `.askdock .ahead b` 规则阻止长题目收缩及单行省略号截断大文本选项的问题，限制整卡高度 `min(56vh, 420px)` 并在 `.aq-body` 内纵向滚动，支持长题目、多行选项说明与无空格长 URL 自动折行（`white-space: pre-line`、`overflow-wrap: anywhere`）；提高 `.askq .aq-in` 优先级消除 `.composer textarea` 内边框，并将 `App.tsx` 与 `Composer.tsx` 提示词输入框查询收窄至 `.cbox textarea`。
+- **右侧边栏运行中手动 /compact 按钮禁用与 TUI 搜索框 Esc 竞态修复（#1733、#1735、#1743、#1745）**：修复右侧 `StatusPane` 中「立即 `/compact`」在回合运行期间因 `busy` 被禁用置灰的问题，与顶栏 `ContextChip` 统一为运行中可点击并将 `/compact` 入队等待本轮结束后执行；修复 TUI `/model`、`/config`、`/plugin` 搜索框测试中 Ink 50ms `Esc` 缓冲与 `settle()` 的并发负载时序竞态。
+
+#### 文档与工具
+
+- **Wiki Agent SDK 版本对应与精确锁定指南**：在 `docs/features/agent-sdk.md`（同步至 GitHub Wiki `Agent-Sdk` 页与官网文档，含简/繁/英三语）、`docs/features/README.md`、`README.md` 与 `examples/agent-sdk/README.md` 新增本 fork 版本与官方 Claude Agent SDK 的精确锁定映射表（`v2.1.300` / `v2.1.299` 对应 `@anthropic-ai/claude-agent-sdk@0.3.332`、`claude-agent-sdk==0.2.189`），防止用户因独立版本号错位或未锁 `@latest` 迷路。
+- 同步更新 `docs/features/web-ui.md`、`docs/features/web-projects.md`、`docs/features/desktop-app.md`、`docs/features/mods.md`、`docs/features/build-and-release.md`、`site/build.ts` 与 `docs/research/mods-parity.md`（#1735、#1741–#1743、#1746）。
+
+### 测试覆盖
+
+- 合并前 GitHub Actions 全套 CI（`lint`、`linux-sandbox-tests`、`unit-tests (1/5..5/5)`、`web-e2e`、`windows-e2e`、`macos-e2e`、`official`）与官方插件校验（`anthropics/claude-plugins-official` `plugin validate` 57/57 通过；`code-modernization` `143/143`、`examples/mods` `14/14`、官方 `agents-md` `5/5`、`easel` `3/3`、`hipaa-default` `6/6` 通过）均全绿；`v2.1.300` 发布准备分支实测 `make release-check`（含 `check:changelog 2.1.300`、`build:web`、`tsc --noEmit`、`check-mods-control-types`、`lint`、`cli.js --version` 校验与 `check-web-size`）、25 个变更单元测试文件、Desktop 单元测试（`17/17`）、官方 `@anthropic-ai/claude-agent-sdk` `0.3.329` / `0.3.332` / `0.3.352` 实跑握手验证，以及 Wiki（`scripts/build-wiki.mjs`）与官网（`site/build.ts`）构建均通过。
+
 ## 2026-12-07 - v2.1.299 - Google Gemini 全栈支持、Electron 桌面端、Web 扩展与会话配置、插件与 Mods 全面升级
 
 ### 版本状态

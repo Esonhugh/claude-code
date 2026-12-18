@@ -102,7 +102,19 @@ export type Approval = {
 }
 
 /** The user's answer to an approval, shown where the request was. */
-export type Decision = { toolName: string; choice: ApprovalChoice; rules?: string; scope?: 'session' | 'project' | 'user' }
+export type Decision = {
+  toolName: string
+  choice: ApprovalChoice
+  rules?: string
+  scope?: 'session' | 'project' | 'user'
+  summary?: string
+}
+
+export type ApprovalExtra = {
+  updatedInput?: Record<string, unknown>
+  message?: string
+  summary?: string
+}
 
 /** `/goal` as `system/goal_state_changed` reports it. `checks`: reasons the condition was not met yet. */
 export type Goal = {
@@ -228,12 +240,15 @@ export type ChatState = {
   mods: ModsState
 }
 
-export type ModPane = { id: string; title: string; plugin: string; rows?: number; columns?: number }
+export type ModPane = { id: string; title: string; plugin: string; backgroundColor?: string; rows?: number; columns?: number }
+export type ModPlacedRow = { plugin: string; id: string; requestId: string; afterUuid?: string }
 export type ModToast = { id: string; plugin: string; text: string; timeoutMs: number; at: number }
 /** What Mods draw for this page (the remote UI protocol, surface `desktop`). */
 export type ModsState = {
   panes: ModPane[]
   shownId?: string
+  focusRequestedId?: string
+  placed: ModPlacedRow[]
   /** Each plugin's status entry. */
   status: Record<string, string>
   toasts: ModToast[]
@@ -256,9 +271,9 @@ export type PromptDecoration = {
 }
 
 /** What a session may ask this page about its prompt box, the clipboard and the selection. */
-export const MOD_ANSWERS = ['ui_copy', 'ui_prompt_read', 'ui_prompt_fill', 'ui_prompt_suggest', 'ui_read_selection'] as const
+export const MOD_ANSWERS = ['ui_copy', 'ui_prompt_read', 'ui_prompt_fill', 'ui_prompt_paint', 'ui_prompt_suggest', 'ui_read_selection'] as const
 
-export const initialMods: ModsState = { panes: [], status: {}, toasts: [], seq: {} }
+export const initialMods: ModsState = { panes: [], placed: [], status: {}, toasts: [], seq: {} }
 
 const MAX_TOASTS = 20
 
@@ -268,15 +283,33 @@ function reduceModsMessage(mods: ModsState, raw: Json): ModsState | undefined {
       const panes = (Array.isArray(raw.panes) ? raw.panes : []).filter(isObj).flatMap(p => {
         const id = str(p.id)
         if (!id) return []
+        const backgroundColor = str(p.background_color)
         return [{
           id,
           title: str(p.title) ?? id,
           plugin: str(p.plugin) ?? '',
+          ...(backgroundColor !== undefined && { backgroundColor }),
           ...(typeof p.rows === 'number' && { rows: p.rows }),
           ...(typeof p.columns === 'number' && { columns: p.columns }),
         }]
       })
-      return { ...mods, panes, shownId: str(raw.shown_id) }
+      return {
+        ...mods,
+        panes,
+        shownId: str(raw.shown_id),
+        focusRequestedId: str(raw.focus_requested_id),
+      }
+    }
+    case 'ui_placed': {
+      const placed = (Array.isArray(raw.rows) ? raw.rows : []).filter(isObj).flatMap(r => {
+        const plugin = str(r.plugin)
+        const id = str(r.id)
+        const requestId = str(r.request_id)
+        if (!plugin || !id || !requestId) return []
+        const afterUuid = str(r.after_uuid)
+        return [{ plugin, id, requestId, ...(afterUuid ? { afterUuid } : {}) }]
+      })
+      return { ...mods, placed }
     }
     case 'ui_invalidate': {
       const instances = Array.isArray(raw.instances) ? raw.instances.filter(isObj) : undefined
@@ -527,6 +560,17 @@ export function queueUserMessage(state: ChatState, text: string, uuid: string, i
   return { ...state, queued: [...state.queued, { kind: 'user', id: uuid, text, ...(images?.length && { images }) }] }
 }
 
+export function isCompactCommand(text: string): boolean {
+  return /^\/compact(\s|$)/.test(text.trim())
+}
+
+/** True while `/compact` is queued behind the current turn or actively compacting. */
+export function isCompactPending(state: Pick<ChatState, 'busy' | 'queued' | 'items'>): boolean {
+  if (state.queued.some(q => isCompactCommand(q.text))) return true
+  const last = state.items.at(-1)
+  return state.busy && last?.kind === 'user' && isCompactCommand(last.text)
+}
+
 /**
  * The updates an "always allow" answer applies. As the TUI, a shell command's
  * suggested mode switch is left out: its option names rules and folders only.
@@ -556,7 +600,12 @@ export function approvalRules(approval: Approval): { rules: string[]; directorie
 }
 
 /** Drops an answered approval and remembers the answer for its place in the chat. */
-export function answerApproval(state: ChatState, approval: Approval, choice: ApprovalChoice): ChatState {
+export function answerApproval(
+  state: ChatState,
+  approval: Approval,
+  choice: ApprovalChoice,
+  summary?: string,
+): ChatState {
   const added = approvalRules(approval)
   const rules = choice === 'always' ? [...added.rules, ...added.directories].join(', ') : ''
   return {
@@ -568,6 +617,7 @@ export function answerApproval(state: ChatState, approval: Approval, choice: App
         choice,
         ...(rules && { rules }),
         ...(choice === 'always' && { scope: approvalScope(approval) }),
+        ...(summary && { summary }),
       },
     },
   }
@@ -1014,7 +1064,7 @@ export function reduce(state: ChatState, raw: unknown): ChatState {
         const at = typeof raw.timestamp === 'string' ? Date.parse(raw.timestamp) : Date.now()
         // The mark stands for a typed `/compact`, as the `※` line does for `/recap`.
         const last = state.items.at(-1)
-        const typed = last?.kind === 'user' && /^\/compact(\s|$)/.test(last.text.trim())
+        const typed = last?.kind === 'user' && isCompactCommand(last.text)
         return {
           ...state,
           items: [
@@ -1202,7 +1252,7 @@ export function reduce(state: ChatState, raw: unknown): ChatState {
           // System-injected (a cron prompt): the TUI does not show it as typed.
         } else if (command !== undefined) {
           // A reloaded transcript has the `/compact` after its mark; the mark stands for it.
-          const marked = /^\/compact(\s|$)/.test(command) && next.items.at(-1)?.kind === 'compact'
+          const marked = isCompactCommand(command) && next.items.at(-1)?.kind === 'compact'
           if (!marked) next = { ...next, items: [...next.items, { kind: 'user', id: itemId, text: command }] }
         } else if (text || images.length) {
           next = {
@@ -1622,19 +1672,20 @@ export type ApprovalChoice = 'allow' | 'always' | 'deny'
 export function permissionResponse(
   approval: Approval,
   choice: ApprovalChoice,
+  extra?: ApprovalExtra,
 ): Json {
   const response =
     choice === 'deny'
       ? {
           behavior: 'deny',
-          message: 'The user denied this tool use.',
+          message: extra?.message ?? 'The user denied this tool use.',
           // The session's own tool: the turn stops, like the TUI's "No", so the
           // user's next message says what to do instead. A worker's goes on.
           ...(!approval.agentId && { interrupt: true }),
         }
       : {
           behavior: 'allow',
-          updatedInput: approval.input,
+          updatedInput: extra?.updatedInput ?? approval.input,
           ...(choice === 'always' && approvalUpdates(approval).length
             ? { updatedPermissions: approvalUpdates(approval) }
             : {}),

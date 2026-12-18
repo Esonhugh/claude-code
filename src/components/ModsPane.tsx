@@ -61,7 +61,7 @@ const boxProps = new Set([
   'position', 'top', 'left', 'right', 'bottom',
 ])
 const textProps = new Set([
-  'color', 'backgroundColor', 'dimColor', 'bold', 'italic', 'underline',
+  'key', 'color', 'backgroundColor', 'dimColor', 'bold', 'italic', 'underline',
   'strikethrough', 'inverse', 'wrap', 'size', 'weight', 'mono', 'tabular', 'dir',
 ])
 const textSizes = new Set(['caption', 'footnote', 'body', 'heading', 'title'])
@@ -83,14 +83,14 @@ const selectProps = new Set(['key', 'label', 'options', 'value', 'autoFocus'])
 const inputProps = new Set([
   'key', 'label', 'placeholder', 'value', 'submitLabel', 'autoFocus', 'rows',
 ])
-const linkProps = new Set(['href', 'label'])
+const linkProps = new Set(['key', 'href', 'label'])
 const codeProps = new Set([
-  'source', 'language', 'path', 'startLine', 'format', 'wrap',
+  'key', 'source', 'language', 'path', 'startLine', 'format', 'wrap',
 ])
 const clientProps = new Set(['key', 'module', 'props', 'width', 'height', 'flexGrow'])
 const rasterProps = new Set(['key', 'columns', 'rows', 'cells'])
 const imageProps = new Set(['key', 'source', 'columns', 'rows', 'alt'])
-const svgProps = new Set(['source', 'alt', 'width', 'height', 'isInteractive'])
+const svgProps = new Set(['key', 'source', 'alt', 'width', 'height', 'isInteractive'])
 const MAX_INLINE_IMAGE_BYTES = 2 * 1024 * 1024
 const MAX_IMAGE_PATH_BYTES = 3_072
 const boxHoverProps = new Set([
@@ -585,6 +585,10 @@ function validateBoxProps(props: Record<string, unknown>): void {
 
 function validateTextProps(props: Record<string, unknown>): void {
   assertKeys(props, textProps, 'Text')
+  if (props.key !== undefined) {
+    const key = stringProp(props, 'key', { singleLine: true })
+    if (!key) throw new TypeError('Text key must not be empty')
+  }
   for (const key of booleanTextProps) booleanProp(props, key)
   for (const key of ['color', 'backgroundColor'])
     if (props[key] !== undefined) stringProp(props, key, { singleLine: true })
@@ -720,15 +724,23 @@ function validateImageProps(props: Record<string, unknown>): void {
 
 function validateSvgProps(props: Record<string, unknown>): void {
   assertKeys(props, svgProps, 'Svg')
+  if (props.key !== undefined) {
+    const key = stringProp(props, 'key', { singleLine: true })
+    if (!key) throw new TypeError('Svg key must not be empty')
+  }
   const source = stringProp(props, 'source', { required: true, max: 131_072 })!
   const document = source.trim()
   if (!/^<svg(?:\s[^<>]*?)?>[\s\S]*<\/svg>$/.test(document))
     throw new TypeError('Svg source must be a complete SVG document')
   if (/<\s*(?:script|foreignObject|iframe|object|embed)(?:\s|>)/i.test(document) ||
       /\son[a-z][a-z0-9:_-]*\s*=/i.test(document) ||
-      /(?:href|src)\s*=\s*(['"])\s*(?:javascript:|data\s*:\s*text\/html)/i.test(document) ||
-      /<\s*style(?:\s|>)[\s\S]*(?:@import|url\s*\()/i.test(document))
+      /(?:href|src)\s*=\s*(['"])\s*(?:javascript:|data\s*:\s*text\/html)/i.test(document))
     throw new TypeError('Svg source contains active content')
+  for (const match of document.matchAll(/<\s*style(?:\s[^<>]*)?>([\s\S]*?)(?:<\/\s*style\s*>|$)/gi)) {
+    const css = match[1] ?? ''
+    if (/@import\b/i.test(css) || /url\s*\(\s*(?!['"]?\s*#[A-Za-z0-9_.:-]+\s*['"]?\s*\))/i.test(css))
+      throw new TypeError('Svg source contains active content')
+  }
   stringProp(props, 'alt', { required: true })
   for (const key of ['width', 'height']) {
     const value = props[key]
@@ -877,6 +889,10 @@ export function validateModRenderTree(value: unknown, surface: ModRenderSurface 
       focusKeys.add(key)
     } else if (type === 'Link') {
       assertKeys(props, linkProps, 'Link')
+      if (props.key !== undefined) {
+        const key = stringProp(props, 'key', { singleLine: true })
+        if (!key) throw new TypeError('Link key must not be empty')
+      }
       const href = stringProp(props, 'href', { required: true, singleLine: true, max: 2_048 })!
       stringProp(props, 'label', { singleLine: true })
       validateHref(href)
@@ -901,6 +917,10 @@ export function validateModRenderTree(value: unknown, surface: ModRenderSurface 
       }
     } else {
       assertKeys(props, codeProps, 'Code')
+      if (props.key !== undefined) {
+        const key = stringProp(props, 'key', { singleLine: true })
+        if (!key) throw new TypeError('Code key must not be empty')
+      }
       const source = stringProp(props, 'source', { required: true, max: MAX_TEXT_LENGTH })!
       for (const name of ['language', 'path']) stringProp(props, name, { singleLine: true })
       if (props.startLine !== undefined && (!Number.isInteger(props.startLine) || (props.startLine as number) < 1))
@@ -921,7 +941,8 @@ export function validateModRenderTree(value: unknown, surface: ModRenderSurface 
     }
 
     for (const [key, value] of Object.entries(props)) {
-      if (type === 'Box' && key === 'key') continue
+      if (key === 'key' && ['Box', 'Text', 'Link', 'Code', 'Svg'].includes(type)) continue
+      if ((type === 'Svg' && key === 'source') || (type === 'Raster' && key === 'cells')) continue
       if (typeof value === 'string') countText(value)
       else if (Array.isArray(value)) {
         for (const entry of value) {
@@ -1068,6 +1089,27 @@ type Props = {
   | { chrome: 'band'; onCollapse(): void; onClose?: never }
 )
 
+export function resolveModPaneBackground(
+  value: string | undefined,
+  theme: Theme,
+  fallback?: keyof Theme | Color,
+): keyof Theme | Color | undefined {
+  if (value === 'transparent') return undefined
+  if (value !== undefined) {
+    if (
+      value.startsWith('#') ||
+      value.startsWith('rgb(') ||
+      value.startsWith('ansi256(') ||
+      value.startsWith('ansi:')
+    ) {
+      return value as Color
+    }
+    if (Object.hasOwn(ansiColors, value)) return ansiColors[value] as Color
+    if (Object.hasOwn(theme, value)) return value as keyof Theme
+  }
+  return fallback
+}
+
 export function ModsPane({
   pane,
   focusRef,
@@ -1087,6 +1129,11 @@ export function ModsPane({
   const scrollRef = React.useRef<ScrollBoxHandle>(null)
   const contentRef = React.useRef<DOMElement>(null)
   const hostRows = React.useContext(ModsPaneHostRowsContext)
+  const [themeName] = useTheme()
+  const inlineBg =
+    pane.placement === 'inline'
+      ? resolveModPaneBackground(pane.backgroundColor, getTheme(themeName))
+      : undefined
   const [closeHovered, setCloseHovered] = useState(false)
   const [keyboardFocus, setKeyboardFocus] = useState<DOMElement>()
   const keyboardFocusRef = React.useRef<DOMElement | undefined>(undefined)
@@ -1778,6 +1825,7 @@ export function ModsPane({
     >
       <Box flexDirection="column" flexShrink={0} selectionScope
         height={pane.placement === 'dock' ? dockHostRows : undefined}
+        backgroundColor={inlineBg}
         borderStyle={chrome === 'frame' && pane.placement === 'inline' ? 'round' : undefined}
         borderDimColor={!pane.focused}
         paddingX={chrome === 'frame' && pane.placement === 'inline' ? 1 : 0}>
@@ -2165,10 +2213,11 @@ function RenderElementNode({
   if (node.type === 'Raster') return <ModRaster props={props} />
   if (node.type === 'Image') return <ModImage props={props} />
   if (node.type === 'Box') {
+    const { key: _boxKey, ...boxPropsRest } = props
     const localScopeIsLive = hoverBoxes.get(node)
     if (localScopeIsLive !== undefined) {
       return <ScopedHoverBox
-        props={props}
+        props={boxPropsRest}
         hover={node.hover}
         group={group}
         isLive={localScopeIsLive}
@@ -2178,7 +2227,7 @@ function RenderElementNode({
       </ScopedHoverBox>
     }
     return <Box
-      {...props as React.ComponentProps<typeof Box>}
+      {...boxPropsRest as React.ComponentProps<typeof Box>}
       {...style as React.ComponentProps<typeof Box>}
       {...(canHeatGroup ? groupHover.handlers : {})}
       ref={elementRef}
@@ -2188,7 +2237,7 @@ function RenderElementNode({
   }
   if (node.type === 'Text') {
     const textProps = rawTextStyles({ ...props, ...style }, theme)
-    const { dimColor, ...rest } = textProps
+    const { dimColor, key: _key, ...rest } = textProps
     if (dimColor === true) rest.color = theme.inactive as Color
     const text = <BaseText
       {...rest as React.ComponentProps<typeof BaseText>}

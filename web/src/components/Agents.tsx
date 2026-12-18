@@ -667,7 +667,7 @@ export function AgentsTab({
       <>
         <div className="crumb">
           <button type="button" aria-label={t('back')} onClick={() => setView({ kind: 'tree' })}>
-            Agents
+            Agent
           </button>
           / {title}
           {selected && (

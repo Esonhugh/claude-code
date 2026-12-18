@@ -2,6 +2,28 @@
 
 本清单用于持续完成官方 Mods 对齐，当前尚未完成。它与 [mods-test.md](../../mods-test.md) 的逐轮证据一起维护；旧 [claude-mods.md](claude-mods.md) 保留当时的研究结论。
 
+## 2026-12-14 Web/Desktop 显示对齐与官方插件市场兼容性核验
+
+- **已合入的 Web / Desktop 显示与运行时 PR**：
+  - [PR #1736](https://github.com/Esonhugh/claude-code/pull/1736) (`045fcc24`)：右侧可编辑单行横滑标签栏（`+` 选择器、`Files`/`Agent`/`Workspace`/`Terminal`/`Tmux`/Mods 标签、全部关闭时收起右栏，Project/Coordinator 模式固定不可关闭的 `Worker` 首标签）、`Status` 页后台三列表格、交互式 WebSocket PTY `Terminal` / `Tmux`、左侧栏图标/折叠箭头/右键 `Exit`、`Skills` 按来源折叠且去掉前缀 `/`、清除黑框焦点轮廓与 Web `/branch` / `/fork`。
+  - [PR #1738](https://github.com/Esonhugh/claude-code/pull/1738) (`a1589764`) & [PR #1739](https://github.com/Esonhugh/claude-code/pull/1739) (`1df897a2`)：对齐官方 Web/Desktop 显示：`AbovePrompt` 状态条无外框紧贴 `PromptInput` 上方、`PromptHint` 与 `Backdrop` 主题/毛玻璃 CSS 变量及 `<Svg>` 渲染、`ModPaneTab` 自带边框树的头部去重、截断文本缩进（`.mod-view` `pre-wrap`）保留，以及终端字符行高收紧为 `line-height: 1.2` 消除框线竖向条纹缝隙。
+- **官方市场与 Mods 运行时兼容性修复（PR #1740 / `fix/official-marketplace-hooks-mods-compat`）**：
+  - **异步 command hooks（`security-guidance`）**：`BashCommandHookSchema` 新增 `holdsTools`、`rewakeMessage`、`rewakeSummary`；`executeInBackground` 在退出码为 `2` 时按字段格式化 rewake 通知（对 `<summary>`/`<task-notification>` 闭合标签做转义）。
+  - **Pane 样式与位置（`claude-security` / `theme-examples`）**：`ui.open` 支持 `backgroundColor` 与 `placement: 'widget'`（重开重置、校验控制字符），在 TUI（`ModsPane.tsx`、`FullscreenLayout.tsx`、`REPL.tsx`）、SDK control schema（`background_color`）及 Web `ModPaneTab` 全链路透传生效。
+  - **插件测试框架与 UI site 分发（`code-modernization` / `agents-md` / `easel` / `hipaa-default`）**：`claude-code/testing` 补全 VM 上下文的 `atob`/`btoa`/TypedArrays/`h`/`Fragment`、`.tsx` JSX 经典工厂、barrel `index.*` 与 `.js`->`.ts`/`.tsx` 映射及并发实例化锁；按 `(tier, options)` 预热缓存 `ModDeclaration` 且测试期跳过 `.claude/types` 落盘；修复首次 `$.session.start()` 单次初始化、`mock.clock` 排干 `options.settle?.()`、`$.ui.{render,press,input,select}`、`site.update(input, true)` 生效新 `viewport`/`props`、`site.blit` 经过 `ui.blit` hook 分发、跨 VM `node:util/types` `expect` 守卫及嵌套数组 `toMatchObject`。
+- **最新实测验证（基于重构发布的 `claude-code-v2.1.296-linux-x64` 与源码单测）**：
+  - `NODE_OPTIONS=--max-old-space-size=8192 bunx tsc --noEmit --pretty false`、`bun run lint`、`bun ./scripts/check-mods-control-types.mjs`、`bun ./scripts/check-readme-test-paths.mjs`、`bun run build:web`、`bun ./scripts/check-web-size.mjs`（`13.74 MiB / 13.75 MiB`）、`CLAUDE_CODE_VERSION=2.1.296 bun run package:binary` 均通过（exit 0）。
+  - 仓库核心回归套件（13 文件）：**333 pass, 0 fail**（`1419` assertions）。
+  - Chromium Playwright 二进制端到端回归（`src/web/web.binary.test.ts`）：**37 pass, 0 fail**（`596` assertions，含 Web/Desktop sidecar `/branch`、`/fork` 与 Mods parity 用例）。
+  - 官方插件市场 `anthropics/claude-plugins-official` `plugin validate`：**57/57** 插件目录通过（`43` 个 `plugins/*` + `14` 个 `external_plugins/*`，`0` 错误；`56` 个仅含常规上架目录 `ICON_MISSING` / README 安装提示 warning），覆盖 `security-guidance`、`claude-security`、`theme-examples`、`hookify`、`code-modernization`。
+  - 官方插件与官方/示例 Mods `plugin test`（通过 release binary 运行）：`code-modernization` **143/143**、仓库示例 `examples/mods`（`token-weather` **1/1**、`blast-radius` **4/4**、`replay-theater` **3/3**、`github-project` **6/6**）、官方 `anthropics/claude-code/mods` 下 `agents-md` **5/5**、`easel` **3/3**、`hipaa-default` **6/6**，全部 **0 fail**。
+  - 上游 `anthropics/claude-code/mods` `HEAD`（`2c55fe5`）下的 `diff` 目录实测 `plugin validate` 通过，但 `plugin test` 为 **313 pass / 54 fail**，原因是其测试已依赖 post-`2.1.329` 新增能力（`vcs.detect` 自定义 VCS 钩子、`{ plugin: '*' }` 字面通配符 matcher、`$.ui.resolve(e)` 在测试 `core` 钩子中的句柄形态、期望 `ui.mount` 自动卸载且不报 `Test left 1 UI mount(s) active` 以及不同的 `/diff` 命令上限报错前缀）。本仓库保持既有 `2.1.329` 契约与 `src/plugins/bundled` 中固定的 `cc-plugin-diff@2.1.295`。
+- **明确保留的有意差异与未实现边界（不做兼容性豁免，按设计保持）**：
+  - 省略 `anthropic-plugin-directory`（#1674）与 `cc-plugin-telemetry@builtin` / `cc-plugin-privacy@builtin`，保留 Privacy Mode；
+  - `mods/sec-default` 依赖 post-`2.1.329` `session.redact` API；
+  - Desktop 专有 GPU `Shader` 在浏览器/桌面端保持按 `<Svg>` 路径回退渲染；
+  - `#1680` 被动上下文消息仍封装在 `role: "user"` 的 `<system-reminder>` 内，未改为独立 `role: "system"` 条目。
+
 ## 2026-10-08 当前状态
 
 - 本批实际固定对照 **2.1.292**，本地 **2.1.280 未发布**。2026-10-08 新查询 [npm latest](https://registry.npmjs.org/@anthropic-ai/claude-code/latest) 已为 **2.1.293**，尚未将新版逐项制品对照与实测算作通过。
