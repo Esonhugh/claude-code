@@ -6,7 +6,7 @@
 
 ## 这是什么
 
-`desktop/` 子项目用 Electron 把 [Claude Web](web-ui.md) 打包成 Windows、macOS 和 Linux 桌面应用。窗口里就是 claude web 的界面，包含可左右滑动与增删的右侧标签栏、交互式 xterm `Terminal` 与 `Tmux`、项目/协调者模式下默认固定的 `Worker` 首标签、`/branch` 与 `/fork`，以及对齐终端体验的 [Mods](mods.md) `AbovePrompt` / `PromptHint` / `Backdrop` / `<Svg>` / `ModPaneTab` 显示支持。应用内带一份 `claude` binary，启动时以 `claude web --stdio` 运行它，页面和它之间的请求、会话连接都走这个进程的 stdin/stdout，不监听任何端口，也不需要终端里打印的登录地址。
+`desktop/` 子项目用 Electron 把 [Claude Web](web-ui.md) 打包成 Windows、macOS 和 Linux 桌面应用。窗口里就是 claude web 的界面，包含可左右滑动与增删的右侧标签栏、可视化 `上下文`（`/context`）分析面板与宽屏仪表盘、交互式 xterm `Terminal` 与 `Tmux`、项目/协调者模式下默认固定的 `Worker` 首标签、`/branch` 与 `/fork`，以及对齐终端体验的 [Mods](mods.md) `AbovePrompt` / `PromptHint` / `Backdrop` / `<Svg>` / `ModPaneTab` 显示支持。应用内带一份 `claude` binary，启动时以 `claude web --stdio` 运行它，页面和它之间的请求、会话连接都走这个进程的 stdin/stdout，不监听任何端口，也不需要终端里打印的登录地址。
 
 目前是实验性功能：随 `v*` tag 自动发布四平台安装包到 GitHub Release（也可从源码构建）；安装包未签名。
 
@@ -16,7 +16,7 @@
 
 ## What it is
 
-The `desktop/` subproject packages [Claude Web](web-ui.md) as a Windows, macOS and Linux desktop app with Electron. The window provides the full Claude Web UI—including the editable, horizontally scrollable right-panel tab bar, interactive xterm `Terminal` and untranslated `Tmux`, pinned non-closable `Worker` tab in Project/Coordinator mode, `/branch` and `/fork` over the sidecar stdio transport, and aligned [Mods](mods.md) rendering (`AbovePrompt`, `PromptHint`, `Backdrop`, `<Svg>`, and `ModPaneTab`). The app ships its own `claude` binary and runs it as `claude web --stdio`: requests and session connections flow over stdin/stdout without listening on any port or opening a login URL.
+The `desktop/` subproject packages [Claude Web](web-ui.md) as a Windows, macOS and Linux desktop app with Electron. The window provides the full Claude Web UI—including the editable, horizontally scrollable right-panel tab bar, visual `Context` (`/context`) inspector and wide dashboard, interactive xterm `Terminal` and untranslated `Tmux`, pinned non-closable `Worker` tab in Project/Coordinator mode, `/branch` and `/fork` over the sidecar stdio transport, and aligned [Mods](mods.md) rendering (`AbovePrompt`, `PromptHint`, `Backdrop`, `<Svg>`, and `ModPaneTab`). The app ships its own `claude` binary and runs it as `claude web --stdio`: requests and session connections flow over stdin/stdout without listening on any port or opening a login URL.
 
 It is experimental: unsigned installers for macOS arm64, Linux x64/arm64 and Windows x64 are published to GitHub Releases on each `v*` tag (and can also be built from source).
 
@@ -27,7 +27,7 @@ It is experimental: unsigned installers for macOS arm64, Linux x64/arm64 and Win
 
 ## 這是什麼
 
-`desktop/` 子專案用 Electron 把 [Claude Web](web-ui.md) 打包成 Windows、macOS 和 Linux 桌面應用。視窗裡提供完整的 Claude Web 介面，包含可左右滑動與增刪的右側標籤列、互動式 xterm `Terminal` 與 `Tmux`、專案/協調者模式下預設固定的 `Worker` 首標籤、經由 sidecar stdio 的 `/branch` 與 `/fork`，以及與終端對齊的 [Mods](mods.md) `AbovePrompt` / `PromptHint` / `Backdrop` / `<Svg>` / `ModPaneTab` 顯示支援。應用內帶一份 `claude` binary，啟動時以 `claude web --stdio` 執行它，頁面和它之間的請求、會話連線都走這個行程的 stdin/stdout，不監聽任何埠，也不需要終端裡印出的登入網址。
+`desktop/` 子專案用 Electron 把 [Claude Web](web-ui.md) 打包成 Windows、macOS 和 Linux 桌面應用。視窗裡提供完整的 Claude Web 介面，包含可左右滑動與增刪的右側標籤列、視覺化 `上下文`（`/context`）分析面板與寬螢幕儀表板、互動式 xterm `Terminal` 與 `Tmux`、專案/協調者模式下預設固定的 `Worker` 首標籤、經由 sidecar stdio 的 `/branch` 與 `/fork`，以及與終端對齊的 [Mods](mods.md) `AbovePrompt` / `PromptHint` / `Backdrop` / `<Svg>` / `ModPaneTab` 顯示支援。應用內帶一份 `claude` binary，啟動時以 `claude web --stdio` 執行它，頁面和它之間的請求、會話連線都走這個行程的 stdin/stdout，不監聽任何埠，也不需要終端裡印出的登入網址。
 
 目前是實驗性功能：隨 `v*` tag 自動發佈四平台安裝包到 GitHub Release（也可從原始碼建置）；安裝包未簽名。
 
