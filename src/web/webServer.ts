@@ -2,6 +2,7 @@ import type { Database } from 'bun:sqlite'
 import { spawn } from 'child_process'
 import { randomUUID } from 'crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync } from 'fs'
+import { brotliDecompressSync } from 'zlib'
 import { rm } from 'fs/promises'
 import { homedir } from 'os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path'
@@ -104,6 +105,32 @@ import {
 } from './auth.js'
 
 export type WebAsset = { type: string; body: string | Uint8Array }
+
+type WebManifestEntry = { type: string; text?: string; base64?: string }
+type CompressedWebManifest = { brotli: string }
+
+export function decodeWebManifest(raw: unknown): Map<string, WebAsset> {
+  const entries: Record<string, WebManifestEntry> =
+    raw !== null &&
+    typeof raw === 'object' &&
+    'brotli' in raw &&
+    typeof (raw as CompressedWebManifest).brotli === 'string'
+      ? (JSON.parse(
+          brotliDecompressSync(
+            Buffer.from((raw as CompressedWebManifest).brotli, 'base64'),
+          ).toString('utf8'),
+        ) as Record<string, WebManifestEntry>)
+      : (raw as Record<string, WebManifestEntry>)
+
+  const assets = new Map<string, WebAsset>()
+  for (const [path, entry] of Object.entries(entries)) {
+    assets.set(path, {
+      type: entry.type,
+      body: entry.text ?? Buffer.from(entry.base64 ?? '', 'base64'),
+    })
+  }
+  return assets
+}
 
 export type WebServerConfig = {
   host: string
