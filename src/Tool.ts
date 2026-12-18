@@ -537,6 +537,14 @@ export type Tool<
   outputSchema?: z.ZodType<unknown>
   inputsEquivalent?(a: z.infer<Input>, b: z.infer<Input>): boolean
   isConcurrencySafe(input: z.infer<Input>): boolean
+  /**
+   * When true, StreamingToolExecutor waits until all content blocks of the
+   * current assistant turn finish streaming before launching the tool, and
+   * passes the merged full-turn AssistantMessage (e.g. `Agent` `subagent_type:
+   * "fork"`, which needs every sibling block and thoughtSignature for cache
+   * sharing and provider validation).
+   */
+  deferUntilStreamComplete?(input: z.infer<Input>): boolean
   isEnabled(): boolean
   isReadOnly(input: z.infer<Input>): boolean
   /** Defaults to false. Only set when the tool performs irreversible operations (delete, overwrite, send). */

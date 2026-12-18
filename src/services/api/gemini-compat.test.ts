@@ -1066,4 +1066,90 @@ describe('Gemini Pro thinking floor, Structured Outputs, URL Context, and Auto M
     expect(modelSupportsStructuredOutputs('gemini-3.1-pro-preview')).toBe(true)
     expect(modelSupportsStructuredOutputs('gemini-2.5-flash')).toBe(true)
   })
+
+  test('backfills skip_thought_signature_validator on the first functionCall of unsigned historical model turns without touching signed turns', () => {
+    const contents = anthropicMessagesToGeminiContents([
+      { role: 'user', content: 'Run two tools' },
+      {
+        role: 'assistant',
+        content: [
+          {
+            type: 'tool_use',
+            id: 'fc_unsigned_1',
+            name: 'Agent',
+            input: { prompt: 'one' },
+          },
+          {
+            type: 'tool_use',
+            id: 'fc_unsigned_2',
+            name: 'Agent',
+            input: { prompt: 'two' },
+          },
+        ] as any,
+      },
+      {
+        role: 'user',
+        content: [
+          { type: 'tool_result', tool_use_id: 'fc_unsigned_1', content: 'ok1' },
+          { type: 'tool_result', tool_use_id: 'fc_unsigned_2', content: 'ok2' },
+        ] as any,
+      },
+      {
+        role: 'assistant',
+        content: [
+          {
+            type: 'tool_use',
+            id: 'fc_signed_1',
+            name: 'Read',
+            input: { file_path: 'a.ts' },
+            geminiThoughtSignature: 'real-gemini-sig',
+          },
+          {
+            type: 'tool_use',
+            id: 'fc_signed_2',
+            name: 'Read',
+            input: { file_path: 'b.ts' },
+          },
+        ] as any,
+      },
+    ])
+
+    // Unsigned model turn gets sentinel on ONLY its first functionCall part
+    expect(contents[1]!.parts).toEqual([
+      {
+        functionCall: {
+          id: 'fc_unsigned_1',
+          name: 'Agent',
+          args: { prompt: 'one' },
+        },
+        thoughtSignature: 'skip_thought_signature_validator',
+      },
+      {
+        functionCall: {
+          id: 'fc_unsigned_2',
+          name: 'Agent',
+          args: { prompt: 'two' },
+        },
+      },
+    ])
+
+    // Signed model turn preserves its real signature verbatim and leaves sibling untouched
+    expect(contents[3]!.parts).toEqual([
+      {
+        functionCall: {
+          id: 'fc_signed_1',
+          name: 'Read',
+          args: { file_path: 'a.ts' },
+        },
+        thoughtSignature: 'real-gemini-sig',
+      },
+      {
+        functionCall: {
+          id: 'fc_signed_2',
+          name: 'Read',
+          args: { file_path: 'b.ts' },
+        },
+      },
+    ])
+  })
 })
