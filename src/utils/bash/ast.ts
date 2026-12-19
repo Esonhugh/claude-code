@@ -795,18 +795,30 @@ function collectCommands(
     return null
   }
 
-  if (node.type === 'variable_assignment') {
-    // Bare `VAR=value` at statement level (not a command env prefix).
-    // Sets a shell variable — no code execution, no filesystem I/O.
-    // The value is validated via walkVariableAssignment → walkArgument,
-    // so `VAR=$(evil)` still recursively extracts/rejects based on the
-    // inner command. Does NOT push to commands — a bare assignment needs
-    // no permission rule (it's inert). Common pattern: `VAR=x && cmd`
-    // where cmd references $VAR. ~35% of too-complex in top-5k ant cmds.
-    const ev = walkVariableAssignment(node, commands, varScope)
-    if ('kind' in ev) return ev
-    // Populate scope so later `$VAR` references resolve.
-    applyVarToScope(varScope, ev)
+  if (node.type === 'variable_assignment' || node.type === 'variable_assignments') {
+    // Bare `VAR=value` (or `A=1 B=2`) at statement level (not a command env prefix).
+    // Sets local shell variable(s) — no code execution, no filesystem I/O,
+    // provided the variable is not a special shell/loader/exported execution
+    // variable (PATH, LD_PRELOAD, BASH_ENV, CDPATH, etc.).
+    const assignmentNodes =
+      node.type === 'variable_assignment'
+        ? [node]
+        : node.children.filter((c): c is Node => Boolean(c))
+    for (const assignNode of assignmentNodes) {
+      if (assignNode.type !== 'variable_assignment') {
+        return tooComplex(assignNode)
+      }
+      const ev = walkVariableAssignment(assignNode, commands, varScope)
+      if ('kind' in ev) return ev
+      if (isDangerousStatementVariable(ev.name)) {
+        return {
+          kind: 'too-complex',
+          reason: `Assignment to special or exported variable ${ev.name} may affect subsequent commands`,
+          nodeType: 'variable_assignment',
+        }
+      }
+      applyVarToScope(varScope, ev)
+    }
     return null
   }
 
@@ -1975,6 +1987,50 @@ function extractSafeCatHeredoc(subNode: Node): string | 'DANGEROUS' | null {
   // heredoc body. Check unconditionally (we don't know the outer command).
   if (/\bsystem\s*\(/.test(body)) return 'DANGEROUS'
   return body
+}
+
+const DANGEROUS_STATEMENT_VARS = new Set([
+  'PATH',
+  'FPATH',
+  'CDPATH',
+  'HOME',
+  'TMPDIR',
+  'IFS',
+  'BASH_ENV',
+  'ENV',
+  'PROMPT_COMMAND',
+  'BASH_XTRACEFD',
+  'GLOBIGNORE',
+  'EXECIGNORE',
+  'FIGNORE',
+  'SHELLOPTS',
+  'BASHOPTS',
+  'HOSTFILE',
+  'HISTFILE',
+  'NODE_OPTIONS',
+  'NODE_PATH',
+  'PYTHONPATH',
+  'PYTHONSTARTUP',
+  'RUBYOPT',
+  'RUBYLIB',
+  'PERL5OPT',
+  'PERL5LIB',
+  'JAVA_TOOL_OPTIONS',
+  'JDK_JAVA_OPTIONS',
+  'GIT_SSH_COMMAND',
+  'GIT_SSH',
+  'GIT_EXEC_PATH',
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_CONFIG_GLOBAL',
+  'GIT_CONFIG_SYSTEM',
+  'GIT_EXTERNAL_DIFF',
+])
+
+export function isDangerousStatementVariable(name: string): boolean {
+  if (DANGEROUS_STATEMENT_VARS.has(name)) return true
+  if (/^(?:LD_|DYLD_|BASH_FUNC_)/.test(name)) return true
+  return false
 }
 
 function walkVariableAssignment(

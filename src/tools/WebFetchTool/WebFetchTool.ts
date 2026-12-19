@@ -9,6 +9,7 @@ import { getAPIProvider } from '../../utils/model/providers.js'
 import type { PermissionDecision } from '../../utils/permissions/PermissionResult.js'
 import type { PermissionRule } from '../../utils/permissions/PermissionRule.js'
 import { getRuleByContentsForTool } from '../../utils/permissions/permissions.js'
+import { isWebFetchAllowRulesSkipAskEnabled } from '../../utils/settings/settings.js'
 import { escapeRegExp } from '../../utils/stringUtils.js'
 import { isPreapprovedHost } from './preapproved.js'
 import { DESCRIPTION, WEB_FETCH_TOOL_NAME } from './prompt.js'
@@ -187,6 +188,23 @@ export const WebFetchTool = buildTool({
           type: 'rule',
           rule: denyRule,
         },
+      }
+    }
+
+    if (isWebFetchAllowRulesSkipAskEnabled()) {
+      const allowRule = findDomainRule(
+        getRuleByContentsForTool(permissionContext, WebFetchTool, 'allow'),
+        ruleContent,
+      )
+      if (allowRule) {
+        return {
+          behavior: 'allow',
+          updatedInput: input,
+          decisionReason: {
+            type: 'rule',
+            rule: allowRule,
+          },
+        }
       }
     }
 
