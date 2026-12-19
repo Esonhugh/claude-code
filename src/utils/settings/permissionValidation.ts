@@ -53,9 +53,27 @@ function hasUnescapedEmptyParens(str: string): boolean {
 }
 
 /**
+ * Validates a single-parameter content expression `<param>:<pattern>` for
+ * MCP deny/ask rules (official 2.1.352), e.g. `repo:acme*`.
+ */
+function isValidMcpSingleParamContent(content: string | undefined): boolean {
+  if (!content) return false
+  const colon = content.indexOf(':')
+  if (colon <= 0) return false
+  const key = content.slice(0, colon).trim()
+  const pattern = content.slice(colon + 1).trim()
+  if (!key || !pattern) return false
+  if (!/^[A-Za-z_][\w.-]*$/.test(key)) return false
+  return true
+}
+
+/**
  * Validates permission rule format and content
  */
-export function validatePermissionRule(rule: string): {
+export function validatePermissionRule(
+  rule: string,
+  behavior?: 'allow' | 'deny' | 'ask',
+): {
   valid: boolean
   error?: string
   suggestion?: string
@@ -108,21 +126,42 @@ export function validatePermissionRule(rule: string): {
     // - mcp__server__* (wildcard, all tools - equivalent to server-level)
     // - mcp__server__tool (specific tool)
 
-    // MCP rules cannot have any pattern/content (parentheses)
-    // Check both parsed content and raw string since the parser normalizes
-    // standalone wildcards (e.g., "mcp__server(*)") to undefined ruleContent
+    // MCP rules support server-level, tool-level, wildcard, and (in 2.1.352,
+    // for deny and ask rules) single-parameter matching `mcp__srv__tool(k:v*)`.
     if (parsed.ruleContent !== undefined || countUnescapedChar(rule, '(') > 0) {
-      return {
-        valid: false,
-        error: 'MCP rules do not support patterns in parentheses',
-        suggestion: `Use "${parsed.toolName}" without parentheses, or use "mcp__${mcpInfo.serverName}__*" for all tools`,
-        examples: [
-          `mcp__${mcpInfo.serverName}`,
-          `mcp__${mcpInfo.serverName}__*`,
+      if (behavior === 'allow') {
+        return {
+          valid: false,
+          error: 'MCP allow rules do not support patterns in parentheses',
+          suggestion: `Use "${parsed.toolName}" without parentheses, or put parameter rules in deny/ask`,
+          examples: [
+            `mcp__${mcpInfo.serverName}`,
+            `mcp__${mcpInfo.serverName}__*`,
+            mcpInfo.toolName && mcpInfo.toolName !== '*'
+              ? `mcp__${mcpInfo.serverName}__${mcpInfo.toolName}`
+              : undefined,
+          ].filter(Boolean) as string[],
+        }
+      }
+      if (
+        countUnescapedChar(rule, '(') !== 1 ||
+        !isValidMcpSingleParamContent(parsed.ruleContent)
+      ) {
+        const exampleTool =
           mcpInfo.toolName && mcpInfo.toolName !== '*'
             ? `mcp__${mcpInfo.serverName}__${mcpInfo.toolName}`
-            : undefined,
-        ].filter(Boolean) as string[],
+            : `mcp__${mcpInfo.serverName}__tool`
+        return {
+          valid: false,
+          error:
+            'MCP parameter rules must match a single parameter as mcp__server__tool(param:pattern)',
+          suggestion: `Use "${parsed.toolName}" without parentheses, or specify one "param:pattern" in deny/ask`,
+          examples: [
+            `mcp__${mcpInfo.serverName}`,
+            `mcp__${mcpInfo.serverName}__*`,
+            `${exampleTool}(param:value*)`,
+          ],
+        }
       }
     }
 
@@ -238,12 +277,9 @@ export function validatePermissionRule(rule: string): {
   return { valid: true }
 }
 
-/**
- * Custom Zod schema for permission rule arrays
- */
-export const PermissionRuleSchema = lazySchema(() =>
-  z.string().superRefine((val, ctx) => {
-    const result = validatePermissionRule(val)
+function buildPermissionRuleSchema(behavior?: 'allow' | 'deny' | 'ask') {
+  return z.string().superRefine((val, ctx) => {
+    const result = validatePermissionRule(val, behavior)
     if (!result.valid) {
       let message = result.error!
       if (result.suggestion) {
@@ -258,5 +294,19 @@ export const PermissionRuleSchema = lazySchema(() =>
         params: { received: val },
       })
     }
-  }),
+  })
+}
+
+/**
+ * Custom Zod schema for permission rule arrays
+ */
+export const PermissionRuleSchema = lazySchema(() => buildPermissionRuleSchema())
+export const AllowPermissionRuleSchema = lazySchema(() =>
+  buildPermissionRuleSchema('allow'),
+)
+export const DenyPermissionRuleSchema = lazySchema(() =>
+  buildPermissionRuleSchema('deny'),
+)
+export const AskPermissionRuleSchema = lazySchema(() =>
+  buildPermissionRuleSchema('ask'),
 )
