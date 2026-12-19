@@ -400,8 +400,9 @@ const SAFE_ENV_VARS = new Set([
   'RUST_BACKTRACE', // backtrace verbosity
   'RUST_LOG', // logging filter
 
-  // Node - environment name only (not NODE_OPTIONS!)
+  // Node - environment name & built-in env proxy toggle only (not NODE_OPTIONS!)
   'NODE_ENV',
+  'NODE_USE_ENV_PROXY',
 
   // Python - behavior flags only (not PYTHONPATH!)
   'PYTHONUNBUFFERED', // disable buffering
@@ -474,6 +475,12 @@ export function isSafeEnvAssignment(name: string, value: string): boolean {
     LOCALE_ENV_VARS.has(name) &&
     !LOCALE_VALUE_RE.test(value) &&
     !(name === 'LANG' && value === '')
+  ) {
+    return false
+  }
+  if (
+    name === 'NODE_USE_ENV_PROXY' &&
+    !/^(['"]?)[01]\1$/.test(value)
   ) {
     return false
   }

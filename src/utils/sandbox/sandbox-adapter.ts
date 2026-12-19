@@ -26,10 +26,19 @@ import {
 } from '@anthropic-ai/sandbox-runtime'
 import { checkLinuxDependencies } from '@anthropic-ai/sandbox-runtime/dist/sandbox/linux-sandbox-utils.js'
 import { execFileSync } from 'child_process'
-import { existsSync, mkdirSync, realpathSync, rmSync, statSync } from 'fs'
+import {
+  accessSync,
+  constants as fsConstants,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  statSync,
+} from 'fs'
 import { readFile, writeFile } from 'fs/promises'
 import { memoize } from 'lodash-es'
-import { userInfo } from 'os'
+import { homedir, userInfo } from 'os'
 import {
   basename,
   dirname,
@@ -53,7 +62,7 @@ import {
   extractEmbeddedBinary,
   readableEmbeddedSource,
 } from '../embeddedRipgrep.js'
-import { quote } from '../bash/shellQuote.js'
+import { quote, tryParseShellCommand } from '../bash/shellQuote.js'
 import { execFileNoThrow } from '../execFileNoThrow.js'
 import { expandPath } from '../path.js'
 import { getPlatform, type Platform } from '../platform.js'
@@ -298,6 +307,107 @@ function repoNetworkKeysSet(keys: readonly string[]): string[] {
 }
 
 /**
+ * Check if only managed excludedCommands should be honored (official 2.1.341).
+ */
+export function shouldAllowManagedExcludedCommandsOnly(): boolean {
+  return (
+    getSettingsForSource('policySettings')?.sandbox
+      ?.allowManagedExcludedCommandsOnly === true
+  )
+}
+
+const LINUX_SYSTEM_BIN_DIRS = [
+  '/usr/bin',
+  '/bin',
+  '/usr/sbin',
+  '/sbin',
+] as const
+
+/**
+ * Official 2.1.341: on Linux/WSL, prefer system-installed bwrap/socat over
+ * user-writable PATH entries unless managed policySettings overrides the path.
+ */
+export function resolveLinuxSandboxBinary(
+  name: 'bwrap' | 'socat',
+  managedOverride: string | undefined,
+  systemDirs: readonly string[] = LINUX_SYSTEM_BIN_DIRS,
+): string | undefined {
+  if (managedOverride) return managedOverride
+  const platform = getPlatform()
+  if (platform !== 'linux' && platform !== 'wsl') return undefined
+  for (const dir of systemDirs) {
+    const candidate = posix.join(dir, name)
+    try {
+      // eslint-disable-next-line custom-rules/no-sync-fs -- sync sandbox config resolution
+      accessSync(candidate, fsConstants.X_OK)
+      // eslint-disable-next-line custom-rules/no-sync-fs -- sync sandbox config resolution
+      if (statSync(candidate).isFile()) return candidate
+    } catch {
+      // Try next system directory
+    }
+  }
+  return undefined
+}
+
+/**
+ * Local SSH, cloud, and identity credential paths hidden by the default
+ * `sandbox.credentials.preset` on macOS and Linux/WSL (official 2.1.346).
+ * Users/admins may re-open individual paths via `sandbox.filesystem.allowRead`
+ * or disable the preset in trusted settings via `sandbox.credentials.preset: "none"`.
+ */
+export const DEFAULT_CREDENTIAL_PRESET_RELATIVE_PATHS = [
+  '.ssh',
+  '.aws',
+  '.okta',
+  '.gnupg',
+  '.kube',
+  '.azure',
+  '.config/gcloud',
+  '.config/gh',
+  '.docker/config.json',
+  '.git-credentials',
+  '.netrc',
+] as const
+
+export function isCredentialPresetEnabled(): boolean {
+  const platform = getPlatform()
+  if (platform === 'windows') return false
+  return trustedSandboxValue(sb => sb.credentials?.preset) !== 'none'
+}
+
+export function getCredentialPresetDenyReadPaths(): string[] {
+  if (!isCredentialPresetEnabled()) return []
+  const home = process.env.HOME || homedir()
+  if (!home) return []
+  return DEFAULT_CREDENTIAL_PRESET_RELATIVE_PATHS.map(rel => resolve(home, rel))
+}
+
+export function isAllowNewRepositoriesEnabled(
+  settings: SettingsJson = getSettings_DEPRECATED(),
+): boolean {
+  if (settings.sandbox?.allowNewRepositories === false) return false
+  if (isSandboxMandated()) {
+    return trustedSandboxValue(sb => sb.allowNewRepositories) === true
+  }
+  return (
+    trustedSandboxValue(sb => sb.allowNewRepositories) === true ||
+    settings.sandbox?.allowNewRepositories === true
+  )
+}
+
+function sanitizeLocalPorts(ports: readonly number[] | undefined): number[] | undefined {
+  if (!ports || ports.length === 0) return undefined
+  const valid = [
+    ...new Set(
+      ports.filter(
+        p => Number.isInteger(p) && p >= 1 && p <= 65535,
+      ),
+    ),
+  ]
+  return valid.length > 0 ? valid : undefined
+}
+
+/**
  * Socket, binding and proxy-port allowances. A mandated sandbox takes them
  * only from trusted sources; a trusted network filter only pins the proxy
  * ports.
@@ -312,13 +422,19 @@ function networkAllowances(
   | 'allowMachLookup'
   | 'httpProxyPort'
   | 'socksProxyPort'
-> {
+> & { allowLocalPorts?: number[] } {
   const mandated = isSandboxMandated()
+  const allLocalPorts = sanitizeLocalPorts(
+    SETTING_SOURCES.filter(isSettingSourceEnabled).flatMap(
+      s => getSettingsForSource(s)?.sandbox?.network?.allowLocalPorts ?? [],
+    ),
+  ) ?? sanitizeLocalPorts(network?.allowLocalPorts)
   if (!mandated && !hasTrustedNetworkFilter()) {
     return {
       allowUnixSockets: network?.allowUnixSockets,
       allowAllUnixSockets: network?.allowAllUnixSockets,
       allowLocalBinding: network?.allowLocalBinding,
+      allowLocalPorts: allLocalPorts,
       allowMachLookup: network?.allowMachLookup,
       httpProxyPort: network?.httpProxyPort,
       socksProxyPort: network?.socksProxyPort,
@@ -332,6 +448,7 @@ function networkAllowances(
             'allowUnixSockets',
             'allowAllUnixSockets',
             'allowLocalBinding',
+            'allowLocalPorts',
             'allowMachLookup',
             'httpProxyPort',
             'socksProxyPort',
@@ -360,6 +477,7 @@ function networkAllowances(
       allowUnixSockets: network?.allowUnixSockets,
       allowAllUnixSockets: network?.allowAllUnixSockets,
       allowLocalBinding: network?.allowLocalBinding,
+      allowLocalPorts: allLocalPorts,
       allowMachLookup: network?.allowMachLookup,
       ...ports,
     }
@@ -371,6 +489,9 @@ function networkAllowances(
   ) => (merged === false ? false : trustedSandboxValue(pick))
   const sockets = trustedSandboxList(sb => sb.network?.allowUnixSockets)
   const mach = trustedSandboxList(sb => sb.network?.allowMachLookup)
+  const localPorts = sanitizeLocalPorts(
+    trustedSandboxList(sb => sb.network?.allowLocalPorts),
+  )
   return {
     allowUnixSockets: sockets.length > 0 ? sockets : undefined,
     allowAllUnixSockets: trustedFlag(
@@ -381,6 +502,7 @@ function networkAllowances(
       network?.allowLocalBinding,
       sb => sb.network?.allowLocalBinding,
     ),
+    allowLocalPorts: localPorts,
     allowMachLookup: mach.length > 0 ? mach : undefined,
     ...ports,
   }
@@ -407,7 +529,7 @@ export function getConfiguredFilesystemGrants(): {
   const allowWrite: FilesystemGrant[] = []
   const allowRead: FilesystemGrant[] = []
   const repoAllowRead: FilesystemGrant[] = []
-  const trustedDenyRead: string[] = []
+  const trustedDenyRead: string[] = [...getCredentialPresetDenyReadPaths()]
   for (const source of SETTING_SOURCES.filter(isSettingSourceEnabled)) {
     const fs = getSettingsForSource(source)?.sandbox?.filesystem
     if (!fs) continue
@@ -525,7 +647,7 @@ export function convertToSandboxRuntimeConfig(
     }
   }
   const denyWrite: string[] = []
-  const denyRead: string[] = []
+  const denyRead: string[] = [...getCredentialPresetDenyReadPaths()]
   const allowRead: string[] = []
 
   // Always deny writes to settings.json files to prevent sandbox escape
@@ -716,16 +838,27 @@ export function convertToSandboxRuntimeConfig(
   const hasCredentials =
     credentialFiles.length > 0 || credentialEnvVars.length > 0
 
+  const { allowLocalPorts: _allowLocalPorts, ...runtimeNetworkAllowances } =
+    networkAllowances(settings.sandbox?.network)
+  const resolvedBwrapPath = resolveLinuxSandboxBinary(
+    'bwrap',
+    policySandbox?.bwrapPath,
+  )
+  const resolvedSocatPath = resolveLinuxSandboxBinary(
+    'socat',
+    policySandbox?.socatPath,
+  )
+
   return {
     network: {
       allowedDomains,
       deniedDomains,
-      ...networkAllowances(settings.sandbox?.network),
+      ...runtimeNetworkAllowances,
       strictAllowlist: trustedSandboxValue(sb => sb.network?.strictAllowlist),
       tlsTerminate: trustedSandboxValue(sb => sb.network?.tlsTerminate),
     },
     filesystem: {
-      denyRead,
+      denyRead: [...new Set(denyRead)],
       allowRead,
       allowWrite,
       denyWrite:
@@ -756,8 +889,8 @@ export function convertToSandboxRuntimeConfig(
       settings.sandbox?.enableWeakerNetworkIsolation,
     allowAppleEvents: settings.sandbox?.allowAppleEvents,
     ripgrep: ripgrepConfig,
-    bwrapPath: policySandbox?.bwrapPath,
-    socatPath: policySandbox?.socatPath,
+    bwrapPath: resolvedBwrapPath,
+    socatPath: resolvedSocatPath,
     ...((getPlatform() === 'linux' || getPlatform() === 'wsl') &&
       getApplySeccompPath() && {
         seccomp: { applyPath: getApplySeccompPath()! },
@@ -920,8 +1053,9 @@ const checkDependencies = memoize((): SandboxDependencyCheck => {
     command: rgPath,
     args: rgArgs,
   })
-  const { bwrapPath, socatPath } =
-    getSettingsForSource('policySettings')?.sandbox ?? {}
+  const policySandbox = getSettingsForSource('policySettings')?.sandbox
+  const bwrapPath = resolveLinuxSandboxBinary('bwrap', policySandbox?.bwrapPath)
+  const socatPath = resolveLinuxSandboxBinary('socat', policySandbox?.socatPath)
   const platform = getPlatform()
   const applyPath = getApplySeccompPath()
   if (
@@ -1278,6 +1412,12 @@ async function setSandboxSettings(options: {
  * Get excluded commands (commands that should not be sandboxed)
  */
 function getExcludedCommands(): string[] {
+  if (shouldAllowManagedExcludedCommandsOnly()) {
+    return [
+      ...(getSettingsForSource('policySettings')?.sandbox?.excludedCommands ??
+        []),
+    ]
+  }
   const settings = getSettings_DEPRECATED()
   const excluded = settings?.sandbox?.excludedCommands ?? []
   // Under an admin-locked sandbox the repo's own settings cannot exempt commands.
@@ -1324,6 +1464,219 @@ export async function withMacosTrustBundle(wrapped: string, dir: string): Promis
   return `CURL_CA_BUNDLE=${q} SSL_CERT_FILE=${q} ${wrapped}`
 }
 
+function escapeSbplRegexLiteral(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function tryRealpath(p: string): string {
+  try {
+    // eslint-disable-next-line custom-rules/no-sync-fs -- sync sandbox profile generation
+    return realpathSync(p)
+  } catch {
+    return resolve(p)
+  }
+}
+
+function collectPreexistingGitDirs(rootDir: string, maxDepth = 3): string[] {
+  const found = new Set<string>()
+  const walk = (dir: string, depth: number) => {
+    const dotGit = join(dir, '.git')
+    try {
+      // eslint-disable-next-line custom-rules/no-sync-fs -- sync sandbox profile generation
+      if (existsSync(dotGit)) {
+        found.add(tryRealpath(dotGit))
+        found.add(resolve(dotGit))
+      }
+    } catch {
+      // ignore unreadable entry
+    }
+    if (depth >= maxDepth) return
+    let entries
+    try {
+      // eslint-disable-next-line custom-rules/no-sync-fs -- sync sandbox profile generation
+      entries = readdirSync(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const ent of entries) {
+      if (
+        !ent.isDirectory() ||
+        ent.name === '.git' ||
+        ent.name === 'node_modules' ||
+        ent.name === 'target' ||
+        ent.name === 'dist'
+      ) {
+        continue
+      }
+      walk(join(dir, ent.name), depth + 1)
+    }
+  }
+  walk(rootDir, 0)
+  return [...found]
+}
+
+export function buildMacosSeatbeltProfileAdditions(options: {
+  allowLocalPorts?: readonly number[]
+  allowNewRepositories?: boolean
+  roots?: readonly string[]
+  extraExistingGitDirs?: readonly string[]
+}): string {
+  const lines: string[] = []
+  const ports = sanitizeLocalPorts(options.allowLocalPorts)
+  if (ports && ports.length > 0) {
+    lines.push('; allowLocalPorts (official 2.1.352)')
+    for (const port of ports) {
+      lines.push(`(allow network-outbound (remote ip "localhost:${port}"))`)
+    }
+  }
+
+  if (options.allowNewRepositories && options.roots && options.roots.length > 0) {
+    lines.push('; allowNewRepositories (official 2.1.346)')
+    const canonicalRoots = [
+      ...new Set(options.roots.flatMap(r => [resolve(r), tryRealpath(r)])),
+    ]
+    const existingGitDirs = new Set<string>(
+      (options.extraExistingGitDirs ?? []).flatMap(g => [
+        resolve(g),
+        tryRealpath(g),
+      ]),
+    )
+    for (const root of canonicalRoots) {
+      for (const g of collectPreexistingGitDirs(root)) {
+        existingGitDirs.add(g)
+      }
+    }
+
+    for (const root of canonicalRoots) {
+      const escapedRoot = escapeSbplRegexLiteral(root.replace(/\/+$/, ''))
+      const rootHasGit =
+        existingGitDirs.has(join(root, '.git')) ||
+        existingGitDirs.has(tryRealpath(join(root, '.git')))
+      const newGitPattern = rootHasGit
+        ? `^${escapedRoot}/.+\\.git(/|$)`
+        : `^${escapedRoot}/(\\.git|.+/\\.git)(/|$)`
+      lines.push(
+        '(allow file-write* file-write-create file-write-unlink',
+        `  (regex ${JSON.stringify(newGitPattern)}))`,
+      )
+      // Keep active non-.sample hook scripts denied even inside newly created .git/hooks
+      const anyHooksChild = `^${escapedRoot}/(\\.git|.+/\\.git)/hooks/.+$`
+      const sampleHookOnly = `^${escapedRoot}/(\\.git|.+/\\.git)/hooks/[^/]+\\.sample$`
+      lines.push(
+        '(deny file-write* file-write-create file-write-unlink',
+        '  (require-all',
+        `    (regex ${JSON.stringify(anyHooksChild)})`,
+        `    (require-not (regex ${JSON.stringify(sampleHookOnly)}))))`,
+      )
+    }
+
+    // Re-lock every preexisting .git/hooks and .git/config so existing repos remain immutable
+    for (const gitDir of existingGitDirs) {
+      const cleanGit = gitDir.replace(/\/+$/, '')
+      const escapedGit = escapeSbplRegexLiteral(cleanGit)
+      lines.push(
+        '(deny file-write* file-write-create file-write-unlink',
+        `  (subpath ${JSON.stringify(`${cleanGit}/hooks`)})`,
+        `  (literal ${JSON.stringify(`${cleanGit}/config`)})`,
+        `  (regex ${JSON.stringify(`^${escapedGit}/config\\.lock.*$`)}))`,
+      )
+    }
+  }
+
+  return lines.join('\n')
+}
+
+export function withMacosSeatbeltEnhancements(
+  wrapped: string,
+  additions: string,
+): string {
+  if (!additions) return wrapped
+  const parsed = tryParseShellCommand(wrapped)
+  if (!parsed.success || !parsed.tokens.every(t => typeof t === 'string')) {
+    return wrapped
+  }
+  const tokens = [...(parsed.tokens as string[])]
+  const sbIdx = tokens.findIndex(
+    (tok, i) =>
+      (tok === 'sandbox-exec' || tok.endsWith('/sandbox-exec')) &&
+      tokens[i + 1] === '-p' &&
+      typeof tokens[i + 2] === 'string',
+  )
+  if (sbIdx === -1) return wrapped
+  tokens[sbIdx + 2] = `${tokens[sbIdx + 2]}\n${additions}`
+  return quote(tokens)
+}
+
+/**
+ * Official 2.1.345: on Linux/WSL, remount hidden `denyRead` tmpfs directories
+ * (such as `~/.ssh`, `~/.aws`, `~/.okta`) read-only after any `allowRead` /
+ * `allowWrite` carve-outs so writes inside hidden credential directories error
+ * with EROFS instead of silently succeeding into ephemeral tmpfs and vanishing.
+ */
+export function withLinuxReadOnlyDenyTmpfs(
+  wrapped: string,
+  denyReadPaths: readonly string[],
+  allowWritePaths: readonly string[] = [],
+): string {
+  if (denyReadPaths.length === 0) return wrapped
+  const parsed = tryParseShellCommand(wrapped)
+  if (!parsed.success || !parsed.tokens.every(t => typeof t === 'string')) {
+    return wrapped
+  }
+  const tokens = parsed.tokens as string[]
+  const first = tokens[0]
+  if (!first || !(first === 'bwrap' || first.endsWith('/bwrap'))) {
+    return wrapped
+  }
+
+  const writableSet = new Set(
+    allowWritePaths.flatMap(p => {
+      const resolved = resolve(getCwdState(), p)
+      return [p, resolved, tryRealpath(resolved)]
+    }),
+  )
+  const denySet = new Set(
+    denyReadPaths
+      .flatMap(p => [p, resolve(p), tryRealpath(p)])
+      .filter(p => !writableSet.has(p)),
+  )
+  if (denySet.size === 0) return wrapped
+
+  const out: string[] = []
+  let changed = false
+  let i = 0
+  while (i < tokens.length) {
+    const tok = tokens[i]!
+    if (tok === '--') {
+      out.push(...tokens.slice(i))
+      break
+    }
+    if (tok === '--tmpfs' && i + 1 < tokens.length && denySet.has(tokens[i + 1]!)) {
+      const landing = tokens[i + 1]!
+      out.push(tok, landing)
+      i += 2
+      // Keep any carve-out binds under `landing/...` before `--remount-ro landing`
+      while (
+        i + 2 < tokens.length &&
+        (tokens[i] === '--bind' || tokens[i] === '--ro-bind') &&
+        (tokens[i + 2] === landing || tokens[i + 2]!.startsWith(`${landing}/`))
+      ) {
+        out.push(tokens[i]!, tokens[i + 1]!, tokens[i + 2]!)
+        i += 3
+      }
+      if (!(tokens[i] === '--remount-ro' && tokens[i + 1] === landing)) {
+        out.push('--remount-ro', landing)
+        changed = true
+      }
+      continue
+    }
+    out.push(tok)
+    i++
+  }
+
+  return changed ? quote(out) : wrapped
+}
+
 /**
  * Wrap command with sandbox, optionally specifying the shell to use
  */
@@ -1349,16 +1702,58 @@ async function wrapWithSandbox(
     process.env.CLAUDE_CODE_TMPDIR || '/tmp',
     getClaudeTempDirName(),
   )
-  const wrapped = await BaseSandboxManager.wrapWithSandbox(
+  let wrapped = await BaseSandboxManager.wrapWithSandbox(
     command,
     binShell,
     customConfig,
     abortSignal,
     options,
   )
-  return wrapped === command
-    ? wrapped
-    : withMacosTrustBundle(wrapped, process.env.CLAUDE_TMPDIR)
+  if (wrapped === command) {
+    return wrapped
+  }
+  const platform = getPlatform()
+  if (platform === 'macos') {
+    const settings = getSettings_DEPRECATED()
+    const allowances = getConfiguredNetworkAllowances()
+    const allowNewRepos = isAllowNewRepositoriesEnabled(settings)
+    if (
+      (allowances.allowLocalPorts?.length ?? 0) > 0 ||
+      allowNewRepos
+    ) {
+      const roots = [
+        getCwdState(),
+        getOriginalCwd(),
+        ...(settings.permissions?.additionalDirectories ?? []),
+        ...getAdditionalDirectoriesForClaudeMd(),
+        ...getConfiguredFilesystemGrants().allowWrite.map(g => g.path),
+      ]
+      const extraExistingGitDirs = worktreeMainRepoPath
+        ? [join(worktreeMainRepoPath, '.git')]
+        : []
+      wrapped = withMacosSeatbeltEnhancements(
+        wrapped,
+        buildMacosSeatbeltProfileAdditions({
+          allowLocalPorts: allowances.allowLocalPorts,
+          allowNewRepositories: allowNewRepos,
+          roots,
+          extraExistingGitDirs,
+        }),
+      )
+    }
+    return withMacosTrustBundle(wrapped, process.env.CLAUDE_TMPDIR)
+  }
+  if (platform === 'linux' || platform === 'wsl') {
+    const runtimeCfg = convertToSandboxRuntimeConfig(getSettings_DEPRECATED())
+    const toPathString = (e: string | { path: string }) =>
+      typeof e === 'string' ? e : e.path
+    return withLinuxReadOnlyDenyTmpfs(
+      wrapped,
+      runtimeCfg.filesystem.denyRead.map(toPathString),
+      runtimeCfg.filesystem.allowWrite.map(toPathString),
+    )
+  }
+  return wrapped
 }
 
 /**
@@ -1582,6 +1977,31 @@ export function addToExcludedCommands(
 // Export interface and implementation
 // ============================================================================
 
+const NODE_DIRECT_NET_ERROR_RE =
+  /fetch failed|ECONNREFUSED|ENETUNREACH|EHOSTUNREACH|ERR_SOCKET_CONNECTION_TIMEOUT|ConnectTimeoutError|UND_ERR_CONNECT_TIMEOUT|(?:connect|socket).*(?:EACCES|EPERM)/i
+
+export function annotateStderrWithSandboxFailures(
+  command: string,
+  stderr: string,
+): string {
+  const annotated = BaseSandboxManager.annotateStderrWithSandboxFailures(
+    command,
+    stderr,
+  )
+  if (
+    !stderr ||
+    !/\bnode\b/.test(command) ||
+    /\bNODE_USE_ENV_PROXY\s*=\s*['"]?1\b/.test(command) ||
+    !NODE_DIRECT_NET_ERROR_RE.test(stderr)
+  ) {
+    return annotated
+  }
+  const hint =
+    'Hint: Node.js built-in fetch/https ignores HTTP_PROXY/HTTPS_PROXY inside the sandbox by default. Retry with NODE_USE_ENV_PROXY=1 if the target domain is allowed.'
+  if (annotated.includes('NODE_USE_ENV_PROXY=1')) return annotated
+  return `${annotated}\n${hint}`
+}
+
 export interface ISandboxManager {
   initialize(
     sandboxAskCallback?: SandboxAskCallback,
@@ -1688,8 +2108,7 @@ export const SandboxManager: ISandboxManager = {
     BaseSandboxManager.registerCommandNetworkLists(commandId, lists),
   unregisterCommandNetworkLists: commandId =>
     BaseSandboxManager.unregisterCommandNetworkLists(commandId),
-  annotateStderrWithSandboxFailures:
-    BaseSandboxManager.annotateStderrWithSandboxFailures,
+  annotateStderrWithSandboxFailures,
   cleanupAfterCommand: (): void => {
     BaseSandboxManager.cleanupAfterCommand()
     scrubBareGitRepoFiles()

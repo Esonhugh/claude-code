@@ -41,9 +41,11 @@ if (process.env[childFlag] !== '1') {
   } = await import(
     '../../bootstrap/state.js'
   )
-  const { SandboxManager, convertToSandboxRuntimeConfig } = await import(
-    './sandbox-adapter.js'
-  )
+  const {
+    SandboxManager,
+    convertToSandboxRuntimeConfig,
+    resolveLinuxSandboxBinary,
+  } = await import('./sandbox-adapter.js')
 
   const project = mkdtempSync(join(tmpdir(), 'cc-sandbox-adapter-'))
   setOriginalCwd(project)
@@ -242,7 +244,9 @@ if (process.env[childFlag] !== '1') {
       expect(loose.filesystem.disabled).toBe(true)
       expect(loose.network.allowedDomains).toEqual(['repo.example'])
       expect(loose.credentials).toBeUndefined()
-      expect(loose.bwrapPath).toBeUndefined()
+      expect(loose.bwrapPath).toBe(
+        resolveLinuxSandboxBinary('bwrap', undefined),
+      )
 
       set({
         userSettings: { filesystem: { disabled: true } },
