@@ -366,6 +366,23 @@ async function* runClassicToolHooks(
         } else {
           answer.updatedInput = checked.input
           checkedClassicRewrites.add(checked.input)
+          if (sourceScope === 'managed' && managedPass) {
+            const strippedManagedInput = {
+              ...checked.input,
+              tool: input.tool,
+              tool_use_id: input.tool_use_id,
+            }
+            managedPass.equivalentInputs = [
+              ...(managedPass.equivalentInputs ?? []),
+              strippedManagedInput,
+            ]
+            if (managedPass.result) {
+              managedPass.result = {
+                ...managedPass.result,
+                updatedInput: checked.input,
+              }
+            }
+          }
         }
       }
       const folded: AggregatedHookResult = {

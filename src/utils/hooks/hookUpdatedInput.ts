@@ -20,6 +20,28 @@ function isUnknownKeysIssue(issue: { code: string }): boolean {
 }
 
 // Copy-on-write removal of the keys zod reported as unrecognized.
+export function stripUnrecognizedSchemaKeys(
+  schema: Tool['inputSchema'],
+  input: Record<string, unknown>,
+): { parsed: ReturnType<Tool['inputSchema']['safeParse']>; stripped: Record<string, unknown> } {
+  let current = input
+  let parsed = schema.safeParse(current)
+  let rounds = 0
+  while (
+    !parsed.success &&
+    rounds++ < 5 &&
+    parsed.error.issues.length > 0 &&
+    parsed.error.issues.every(isUnknownKeysIssue)
+  ) {
+    current = dropUnknownKeys(
+      current,
+      parsed.error.issues as unknown as UnknownKeysIssue[],
+    )
+    parsed = schema.safeParse(current)
+  }
+  return { parsed, stripped: current }
+}
+
 function dropUnknownKeys(
   input: Record<string, unknown>,
   issues: UnknownKeysIssue[],
@@ -81,17 +103,7 @@ export async function checkHookUpdatedInput(
     },
   })
 
-  let parsed = tool.inputSchema.safeParse(updatedInput)
-  if (!parsed.success) {
-    const unknownKeys = parsed.error.issues.filter(isUnknownKeysIssue)
-    if (unknownKeys.length === parsed.error.issues.length)
-      parsed = tool.inputSchema.safeParse(
-        dropUnknownKeys(
-          updatedInput,
-          unknownKeys as unknown as UnknownKeysIssue[],
-        ),
-      )
-  }
+  const { parsed } = stripUnrecognizedSchemaKeys(tool.inputSchema, updatedInput)
   if (!parsed.success) {
     const otherIssues = parsed.error.issues.filter(i => !isUnknownKeysIssue(i))
     const issues = otherIssues.length ? otherIssues : parsed.error.issues

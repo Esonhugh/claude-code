@@ -56,6 +56,7 @@ export const HOOK_EVENTS = [
   'FileChanged',
   'DirectoryAdded',
   'MessageDisplay',
+  'Interrupt',
 ] as const
 
 export const EXIT_REASONS = [

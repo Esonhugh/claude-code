@@ -82,6 +82,7 @@ import {
   TelemetrySafeError_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
 } from '../../utils/errors.js'
 import { executePermissionDeniedHooks } from '../../utils/hooks.js'
+import { stripUnrecognizedSchemaKeys } from '../../utils/hooks/hookUpdatedInput.js'
 import { getDenyRuleForTool } from '../../utils/permissions/permissions.js'
 import { logError } from '../../utils/log.js'
 import {
@@ -1183,7 +1184,11 @@ async function checkPermissionsAndCallTool(
 ): Promise<MessageUpdateLazy[]> {
   // Validate input types with zod (surprisingly, the model is not great at generating valid input)
   const coerced = tool.coerceInput?.(input) ?? null
-  const parsedInput = tool.inputSchema.safeParse(coerced?.input ?? input)
+  const candidateInput = coerced?.input ?? input
+  const parsedInput =
+    managedPass?.result?.updatedInput !== undefined && !tool.isMcp
+      ? stripUnrecognizedSchemaKeys(tool.inputSchema, candidateInput).parsed
+      : tool.inputSchema.safeParse(candidateInput)
   if (!parsedInput.success) {
     let errorContent = formatZodValidationError(tool.name, parsedInput.error)
 
@@ -1796,9 +1801,11 @@ async function checkPermissionsAndCallTool(
     permissionDecision.updatedInput !== undefined &&
     Object.keys(permissionDecision.updatedInput).length > 0
   ) {
-    const parsedUpdate = tool.inputSchema.safeParse(
-      permissionDecision.updatedInput,
-    )
+    const { parsed: parsedUpdate, stripped: strippedUpdate } =
+      stripUnrecognizedSchemaKeys(
+        tool.inputSchema,
+        permissionDecision.updatedInput,
+      )
     const issues = parsedUpdate.success
       ? []
       : parsedUpdate.error.issues.filter(
@@ -1833,7 +1840,9 @@ async function checkPermissionsAndCallTool(
       })
       return resultingMessages
     }
-    processedInput = permissionDecision.updatedInput
+    processedInput = parsedUpdate.success
+      ? (parsedUpdate.data as Record<string, unknown>)
+      : strippedUpdate
   }
 
   // Prepare tool parameters for logging in tool_result event.
