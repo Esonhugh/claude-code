@@ -139,6 +139,7 @@ import { getFeatureValue_CACHED_MAY_BE_STALE } from './services/analytics/growth
 import { SLEEP_TOOL_NAME } from './tools/SleepTool/prompt.js'
 import { executePostSamplingHooks } from './utils/hooks/postSamplingHooks.js'
 import {
+  executeInterruptHooks,
   executePostToolBatchHooks,
   executeStopFailureHooks,
 } from './utils/hooks.js'
@@ -1907,6 +1908,14 @@ async function* queryLoop(
         }
       }
 
+      if (!toolUseContext.agentId) {
+        await executeInterruptHooks({
+          abortReason: toolUseContext.abortController.signal.reason,
+          duringToolUse: false,
+          toolUseContext,
+        })
+      }
+
       // Skip the interruption message for submit-interrupts — the queued
       // user message that follows provides sufficient context.
       if (!['interrupt', 'turn-abort'].includes(toolUseContext.abortController.signal.reason)) {
@@ -2566,6 +2575,13 @@ async function* queryLoop(
         } catch {
           // Failures are silent — this is dogfooding cleanup, not critical path
         }
+      }
+      if (!toolUseContext.agentId) {
+        await executeInterruptHooks({
+          abortReason: toolUseContext.abortController.signal.reason,
+          duringToolUse: true,
+          toolUseContext,
+        })
       }
       // Skip the interruption message for submit-interrupts — the queued
       // user message that follows provides sufficient context.

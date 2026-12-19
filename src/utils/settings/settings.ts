@@ -953,6 +953,7 @@ export function getManagedSettingsKeysForLogging(
       'TeammateIdle',
       'TaskCreated',
       'TaskCompleted',
+      'Interrupt',
     ]),
   }
 

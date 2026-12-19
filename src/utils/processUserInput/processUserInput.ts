@@ -45,6 +45,7 @@ import {
 import type { PastedContent } from '../config.js'
 import type { EffortValue } from '../effort.js'
 import { toArray } from '../generators.js'
+import type { UserPromptSubmitAttachment } from '../../entrypoints/agentSdkTypes.js'
 import {
   executeUserPromptSubmitHooks,
   getUserPromptSubmitHookBlockingMessage,
@@ -565,6 +566,66 @@ export async function processUserInput({
     }
   }
 
+function extractUserPromptSubmitAttachments(
+  content:
+    | string
+    | readonly { type: string; source?: unknown; title?: unknown }[],
+  pastedContents?: Record<number, PastedContent>,
+): UserPromptSubmitAttachment[] | undefined {
+  const attachments: UserPromptSubmitAttachment[] = []
+  if (Array.isArray(content)) {
+    for (const block of content) {
+      if (block.type !== 'image' && block.type !== 'document') continue
+      const source = block.source
+      const mediaType =
+        source &&
+        typeof source === 'object' &&
+        'media_type' in source &&
+        typeof source.media_type === 'string'
+          ? source.media_type
+          : undefined
+      const title =
+        block.type === 'document' &&
+        'title' in block &&
+        typeof block.title === 'string' &&
+        block.title
+          ? block.title
+          : undefined
+      attachments.push({
+        type: block.type as 'image' | 'document',
+        ...(mediaType ? { media_type: mediaType } : {}),
+        ...(title ? { filename: title } : {}),
+      })
+    }
+  }
+  const pastedImages = Object.values(pastedContents ?? {}).filter(
+    isValidImagePaste,
+  )
+  const imageSlots: UserPromptSubmitAttachment[] = attachments.filter(
+    a => a.type === 'image',
+  )
+  if (imageSlots.length === 0 && pastedImages.length > 0) {
+    for (const img of pastedImages) {
+      attachments.push({
+        type: 'image',
+        ...(img.mediaType ? { media_type: img.mediaType } : {}),
+        ...(img.filename ? { filename: img.filename } : {}),
+        ...(img.sourcePath ? { file_path: img.sourcePath } : {}),
+      })
+    }
+  } else {
+    for (let i = 0; i < pastedImages.length; i++) {
+      const slot = imageSlots[imageSlots.length - pastedImages.length + i]
+      const img = pastedImages[i]
+      if (!slot || !img) continue
+      if (img.filename) slot.filename = img.filename
+      if (img.sourcePath) slot.file_path = img.sourcePath
+      if (!slot.media_type && img.mediaType) slot.media_type = img.mediaType
+    }
+  }
+  return attachments.length > 0 ? attachments : undefined
+}
+
   async function runClassicHooks(
     result: ProcessUserInputBaseResult,
     inputMessage: string,
@@ -572,11 +633,23 @@ export async function processUserInput({
     // Execute UserPromptSubmit hooks and handle blocking
     queryCheckpoint('query_hooks_start')
 
+    const submittedUserMsg = result.messages.find(m => m.type === 'user')
+    const hookAttachments = extractUserPromptSubmitAttachments(
+      submittedUserMsg?.type === 'user'
+        ? submittedUserMsg.message.content
+        : input,
+      promptSubmitMetadata?.origin.kind === 'plugin'
+        ? undefined
+        : pastedContents,
+    )
+
     for await (const hookResult of executeUserPromptSubmitHooks(
       inputMessage,
       appState.toolPermissionContext.mode,
       context,
       context.requestPrompt,
+      undefined,
+      hookAttachments,
     )) {
       // We only care about the result
       // @ts-ignore - recovered code

@@ -130,6 +130,7 @@ function fixture() {
     getOriginalCwd: () => home,
     getMainThreadAgentType: () => undefined,
     getPromptId: () => null,
+    getSdkBetas: () => [],
     getSessionCronTasks: () => crons,
     getIsNonInteractiveSession: () => !controls.interactive,
     getHasStreamingInput: () => controls.streamingInput,
@@ -339,6 +340,7 @@ function fixture() {
     },
     './cwd.js': { getCwd: () => home },
     './sessionEnvironment.js': {
+      deduplicateHookEnvFile: async () => {},
       getHookEnvFilePath: async () => join(home, 'env'),
       invalidateSessionEnvCache: noop,
     },
@@ -380,6 +382,9 @@ function fixture() {
       convertEffortValueToLevel: (value: unknown) => String(value),
     },
     './model/model.js': { getMainLoopModel: () => 'main-model' },
+    './context.js': { getContextWindowForModel: () => 200_000 },
+    '../services/mcp/mcpStringUtils.js': require('../services/mcp/mcpStringUtils.js'),
+    './process.js': { writeToStderr: noop },
     './diagLogs.js': { logForDiagnosticsNoPII: noop },
     './stringUtils.js': { firstLineOf: (text: string) => text.split('\n')[0] },
     './permissions/permissionRuleParser.js': {

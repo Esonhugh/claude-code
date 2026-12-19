@@ -311,6 +311,15 @@ export const getHookEventMetadata = memoize(
         description:
           'Input to command is JSON with turn_id, message_id, index, final, and delta (the message text).\nOutput JSON with hookSpecificOutput containing displayContent to replace the delta on screen.\nDisplay-only: the stored message and what the model sees are untouched.\nExit code 0 - use hook response if provided\nOther exit codes - display the original delta',
       },
+      Interrupt: {
+        summary: 'When an active turn is interrupted',
+        description:
+          'Input to command is JSON with source ("user", "peer", or "system"), optional reason, and during_tool_use.\nExit code 0 - hook completes successfully\nOther exit codes - show stderr to user only',
+        matcherMetadata: {
+          fieldToMatch: 'source',
+          values: ['user', 'peer', 'system'],
+        },
+      },
     }
   },
   toolNames => toolNames.slice().sort().join(','),
@@ -355,6 +364,7 @@ export function groupHooksByEventAndMatcher(
     FileChanged: {},
     DirectoryAdded: {},
     MessageDisplay: {},
+    Interrupt: {},
   }
 
   const metadata = getHookEventMetadata(toolNames)
