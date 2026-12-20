@@ -9,6 +9,10 @@ import {
   teamColor,
   teammateEvent,
 } from '../agents'
+import {
+  normalizeCommandMarkdown,
+  parseCommandOutput,
+} from '../commandOutput'
 import { type DiffRow, patchFiles, toolDiff } from '../diff'
 import { baseName, splitMentions, tilde } from '../files'
 import type { MessageKey } from '../i18n'
@@ -21,6 +25,372 @@ import { firstPreviewUrl, WebPreviewContext } from '../webPreview'
 import type { Control } from './extShared'
 import { McpApp } from './McpApp'
 import { modColor, ModSite } from './Mods'
+
+function LocalCommandBody({
+  command,
+  text,
+  files,
+  t,
+}: {
+  command?: string
+  text: string
+  files: { open?: (path: string) => void; base?: string }
+  t: (key: MessageKey, vars?: Record<string, string>) => string
+}) {
+  const parsed = parseCommandOutput(text, command)
+  if (parsed?.kind === 'list-agents') {
+    return (
+      <div className="cmd-card" data-cmd="list-agents">
+        {parsed.self && (
+          <div className="cmd-self">
+            <span className="cmd-self-k">{t('cmdAgentsThisSession')}</span>
+            <code className="cmd-code">{parsed.self.name}</code>
+            <span className="cmd-ref">[{parsed.self.ref}]</span>
+            <span className="cmd-note">· {t('cmdAgentsThisSessionHint')}</span>
+          </div>
+        )}
+        {parsed.sections.map((section, idx) => {
+          const sectionTitle =
+            section.kind === 'subagents'
+              ? t('cmdAgentsSubagents')
+              : section.kind === 'teammates'
+                ? t('cmdAgentsTeammates')
+                : t('cmdAgentsPeers')
+          return (
+            <div key={idx} className="cmd-sec">
+              <div className="cmd-head">
+                <span className="cmd-title">
+                  {sectionTitle}
+                  <span className="cmd-count">{section.count}</span>
+                </span>
+              </div>
+              <div className="cmd-table-wrap">
+                <table className="cmd-table">
+                  <thead>
+                    <tr>
+                      <th>{t('cmdColStatus')}</th>
+                      <th>{section.kind === 'peers' ? t('cmdColSession') : t('cmdColName')}</th>
+                      <th>{section.kind === 'peers' ? t('cmdColDirectory') : t('cmdColType')}</th>
+                      <th className="num">{t('cmdColStarted')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {section.rows.map((row, r) => (
+                      <tr key={r}>
+                        <td className="nowrap">
+                          <span className={`cmd-pill ${row.tone}`}>{row.status}</span>
+                        </td>
+                        <td className="nowrap">
+                          {row.name ? <code className="cmd-code">{row.name}</code> : <span className="cmd-muted">—</span>}
+                        </td>
+                        {section.kind === 'peers' ? (
+                          <td className="path" title={row.detail}>
+                            {row.detail ? tilde(row.detail) : '—'}
+                          </td>
+                        ) : (
+                          <td>
+                            {row.detail ? <code className="cmd-code">{row.detail}</code> : <span className="cmd-muted">—</span>}
+                          </td>
+                        )}
+                        <td className="num">{row.started || '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {section.moreCount !== undefined && (
+                <div className="cmd-note">{t('cmdMoreNotShown', { n: String(section.moreCount) })}</div>
+              )}
+            </div>
+          )
+        })}
+        {parsed.emptyMessage && <div className="cmd-note">{parsed.emptyMessage}</div>}
+      </div>
+    )
+  }
+
+  if (parsed?.kind === 'skill-doctor') {
+    return (
+      <div className="cmd-card" data-cmd="skill-doctor">
+        <div className="cmd-head">
+          <span className="cmd-title">
+            {t('cmdSkillDoctorTitle')}
+            <span className="cmd-count">{parsed.rows.length}</span>
+          </span>
+        </div>
+        {parsed.rows.length === 0 ? (
+          <div className="cmd-note">{t('cmdSkillDoctorEmpty')}</div>
+        ) : (
+          <div className="cmd-table-wrap">
+            <table className="cmd-table">
+              <thead>
+                <tr>
+                  <th>{t('cmdColSkill')}</th>
+                  <th>{t('cmdColSource')}</th>
+                  <th className="num">{t('cmdColContext')}</th>
+                  <th className="num">{t('cmdColWeekTokens')}</th>
+                  <th className="num">{t('cmdColUses')}</th>
+                  <th className="num">{t('cmdColLastUsed')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {parsed.rows.map((row, r) => (
+                  <tr key={r}>
+                    <td className="nowrap">
+                      <code className="cmd-code">{row.name}</code>
+                    </td>
+                    <td className="nowrap cmd-muted">{row.source}</td>
+                    <td className="num">{row.context}</td>
+                    <td className="num">{row.weekTokens}</td>
+                    <td className="num">
+                      <span className={`cmd-pill ${row.unused ? 'warn' : 'ok'}`}>{row.uses}</span>
+                    </td>
+                    <td className="num cmd-muted">{row.lastUsed}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {parsed.legends.length > 0 && (
+          <div className="cmd-legends">
+            {parsed.legends.map((l, i) => (
+              <div key={i} className="cmd-note">
+                {l}
+              </div>
+            ))}
+          </div>
+        )}
+        {parsed.warnings.map((w, i) => (
+          <div key={i} className={`cmd-callout ${w.tone}`}>
+            {w.text}
+          </div>
+        ))}
+      </div>
+    )
+  }
+
+  if (parsed?.kind === 'cost') {
+    const hasWebSearch = parsed.models.some(m => m.webSearch !== undefined)
+    return (
+      <div className="cmd-card" data-cmd="cost">
+        {parsed.notice && <div className="cmd-note">{parsed.notice}</div>}
+        <div className="cmd-head">
+          <span className="cmd-title">{t('cmdCostTitle')}</span>
+        </div>
+        <div className="cmd-kv">
+          {parsed.summary.map((s, i) => (
+            <div key={i} className={`cmd-kv-item${s.wide ? ' wide' : ''}`}>
+              <span className="cmd-kv-k">{s.label}</span>
+              <span className="cmd-kv-v">{s.value}</span>
+            </div>
+          ))}
+        </div>
+        {parsed.models.length > 0 && (
+          <div className="cmd-sec">
+            <div className="cmd-head">
+              <span className="cmd-title">
+                {t('cmdCostByModel')}
+                <span className="cmd-count">{parsed.models.length}</span>
+              </span>
+            </div>
+            <div className="cmd-table-wrap">
+              <table className="cmd-table">
+                <thead>
+                  <tr>
+                    <th>{t('cmdColModel')}</th>
+                    <th className="num">{t('cmdColInput')}</th>
+                    <th className="num">{t('cmdColOutput')}</th>
+                    <th className="num">{t('cmdColCacheRead')}</th>
+                    <th className="num">{t('cmdColCacheWrite')}</th>
+                    {hasWebSearch && <th className="num">{t('cmdColWebSearch')}</th>}
+                    <th className="num">{t('cmdColCost')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {parsed.models.map((m, r) => (
+                    <tr key={r}>
+                      <td className="nowrap">
+                        <code className="cmd-code">{m.model}</code>
+                      </td>
+                      <td className="num">{m.input}</td>
+                      <td className="num">{m.output}</td>
+                      <td className="num">{m.cacheRead}</td>
+                      <td className="num">{m.cacheWrite}</td>
+                      {hasWebSearch && <td className="num">{m.webSearch ?? '—'}</td>}
+                      <td className="num">
+                        <strong>{m.cost}</strong>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  if (parsed?.kind === 'files') {
+    return (
+      <div className="cmd-card" data-cmd="files">
+        <div className="cmd-head">
+          <span className="cmd-title">
+            {t('cmdFilesTitle')}
+            <span className="cmd-count">{parsed.files.length}</span>
+          </span>
+        </div>
+        <div className="cmd-table-wrap">
+          <table className="cmd-table">
+            <thead>
+              <tr>
+                <th className="idx">#</th>
+                <th>{t('cmdColFile')}</th>
+                <th>{t('cmdColDirectory')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {parsed.files.map((f, i) => (
+                <tr key={i}>
+                  <td className="idx cmd-muted">{i + 1}</td>
+                  <td className="nowrap">
+                    {files.open ? (
+                      <button type="button" className="cmd-file-btn" onClick={() => files.open?.(f.path)}>
+                        <code className="cmd-code">{f.name}</code>
+                      </button>
+                    ) : (
+                      <code className="cmd-code">{f.name}</code>
+                    )}
+                  </td>
+                  <td className="path" title={f.dir}>
+                    {tilde(f.dir)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    )
+  }
+
+  if (parsed?.kind === 'config-usage') {
+    return (
+      <div className="cmd-card" data-cmd="config">
+        <div className="cmd-head">
+          <code className="cmd-code">{parsed.usage}</code>
+        </div>
+        <div className="cmd-table-wrap">
+          <table className="cmd-table">
+            <thead>
+              <tr>
+                <th>{t('cmdColKey')}</th>
+                <th>{t('cmdColValues')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {parsed.rows.map((r, i) => (
+                <tr key={i}>
+                  <td className="nowrap">
+                    <code className="cmd-code">{r.key}</code>
+                  </td>
+                  <td>
+                    <div className="cmd-chips">
+                      {r.values.map((v, j) => (
+                        <code key={j} className="cmd-code">
+                          {v}
+                        </code>
+                      ))}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    )
+  }
+
+  if (parsed?.kind === 'output-style') {
+    return (
+      <div className="cmd-card" data-cmd="output-style">
+        <div className="cmd-head">
+          <span className="cmd-title">{t('cmdOutputStyleTitle')}</span>
+          <span className="cmd-pill ok">{parsed.current}</span>
+        </div>
+        <div className="cmd-table-wrap">
+          <table className="cmd-table">
+            <thead>
+              <tr>
+                <th>{t('cmdColName')}</th>
+                <th>{t('cmdColStatus')}</th>
+                <th>{t('cmdColDescription')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {parsed.styles.map((s, i) => (
+                <tr key={i}>
+                  <td className="nowrap">
+                    <code className="cmd-code">{s.name}</code>
+                  </td>
+                  <td className="nowrap">
+                    {s.isCurrent ? (
+                      <span className="cmd-pill ok">{t('cmdOutputStyleCurrent')}</span>
+                    ) : (
+                      <span className="cmd-muted">—</span>
+                    )}
+                  </td>
+                  <td>{s.description ?? <span className="cmd-muted">—</span>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <div className="cmd-note">
+          <code className="cmd-code">{parsed.usage}</code>
+        </div>
+      </div>
+    )
+  }
+
+  if (parsed?.kind === 'reload-plugins') {
+    return (
+      <div className="cmd-card" data-cmd="reload-plugins">
+        <div className="cmd-head">
+          <span className="cmd-title">{t('cmdReloadedTitle')}</span>
+          {parsed.resolvedNote && <span className="cmd-pill ok">{parsed.resolvedNote}</span>}
+        </div>
+        <div className="cmd-kv cmd-kv-compact">
+          {parsed.items.map((it, i) => (
+            <div key={i} className="cmd-kv-item">
+              <span className="cmd-kv-v">{it.count}</span>
+              <span className="cmd-kv-k">{it.label}</span>
+            </div>
+          ))}
+        </div>
+        {parsed.warning && <div className="cmd-callout warn">{parsed.warning}</div>}
+      </div>
+    )
+  }
+
+  const { markdown, card } = normalizeCommandMarkdown(text, command)
+  if (card) {
+    return (
+      <div className="cmd-card">
+        <div className="md">
+          <Markdown filesBase={files.base} text={markdown} />
+        </div>
+      </div>
+    )
+  }
+  return (
+    <div className="md">
+      <Markdown filesBase={files.base} text={markdown} />
+    </div>
+  )
+}
 
 /** `claude-opus-5-5` → `Opus 5.5`; anything else is shown as is. */
 export function modelLabel(model: string | undefined): string | undefined {
@@ -929,21 +1299,24 @@ function MessageView({
         id={item.id}
         props={{ command: item.command ?? '', args: item.args ?? '', text: item.text, isErrored: item.isError === true }}
       >
-        {p => (
-          <div className={`msg local${item.isError ? ' err' : ''}`}>
-            <span className="rm" aria-hidden="true">
-              ⎿
-            </span>
-            {/* Like the TUI: stdout is Markdown (/release-notes), errors stay plain text. */}
-            {item.isError ? (
-              <span className="md">{stripAnsi(String(p.text))}</span>
-            ) : (
-              <div className="md">
-                <Markdown filesBase={files.base} text={stripAnsi(String(p.text))} />
-              </div>
-            )}
-          </div>
-        )}
+        {p => {
+          const errored = typeof p.isErrored === 'boolean' ? p.isErrored : Boolean(item.isError)
+          const rawText = stripAnsi(String(p.text))
+          const cmd = typeof p.command === 'string' && p.command ? p.command : item.command
+          return (
+            <div className={`msg local${errored ? ' err' : ''}`}>
+              <span className="rm" aria-hidden="true">
+                ⎿
+              </span>
+              {/* Errors stay plain text so placeholders and backticks survive; stdout renders structured tables or Markdown. */}
+              {errored ? (
+                <span className="md">{rawText}</span>
+              ) : (
+                <LocalCommandBody command={cmd} text={rawText} files={files} t={t} />
+              )}
+            </div>
+          )
+        }}
       </ModSite>
     )
   }

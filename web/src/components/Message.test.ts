@@ -301,10 +301,103 @@ describe('local command output', () => {
       command: 'release-notes',
       text: 'Version 2.1.297:\n· run `make build` for **built-claude**\n· see [docs](https://example.com)',
     })
+    expect(html).toContain('<h4>Version 2.1.297</h4>')
+    expect(html).toContain('<ul><li>')
     expect(html).toContain('<code>make build</code>')
     expect(html).toContain('<strong>built-claude</strong>')
     expect(html).toContain('href="https://example.com"')
     expect(html).not.toContain('`make build`')
+  })
+
+  it('renders /list-agents output as a structured table with session badge and status pills', async () => {
+    const html = await render({
+      kind: 'local',
+      id: 'la1',
+      command: 'list-agents',
+      text: [
+        'This session: deekfake-attacked-f7 [db4b6d] (the name other sessions use to message it)',
+        '',
+        'Other Claude sessions (2):',
+        '  [waiting]  ·  claude-code-self-3a  ·  /Users/me/claude-code-self  ·  started 1d ago',
+        '  [idle]  ·  claude-code-self-d4  ·  /Users/me/claude-code-self  ·  started 19h ago',
+      ].join('\n'),
+    })
+    expect(html).toContain('data-cmd="list-agents"')
+    expect(html).toContain('<table class="cmd-table">')
+    expect(html).toContain('deekfake-attacked-f7')
+    expect(html).toContain('[db4b6d]')
+    expect(html).toContain('cmd-pill warn">waiting</span>')
+    expect(html).toContain('cmd-pill ok">idle</span>')
+    expect(html).toContain('>1d ago</td>')
+  })
+
+  it('renders /skill-doctor, /cost, /files, /config, /output-style, and /reload-plugins as structured cards', async () => {
+    const skillHtml = await render({
+      kind: 'local',
+      id: 'sd1',
+      command: 'skill-doctor',
+      text: [
+        'Skills loaded this session',
+        '',
+        '  skill        source   context  7d tokens   uses  last used',
+        '  demo-skill   user        < 20          -     0×  never',
+      ].join('\n'),
+    })
+    expect(skillHtml).toContain('data-cmd="skill-doctor"')
+    expect(skillHtml).toContain('<table class="cmd-table">')
+    expect(skillHtml).toContain('demo-skill')
+
+    const costHtml = await render({
+      kind: 'local',
+      id: 'c1',
+      command: 'cost',
+      text: [
+        'Total cost:            $0.0500',
+        'Total duration (API):  3.2s',
+        'Total duration (wall): 12s',
+        'Total code changes:    5 lines added, 1 line removed',
+        'Usage by model:',
+        '       claude-sonnet:  1.2k input, 400 output, 0 cache read, 0 cache write ($0.0500)',
+      ].join('\n'),
+    })
+    expect(costHtml).toContain('data-cmd="cost"')
+    expect(costHtml).toContain('<table class="cmd-table">')
+    expect(costHtml).not.toContain('codeblock')
+
+    const filesHtml = await render({
+      kind: 'local',
+      id: 'f1',
+      command: 'files',
+      text: 'Files in context:\nweb/src/App.tsx',
+    })
+    expect(filesHtml).toContain('data-cmd="files"')
+    expect(filesHtml).toContain('App.tsx')
+
+    const cfgHtml = await render({
+      kind: 'local',
+      id: 'cfg1',
+      command: 'config',
+      text: 'Usage: /config key=value [key=value ...]\n  theme=dark|light',
+    })
+    expect(cfgHtml).toContain('data-cmd="config"')
+    expect(cfgHtml).toContain('<table class="cmd-table">')
+
+    const styleHtml = await render({
+      kind: 'local',
+      id: 'os1',
+      command: 'output-style',
+      text: 'Output style: Default\n\nAvailable styles:\n- Default (current): Concise\n\nUsage: /output-style <style>',
+    })
+    expect(styleHtml).toContain('data-cmd="output-style"')
+    expect(styleHtml).toContain('<table class="cmd-table">')
+
+    const reloadHtml = await render({
+      kind: 'local',
+      id: 'rp1',
+      command: 'reload-plugins',
+      text: 'Reloaded: 1 plugin · 2 commands · 3 skills',
+    })
+    expect(reloadHtml).toContain('data-cmd="reload-plugins"')
   })
 
   it('keeps errors as plain text', async () => {
