@@ -371,6 +371,7 @@ if (process.env[childFlag] !== '1') {
 
   test('a network ask is answered by the permission mode', async () => {
     const { wrapSandboxAskCallback } = await import('./sandbox-adapter.js')
+    const base = await import('@anthropic-ai/sandbox-runtime')
     const host = { host: 'unlisted.example', port: 443 }
     let asked = 0
     const ask = async () => {
@@ -379,6 +380,11 @@ if (process.env[childFlag] !== '1') {
     }
     const answer = (mode: string) =>
       wrapSandboxAskCallback(ask, () => ({ mode }) as never)(host)
+    await SandboxManager.reset()
+    const deps = spyOn(base.SandboxManager, 'checkDependencies').mockReturnValue({
+      errors: [],
+      warnings: [],
+    })
     setSessionSettingsCache({
       settings: { sandbox: { enabled: true } },
       errors: [],
@@ -400,6 +406,8 @@ if (process.env[childFlag] !== '1') {
       })
       expect(await answer('bypassPermissions')).toBe(false)
     } finally {
+      deps.mockRestore()
+      await SandboxManager.reset()
       setCachedSettingsForSource('policySettings', null)
       setCachedSettingsForSource('userSettings', null)
       setSessionSettingsCache({ settings: {}, errors: [] })

@@ -1053,9 +1053,8 @@ const checkDependencies = memoize((): SandboxDependencyCheck => {
     command: rgPath,
     args: rgArgs,
   })
-  const policySandbox = getSettingsForSource('policySettings')?.sandbox
-  const bwrapPath = resolveLinuxSandboxBinary('bwrap', policySandbox?.bwrapPath)
-  const socatPath = resolveLinuxSandboxBinary('socat', policySandbox?.socatPath)
+  const { bwrapPath, socatPath } =
+    getSettingsForSource('policySettings')?.sandbox ?? {}
   const platform = getPlatform()
   const applyPath = getApplySeccompPath()
   if (
