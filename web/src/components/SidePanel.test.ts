@@ -514,3 +514,63 @@ describe('Tmux in the chat details sidebar', () => {
     expect(ctxHtml).toContain('79.41%')
   })
 })
+
+describe('Built-in Browser tab in right sidebar (#1772)', () => {
+  it('normalizes port shorthands, localhost, and domain inputs while rejecting unsafe schemes and credentials', async () => {
+    const { normalizeBrowserUrl } = await import('./BuiltinBrowser')
+    expect(normalizeBrowserUrl(':3000')).toBe('http://localhost:3000/')
+    expect(normalizeBrowserUrl(':5173/app?x=1')).toBe('http://localhost:5173/app?x=1')
+    expect(normalizeBrowserUrl('8080')).toBe('http://localhost:8080/')
+    expect(normalizeBrowserUrl('localhost:4173/docs')).toBe('http://localhost:4173/docs')
+    expect(normalizeBrowserUrl('127.0.0.1:9000')).toBe('http://127.0.0.1:9000/')
+    expect(normalizeBrowserUrl('example.com/guide')).toBe('https://example.com/guide')
+    expect(normalizeBrowserUrl('https://docs.anthropic.com')).toBe('https://docs.anthropic.com/')
+    expect(normalizeBrowserUrl('javascript:alert(1)')).toBeUndefined()
+    expect(normalizeBrowserUrl('file:///etc/passwd')).toBeUndefined()
+    expect(normalizeBrowserUrl('claude-app://app/api/info')).toBeUndefined()
+    expect(normalizeBrowserUrl('http://user:pass@localhost:3000')).toBeUndefined()
+    expect(normalizeBrowserUrl('   ')).toBeUndefined()
+  })
+
+  it('lists Browser in NewTabPicker and renders the BuiltinBrowser toolbar and viewport when selected', async () => {
+    const react = await import('react')
+    ;(globalThis as { React?: unknown }).React ??= react
+    const { renderToStaticMarkup } = await import('react-dom/server')
+    const { SidePanel } = await import('./SidePanel')
+    const { initialState } = await import('../protocol')
+    const { translate } = await import('../i18n')
+    const t = ((key, vars) => translate('zh-Hans', key, vars)) as T
+    const nop = () => {}
+    const baseProps = {
+      t,
+      open: true,
+      setTab: nop,
+      sessionId: 's1',
+      chat: { ...initialState, mode: 'live', start: 0 } as never,
+      title: 'chat',
+      models: [],
+      statusText: 'idle',
+      agentsView: { kind: 'tree' as const },
+      setAgentsView: nop,
+      setWorkflowId: nop,
+      onOpenFile: nop,
+      onStopTask: nop,
+      onSendTask: async () => {},
+      agentInput: { tools: {} as never, models: [] } as never,
+      onRequest: async () => ({}),
+      onModsRequest: async () => ({}),
+      onModCanvas: nop,
+      onCloseTmux: nop,
+      onClose: nop,
+    }
+
+    const pickerHtml = renderToStaticMarkup(react.createElement(SidePanel, { ...baseProps, tab: 'new' }))
+    expect(pickerHtml).toContain('浏览器')
+
+    const browserHtml = renderToStaticMarkup(react.createElement(SidePanel, { ...baseProps, tab: 'browser' as never }))
+    expect(browserHtml).toContain('class="builtin-browser"')
+    expect(browserHtml).toContain('class="builtin-browser-url mono"')
+    expect(browserHtml).toContain('aria-label="后退"')
+    expect(browserHtml).toContain('aria-label="前进"')
+  })
+})

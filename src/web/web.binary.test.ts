@@ -1203,16 +1203,18 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await page.frameLocator('iframe.preview-frame').getByText('HTML_BODY').waitFor()
       await open('chart.svg')
       await preview.locator('img[src^="blob:"]').waitFor()
-      // A click on the image pins a comment; Enter sends it as its own message (#709).
+      // Right-clicking the image pins a comment (left-click is reserved for pan/resize); Enter sends it as its own message (#709, #1771).
       const commentsBefore = promptsSeen.length
       const shape = (await preview.locator('.pinnable').boundingBox())!
       const spot = { position: { x: shape.width / 4, y: (shape.height * 3) / 4 } }
       await preview.locator('.pinnable').click(spot)
+      expect(await preview.locator('.cpin-box').count()).toBe(0)
+      await preview.locator('.pinnable').click({ ...spot, button: 'right' })
       await preview.getByLabel('Comment', { exact: true }).fill('PIN_NOTE')
       await page.keyboard.press('Escape')
       expect(await preview.locator('.cpin-box').count()).toBe(0)
       await preview.locator('.preview-name', { hasText: 'chart.svg' }).waitFor()
-      await preview.locator('.pinnable').click(spot)
+      await preview.locator('.pinnable').click({ ...spot, button: 'right' })
       // The mark is centred on the spot clicked.
       const mark = (await preview.locator('.cpin').boundingBox())!
       expect(Math.abs(mark.x + mark.width / 2 - (shape.x + spot.position.x))).toBeLessThan(1.5)
@@ -1306,7 +1308,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await preview.locator('.sheet td.cell-sent', { hasText: 'x, y' }).waitFor()
       await page.locator('.bubble-image-open').first().click()
       await preview.locator('.preview-name', { hasText: 'Image 1' }).waitFor()
-      await preview.locator('.pinnable').click({ position: { x: 1, y: 1 } })
+      await preview.locator('.pinnable').click({ button: 'right', position: { x: 1, y: 1 } })
       expect(await comment('IMAGE_NOTE')).toContain('Comment on image 1 of my message \\"FILES readme.md table.csv')
       await open('book.xlsx')
       await preview.getByRole('tab', { name: 'Second' }).click()

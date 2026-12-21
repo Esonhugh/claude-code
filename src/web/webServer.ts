@@ -181,6 +181,7 @@ export function contentSecurityPolicy(previewOrigins: string[] = []): string {
     "script-src 'self'",
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",
+    "media-src 'self' data: blob:",
     "font-src 'self' data:",
     "connect-src 'self'",
     ["frame-src 'self' blob:", ...LOOPBACK_FRAME_SOURCES, ...previewOrigins].join(' '),
@@ -222,7 +223,7 @@ const SECURITY_HEADERS = {
 }
 
 const openBodySchema = lazySchema(() =>
-  z.object({ path: z.string().max(4096).optional(), reveal: z.boolean().optional() }),
+  z.object({ path: z.string().max(4096).optional(), reveal: z.boolean().optional(), resolve_only: z.boolean().optional() }),
 )
 
 // A model alias or id, up to 128 characters. It reaches the session as one `--model` argv entry or one
@@ -358,9 +359,14 @@ const inputTerminalBodySchema = lazySchema(() =>
 // Decided by the served type: Bun maps more extensions to these than any list here (.shtml, .xht, .cjs, .ts…).
 const ACTIVE_TYPE = /html|xml|javascript|ecmascript/i
 
-function fileResponse(req: Request, path: string, download: boolean): Response {
+// Bounds open-ended `Range: bytes=<start>-` media probes over the single shared
+// `--stdio` JSONL pipe so Chromium's initial header/moov seek never head-of-line blocks.
+const STDIO_OPEN_RANGE_BYTES = 2 * 1024 * 1024
+
+function fileResponse(req: Request, path: string, download: boolean, stdio = false): Response {
   const file = Bun.file(path)
   const size = file.size
+  const headOnly = req.method === 'HEAD'
   const type = ACTIVE_TYPE.test(file.type)
     ? 'text/plain; charset=utf-8'
     : file.type || 'application/octet-stream'
@@ -372,19 +378,29 @@ function fileResponse(req: Request, path: string, download: boolean): Response {
   const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.get('range') ?? '')
   if (range && (range[1] || range[2])) {
     const start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]))
-    const end = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1
+    const rawEnd = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1
+    const end =
+      stdio && !download && range[1] && !range[2]
+        ? Math.min(start + STDIO_OPEN_RANGE_BYTES - 1, rawEnd)
+        : rawEnd
     if (start > end || start >= size) {
       return new Response(null, {
         status: 416,
         headers: { 'Content-Range': `bytes */${size}` },
       })
     }
-    return new Response(file.slice(start, end + 1), {
+    return new Response(headOnly ? null : file.slice(start, end + 1), {
       status: 206,
-      headers: { ...headers, 'Content-Range': `bytes ${start}-${end}/${size}` },
+      headers: {
+        ...headers,
+        'Content-Range': `bytes ${start}-${end}/${size}`,
+        'Content-Length': String(end - start + 1),
+      },
     })
   }
-  return new Response(file, { headers })
+  return new Response(headOnly ? null : file, {
+    headers: { ...headers, 'Content-Length': String(size) },
+  })
 }
 
 const renameBodySchema = lazySchema(() =>
@@ -770,19 +786,54 @@ export function startWebServer(
   }
   const resolvedFolderTrust = () => config.folderTrust ?? defaultFolderTrust
 
+  function projectCwdForSession(id: string): string | undefined {
+    const coordProject = db()
+      .query('SELECT cwd, archived_at FROM projects WHERE coordinator_session_id = ?')
+      .get(id) as { cwd: string; archived_at: number | null } | null
+    const metaProject = db()
+      .query(
+        'SELECT p.cwd, p.archived_at FROM session_meta m JOIN projects p ON p.id = m.project_id WHERE m.session_id = ? AND m.archived_at IS NULL',
+      )
+      .get(id) as { cwd: string; archived_at: number | null } | null
+    const raw =
+      coordProject && coordProject.archived_at === null
+        ? coordProject.cwd
+        : metaProject && metaProject.archived_at === null
+          ? metaProject.cwd
+          : undefined
+    return raw && isDirectory(raw) && treeRootTrusted(realOr(raw)) ? realOr(raw) : undefined
+  }
+
   async function sessionCwd(id: string): Promise<string | undefined> {
-    return sessionManager.get(id)?.workDir ?? (await transcriptFileScope(id)).cwd
+    const running = sessionManager.get(id)
+    return (
+      running?.workDir ??
+      (await transcriptFileScope(id)).cwd ??
+      (running ? sessionTreeRoots.get(running)?.root.path : (await confirmedTranscriptTreeRoot(id))?.path) ??
+      projectCwdForSession(id)
+    )
   }
 
   async function sessionFile(id: string, path: string): Promise<string | undefined> {
     if (!path) return undefined
     const running = sessionManager.get(id)
     const transcript = await transcriptFileScope(id)
-    const cwd = running?.workDir ?? transcript.cwd
+    const treeRoot = running
+      ? sessionTreeRoots.get(running)?.root.path
+      : (await confirmedTranscriptTreeRoot(id))?.path
+    const projectCwd = projectCwdForSession(id)
+    const cwd = running?.workDir ?? transcript.cwd ?? treeRoot ?? projectCwd
     const candidate = isAbsolute(path) ? path : cwd ? resolve(cwd, path) : undefined
     if (!candidate) return undefined
+    const extraCwds = (transcript.cwds ?? []).filter(d => isDirectory(d) && treeRootTrusted(realOr(d)))
     return resolveAllowedFile(candidate, {
-      roots: [join(config.uploadsDir, id), ...(cwd ? [cwd] : [])],
+      roots: [
+        join(config.uploadsDir, id),
+        ...(cwd ? [cwd] : []),
+        ...(treeRoot ? [treeRoot] : []),
+        ...(projectCwd ? [projectCwd] : []),
+        ...extraCwds,
+      ],
       files: transcript.files,
       configDir: config.configDir ?? getClaudeConfigHomeDir(),
     })
@@ -835,10 +886,11 @@ export function startWebServer(
     }
     const file = await sessionFile(id, url.searchParams.get('path') ?? '')
     if (!file) return errorResponse(404, 'File not found')
-    if (!pdf) return fileResponse(req, file, url.searchParams.has('download'))
+    const isStdio = Boolean(config.stdio)
+    if (!pdf) return fileResponse(req, file, url.searchParams.has('download'), isStdio)
     const converted = await convertToPdf(file)
     return converted
-      ? fileResponse(req, converted, false)
+      ? fileResponse(req, converted, false, isStdio)
       : errorResponse(501, 'No converter available for this file')
   }
 
@@ -1738,10 +1790,11 @@ export function startWebServer(
       if (!SESSION_ID.test(id)) return errorResponse(400, 'Invalid session id')
       const parsed = openBodySchema().safeParse((await readJson(req)) ?? {})
       if (!parsed.success) return errorResponse(400, 'Invalid request')
-      const { path, reveal } = parsed.data
+      const { path, reveal, resolve_only: resolveOnly } = parsed.data
       const cwd = await sessionCwd(id)
       if (!cwd) return errorResponse(404, 'Session not found')
       let target = realOr(cwd)
+      let resolvedFile: string | undefined
       if (path && !isAbsolute(path)) return errorResponse(400, 'Not an absolute path')
       if (path && isDirectory(path)) {
         // A folder: the session's own or one inside it (a worktree).
@@ -1753,9 +1806,17 @@ export function startWebServer(
         // A file the session may show in its preview, or the folder holding it.
         const file = await sessionFile(id, path)
         if (!file) return errorResponse(404, 'File not found')
+        resolvedFile = file
         target = reveal ? dirname(file) : file
       }
       if (!path && !isDirectory(target)) return errorResponse(404, 'Folder not found')
+      if (config.stdio && resolveOnly) {
+        return Response.json({
+          target,
+          file: resolvedFile ?? null,
+          reveal: Boolean(reveal && resolvedFile),
+        })
+      }
       const error = await (config.openLocal ?? openLocal)(target)
       return error ? errorResponse(500, error) : new Response(null, { status: 204 })
     }

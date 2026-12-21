@@ -50,7 +50,7 @@ import {
   ModToasts,
   ModView,
 } from './components/Mods'
-import { Preview } from './components/Preview'
+import { ImageViewer, Preview } from './components/Preview'
 import { ProjectDialog } from './components/ProjectDialog'
 import { SessionConfigDialog } from './components/SessionConfig'
 import { ProjectView } from './components/ProjectView'
@@ -480,7 +480,8 @@ export function App() {
   const previewing = !!preview && preview.sessionId === view
   const since = useTurnStart(chat?.busy, view)
 
-  const chatCwd = chat?.cwd ?? chat?.workDir
+  const historyCwd = view ? state.history.find(h => h.id === view)?.cwd : undefined
+  const chatCwd = chat?.cwd ?? chat?.workDir ?? project?.cwd ?? historyCwd
   const openFile = useCallback(
     (path: string) => {
       if (!view) return
@@ -1127,7 +1128,7 @@ export function App() {
   }
   const loadSession = async (entry: HistoryEntry) => {
     if (stateRef.current.chats[entry.id]) return reclaim(entry.id)
-    dispatch({ type: 'mode', id: entry.id, mode: 'readonly' })
+    dispatch({ type: 'mode', id: entry.id, mode: 'readonly', workDir: entry.cwd })
     const findLive = async () => (await listRunning().catch(() => [])).find(r => r.id === entry.id)
     for (let wait = 200; ; wait *= 2) {
       try {
@@ -1138,14 +1139,15 @@ export function App() {
         // reload right after one can find nothing yet; read again before giving up. Any other
         // error (a failed read, the server gone) is shown at once.
         const notWrittenYet = err instanceof ApiError && err.status === 404
-        if (notWrittenYet && (await findLive())) {
+        const live = notWrittenYet ? await findLive() : undefined
+        if (live) {
           if (wait <= 1600) {
             await new Promise(resolve => setTimeout(resolve, wait))
             continue
           }
           // Still running with nothing to read (a worker fed only peer prompts never writes a
           // visible turn): open it empty and attach below rather than report it missing.
-          dispatch({ type: 'loaded', id: entry.id, messages: [], start: 0 })
+          dispatch({ type: 'loaded', id: entry.id, messages: [], start: 0, workDir: live.work_dir })
           break
         }
         dispatch({
@@ -1158,8 +1160,11 @@ export function App() {
     }
     // A session still running with no tab attached is picked up directly.
     const live = await findLive()
-    if (live?.attached) dispatch({ type: 'mode', id: entry.id, mode: 'elsewhere' })
-    else if (live) await attach(entry.id).catch(() => {})
+    if (live?.attached) dispatch({ type: 'mode', id: entry.id, mode: 'elsewhere', workDir: live.work_dir })
+    else if (live) {
+      dispatch({ type: 'mode', id: entry.id, mode: 'connecting', workDir: live.work_dir })
+      await attach(entry.id).catch(() => {})
+    }
   }
 
   /** A chat open in another tab: once that tab lets go, this one takes the session (or its transcript). */
@@ -1167,8 +1172,10 @@ export function App() {
     if (stateRef.current.chats[id]?.mode !== 'elsewhere') return
     const live = (await listRunning().catch(() => undefined))?.find(r => r.id === id)
     if (live?.attached || stateRef.current.chats[id]?.mode !== 'elsewhere') return
-    if (live) await attach(id).catch(() => {})
-    else dispatch({ type: 'mode', id, mode: 'readonly' })
+    if (live) {
+      dispatch({ type: 'mode', id, mode: 'connecting', workDir: live.work_dir })
+      await attach(id).catch(() => {})
+    } else dispatch({ type: 'mode', id, mode: 'readonly' })
   }
   // Back from the other tab (where it was closed): try again.
   useEffect(() => {
@@ -2869,6 +2876,7 @@ export function App() {
             project={project}
             chat={chat}
             workspaceTreeSupported={info.workspaceTree}
+            previewOrigins={info.previewOrigins}
             models={models}
             menuButton={menuButton}
             signedOut={signedOut}
@@ -2941,6 +2949,8 @@ export function App() {
           tabRequest={sideTabReq}
           setTab={selectSideTab}
           workspaceTreeSupported={info.workspaceTree}
+          previewOrigins={info.previewOrigins}
+          fallbackCwd={historyCwd}
           sessionId={view}
           chat={chat}
           title={chatTitle}
@@ -3008,7 +3018,7 @@ export function App() {
         )
       ) : (
         <Dialog t={t} xl title={t('enlargeImage')} onClose={() => setChatImage(undefined)}>
-          <img className="chat-image-preview" src={chatImage.src} alt={chatImage.alt} />
+          <ImageViewer className="dialog-img-viewer" src={chatImage.src} alt={chatImage.alt} t={t} />
         </Dialog>
       ))}
       {dialog && (

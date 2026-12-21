@@ -125,6 +125,28 @@ export function createExternalNavigationHandler({ isAppUrl, isHttp, openExternal
   }
 }
 
+/**
+ * Guards an isolated built-in browser WebContentsView: allows http(s) and about:blank
+ * navigations inside the pane, blocks non-http(s) schemes (file:, claude-app:, javascript:),
+ * and routes target="_blank" http(s) popups into the same view instead of spawning windows.
+ */
+export function attachBuiltinBrowserGuards(contents, { isHttp }) {
+  const guard = (event, url) => {
+    if (url === 'about:blank' || isHttp(url)) return
+    event.preventDefault()
+  }
+  contents.on('will-navigate', guard)
+  contents.on('will-redirect', guard)
+  contents.setWindowOpenHandler(({ url }) => {
+    if (isHttp(url)) {
+      queueMicrotask(() => {
+        if (!contents.isDestroyed()) void contents.loadURL(url).catch(() => {})
+      })
+    }
+    return { action: 'deny' }
+  })
+}
+
 /** Formats a clear, user-readable message when the sidecar fails to start or exits unexpectedly. */
 export function formatSidecarFailure({ kind, reason, logs = [] }) {
   const headline =

@@ -108,34 +108,46 @@ export function startSidecar({ command, args = ['web', '--stdio'], env, appOrigi
     return new Promise((resolve, reject) => {
       if (exited) return reject(new Error('claude exited'))
       let controller
+      let streamClosed = false
       const stream = new ReadableStream({
         start: c => {
           controller = c
         },
         cancel: () => {
-          requests.delete(id)
-          send({ t: 'cancel', id })
+          streamClosed = true
+          if (requests.delete(id)) send({ t: 'cancel', id })
         },
       })
       requests.set(id, {
         head: frame => {
           const nullBody = NULL_BODY_STATUS.has(frame.status) || request.method === 'HEAD'
+          if (nullBody) streamClosed = true
           resolve(new Response(nullBody ? null : stream, { status: frame.status, headers: frame.headers }))
         },
-        chunk: data => controller.enqueue(new Uint8Array(data)),
+        chunk: data => {
+          if (!streamClosed) controller.enqueue(new Uint8Array(data))
+        },
         end: () => {
           requests.delete(id)
-          controller.close()
+          if (!streamClosed) {
+            streamClosed = true
+            controller.close()
+          }
         },
         fail: err => {
           reject(err)
-          controller.error(err)
+          if (!streamClosed) {
+            streamClosed = true
+            controller.error(err)
+          }
         },
       })
       request.signal?.addEventListener('abort', () => {
-        if (!requests.delete(id)) return
-        send({ t: 'cancel', id })
-        controller.error(new Error('aborted'))
+        if (requests.delete(id)) send({ t: 'cancel', id })
+        if (!streamClosed) {
+          streamClosed = true
+          controller.error(new Error('aborted'))
+        }
       })
       send({
         t: 'req',
