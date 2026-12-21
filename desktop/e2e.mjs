@@ -394,6 +394,58 @@ async function run() {
   )
   hostile.close()
   log('ok   posts from a previewed site are refused')
+
+  // Verify foreground openLocal bridge and isolated Built-in Browser WebContentsView (#1770, #1772).
+  let browserProbeReport = null
+  const browserTarget = createServer((req, res) => {
+    if (req.url?.startsWith('/report?')) {
+      browserProbeReport = Object.fromEntries(new URL(req.url, 'http://127.0.0.1').searchParams)
+      res.setHeader('content-type', 'text/plain').end('ok')
+      return
+    }
+    res.setHeader('content-type', 'text/html').end(`<!doctype html><title>Builtin E2E</title><script>
+      (async () => {
+        const bridge = typeof window.claudeDesktop
+        let appFetch = 'blocked'
+        try {
+          const r = await fetch('claude-app://app/api/account')
+          appFetch = 'status:' + r.status
+        } catch {
+          appFetch = 'blocked'
+        }
+        await fetch('/report?bridge=' + encodeURIComponent(bridge) + '&appFetch=' + encodeURIComponent(appFetch))
+      })()
+    </script>`)
+  })
+  await new Promise(resolve => browserTarget.listen(0, '127.0.0.1', resolve))
+  try {
+    const targetUrl = `http://127.0.0.1:${browserTarget.address().port}/`
+    const bridgeState = await page(`(async () => {
+      if (typeof window.claudeDesktop?.openLocal !== 'function') return { err: 'missing openLocal' }
+      if (typeof window.claudeDesktop?.browser?.navigate !== 'function') return { err: 'missing browser' }
+      const states = []
+      const unsub = window.claudeDesktop.browser.subscribe('e2e-tab', s => states.push(s))
+      window.claudeDesktop.browser.setBounds('e2e-tab', { x: 40, y: 40, width: 320, height: 240 })
+      const ok = await window.claudeDesktop.browser.navigate('e2e-tab', ${JSON.stringify(targetUrl)})
+      const unsafe = await window.claudeDesktop.browser.navigate('e2e-tab', 'claude-app://app/api/account')
+      for (let i = 0; i < 40 && !states.some(s => s.title === 'Builtin E2E' && !s.loading); i++) {
+        await new Promise(r => setTimeout(r, 100))
+      }
+      unsub()
+      window.claudeDesktop.browser.close('e2e-tab')
+      return { ok, unsafe, titles: states.map(s => s.title).filter(Boolean) }
+    })()`)
+    if (!bridgeState?.ok || bridgeState.unsafe !== false || !bridgeState.titles?.includes('Builtin E2E')) {
+      throw new Error(`builtin browser bridge failed: ${JSON.stringify(bridgeState)}`)
+    }
+    await until('isolated builtin browser page probe', () => browserProbeReport !== null, 10_000)
+    if (browserProbeReport.bridge !== 'undefined' || browserProbeReport.appFetch !== 'blocked') {
+      throw new Error(`builtin browser isolation broken: ${JSON.stringify(browserProbeReport)}`)
+    }
+    log('ok   desktop openLocal bridge and isolated builtin browser WebContentsView verified')
+  } finally {
+    browserTarget.close()
+  }
 }
 
 app.whenReady().then(() =>

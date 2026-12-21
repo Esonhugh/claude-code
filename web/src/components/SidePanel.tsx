@@ -14,6 +14,7 @@ import { type DetailTabItem, DetailTabs, useCompactDetailPanel } from './DetailT
 import { MOD_CLIENT, ModPaneTab, ModsTab } from './Mods'
 import { modelName } from './Message'
 import { compactHint, formatElapsed, modeOf, type T } from './ui'
+import { BuiltinBrowser } from './BuiltinBrowser'
 import { FileIcon } from './FileIcon'
 import { WebTerminal } from './WebTerminal'
 import { WorkspaceFiles } from './WorkspaceFiles'
@@ -25,6 +26,7 @@ export type SideTab =
   | 'workspace'
   | 'agents'
   | 'terminal'
+  | 'browser'
   | 'workflow'
   | 'terminals'
   | 'monitor'
@@ -655,6 +657,7 @@ export function SidePanel({
   tabRequest,
   setTab,
   workspaceTreeSupported,
+  previewOrigins,
   sessionId,
   chat,
   title,
@@ -688,6 +691,7 @@ export function SidePanel({
   tabRequest?: number
   setTab: (tab: SideTab) => void
   workspaceTreeSupported?: boolean
+  previewOrigins?: readonly string[]
   sessionId: string
   chat: SessionChat
   title: string
@@ -768,6 +772,7 @@ export function SidePanel({
       ? [{ id: 'agents' as SideTab, label: t('sideAgents'), count: agents, closable: true, defaultOpen: true, icon: '◈' }]
       : []),
     { id: 'terminal', label: t('sideUserTerminal'), closable: true, icon: '>_' },
+    { id: 'browser', label: t('sideBrowser'), closable: true, icon: '⊕' },
     { id: 'workflow', label: t('sideWorkflow'), closable: true, usedOpen: used.includes('workflow'), icon: '⇄' },
     { id: 'terminals', label: t('sideTerminals'), count: terminals.length, closable: true, usedOpen: used.includes('terminals'), icon: '▣' },
     { id: 'monitor', label: t('sideMonitor'), count: monitors.length, closable: true, usedOpen: used.includes('monitor'), icon: '◉' },
@@ -849,6 +854,7 @@ export function SidePanel({
   }))
   const openIds = new Set<string>(visibleTabs.map(x => x.id))
   const terminalOpen = visibleTabs.some(x => x.id === 'terminal')
+  const browserOpen = visibleTabs.some(x => x.id === 'browser')
   const workspaceOpen = visibleTabs.some(x => x.id === 'workspace')
 
   return (
@@ -924,6 +930,16 @@ export function SidePanel({
               active={tab === 'terminal' && (compact ? open : desktopOpen)}
               sessionId={sessionId}
               cwd={chatCwd}
+              t={t}
+            />
+          </div>
+        )}
+        {browserOpen && (
+          <div className="builtin-browser-slot" hidden={tab !== 'browser'}>
+            <BuiltinBrowser
+              id={`side:${sessionId}`}
+              active={tab === 'browser' && (compact ? open : desktopOpen)}
+              previewOrigins={previewOrigins}
               t={t}
             />
           </div>

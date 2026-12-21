@@ -3,6 +3,8 @@ import type { Item } from './protocol'
 export type PreviewKind =
   | 'image'
   | 'svg'
+  | 'video'
+  | 'audio'
   | 'pdf'
   | 'markdown'
   | 'html'
@@ -21,7 +23,23 @@ const KINDS: Record<string, PreviewKind> = {
   webp: 'image',
   bmp: 'image',
   ico: 'image',
+  avif: 'image',
   svg: 'svg',
+  mp4: 'video',
+  webm: 'video',
+  mov: 'video',
+  m4v: 'video',
+  ogv: 'video',
+  mkv: 'video',
+  avi: 'video',
+  mp3: 'audio',
+  wav: 'audio',
+  ogg: 'audio',
+  oga: 'audio',
+  m4a: 'audio',
+  aac: 'audio',
+  flac: 'audio',
+  opus: 'audio',
   pdf: 'pdf',
   md: 'markdown',
   markdown: 'markdown',
@@ -42,15 +60,18 @@ const KINDS: Record<string, PreviewKind> = {
   zip: 'binary',
   gz: 'binary',
   tar: 'binary',
+  '7z': 'binary',
+  rar: 'binary',
   exe: 'binary',
   bin: 'binary',
-  mp3: 'binary',
-  mp4: 'binary',
-  mov: 'binary',
-  wav: 'binary',
+  dmg: 'binary',
+  pkg: 'binary',
+  deb: 'binary',
+  rpm: 'binary',
   woff: 'binary',
   woff2: 'binary',
   ttf: 'binary',
+  otf: 'binary',
 }
 
 export function extension(path: string): string {

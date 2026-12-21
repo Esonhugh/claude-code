@@ -2,8 +2,10 @@ import {
   Component,
   createContext,
   type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type RefObject,
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -101,7 +103,7 @@ function HtmlFrame({ html, width }: { html: string; width?: number }) {
   ) : null
 }
 
-function SvgImage({ url, name }: { url: string; name: string }) {
+function SvgImage({ url, name, t }: { url: string; name: string; t: T }) {
   const { value, error } = useLoad(async () => {
     const [text, p] = await Promise.all([fetchText(url), purify()])
     const clean = p.sanitize(text.text, { USE_PROFILES: { svg: true, svgFilters: true } })
@@ -114,11 +116,7 @@ function SvgImage({ url, name }: { url: string; name: string }) {
     [value],
   )
   if (error) throw error
-  return value ? (
-    <Pinnable>
-      <img className="preview-image" src={value} alt={name} />
-    </Pinnable>
-  ) : null
+  return value ? <ImageViewer src={value} alt={name} t={t} vector /> : null
 }
 
 /** Where on the file a comment points. */
@@ -303,20 +301,407 @@ function PinMarks({ page }: { page?: number }) {
 }
 
 /** Wraps an image or PDF page so a click drops a pin there; sent pins stay as numbered marks. */
-function Pinnable({ page, children }: { page?: number; children: ReactNode }) {
+function Pinnable({ page, disabled, children }: { page?: number; disabled?: boolean; children: ReactNode }) {
   const pin = useContext(PinContext)
   if (!pin) return <>{children}</>
   return (
     <div
-      className="pinnable"
-      title={pin.draft ? undefined : pin.t('pinHint')}
+      className={`pinnable${disabled ? ' pan-only' : ''}`}
+      title={disabled || pin.draft ? undefined : pin.t('pinHint')}
       onClick={e => {
+        if (disabled) return
         const anchor = spotIn(e.currentTarget, e, page)
         if (anchor) pin.place({ anchor })
       }}
     >
       {children}
       <PinMarks page={page} />
+    </div>
+  )
+}
+
+export const MIN_IMAGE_ZOOM = 0.05
+export const MAX_IMAGE_ZOOM = 32
+const MIN_VISIBLE_IMAGE_PX = 32
+
+export type ImageTransform = { scale: number; tx: number; ty: number }
+
+export function clampImageZoom(scale: number): number {
+  if (!Number.isFinite(scale)) return 1
+  return Math.min(MAX_IMAGE_ZOOM, Math.max(MIN_IMAGE_ZOOM, scale))
+}
+
+/**
+ * Initial fit scale: shrinks oversized images to fit inside the padded viewport,
+ * keeps normal smaller images at 1:1 without forced 100%-width stretching, and
+ * enlarges tiny icons/pixels (< 32px) so they remain visible and clickable.
+ */
+export function fitImageScale(viewW: number, viewH: number, naturalW: number, naturalH: number): number {
+  if (naturalW <= 0 || naturalH <= 0) return 1
+  const longest = Math.max(naturalW, naturalH)
+  if (longest < MIN_VISIBLE_IMAGE_PX) {
+    return clampImageZoom(Math.ceil(MIN_VISIBLE_IMAGE_PX / longest))
+  }
+  const innerW = Math.max(64, viewW - 32)
+  const innerH = Math.max(64, viewH - 32)
+  if (viewW <= 0 || viewH <= 0) return 1
+  return clampImageZoom(Math.min(1, innerW / naturalW, innerH / naturalH))
+}
+
+/**
+ * Zooms `current` to `rawNextScale` while keeping the image point under `(cursorX, cursorY)`
+ * (measured relative to the stage center) stationary.
+ */
+export function zoomImageAt(
+  current: ImageTransform,
+  rawNextScale: number,
+  cursorX: number,
+  cursorY: number,
+): ImageTransform {
+  const nextScale = clampImageZoom(rawNextScale)
+  const ratio = nextScale / (current.scale || 1)
+  return {
+    scale: nextScale,
+    tx: cursorX - (cursorX - current.tx) * ratio,
+    ty: cursorY - (cursorY - current.ty) * ratio,
+  }
+}
+
+/** Interactive image viewer with free wheel/pinch zoom, drag-to-pan, and comment-pin compatibility. */
+export function ImageViewer({
+  src,
+  alt,
+  t,
+  vector = false,
+  className,
+}: {
+  src: string
+  alt: string
+  t: T
+  vector?: boolean
+  className?: string
+}) {
+  const pin = useContext(PinContext)
+  const stageRef = useRef<HTMLDivElement>(null)
+  const imgRef = useRef<HTMLImageElement>(null)
+  const [natural, setNatural] = useState<{ w: number; h: number }>()
+  const [view, setView] = useState<ImageTransform>({ scale: 1, tx: 0, ty: 0 })
+  const [autoFit, setAutoFit] = useState(true)
+  const [dragging, setDragging] = useState(false)
+  const [mode, setMode] = useState<'pin' | 'pan'>(pin ? 'pin' : 'pan')
+  const justDraggedRef = useRef(false)
+  const dragRef = useRef<
+    | {
+        pointerId: number
+        startX: number
+        startY: number
+        origTx: number
+        origTy: number
+        moved: boolean
+      }
+    | undefined
+  >(undefined)
+
+  useEffect(() => {
+    setMode(pin ? 'pin' : 'pan')
+  }, [Boolean(pin)])
+
+  const computeFit = useCallback(
+    (dims: { w: number; h: number } | undefined = natural) => {
+      if (!dims) return 1
+      const rect = stageRef.current?.getBoundingClientRect()
+      return fitImageScale(rect?.width ?? 0, rect?.height ?? 0, dims.w, dims.h)
+    },
+    [natural],
+  )
+
+  const applyNatural = useCallback((w: number, h: number) => {
+    if (w <= 0 || h <= 0) return
+    const rect = stageRef.current?.getBoundingClientRect()
+    const scale = fitImageScale(rect?.width ?? 0, rect?.height ?? 0, w, h)
+    setNatural({ w, h })
+    setAutoFit(true)
+    setView({ scale, tx: 0, ty: 0 })
+  }, [])
+
+  useLayoutEffect(() => {
+    setNatural(undefined)
+    setAutoFit(true)
+    setView({ scale: 1, tx: 0, ty: 0 })
+    const el = imgRef.current
+    if (el?.complete && el.naturalWidth > 0 && el.naturalHeight > 0) {
+      applyNatural(el.naturalWidth, el.naturalHeight)
+    }
+  }, [src, applyNatural])
+
+  useEffect(() => {
+    const el = stageRef.current
+    if (!el || !natural || !autoFit) return
+    const resize = new ResizeObserver(() => {
+      const rect = el.getBoundingClientRect()
+      setView({ scale: fitImageScale(rect.width, rect.height, natural.w, natural.h), tx: 0, ty: 0 })
+    })
+    resize.observe(el)
+    return () => resize.disconnect()
+  }, [natural, autoFit])
+
+  useEffect(() => {
+    const el = stageRef.current
+    if (!el) return
+    const onWheel = (e: WheelEvent) => {
+      if ((e.target as HTMLElement | null)?.closest('.cpin-box')) return
+      e.preventDefault()
+      const rect = el.getBoundingClientRect()
+      const cx = e.clientX - rect.left - rect.width / 2
+      const cy = e.clientY - rect.top - rect.height / 2
+      const factor = Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0025))
+      setAutoFit(false)
+      setView(v => zoomImageAt(v, v.scale * factor, cx, cy))
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => el.removeEventListener('wheel', onWheel)
+  }, [])
+
+  const stepZoom = (factor: number) => {
+    setAutoFit(false)
+    setView(v => zoomImageAt(v, v.scale * factor, 0, 0))
+  }
+
+  const fitView = () => {
+    setAutoFit(true)
+    setView({ scale: computeFit(), tx: 0, ty: 0 })
+  }
+
+  const actualView = () => {
+    setAutoFit(false)
+    setView({ scale: 1, tx: 0, ty: 0 })
+  }
+
+  const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 && e.button !== 1) return
+    const target = e.target as HTMLElement | null
+    if (target?.closest('.cpin, .cpin-box, .img-viewer-bar')) return
+    justDraggedRef.current = false
+    dragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      origTx: view.tx,
+      origTy: view.ty,
+      moved: false,
+    }
+  }
+
+  const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const cur = dragRef.current
+    if (!cur || cur.pointerId !== e.pointerId) return
+    const dx = e.clientX - cur.startX
+    const dy = e.clientY - cur.startY
+    if (!cur.moved && Math.hypot(dx, dy) >= 4) {
+      cur.moved = true
+      justDraggedRef.current = true
+      e.currentTarget.setPointerCapture?.(e.pointerId)
+      setDragging(true)
+    }
+    if (cur.moved) {
+      setAutoFit(false)
+      setView(v => ({ ...v, tx: cur.origTx + dx, ty: cur.origTy + dy }))
+    }
+  }
+
+  const endPointer = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const cur = dragRef.current
+    if (!cur || cur.pointerId !== e.pointerId) return
+    if (cur.moved) {
+      e.currentTarget.releasePointerCapture?.(e.pointerId)
+      setTimeout(() => {
+        justDraggedRef.current = false
+      }, 0)
+    }
+    dragRef.current = undefined
+    setDragging(false)
+  }
+
+  const pixelated = !vector && view.scale >= 3
+  const sizedStyle: CSSProperties = natural
+    ? {
+        width: `${natural.w * view.scale}px`,
+        height: `${natural.h * view.scale}px`,
+        transform: `translate3d(${view.tx}px, ${view.ty}px, 0)`,
+      }
+    : {
+        transform: `translate3d(${view.tx}px, ${view.ty}px, 0) scale(${view.scale})`,
+      }
+
+  const pinning = Boolean(pin) && mode === 'pin'
+
+  return (
+    <div className={`img-viewer${className ? ` ${className}` : ''}`}>
+      <div className="img-viewer-bar" role="toolbar" aria-label={alt}>
+        <button
+          type="button"
+          className="btn"
+          aria-label={t('zoomOut')}
+          title={t('zoomOut')}
+          disabled={view.scale <= MIN_IMAGE_ZOOM + 1e-4}
+          onClick={() => stepZoom(1 / 1.25)}
+        >
+          −
+        </button>
+        <span className="img-zoom-pct mono">{Math.round(view.scale * 100)}%</span>
+        <button
+          type="button"
+          className="btn"
+          aria-label={t('zoomIn')}
+          title={t('zoomIn')}
+          disabled={view.scale >= MAX_IMAGE_ZOOM - 1e-4}
+          onClick={() => stepZoom(1.25)}
+        >
+          +
+        </button>
+        <button
+          type="button"
+          className={`btn${!autoFit && Math.abs(view.scale - 1) < 0.01 && view.tx === 0 && view.ty === 0 ? ' active' : ''}`}
+          onClick={actualView}
+        >
+          {t('zoomActual')}
+        </button>
+        <button type="button" className={`btn${autoFit ? ' active' : ''}`} onClick={fitView}>
+          {t('zoomFit')}
+        </button>
+        {(view.tx !== 0 || view.ty !== 0 || !autoFit) && (
+          <button type="button" className="btn" onClick={fitView}>
+            {t('zoomReset')}
+          </button>
+        )}
+        {natural && (
+          <span className="img-dims mono">
+            {natural.w}×{natural.h}
+          </span>
+        )}
+        {pin && (
+          <span className="seg img-mode-seg" role="radiogroup">
+            <button
+              type="button"
+              role="radio"
+              aria-checked={mode === 'pan'}
+              onClick={() => setMode('pan')}
+            >
+              {t('imagePanMode')}
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={mode === 'pin'}
+              onClick={() => setMode('pin')}
+            >
+              {t('imagePinMode')}
+            </button>
+          </span>
+        )}
+      </div>
+      <div
+        ref={stageRef}
+        className={`img-viewer-stage${dragging ? ' dragging' : ''}${pinning ? ' pinning' : ''}`}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={endPointer}
+        onPointerCancel={endPointer}
+        onClickCapture={e => {
+          if (justDraggedRef.current) {
+            e.preventDefault()
+            e.stopPropagation()
+            justDraggedRef.current = false
+          }
+        }}
+        onDoubleClick={e => {
+          if (pinning || (e.target as HTMLElement | null)?.closest('.cpin, .cpin-box')) return
+          const rect = e.currentTarget.getBoundingClientRect()
+          const cx = e.clientX - rect.left - rect.width / 2
+          const cy = e.clientY - rect.top - rect.height / 2
+          const fit = computeFit()
+          if (!autoFit && Math.abs(view.scale - fit) > 0.02) {
+            fitView()
+          } else {
+            const targetScale = fit < 0.95 ? 1 : Math.min(MAX_IMAGE_ZOOM, fit * 2)
+            setAutoFit(false)
+            setView(v => zoomImageAt(v, targetScale, cx, cy))
+          }
+        }}
+      >
+        <div className="img-viewer-canvas" style={sizedStyle}>
+          <Pinnable disabled={!pinning}>
+            <img
+              ref={imgRef}
+              className={`preview-image${pixelated ? ' pixelated' : ''}`}
+              src={src}
+              alt={alt}
+              draggable={false}
+              onLoad={e => applyNatural(e.currentTarget.naturalWidth, e.currentTarget.naturalHeight)}
+            />
+          </Pinnable>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** Native HTML5 video / audio player with codec-failure fallback to local OS app (#1770). */
+export function MediaView({
+  kind,
+  url,
+  name,
+  t,
+  onOpenLocal,
+}: {
+  kind: 'video' | 'audio'
+  url: string
+  name: string
+  t: T
+  onOpenLocal?: (reveal: boolean) => void
+}) {
+  const [failed, setFailed] = useState(false)
+  useEffect(() => setFailed(false), [url])
+  if (failed) {
+    return (
+      <div className="preview-media-fallback" role="status">
+        <p className="preview-note">{t('mediaUnsupported')}</p>
+        {onOpenLocal && (
+          <button type="button" className="btn primary" onClick={() => onOpenLocal(false)}>
+            {t('openLocal')}
+          </button>
+        )}
+      </div>
+    )
+  }
+  return (
+    <div className={`preview-media preview-media-${kind}`}>
+      {kind === 'video' ? (
+        <video
+          key={url}
+          className="preview-video"
+          controls
+          preload="metadata"
+          src={url}
+          aria-label={name}
+          onError={() => setFailed(true)}
+        />
+      ) : (
+        <div className="preview-audio-card">
+          <div className="preview-audio-title mono" title={name}>
+            {name}
+          </div>
+          <audio
+            key={url}
+            className="preview-audio"
+            controls
+            preload="metadata"
+            src={url}
+            aria-label={name}
+            onError={() => setFailed(true)}
+          />
+        </div>
+      )}
     </div>
   )
 }
@@ -886,23 +1271,25 @@ function Body({
   path,
   t,
   htmlWidth,
+  onOpenLocal,
 }: {
   sessionId: string
   path: string
   t: T
   htmlWidth?: HtmlView
+  onOpenLocal?: (reveal: boolean) => void
 }) {
   const url = fileUrl(sessionId, path)
   const name = baseName(path)
   switch (previewKind(path)) {
     case 'image':
-      return (
-        <Pinnable>
-          <img className="preview-image" src={url} alt={name} />
-        </Pinnable>
-      )
+      return <ImageViewer src={url} alt={name} t={t} />
     case 'svg':
-      return <SvgImage url={url} name={name} />
+      return <SvgImage url={url} name={name} t={t} />
+    case 'video':
+      return <MediaView kind="video" url={url} name={name} t={t} onOpenLocal={onOpenLocal} />
+    case 'audio':
+      return <MediaView kind="audio" url={url} name={name} t={t} onOpenLocal={onOpenLocal} />
     case 'pdf':
       return <PdfView url={url} t={t} />
     case 'office':
@@ -1066,6 +1453,7 @@ export function Preview({
   )
   const [htmlWidth, setHtmlWidth] = useState<HtmlView>()
   const isHtml = !image && previewKind(path) === 'html'
+  const isDesktop = typeof window !== 'undefined' && 'claudeDesktop' in window
   const nav = onOpen && !image ? fileNeighbors(files, path) : undefined
   const prev = nav?.prev
   const next = nav?.next
@@ -1147,9 +1535,11 @@ export function Preview({
                   </button>
                 </>
               )}
-              <a className="btn" href={fileUrl(sessionId, path)} target="_blank" rel="noopener">
-                {t('openNewTab')}
-              </a>
+              {!(isDesktop && onOpenLocal) && (
+                <a className="btn" href={fileUrl(sessionId, path)} target="_blank" rel="noopener">
+                  {t('openNewTab')}
+                </a>
+              )}
               <a className="btn" href={fileUrl(sessionId, path, { download: true })}>
                 {t('download')}
               </a>
@@ -1164,11 +1554,9 @@ export function Preview({
         <Boundary key={subject} fallback={error => <ErrorNote error={error} t={t} />}>
           <PinContext.Provider value={pinValue || undefined}>
             {image ? (
-              <Pinnable>
-                <img className="preview-image" src={image.src} alt={path} />
-              </Pinnable>
+              <ImageViewer src={image.src} alt={path} t={t} />
             ) : (
-              <Body sessionId={sessionId} path={path} t={t} htmlWidth={htmlWidth} />
+              <Body sessionId={sessionId} path={path} t={t} htmlWidth={htmlWidth} onOpenLocal={onOpenLocal} />
             )}
           </PinContext.Provider>
         </Boundary>

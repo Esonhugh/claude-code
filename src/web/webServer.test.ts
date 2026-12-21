@@ -1400,7 +1400,7 @@ describe('contentSecurityPolicy', () => {
     const loopback =
       'http://localhost:* https://localhost:* http://127.0.0.1:* https://127.0.0.1:*'
     expect(contentSecurityPolicy()).toBe(
-      `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self' blob: ${loopback}; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`,
+      `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self' blob: ${loopback}; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`,
     )
     expect(
       contentSecurityPolicy(['http://dev.internal:8080', 'https://grafana.lan'])
@@ -2317,5 +2317,70 @@ describe('branch and background fork endpoint', () => {
       expect(indexHtml?.type).toBe('text/html; charset=utf-8')
       expect(String(indexHtml?.body)).toContain('<div id="root">')
     }
+  })
+
+  it('includes Content-Length on 200/206 stdio media streams, chunks open-ended Ranges, and supports resolve_only open (#1770)', async () => {
+    const c = stdioClient({ projectsDb: ':memory:' })
+    const created = await c.request('POST', '/api/sessions', {
+      headers: [['origin', c.origin]],
+      body: JSON.stringify({ cwd: c.r.workspace }),
+    })
+    expect(created.status).toBe(200)
+    const { session_id: sid } = JSON.parse(created.body) as { session_id: string }
+
+    const mediaPath = join(c.r.workspace, 'clip.mp4')
+    // 3 MiB payload to verify 2 MiB open-ended Range chunking over stdio
+    const totalSize = 3 * 1024 * 1024
+    const payload = Buffer.alloc(totalSize, 0x61)
+    payload.write('ftypisom', 4)
+    payload.write('moovTAIL', totalSize - 8)
+    writeFileSync(mediaPath, payload)
+
+    // 1. Full 200 GET and HEAD carry explicit Content-Length over stdio
+    const headRes = await c.request('HEAD', `/api/files/${sid}?path=${encodeURIComponent(mediaPath)}`)
+    expect(headRes.status).toBe(200)
+    expect(new Map(headRes.headers).get('content-length')).toBe(String(totalSize))
+    expect(headRes.body.length).toBe(0)
+
+    // 2. Open-ended Range `bytes=0-` over stdio returns a bounded 2 MiB 206 chunk with exact Content-Length
+    const openRange = await c.request('GET', `/api/files/${sid}?path=${encodeURIComponent(mediaPath)}`, {
+      headers: [['range', 'bytes=0-']],
+    })
+    expect(openRange.status).toBe(206)
+    const openHeaders = new Map(openRange.headers)
+    expect(openHeaders.get('content-length')).toBe(String(2 * 1024 * 1024))
+    expect(openHeaders.get('content-range')).toBe(`bytes 0-${2 * 1024 * 1024 - 1}/${totalSize}`)
+    expect(Buffer.byteLength(openRange.body)).toBe(2 * 1024 * 1024)
+
+    // 3. Tail seek Range `bytes=<tail>-` reads the moov atom cleanly with exact Content-Length
+    const tailStart = totalSize - 8
+    const tailRange = await c.request('GET', `/api/files/${sid}?path=${encodeURIComponent(mediaPath)}`, {
+      headers: [['range', `bytes=${tailStart}-`]],
+    })
+    expect(tailRange.status).toBe(206)
+    const tailHeaders = new Map(tailRange.headers)
+    expect(tailHeaders.get('content-length')).toBe('8')
+    expect(tailHeaders.get('content-range')).toBe(`bytes ${tailStart}-${totalSize - 1}/${totalSize}`)
+    expect(tailRange.body).toBe('moovTAIL')
+
+    // 4. Desktop main-process resolve_only open validates path allowlist and returns resolved target
+    const resolvedOpen = await c.request('POST', `/api/sessions/${sid}/open`, {
+      headers: [['origin', c.origin]],
+      body: JSON.stringify({ path: mediaPath, reveal: true, resolve_only: true }),
+    })
+    expect(resolvedOpen.status).toBe(200)
+    expect(JSON.parse(resolvedOpen.body)).toEqual({
+      target: c.r.workspace,
+      file: mediaPath,
+      reveal: true,
+    })
+
+    // Credential files remain blocked under resolve_only
+    writeFileSync(join(c.r.workspace, '.env'), 'SECRET=1')
+    const deniedEnv = await c.request('POST', `/api/sessions/${sid}/open`, {
+      headers: [['origin', c.origin]],
+      body: JSON.stringify({ path: join(c.r.workspace, '.env'), resolve_only: true }),
+    })
+    expect(deniedEnv.status).toBe(404)
   })
 })

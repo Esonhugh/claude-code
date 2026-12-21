@@ -799,5 +799,20 @@
   "ctxDeferredBadge": "按需延遲",
   "ctxCallsCount": "{n} 次",
   "ctxInOut": "入參 {inTok} · 結果 {outTok}",
-  "ctxNoData": "傳送訊息或恢復活躍工作階段後可檢視即時上下文構成明細。"
+  "ctxNoData": "傳送訊息或恢復活躍工作階段後可檢視即時上下文構成明細。",
+  "mediaUnsupported": "此音訊或影片編碼暫不支援內嵌播放，請使用本機應用程式開啟或下載檢視。",
+  "zoomIn": "放大",
+  "zoomOut": "縮小",
+  "zoomFit": "適應",
+  "zoomActual": "1:1",
+  "zoomReset": "重設檢視",
+  "imagePanMode": "拖動",
+  "imagePinMode": "標註",
+  "sideBrowser": "瀏覽器",
+  "browserUrlPh": "輸入網址或 localhost:連接埠…",
+  "browserBack": "返回",
+  "browserForward": "前進",
+  "browserStop": "停止",
+  "browserEmpty": "在上方輸入本機連接埠（如 :3000）或完整網址開始瀏覽。",
+  "browserWebBlocked": "Web 模式僅可內嵌 localhost / 127.0.0.1 或 --preview-origin 允許的站點；任意外部網頁可在 Desktop 內建瀏覽器存取，或點擊新標籤頁開啟。"
 }

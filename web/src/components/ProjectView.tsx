@@ -54,11 +54,12 @@ import { WORKER_MODELS } from './ProjectDialog'
 import { FilesPane, NewTabPicker } from './SidePanel'
 import { mergeSkills, useEnabledSkills } from './StartPage'
 import { followScroll, readStored, type T, writeStored } from './ui'
+import { BuiltinBrowser } from './BuiltinBrowser'
 import { WebTerminal } from './WebTerminal'
 import { WorkspaceFiles } from './WorkspaceFiles'
 
 type Show = 'chat' | 'tasks'
-type ProjectTab = 'tasks' | 'context' | 'workspace' | 'files' | 'terminal' | 'mods' | `mod:${string}` | 'new'
+type ProjectTab = 'tasks' | 'context' | 'workspace' | 'files' | 'terminal' | 'browser' | 'mods' | `mod:${string}` | 'new'
 
 /** The width of the coordinator column, kept per browser. */
 const WIDTH_KEY = 'claude-web-pv-width'
@@ -532,6 +533,7 @@ export function ProjectView({
   project,
   chat,
   workspaceTreeSupported,
+  previewOrigins,
   models,
   menuButton,
   signedOut,
@@ -573,6 +575,7 @@ export function ProjectView({
   project: Project
   chat: SessionChat
   workspaceTreeSupported?: boolean
+  previewOrigins?: readonly string[]
   models: ModelOption[]
   menuButton: ReactNode
   signedOut?: boolean
@@ -636,6 +639,7 @@ export function ProjectView({
       : []),
     { id: 'files', label: t('sideFiles'), count: fileCount, closable: true, icon: '◫' },
     { id: 'terminal', label: t('sideUserTerminal'), closable: true, icon: '>_' },
+    { id: 'browser', label: t('sideBrowser'), closable: true, icon: '⊕' },
     { id: 'mods', label: 'Mods', closable: true, usedOpen: modCount > 0, icon: '⧉' },
     ...chat.mods.panes.map(x => ({
       id: `mod:${x.id}` as ProjectTab,
@@ -1497,6 +1501,7 @@ export function ProjectView({
                 <WorkspaceFiles
                   scope={workspaceTreeScope(project.id, uploadTo)}
                   sessionMode={chat.mode}
+                  cwd={chat.cwd ?? chat.workDir ?? project.cwd}
                   onOpenFile={onOpenFile}
                   active={workspaceSelected && (!compact || show === 'tasks')}
                   t={t}
@@ -1519,6 +1524,16 @@ export function ProjectView({
                   active={tab === 'terminal' && (!compact || show === 'tasks')}
                   projectId={project.id}
                   cwd={project.cwd}
+                  t={t}
+                />
+              </div>
+            )}
+            {visibleTabs.some(x => x.id === 'browser') && (
+              <div className="builtin-browser-slot" hidden={tab !== 'browser'}>
+                <BuiltinBrowser
+                  id={`proj:${project.id}`}
+                  active={tab === 'browser' && (!compact || show === 'tasks')}
+                  previewOrigins={previewOrigins}
                   t={t}
                 />
               </div>

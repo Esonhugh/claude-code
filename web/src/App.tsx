@@ -50,7 +50,7 @@ import {
   ModToasts,
   ModView,
 } from './components/Mods'
-import { Preview } from './components/Preview'
+import { ImageViewer, Preview } from './components/Preview'
 import { ProjectDialog } from './components/ProjectDialog'
 import { SessionConfigDialog } from './components/SessionConfig'
 import { ProjectView } from './components/ProjectView'
@@ -2857,6 +2857,7 @@ export function App() {
             project={project}
             chat={chat}
             workspaceTreeSupported={info.workspaceTree}
+            previewOrigins={info.previewOrigins}
             models={models}
             menuButton={menuButton}
             signedOut={signedOut}
@@ -2929,6 +2930,7 @@ export function App() {
           tabRequest={sideTabReq}
           setTab={selectSideTab}
           workspaceTreeSupported={info.workspaceTree}
+          previewOrigins={info.previewOrigins}
           sessionId={view}
           chat={chat}
           title={chatTitle}
@@ -2996,7 +2998,7 @@ export function App() {
         )
       ) : (
         <Dialog t={t} xl title={t('enlargeImage')} onClose={() => setChatImage(undefined)}>
-          <img className="chat-image-preview" src={chatImage.src} alt={chatImage.alt} />
+          <ImageViewer className="dialog-img-viewer" src={chatImage.src} alt={chatImage.alt} t={t} />
         </Dialog>
       ))}
       {dialog && (

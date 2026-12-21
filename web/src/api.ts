@@ -123,8 +123,22 @@ export const deleteTranscript = (id: string) =>
  * Opens with the default app of the machine running `claude web`: the session's folder,
  * a folder inside it, or a file the session may show (`reveal`: the folder holding it).
  */
-export const openLocal = (id: string, path?: string, reveal?: boolean) =>
-  sendJson(`/api/sessions/${encodeURIComponent(id)}/open`, 'POST', { path, reveal })
+export const openLocal = async (id: string, path?: string, reveal?: boolean) => {
+  const desktop =
+    typeof window !== 'undefined'
+      ? (
+          window as {
+            claudeDesktop?: { openLocal?: (id: string, path?: string, reveal?: boolean) => Promise<string | null> }
+          }
+        ).claudeDesktop
+      : undefined
+  if (desktop?.openLocal) {
+    const err = await desktop.openLocal(id, path, reveal)
+    if (err) throw new Error(err)
+    return
+  }
+  await sendJson(`/api/sessions/${encodeURIComponent(id)}/open`, 'POST', { path, reveal })
+}
 
 /** Archives the project (stops its coordinator); `purge` deletes it. */
 export const removeProject = (id: string, purge: boolean) =>
