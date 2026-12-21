@@ -1,4 +1,5 @@
 import {
+  workflowResumeCall,
   workflowTerminalAgentCount,
   type LocalWorkflowTaskState,
 } from '../../tasks/LocalWorkflowTask/LocalWorkflowTask.js'
@@ -78,6 +79,10 @@ function toWorkflowPageItem(
   }
 }
 
+export function canResumeWorkflowTask(task: LocalWorkflowTaskState): boolean {
+  return task.status !== 'running' && task.status !== 'completed' && Boolean(workflowResumeCall(task))
+}
+
 export function persistedWorkflowTask(
   session: WorkflowRunSession,
 ): LocalWorkflowTaskState {
@@ -90,6 +95,7 @@ export function persistedWorkflowTask(
       : session.status === 'killed'
         ? 'killed'
         : session.status,
+    ...(session.status === 'paused' ? { pausedAt: session.updatedAt } : {}),
     description: `Workflow: ${session.workflowName}`,
     workflowName: session.workflowName,
     workflowRunId: session.workflowRunId,

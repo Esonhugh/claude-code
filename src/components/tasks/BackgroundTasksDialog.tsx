@@ -117,7 +117,11 @@ import {
 type Props = {
   onDone: (
     result?: string,
-    options?: { display?: CommandResultDisplay },
+    options?: {
+      display?: CommandResultDisplay
+      shouldQuery?: boolean
+      metaMessages?: string[]
+    },
   ) => void
   /** With setMessages, stopping a row also says so in the transcript. */
   toolUseContext: ToolUseContext & {
@@ -309,6 +313,7 @@ const killWorkflowTask = workflowTaskModule.killWorkflowTask
 const skipWorkflowAgent = workflowTaskModule.skipWorkflowAgent
 const retryWorkflowAgent = workflowTaskModule.retryWorkflowAgent
 const pauseWorkflowTask = workflowTaskModule.pauseWorkflowTask
+const workflowResumeCall = workflowTaskModule.workflowResumeCall
 // Relative path, not `src/...` path-mapping — Bun's DCE can statically
 // resolve + eliminate `./` requires, but path-mapped strings stay opaque
 // and survive as dead literals in the bundle. Matches tasks.ts pattern.
@@ -960,6 +965,24 @@ function LocalBackgroundTasksDialog({
             onPause={
               task.status === 'running' && pauseWorkflowTask
                 ? () => pauseWorkflowTask(task.id, setAppState)
+                : undefined
+            }
+            onResume={
+              task.status !== 'running' &&
+              task.status !== 'completed' &&
+              workflowResumeCall?.(task)
+                ? () => {
+                    const resumeCall = workflowResumeCall(task)
+                    if (!resumeCall) return
+                    const label = task.workflowName ?? task.description.replace(/^Workflow:\s*/i, '')
+                    onDone(`Resuming workflow: ${label}`, {
+                      display: 'system',
+                      shouldQuery: true,
+                      metaMessages: [
+                        `The user resumed workflow "${label}" from /tasks. Resume it from its saved journal without re-running completed agents by calling: ${resumeCall}`,
+                      ],
+                    })
+                  }
                 : undefined
             }
             onBack={goBackToList}

@@ -493,18 +493,24 @@ function compactBoundaryMarker(): Buffer {
  */
 function parseBoundaryLine(
   line: string,
-): { hasPreservedSegment: boolean } | null {
+): { hasPreservedSegment: boolean; preservedHeadUuid?: string } | null {
   try {
     const parsed = JSON.parse(line) as {
       type?: string
       subtype?: string
-      compactMetadata?: { preservedSegment?: unknown }
+      compactMetadata?: { preservedSegment?: { headUuid?: unknown } }
     }
     if (parsed.type !== 'system' || parsed.subtype !== 'compact_boundary') {
       return null
     }
+    const seg = parsed.compactMetadata?.preservedSegment
+    const preservedHeadUuid =
+      seg && typeof seg === 'object' && typeof seg.headUuid === 'string' && seg.headUuid.length > 0
+        ? seg.headUuid
+        : undefined
     return {
-      hasPreservedSegment: Boolean(parsed.compactMetadata?.preservedSegment),
+      hasPreservedSegment: Boolean(seg),
+      preservedHeadUuid,
     }
   } catch {
     return null
@@ -569,6 +575,45 @@ type LoadState = {
   straddleSnapTailEnd: number
 }
 
+/**
+ * Truncate buffered pre-boundary bytes before the preservedSegment headUuid line (#1762).
+ * Full compaction keeps the last round verbatim (preservedSegment set on every boundary);
+ * without dropping bytes prior to headUuid, s.out accumulates the entire multi-compaction
+ * transcript in memory and re-parses every historical tool call on --resume.
+ */
+function truncateSinkBeforeUuid(
+  s: LoadState,
+  headUuid: string | undefined,
+  boundaryFileOffset: number,
+): void {
+  if (!headUuid || s.out.len === 0) return
+  const needle = Buffer.from(`"uuid":${JSON.stringify(headUuid)}`)
+  const active = s.out.buf.subarray(0, s.out.len)
+  let pos = active.lastIndexOf(needle)
+  while (pos !== -1) {
+    const prevNl = pos > 0 ? active.lastIndexOf(LF, pos - 1) : -1
+    const lineStart = prevNl + 1
+    const nextNl = active.indexOf(LF, pos)
+    const lineEnd = nextNl === -1 ? s.out.len : nextNl
+    try {
+      const parsed = JSON.parse(active.toString('utf-8', lineStart, lineEnd)) as {
+        uuid?: unknown
+      }
+      if (parsed?.uuid === headUuid) {
+        if (lineStart > 0) {
+          s.out.buf.copy(s.out.buf, 0, lineStart, s.out.len)
+          s.out.len -= lineStart
+          s.boundaryStartOffset = boundaryFileOffset
+        }
+        return
+      }
+    } catch {
+      // Ignore malformed candidate and keep scanning backwards.
+    }
+    pos = lineStart > 0 ? active.lastIndexOf(needle, lineStart - 1) : -1
+  }
+}
+
 // Line spanning the chunk seam. 0 = fall through to concat.
 function processStraddle(
   s: LoadState,
@@ -595,6 +640,7 @@ function processStraddle(
           chunk.toString('utf-8', 0, firstNl),
       )
       if (hit?.hasPreservedSegment) {
+        truncateSinkBeforeUuid(s, hit.preservedHeadUuid, s.bufFileOff)
         s.hasPreservedSegment = true
       } else if (hit) {
         s.out.len = 0
@@ -639,7 +685,10 @@ function scanChunkLines(
     ) {
       const hit = parseBoundaryLine(buf.toString('utf-8', lineStart, nl))
       if (hit?.hasPreservedSegment) {
-        s.hasPreservedSegment = true // don't truncate; preserved msgs already in output
+        sinkWrite(s.out, buf, runStart, lineStart)
+        runStart = lineStart
+        truncateSinkBeforeUuid(s, hit.preservedHeadUuid, s.bufFileOff + lineStart)
+        s.hasPreservedSegment = true
       } else if (hit) {
         s.out.len = 0
         s.boundaryStartOffset = s.bufFileOff + lineStart

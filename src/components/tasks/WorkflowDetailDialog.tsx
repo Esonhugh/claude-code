@@ -37,6 +37,7 @@ type Props = {
   onSkipAgent?: (agentId: string) => void
   onRetryAgent?: (agentId: string) => void
   onPause?: () => void
+  onResume?: () => void
   /** Closes the dialog with the "Dynamic workflow saved" message; enables the s key. */
   onSaved?: (message: string) => void
 }
@@ -155,6 +156,7 @@ export function WorkflowDetailDialog({
   onSkipAgent,
   onRetryAgent,
   onPause,
+  onResume,
   onSaved,
 }: Props): React.JSX.Element {
   useRegisterOverlay('workflow-detail-dialog')
@@ -264,6 +266,7 @@ export function WorkflowDetailDialog({
     else if (k === 'x' && isRunning && level === 'phases' && onKill) { e.preventDefault(); onKill() }
     else if (k === 'r' && canControlCurrentAgent && currentAgentId && level !== 'phases' && onRetryAgent) { e.preventDefault(); onRetryAgent(currentAgentId) }
     else if (k === 'p' && isRunning && onPause) { e.preventDefault(); onPause() }
+    else if (k === 'p' && !isRunning && onResume) { e.preventDefault(); onResume() }
     else if (k === 's' && canSave) { e.preventDefault(); setSaving(true) }
     else if (k === ' ') { e.preventDefault(); close() }
   }
@@ -424,8 +427,11 @@ export function WorkflowDetailDialog({
   } else {
     hints.push('↑↓ select · ⏎/→ expand · esc back')
   }
-  if (canControlCurrentAgent && currentAgentId && level !== 'phases') hints.push('x stop')
+  if (canControlCurrentAgent && currentAgentId && level !== 'phases' && onSkipAgent) hints.push('x stop')
+  if (canControlCurrentAgent && currentAgentId && level !== 'phases' && onRetryAgent) hints.push('r restart')
   if (isRunning && level === 'phases' && onKill) hints.push('x stop workflow')
+  if (isRunning && onPause) hints.push('p pause')
+  if (!isRunning && onResume) hints.push('p resume')
   if (canSave) hints.push('s save')
 
   if (saving && workflow.runScriptSnapshot && onSaved) {

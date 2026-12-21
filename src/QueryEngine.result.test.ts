@@ -30,6 +30,44 @@ test('the result text skips reasoning that follows it in the same response', () 
   expect(resultTextOf([reply, other], other)).toBe('')
 })
 
+test('resultTextOf keeps all text segments when a reply has interleaved and trailing thinking blocks (#1762)', () => {
+  const { resultTextOf } = engine
+  const first = createAssistantMessage({ content: 'Part 1: diagnosis' })
+  const midThinking = createAssistantMessage({
+    content: [{ type: 'thinking', thinking: 'checking details', signature: 's1' }] as never,
+  })
+  midThinking.message.id = first.message.id
+  const second = createAssistantMessage({ content: 'Part 2: resolution' })
+  second.message.id = first.message.id
+  const endThinking = createAssistantMessage({
+    content: [{ type: 'redacted_thinking', data: 'redacted' }] as never,
+  })
+  endThinking.message.id = first.message.id
+
+  expect(
+    resultTextOf([createUserMessage({ content: 'explain' }), first, midThinking, second, endThinking], endThinking),
+  ).toBe('Part 1: diagnosis\nPart 2: resolution')
+
+  // Fallback when messages array is empty and result itself ends with thinking:
+  const singleMsgTrailingThinking = createAssistantMessage({
+    content: [
+      { type: 'text', text: 'Direct answer' },
+      { type: 'thinking', thinking: 'post-check', signature: 's2' },
+    ] as never,
+  })
+  expect(resultTextOf([], singleMsgTrailingThinking)).toBe('Direct answer')
+
+  // Preamble before a trailing client tool_use is NOT a final text reply:
+  const toolTurn = createAssistantMessage({
+    content: [
+      { type: 'text', text: 'Let me inspect the file.' },
+      { type: 'tool_use', id: 'toolu_1', name: 'Read', input: { file_path: 'a.ts' } },
+      { type: 'thinking', thinking: '', signature: '' },
+    ] as never,
+  })
+  expect(resultTextOf([toolTurn], toolTurn)).toBe('')
+})
+
 const { EMPTY_USAGE } = await import('./services/api/emptyUsage.js')
 const streamEvent = (event: Record<string, unknown>) => ({ type: 'stream_event', event }) as never
 const start = (id: string) =>

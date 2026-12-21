@@ -6,7 +6,6 @@ import { getUserContext } from '../../context.js'
 import { clearSpeculativeChecks } from '../../tools/BashTool/bashPermissions.js'
 import { clearClassifierApprovals } from '../../utils/classifierApprovals.js'
 import { resetGetMemoryFilesCache } from '../../utils/claudemd.js'
-import { clearSessionMessagesCache } from '../../utils/sessionStorage.js'
 import { clearBetaTracingState } from '../../utils/telemetry/betaSessionTracing.js'
 import { resetMicrocompactState } from './microCompact.js'
 
@@ -82,5 +81,9 @@ export function runPostCompactCleanup(
       m.sweepFileContentCache(),
     )
   }
-  clearSessionMessagesCache()
+  // Do NOT clear getSessionMessages here (#1762): the session .jsonl transcript
+  // is append-only and keeps the same sessionId across compactions. Wiping the
+  // recorded-UUID dedup set (especially from subagent compactions or >5MB
+  // transcripts where cold reload truncates pre-boundary lines) causes
+  // subsequent recordTranscript calls to re-append historical tool-call lists.
 }
