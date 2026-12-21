@@ -1,7 +1,7 @@
 import type { Database } from 'bun:sqlite'
 import { spawn } from 'child_process'
 import { randomUUID } from 'crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync } from 'fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync } from 'fs'
 import { brotliDecompressSync } from 'zlib'
 import { rm } from 'fs/promises'
 import { homedir } from 'os'
@@ -728,9 +728,36 @@ export function startWebServer(
   // Load once, only after the first authenticated request that needs branding.
   let brandIcon: ReturnType<typeof loadBrandIcon> | undefined
   const getBrandIcon = () => brandIcon ??= loadBrandIcon(configDir, config.stdio ? 'desktop' : 'web')
-  let defaultWorkspace: TreeRoot | undefined
-  const getDefaultWorkspace = () =>
-    (defaultWorkspace ??= config.usesDefaultWorkspace ? defaultTreeWorkspace(configDir, config.workspace) : undefined)
+  let defaultWorkspace = config.usesDefaultWorkspace ? defaultTreeWorkspace(configDir, config.workspace) : undefined
+  let defaultWorkspaceObserved = defaultWorkspace !== undefined
+  const getDefaultWorkspace = (): TreeRoot | undefined => {
+    if (!config.usesDefaultWorkspace) return undefined
+    if (!defaultWorkspaceObserved) {
+      defaultWorkspace = defaultTreeWorkspace(configDir, config.workspace)
+      if (defaultWorkspace) defaultWorkspaceObserved = true
+    }
+    if (defaultWorkspace) {
+      const current = identifyTreeRoot(defaultWorkspace.path)
+      if (!current || current.dev !== defaultWorkspace.dev || current.ino !== defaultWorkspace.ino) {
+        defaultWorkspace = undefined
+      }
+    }
+    return defaultWorkspace
+  }
+  const ensureDefaultWorkspace = (): string => {
+    let missing = false
+    try {
+      lstatSync(config.workspace)
+    } catch (err) {
+      missing = (err as NodeJS.ErrnoException).code === 'ENOENT'
+    }
+    mkdirSync(config.workspace, { recursive: true })
+    if (config.usesDefaultWorkspace && (missing || !defaultWorkspaceObserved)) {
+      defaultWorkspace = defaultTreeWorkspace(configDir, config.workspace)
+      defaultWorkspaceObserved = defaultWorkspace !== undefined
+    }
+    return realOr(config.workspace)
+  }
   const treeAvailable = (local: boolean) => local && projectTreeSupported()
   // Object keys isolate reused IDs, with no ID-based exit callback to clear a newer binding.
   const sessionTreeRoots = new WeakMap<SessionInfo, { root: TreeRoot; projectId?: string }>()
@@ -1488,8 +1515,7 @@ export function startWebServer(
         targetDir = normalized
       }
       if (!targetDir) {
-        mkdirSync(config.workspace, { recursive: true })
-        targetDir = realOr(config.workspace)
+        targetDir = ensureDefaultWorkspace()
       }
       const mgr = userTerminals()
       const activeCount = mgr.list().filter(s => s.state === 'running' || s.state === 'starting').length
@@ -1617,9 +1643,9 @@ export function startWebServer(
         workDir = treeRoot ? treeRoot.path : cwd
       }
     } else {
-      mkdirSync(workDir, { recursive: true })
+      const resolvedWorkspace = ensureDefaultWorkspace()
       if (!resume) {
-        workDir = realpathSync(workDir)
+        workDir = resolvedWorkspace
         treeRoot = identifyTreeRoot(workDir)
       } else {
         treeRoot = await confirmedTranscriptTreeRoot(resume)

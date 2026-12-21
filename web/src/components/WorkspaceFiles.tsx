@@ -1,34 +1,113 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ApiError, listWorkspaceTree, type FileTreeScope, type ProjectTree } from '../api'
+import type { ChatState } from '../protocol'
 import { FileIcon, FolderIcon } from './FileIcon'
 import type { T } from './ui'
+
+export const WORKSPACE_CACHE_TTL_MS = 5_000
+export const WORKSPACE_POLL_INTERVAL_MS = 10_000
+export const WORKSPACE_REVALIDATE_THROTTLE_MS = 1_000
+
+export type WorkspaceCacheStamp = {
+  at: number
+  revision: number
+}
+
+export function isWorkspaceCacheFresh(
+  stamp: WorkspaceCacheStamp | undefined,
+  revision: number,
+  now = Date.now(),
+  ttlMs = WORKSPACE_CACHE_TTL_MS,
+): boolean {
+  if (!stamp || stamp.revision !== revision) return false
+  return now - stamp.at < ttlMs
+}
+
+export function sameProjectTree(a: ProjectTree | undefined, b: ProjectTree): boolean {
+  if (!a || a.truncated !== b.truncated || a.entries.length !== b.entries.length) return false
+  for (let i = 0; i < a.entries.length; i++) {
+    if (a.entries[i]!.name !== b.entries[i]!.name || a.entries[i]!.type !== b.entries[i]!.type) return false
+  }
+  return true
+}
+
+export function pruneStaleWorkspaceCache(
+  cache: Map<string, ProjectTree>,
+  stamps: Map<string, WorkspaceCacheStamp> | undefined,
+  dir: string,
+  next: ProjectTree,
+): void {
+  const prefix = dir ? `${dir}/` : ''
+  const liveDirs = new Set(
+    next.entries.filter(e => e.type === 'directory').map(e => `${prefix}${e.name}`),
+  )
+  for (const key of [...cache.keys()]) {
+    if (!key || (dir && !key.startsWith(prefix))) continue
+    const rel = dir ? key.slice(prefix.length) : key
+    const top = rel.split('/')[0]!
+    if (!liveDirs.has(`${prefix}${top}`)) {
+      cache.delete(key)
+      stamps?.delete(key)
+    }
+  }
+}
+
+/** Changes whenever tool results arrive, a turn starts or finishes, items rewind, or background tasks report. */
+export function workspaceActivityKey(chat?: Pick<ChatState, 'busy' | 'items' | 'taskNotes'>): string {
+  if (!chat) return ''
+  let toolResults = 0
+  for (const item of chat.items) {
+    if (item.kind === 'assistant') {
+      for (const block of item.blocks) {
+        if (block.kind === 'tool' && block.result !== undefined) toolResults++
+      }
+    }
+  }
+  const lastId = chat.items.at(-1)?.id ?? ''
+  return `${chat.busy ? 1 : 0}:${chat.items.length}:${lastId}:${toolResults}:${chat.taskNotes?.length ?? 0}`
+}
 
 type TreeProps = {
   scope: FileTreeScope
   cache: Map<string, ProjectTree>
+  stamps?: Map<string, WorkspaceCacheStamp>
+  revision?: number
   t: T
   cwd?: string
   onOpenFile?: (path: string) => void
 }
 
-export function Branch({ scope: { kind, id }, cache, t, cwd, onOpenFile, dir }: TreeProps & { dir: string }) {
+export function Branch({ scope: { kind, id }, cache, stamps, revision, t, cwd, onOpenFile, dir }: TreeProps & { dir: string }) {
   const [page, setPage] = useState(() => cache.get(dir))
   const [error, setError] = useState<'workspaceFilesUnavailable' | 'workspaceFilesError'>()
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
-    if (cache.has(dir)) return
+    const rev = revision ?? 0
+    const fresh = stamps ? isWorkspaceCacheFresh(stamps.get(dir), rev) : cache.has(dir)
+    if (fresh && cache.has(dir)) {
+      const hit = cache.get(dir)!
+      setPage(prev => (sameProjectTree(prev, hit) ? prev : hit))
+      return
+    }
     const abort = new AbortController()
+    setError(undefined)
     void listWorkspaceTree({ kind, id }, dir, abort.signal).then(result => {
       if (abort.signal.aborted) return
+      pruneStaleWorkspaceCache(cache, stamps, dir, result)
       cache.set(dir, result)
-      setPage(result)
+      stamps?.set(dir, { at: Date.now(), revision: rev })
+      setError(undefined)
+      setPage(prev => (sameProjectTree(prev, result) ? prev : result))
     }, (err: unknown) => {
       if (!abort.signal.aborted) {
+        cache.delete(dir)
+        stamps?.delete(dir)
+        setPage(undefined)
         setError(err instanceof ApiError && err.status >= 400 && err.status < 500 && ![408, 429].includes(err.status) ? 'workspaceFilesUnavailable' : 'workspaceFilesError')
       }
     })
     return () => abort.abort()
-  }, [kind, id, cache, dir, attempt])
+  }, [kind, id, cache, stamps, dir, revision, attempt])
 
   if (error) return (
     <div className="workspace-files-note" role="status">
@@ -46,7 +125,7 @@ export function Branch({ scope: { kind, id }, cache, t, cwd, onOpenFile, dir }: 
           {page.entries.map(entry => {
             const relPath = dir ? `${dir}/${entry.name}` : entry.name
             if (entry.type === 'directory') {
-              return <Directory key={entry.name} scope={{ kind, id }} cache={cache} t={t} cwd={cwd} onOpenFile={onOpenFile} dir={relPath} name={entry.name} />
+              return <Directory key={entry.name} scope={{ kind, id }} cache={cache} stamps={stamps} revision={revision} t={t} cwd={cwd} onOpenFile={onOpenFile} dir={relPath} name={entry.name} />
             }
             if (onOpenFile && cwd) {
               const target = `${cwd.replace(/[\\/]+$/, '')}/${relPath}`
@@ -94,6 +173,7 @@ export function WorkspaceFiles({
   scope,
   active,
   sessionMode,
+  activityKey,
   cwd,
   onOpenFile,
   t,
@@ -101,34 +181,130 @@ export function WorkspaceFiles({
   scope?: FileTreeScope
   active: boolean
   sessionMode?: string
+  activityKey?: string
   cwd?: string
   onOpenFile?: (path: string) => void
   t: T
 }) {
   if (!scope) return null
   const lifecycle = scope.kind === 'session' ? `:${sessionMode ?? ''}` : ''
-  return <ScopedFiles key={`${scope.kind}:${scope.id}${lifecycle}`} scope={scope} active={active} cwd={cwd} onOpenFile={onOpenFile} t={t} />
+  return (
+    <ScopedFiles
+      key={`${scope.kind}:${scope.id}${lifecycle}`}
+      scope={scope}
+      active={active}
+      activityKey={activityKey}
+      cwd={cwd}
+      onOpenFile={onOpenFile}
+      t={t}
+    />
+  )
 }
 
 function ScopedFiles({
   scope,
   active,
+  activityKey,
   cwd,
   onOpenFile,
   t,
 }: {
   scope: FileTreeScope
   active: boolean
+  activityKey?: string
   cwd?: string
   onOpenFile?: (path: string) => void
   t: T
 }) {
   const [cache] = useState(() => new Map<string, ProjectTree>())
+  const [stamps] = useState(() => new Map<string, WorkspaceCacheStamp>())
+  const [revision, setRevision] = useState(0)
+  const lastBumpRef = useRef(0)
+  const wasActiveRef = useRef(active)
+  const prevActivityRef = useRef(activityKey)
+  const dirtyWhileInactiveRef = useRef(false)
+
+  useEffect(() => {
+    const becameActive = !wasActiveRef.current && active
+    wasActiveRef.current = active
+    if (!becameActive || cache.size === 0) return
+    if (dirtyWhileInactiveRef.current || !isWorkspaceCacheFresh(stamps.get(''), revision)) {
+      dirtyWhileInactiveRef.current = false
+      lastBumpRef.current = Date.now()
+      setRevision(r => r + 1)
+    }
+  }, [active, cache, stamps, revision])
+
+  useEffect(() => {
+    if (prevActivityRef.current === activityKey) return
+    const prev = prevActivityRef.current
+    prevActivityRef.current = activityKey
+    if (prev === undefined) return
+    if (!active) {
+      dirtyWhileInactiveRef.current = true
+      return
+    }
+    const finishedTurn = prev.startsWith('1:') && Boolean(activityKey?.startsWith('0:'))
+    const timer = setTimeout(
+      () => {
+        lastBumpRef.current = Date.now()
+        dirtyWhileInactiveRef.current = false
+        setRevision(r => r + 1)
+      },
+      finishedTurn ? 0 : 250,
+    )
+    return () => clearTimeout(timer)
+  }, [activityKey, active])
+
+  useEffect(() => {
+    if (!active || typeof window === 'undefined') return
+    const onFocusOrVisible = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      if (cache.size === 0) return
+      const now = Date.now()
+      if (now - lastBumpRef.current < WORKSPACE_REVALIDATE_THROTTLE_MS) return
+      lastBumpRef.current = now
+      setRevision(r => r + 1)
+    }
+    window.addEventListener?.('focus', onFocusOrVisible)
+    if (typeof document !== 'undefined') {
+      document.addEventListener?.('visibilitychange', onFocusOrVisible)
+    }
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      if (cache.size === 0) return
+      lastBumpRef.current = Date.now()
+      setRevision(r => r + 1)
+    }, WORKSPACE_POLL_INTERVAL_MS)
+    return () => {
+      window.removeEventListener?.('focus', onFocusOrVisible)
+      if (typeof document !== 'undefined') {
+        document.removeEventListener?.('visibilitychange', onFocusOrVisible)
+      }
+      clearInterval(interval)
+    }
+  }, [active, cache])
+
   if (!active) return null
   return (
     <div className="workspace-files">
-      {scope.kind === 'session' && <p className="workspace-files-note">{t('workspaceTreeStartupCwd')}</p>}
-      <Branch scope={scope} cache={cache} t={t} cwd={cwd} onOpenFile={onOpenFile} dir="" />
+      <div className="workspace-files-head">
+        {scope.kind === 'session' && <p className="workspace-files-note">{t('workspaceTreeStartupCwd')}</p>}
+        <button
+          type="button"
+          className="footbtn workspace-refresh-btn"
+          aria-label={t('reload')}
+          title={t('reload')}
+          onClick={() => {
+            lastBumpRef.current = Date.now()
+            dirtyWhileInactiveRef.current = false
+            setRevision(r => r + 1)
+          }}
+        >
+          ↻
+        </button>
+      </div>
+      <Branch scope={scope} cache={cache} stamps={stamps} revision={revision} t={t} cwd={cwd} onOpenFile={onOpenFile} dir="" />
     </div>
   )
 }

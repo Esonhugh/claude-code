@@ -255,6 +255,10 @@ h1, h2, h3 { text-wrap: balance; margin: 0 }
 .sess:hover .act, .sess:focus-visible .act { display: inline-block }
 .file-icon { flex: none; display: inline-block; vertical-align: middle }
 .workspace-files { min-width: 0; font-size: 12.5px }
+.workspace-files-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 2px }
+.workspace-files-head .workspace-files-note { margin: 2px 0 2px 4px }
+.workspace-refresh-btn { margin-left: auto; flex: none; padding: 1px 6px; font-size: 12px; line-height: 1.3; color: var(--muted); border-radius: 4px }
+.workspace-refresh-btn:hover { color: var(--fg); background: var(--sunken) }
 .workspace-files ul { list-style: none; margin: 0; padding: 0 0 0 12px }
 .workspace-files > ul { padding-left: 0 }
 .workspace-directory { display: flex; align-items: center; gap: 5px; width: 100%; border: 0; background: transparent; color: var(--fg); font: inherit; text-align: start; padding: 3px 4px; border-radius: 4px; overflow-wrap: anywhere }

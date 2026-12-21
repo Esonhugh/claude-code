@@ -56,7 +56,7 @@ import { mergeSkills, useEnabledSkills } from './StartPage'
 import { followScroll, readStored, type T, writeStored } from './ui'
 import { BuiltinBrowser } from './BuiltinBrowser'
 import { WebTerminal } from './WebTerminal'
-import { WorkspaceFiles } from './WorkspaceFiles'
+import { WorkspaceFiles, workspaceActivityKey } from './WorkspaceFiles'
 
 type Show = 'chat' | 'tasks'
 type ProjectTab = 'tasks' | 'context' | 'workspace' | 'files' | 'terminal' | 'browser' | 'mods' | `mod:${string}` | 'new'
@@ -1501,6 +1501,7 @@ export function ProjectView({
                 <WorkspaceFiles
                   scope={workspaceTreeScope(project.id, uploadTo)}
                   sessionMode={chat.mode}
+                  activityKey={`${workspaceActivityKey(chat)}:${project.updated_at}:${moved.length}`}
                   cwd={project.cwd ?? chat.workDir ?? chat.cwd}
                   onOpenFile={onOpenFile}
                   active={workspaceSelected && (!compact || show === 'tasks')}
