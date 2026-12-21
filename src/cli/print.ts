@@ -203,6 +203,7 @@ import type { CanUseToolFn } from 'src/hooks/useCanUseTool.js'
 import {
   hasPermissionsToUseTool,
   runPermissionRequestHooksForHeadlessAgent,
+  withXargsDirectExecutionHint,
 } from 'src/utils/permissions/permissions.js'
 import {
   type PermissionDecision,
@@ -6234,7 +6235,7 @@ export function getCanUseToolFn(
           assistantMessage,
           toolUseId,
         ))
-      const final =
+      const hooked =
         decision.behavior === 'ask'
           ? ((await runPrintPermissionRequestHooks(
               tool,
@@ -6244,6 +6245,15 @@ export function getCanUseToolFn(
               decision,
             )) ?? decision)
           : decision
+      const final =
+        hooked.behavior === 'ask'
+          ? withXargsDirectExecutionHint(
+              hooked,
+              tool,
+              input,
+              toolUseContext.getAppState().toolPermissionContext,
+            )
+          : hooked
       // No prompt can be shown here, so an unanswered ask is refused too.
       structuredIO.emitPermissionDenied(
         tool.name,
