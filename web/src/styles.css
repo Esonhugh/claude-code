@@ -1112,13 +1112,28 @@ a.btn { text-decoration: none; color: var(--fg); display: inline-block }
 .img-viewer-bar .btn.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent) }
 .img-zoom-pct { min-width: 46px; text-align: center; font-variant-numeric: tabular-nums; color: var(--fg) }
 .img-dims { color: var(--muted); font-size: 11.5px; margin-left: 4px }
-.img-mode-seg { margin-left: auto }
+.img-pin-hint { margin-left: auto; color: var(--muted); font-size: 11.5px }
 .img-viewer-stage { position: relative; flex: 1; min-height: 260px; overflow: hidden; border: 1px solid var(--line); border-radius: 8px; background: var(--sunken); display: grid; place-items: center; cursor: grab; touch-action: none; user-select: none }
-.img-viewer-stage.pinning { cursor: crosshair }
 .img-viewer-stage.dragging, .img-viewer-stage.dragging .pinnable { cursor: grabbing !important }
-.img-viewer-canvas { position: relative; flex: none; will-change: transform }
+.img-viewer-stage.resizing-nw, .img-viewer-stage.resizing-se { cursor: nwse-resize !important }
+.img-viewer-stage.resizing-ne, .img-viewer-stage.resizing-sw { cursor: nesw-resize !important }
+.img-viewer-stage.resizing-n, .img-viewer-stage.resizing-s { cursor: ns-resize !important }
+.img-viewer-stage.resizing-e, .img-viewer-stage.resizing-w { cursor: ew-resize !important }
+.img-viewer-canvas { position: relative; flex: none; will-change: transform; box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 32%, var(--line)) }
+.img-viewer-canvas:hover, .img-viewer-stage.resizing .img-viewer-canvas { box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--accent) 68%, var(--line)) }
 .img-viewer-canvas .pinnable { width: 100%; height: 100% }
 .img-viewer-canvas .preview-image { width: 100%; height: 100%; max-width: none; max-height: none }
+.img-resize-handle { position: absolute; z-index: 3; width: 10px; height: 10px; box-sizing: border-box; border: 2px solid var(--accent); border-radius: 2.5px; background: var(--surface); transform: translate(-50%, -50%); box-shadow: 0 1px 3px rgba(0,0,0,.22); opacity: .88; transition: opacity .12s, transform .12s }
+.img-resize-handle::after { content: ''; position: absolute; inset: -6px }
+.img-resize-handle:hover, .img-resize-handle.active { opacity: 1; transform: translate(-50%, -50%) scale(1.2); background: var(--accent) }
+.img-resize-handle.handle-nw { left: 0; top: 0; cursor: nwse-resize }
+.img-resize-handle.handle-n { left: 50%; top: 0; cursor: ns-resize }
+.img-resize-handle.handle-ne { left: 100%; top: 0; cursor: nesw-resize }
+.img-resize-handle.handle-e { left: 100%; top: 50%; cursor: ew-resize }
+.img-resize-handle.handle-se { left: 100%; top: 100%; cursor: nwse-resize }
+.img-resize-handle.handle-s { left: 50%; top: 100%; cursor: ns-resize }
+.img-resize-handle.handle-sw { left: 0; top: 100%; cursor: nesw-resize }
+.img-resize-handle.handle-w { left: 0; top: 50%; cursor: ew-resize }
 .preview-media { display: flex; flex: 1; min-height: 260px; align-items: center; justify-content: center; background: var(--sunken); border: 1px solid var(--line); border-radius: 8px; padding: 16px }
 .preview-video { display: block; max-width: 100%; max-height: min(76dvh, 720px); border-radius: 6px; background: #000 }
 .preview-audio-card { display: flex; flex-direction: column; gap: 12px; width: min(520px, 100%); padding: 20px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface) }
@@ -1134,7 +1149,7 @@ a.btn { text-decoration: none; color: var(--fg); display: inline-block }
 .pdf-page { max-width: 100%; box-shadow: 0 1px 4px rgba(0,0,0,.18); background: #fff }
 .pdf-page canvas { display: block; max-width: 100% }
 .pinnable { position: relative; cursor: crosshair }
-.pinnable.pan-only { cursor: grab }
+.pinnable.context-pin { cursor: grab }
 .pinnable > img { display: block; width: 100% }
 .cpin { position: absolute; z-index: 2; width: 22px; height: 22px; margin: -11px 0 0 -11px; box-sizing: border-box; border: 2px solid var(--surface); display: grid; place-items: center; border-radius: 50%; background: var(--accent); color: var(--surface); font-size: 11px; font-weight: 600; box-shadow: 0 1px 4px rgba(0,0,0,.3); cursor: default; font-variant-numeric: tabular-nums }
 .cpin.sent { opacity: .85 }

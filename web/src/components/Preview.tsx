@@ -208,24 +208,34 @@ function CommentBox({
   onCancel: () => void
 }) {
   const [text, setText] = useState('')
-  const [shift, setShift] = useState(0)
+  const [shift, setShift] = useState({ x: 0, y: 0 })
   const box = useRef<HTMLFormElement>(null)
-  // Opens below its anchor, nudged sideways to stay inside the viewer, and scrolled into view.
+  // Opens below its anchor, nudged to stay inside the viewer/stage, and scrolled into view when scrollable.
   useLayoutEffect(() => {
     const el = box.current
-    const view = el?.closest('.preview-body')?.getBoundingClientRect()
+    const inStage = el?.closest('.img-viewer-stage')
+    const view = (inStage ?? el?.closest('.preview-body'))?.getBoundingClientRect()
     if (!el || !view) return
     const r = el.getBoundingClientRect()
-    setShift(Math.max(view.left + 8 - r.left, Math.min(0, view.right - 8 - r.right)))
-    el.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    const x = Math.max(view.left + 8 - r.left, Math.min(0, view.right - 8 - r.right))
+    const y =
+      inStage && r.bottom > view.bottom - 8
+        ? r.top - view.top > r.height + 24
+          ? -(r.height + 32)
+          : Math.max(view.top + 8 - r.top, view.bottom - 8 - r.bottom)
+        : 0
+    setShift({ x, y })
+    if (!inStage) el.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }, [])
   const send = () => text.trim() && onSubmit(text)
   return (
     <form
       ref={box}
       className="cpin-box"
-      style={{ ...style, transform: `translateX(${shift}px)` }}
+      style={{ ...style, transform: `translate(${shift.x}px, ${shift.y}px)` }}
       onClick={e => e.stopPropagation()}
+      onContextMenu={e => e.stopPropagation()}
+      onPointerDown={e => e.stopPropagation()}
       onMouseUp={e => e.stopPropagation()}
       onSubmit={e => {
         e.preventDefault()
@@ -300,19 +310,43 @@ function PinMarks({ page }: { page?: number }) {
   )
 }
 
-/** Wraps an image or PDF page so a click drops a pin there; sent pins stay as numbered marks. */
-function Pinnable({ page, disabled, children }: { page?: number; disabled?: boolean; children: ReactNode }) {
+/** Wraps a PDF page or image so a click (or right-click when `trigger="contextmenu"`) drops a pin there. */
+function Pinnable({
+  page,
+  trigger = 'click',
+  children,
+}: {
+  page?: number
+  trigger?: 'click' | 'contextmenu'
+  children: ReactNode
+}) {
   const pin = useContext(PinContext)
   if (!pin) return <>{children}</>
   return (
     <div
-      className={`pinnable${disabled ? ' pan-only' : ''}`}
-      title={disabled || pin.draft ? undefined : pin.t('pinHint')}
-      onClick={e => {
-        if (disabled) return
-        const anchor = spotIn(e.currentTarget, e, page)
-        if (anchor) pin.place({ anchor })
-      }}
+      className={`pinnable${trigger === 'contextmenu' ? ' context-pin' : ''}`}
+      title={pin.draft ? undefined : pin.t(trigger === 'contextmenu' ? 'imagePinHint' : 'pinHint')}
+      onClick={
+        trigger === 'click'
+          ? e => {
+              if ((e.target as HTMLElement | null)?.closest('.cpin, .cpin-box')) return
+              const anchor = spotIn(e.currentTarget, e, page)
+              if (anchor) pin.place({ anchor })
+            }
+          : undefined
+      }
+      onContextMenu={
+        trigger === 'contextmenu'
+          ? e => {
+              if ((e.target as HTMLElement | null)?.closest('.cpin-box')) return
+              e.preventDefault()
+              e.stopPropagation()
+              if ((e.target as HTMLElement | null)?.closest('.cpin')) return
+              const anchor = spotIn(e.currentTarget, e, page)
+              if (anchor) pin.place({ anchor })
+            }
+          : undefined
+      }
     >
       {children}
       <PinMarks page={page} />
@@ -325,6 +359,22 @@ export const MAX_IMAGE_ZOOM = 32
 const MIN_VISIBLE_IMAGE_PX = 32
 
 export type ImageTransform = { scale: number; tx: number; ty: number }
+export type ImageResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w'
+
+export const IMAGE_RESIZE_HANDLES: readonly {
+  id: ImageResizeHandle
+  sx: -1 | 0 | 1
+  sy: -1 | 0 | 1
+}[] = [
+  { id: 'nw', sx: -1, sy: -1 },
+  { id: 'n', sx: 0, sy: -1 },
+  { id: 'ne', sx: 1, sy: -1 },
+  { id: 'e', sx: 1, sy: 0 },
+  { id: 'se', sx: 1, sy: 1 },
+  { id: 's', sx: 0, sy: 1 },
+  { id: 'sw', sx: -1, sy: 1 },
+  { id: 'w', sx: -1, sy: 0 },
+]
 
 export function clampImageZoom(scale: number): number {
   if (!Number.isFinite(scale)) return 1
@@ -367,7 +417,57 @@ export function zoomImageAt(
   }
 }
 
-/** Interactive image viewer with free wheel/pinch zoom, drag-to-pan, and comment-pin compatibility. */
+/**
+ * Scales `orig` proportionally by dragging corner/edge resize `handle` by `(dx, dy)` screen pixels,
+ * keeping the opposite corner/edge anchored in place.
+ */
+export function resizeImageFromHandle(
+  orig: ImageTransform,
+  natural: { w: number; h: number },
+  handle: ImageResizeHandle,
+  dx: number,
+  dy: number,
+): ImageTransform {
+  if (natural.w <= 0 || natural.h <= 0) return orig
+  const meta = IMAGE_RESIZE_HANDLES.find(h => h.id === handle)
+  if (!meta) return orig
+  const { sx, sy } = meta
+  const vx0 = sx * natural.w * orig.scale
+  const vy0 = sy * natural.h * orig.scale
+  const denom = vx0 * vx0 + vy0 * vy0
+  if (denom <= 0) return orig
+  const vx1 = vx0 + dx
+  const vy1 = vy0 + dy
+  const ratio = (vx1 * vx0 + vy1 * vy0) / denom
+  const nextScale = clampImageZoom(orig.scale * Math.max(0.01, ratio))
+  return {
+    scale: nextScale,
+    tx: orig.tx + (sx * natural.w * (nextScale - orig.scale)) / 2,
+    ty: orig.ty + (sy * natural.h * (nextScale - orig.scale)) / 2,
+  }
+}
+
+type ImageGesture =
+  | {
+      kind: 'pan'
+      pointerId: number
+      startX: number
+      startY: number
+      origTx: number
+      origTy: number
+      moved: boolean
+    }
+  | {
+      kind: 'resize'
+      pointerId: number
+      handle: ImageResizeHandle
+      startX: number
+      startY: number
+      orig: ImageTransform
+      dims: { w: number; h: number }
+    }
+
+/** Interactive image viewer with free wheel/pinch zoom, corner/edge resize handles, drag-to-pan, and right-click pinning. */
 export function ImageViewer({
   src,
   alt,
@@ -383,28 +483,15 @@ export function ImageViewer({
 }) {
   const pin = useContext(PinContext)
   const stageRef = useRef<HTMLDivElement>(null)
+  const canvasRef = useRef<HTMLDivElement>(null)
   const imgRef = useRef<HTMLImageElement>(null)
   const [natural, setNatural] = useState<{ w: number; h: number }>()
   const [view, setView] = useState<ImageTransform>({ scale: 1, tx: 0, ty: 0 })
   const [autoFit, setAutoFit] = useState(true)
   const [dragging, setDragging] = useState(false)
-  const [mode, setMode] = useState<'pin' | 'pan'>(pin ? 'pin' : 'pan')
+  const [resizing, setResizing] = useState<ImageResizeHandle>()
   const justDraggedRef = useRef(false)
-  const dragRef = useRef<
-    | {
-        pointerId: number
-        startX: number
-        startY: number
-        origTx: number
-        origTy: number
-        moved: boolean
-      }
-    | undefined
-  >(undefined)
-
-  useEffect(() => {
-    setMode(pin ? 'pin' : 'pan')
-  }, [Boolean(pin)])
+  const dragRef = useRef<ImageGesture | undefined>(undefined)
 
   const computeFit = useCallback(
     (dims: { w: number; h: number } | undefined = natural) => {
@@ -477,12 +564,39 @@ export function ImageViewer({
     setView({ scale: 1, tx: 0, ty: 0 })
   }
 
+  const startHandleResize = (handle: ImageResizeHandle, e: ReactPointerEvent<HTMLSpanElement>) => {
+    if (e.button !== 0) return
+    e.preventDefault()
+    e.stopPropagation()
+    const dims =
+      natural ??
+      (() => {
+        const r = canvasRef.current?.getBoundingClientRect()
+        const s = view.scale || 1
+        return r && r.width > 0 && r.height > 0 ? { w: r.width / s, h: r.height / s } : undefined
+      })()
+    if (!dims) return
+    justDraggedRef.current = true
+    dragRef.current = {
+      kind: 'resize',
+      pointerId: e.pointerId,
+      handle,
+      startX: e.clientX,
+      startY: e.clientY,
+      orig: view,
+      dims,
+    }
+    setResizing(handle)
+    stageRef.current?.setPointerCapture?.(e.pointerId)
+  }
+
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 && e.button !== 1) return
     const target = e.target as HTMLElement | null
-    if (target?.closest('.cpin, .cpin-box, .img-viewer-bar')) return
+    if (target?.closest('.cpin, .cpin-box, .img-viewer-bar, .img-resize-handle')) return
     justDraggedRef.current = false
     dragRef.current = {
+      kind: 'pan',
       pointerId: e.pointerId,
       startX: e.clientX,
       startY: e.clientY,
@@ -497,6 +611,11 @@ export function ImageViewer({
     if (!cur || cur.pointerId !== e.pointerId) return
     const dx = e.clientX - cur.startX
     const dy = e.clientY - cur.startY
+    if (cur.kind === 'resize') {
+      setAutoFit(false)
+      setView(resizeImageFromHandle(cur.orig, cur.dims, cur.handle, dx, dy))
+      return
+    }
     if (!cur.moved && Math.hypot(dx, dy) >= 4) {
       cur.moved = true
       justDraggedRef.current = true
@@ -512,7 +631,7 @@ export function ImageViewer({
   const endPointer = (e: ReactPointerEvent<HTMLDivElement>) => {
     const cur = dragRef.current
     if (!cur || cur.pointerId !== e.pointerId) return
-    if (cur.moved) {
+    if (cur.kind === 'resize' || cur.moved) {
       e.currentTarget.releasePointerCapture?.(e.pointerId)
       setTimeout(() => {
         justDraggedRef.current = false
@@ -520,6 +639,7 @@ export function ImageViewer({
     }
     dragRef.current = undefined
     setDragging(false)
+    setResizing(undefined)
   }
 
   const pixelated = !vector && view.scale >= 3
@@ -532,8 +652,6 @@ export function ImageViewer({
     : {
         transform: `translate3d(${view.tx}px, ${view.ty}px, 0) scale(${view.scale})`,
       }
-
-  const pinning = Boolean(pin) && mode === 'pin'
 
   return (
     <div className={`img-viewer${className ? ` ${className}` : ''}`}>
@@ -579,30 +697,11 @@ export function ImageViewer({
             {natural.w}×{natural.h}
           </span>
         )}
-        {pin && (
-          <span className="seg img-mode-seg" role="radiogroup">
-            <button
-              type="button"
-              role="radio"
-              aria-checked={mode === 'pan'}
-              onClick={() => setMode('pan')}
-            >
-              {t('imagePanMode')}
-            </button>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={mode === 'pin'}
-              onClick={() => setMode('pin')}
-            >
-              {t('imagePinMode')}
-            </button>
-          </span>
-        )}
+        {pin && <span className="img-pin-hint">{t('imagePinHint')}</span>}
       </div>
       <div
         ref={stageRef}
-        className={`img-viewer-stage${dragging ? ' dragging' : ''}${pinning ? ' pinning' : ''}`}
+        className={`img-viewer-stage${dragging ? ' dragging' : ''}${resizing ? ` resizing resizing-${resizing}` : ''}`}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={endPointer}
@@ -615,7 +714,7 @@ export function ImageViewer({
           }
         }}
         onDoubleClick={e => {
-          if (pinning || (e.target as HTMLElement | null)?.closest('.cpin, .cpin-box')) return
+          if ((e.target as HTMLElement | null)?.closest('.cpin, .cpin-box, .img-resize-handle')) return
           const rect = e.currentTarget.getBoundingClientRect()
           const cx = e.clientX - rect.left - rect.width / 2
           const cy = e.clientY - rect.top - rect.height / 2
@@ -629,8 +728,8 @@ export function ImageViewer({
           }
         }}
       >
-        <div className="img-viewer-canvas" style={sizedStyle}>
-          <Pinnable disabled={!pinning}>
+        <div ref={canvasRef} className="img-viewer-canvas" style={sizedStyle}>
+          <Pinnable trigger="contextmenu">
             <img
               ref={imgRef}
               className={`preview-image${pixelated ? ' pixelated' : ''}`}
@@ -639,6 +738,17 @@ export function ImageViewer({
               draggable={false}
               onLoad={e => applyNatural(e.currentTarget.naturalWidth, e.currentTarget.naturalHeight)}
             />
+            {IMAGE_RESIZE_HANDLES.map(h => (
+              <span
+                key={h.id}
+                className={`img-resize-handle handle-${h.id}${resizing === h.id ? ' active' : ''}`}
+                data-handle={h.id}
+                role="separator"
+                aria-label={`${t('imageResizeHandle')} (${h.id})`}
+                title={t('imageResizeHandle')}
+                onPointerDown={e => startHandleResize(h.id, e)}
+              />
+            ))}
           </Pinnable>
         </div>
       </div>

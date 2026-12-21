@@ -133,11 +133,42 @@ describe('ImageViewer zoom and pan math (#1771)', () => {
     expect(zoomImageAt(initial, 999, 0, 0).scale).toBe(MAX_IMAGE_ZOOM)
   })
 
-  it('renders interactive zoom controls and pinnable image surface', async () => {
+  it('scales proportionally from corner and edge resize handles while keeping the opposite anchor fixed', async () => {
+    const { resizeImageFromHandle, MIN_IMAGE_ZOOM, MAX_IMAGE_ZOOM } = await import('./Preview')
+    const orig = { scale: 1, tx: 15, ty: -25 }
+    const natural = { w: 200, h: 100 }
+
+    // Bottom-right ('se') dragged by (+200, +100) doubles scale while top-left ('nw') stays fixed
+    const nwBefore = { x: orig.tx - (natural.w * orig.scale) / 2, y: orig.ty - (natural.h * orig.scale) / 2 }
+    const seNext = resizeImageFromHandle(orig, natural, 'se', 200, 100)
+    expect(seNext.scale).toBeCloseTo(2, 6)
+    expect(seNext.tx - (natural.w * seNext.scale) / 2).toBeCloseTo(nwBefore.x, 6)
+    expect(seNext.ty - (natural.h * seNext.scale) / 2).toBeCloseTo(nwBefore.y, 6)
+
+    // Top-left ('nw') dragged by (-100, -50) scales to 1.5x while bottom-right ('se') stays fixed
+    const seBefore = { x: orig.tx + (natural.w * orig.scale) / 2, y: orig.ty + (natural.h * orig.scale) / 2 }
+    const nwNext = resizeImageFromHandle(orig, natural, 'nw', -100, -50)
+    expect(nwNext.scale).toBeCloseTo(1.5, 6)
+    expect(nwNext.tx + (natural.w * nwNext.scale) / 2).toBeCloseTo(seBefore.x, 6)
+    expect(nwNext.ty + (natural.h * nwNext.scale) / 2).toBeCloseTo(seBefore.y, 6)
+
+    // Right edge ('e') dragged by (+100, +18) scales to 1.5x while left edge center ('w') stays fixed
+    const wBefore = { x: orig.tx - (natural.w * orig.scale) / 2, y: orig.ty }
+    const eNext = resizeImageFromHandle(orig, natural, 'e', 100, 18)
+    expect(eNext.scale).toBeCloseTo(1.5, 6)
+    expect(eNext.tx - (natural.w * eNext.scale) / 2).toBeCloseTo(wBefore.x, 6)
+    expect(eNext.ty).toBeCloseTo(wBefore.y, 6)
+
+    // Clamps extreme inward/outward drags without flipping
+    expect(resizeImageFromHandle(orig, natural, 'se', -5000, -5000).scale).toBe(MIN_IMAGE_ZOOM)
+    expect(resizeImageFromHandle(orig, natural, 'se', 50000, 50000).scale).toBe(MAX_IMAGE_ZOOM)
+  })
+
+  it('renders interactive zoom controls, all 8 drag resize handles, and pinnable image surface', async () => {
     const react = await import('react')
     ;(globalThis as { React?: unknown }).React ??= react
     const { renderToStaticMarkup } = await import('react-dom/server')
-    const { ImageViewer } = await import('./Preview')
+    const { ImageViewer, IMAGE_RESIZE_HANDLES } = await import('./Preview')
     const html = renderToStaticMarkup(
       react.createElement(ImageViewer, {
         src: '/api/files/s1?path=%2Fw%2Fdiagram.png',
@@ -151,5 +182,22 @@ describe('ImageViewer zoom and pan math (#1771)', () => {
     expect(html).toContain('>zoomFit<')
     expect(html).toContain('>zoomActual<')
     expect(html).toContain('draggable="false"')
+    for (const h of IMAGE_RESIZE_HANDLES) {
+      expect(html).toContain(`data-handle="${h.id}"`)
+    }
+
+    const { Preview } = await import('./Preview')
+    const pinnableHtml = renderToStaticMarkup(
+      react.createElement(Preview, {
+        sessionId: 's1',
+        path: '/w/diagram.png',
+        t: ((k: string) => k) as never,
+        onClose: () => {},
+        onComment: () => {},
+      }),
+    )
+    expect(pinnableHtml).toContain('class="pinnable context-pin"')
+    expect(pinnableHtml).toContain('title="imagePinHint"')
+    expect(pinnableHtml).toContain('class="img-pin-hint">imagePinHint<')
   })
 })
