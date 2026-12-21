@@ -155,13 +155,15 @@ test('tool result tells the model to keep working instead of polling', () => {
   )
 })
 
-test('sandbox auto-allow does not apply to monitor commands', async () => {
+test('sandbox auto-allow applies to sandboxed monitor commands while excluded commands still ask (2.1.349)', async () => {
   const { SandboxManager } = await import('../../utils/sandbox/sandbox-adapter.js')
   const { bashToolHasPermission } = await import('../BashTool/bashPermissions.js')
+  let excluded: string[] = []
   const spies = [
     spyOn(SandboxManager, 'isSandboxingEnabled').mockReturnValue(true),
     spyOn(SandboxManager, 'isAutoAllowBashIfSandboxedEnabled').mockReturnValue(true),
     spyOn(SandboxManager, 'areUnsandboxedCommandsAllowed').mockReturnValue(true),
+    spyOn(SandboxManager, 'getExcludedCommands').mockImplementation(() => excluded),
   ]
   try {
     const { context } = makeContext()
@@ -172,7 +174,15 @@ test('sandbox auto-allow does not apply to monitor commands', async () => {
       { command, description: 'probe', timeout_ms: 300_000 },
       context as never,
     )
-    assert.notEqual(monitor.behavior, 'allow')
+    assert.equal(monitor.behavior, 'allow')
+
+    // Excluded commands do not run sandboxed and therefore must still ask
+    excluded = ['touch:*']
+    const unsandboxedMonitor = await MonitorTool.checkPermissions(
+      { command, description: 'probe', timeout_ms: 300_000 },
+      context as never,
+    )
+    assert.notEqual(unsandboxedMonitor.behavior, 'allow')
   } finally {
     for (const spy of spies) spy.mockRestore()
   }
