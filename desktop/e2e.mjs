@@ -397,9 +397,17 @@ async function run() {
 
   // End-to-end UI & sidecar regression suite for #1770, #1771, #1772, and #1773.
   const { mkdirSync, realpathSync, writeFileSync } = await import('node:fs')
+  // On Windows, Node's JS realpathSync preserves DOS 8.3 short names (RUNNER~1) while Bun resolves GetFinalPathNameByHandleW (runneradmin).
+  const canonPath = p => (realpathSync.native ?? realpathSync)(p)
+  const samePath = (a, b) => {
+    if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false
+    const ca = canonPath(a)
+    const cb = canonPath(b)
+    return process.platform === 'win32' ? ca.toLowerCase() === cb.toLowerCase() : ca === cb
+  }
   const rawWorkspaceDir = join(home, 'config', 'web', 'workspace')
   mkdirSync(rawWorkspaceDir, { recursive: true })
-  const workspaceDir = realpathSync(rawWorkspaceDir)
+  const workspaceDir = canonPath(rawWorkspaceDir)
   const mp4File = join(workspaceDir, 'demo.mp4')
   const mp3File = join(workspaceDir, 'song.mp3')
   const svgFile = join(workspaceDir, 'chart.svg')
@@ -407,7 +415,7 @@ async function run() {
   mp4Bytes.writeUInt32BE(24, 0)
   mp4Bytes.write('ftypisom', 4)
   writeFileSync(mp4File, mp4Bytes)
-  const realMp4File = realpathSync(mp4File)
+  const realMp4File = canonPath(mp4File)
   writeFileSync(mp3File, Buffer.from('49443303000000000000fffb906400000000', 'hex'))
   writeFileSync(
     svgFile,
@@ -490,8 +498,8 @@ async function run() {
       mediaProbe.bytes !== 1024 ||
       mediaProbe.errOpen !== null ||
       mediaProbe.errReveal !== null ||
-      openPathCalls[0] !== realMp4File ||
-      showItemCalls[0] !== realMp4File
+      !samePath(openPathCalls[0], realMp4File) ||
+      !samePath(showItemCalls[0], realMp4File)
     ) {
       throw new Error(`#1770 media stdio/openLocal failed: ${JSON.stringify({ mediaProbe, openPathCalls, showItemCalls, realMp4File })}`)
     }
@@ -648,6 +656,9 @@ async function run() {
       })()`),
     )
     await delay(process.platform === 'win32' ? 1500 : 350)
+    win.focus()
+    win.webContents.focus()
+    await page(`document.querySelector('textarea.web-term-ime')?.focus()`)
     for (const ch of 'echo k73ok') {
       win.webContents.sendInputEvent({ type: 'keyDown', keyCode: ch })
       win.webContents.sendInputEvent({ type: 'char', keyCode: ch })

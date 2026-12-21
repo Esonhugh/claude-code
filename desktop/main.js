@@ -193,7 +193,14 @@ ipcMain.on('browser:bounds', (event, id, bounds) => {
     !(bounds.width > 0) ||
     !(bounds.height > 0)
   ) {
-    browsers.get(key)?.view.setVisible(false)
+    const existing = browsers.get(key)
+    if (existing) {
+      const hadFocus = !existing.view.webContents.isDestroyed() && existing.view.webContents.isFocused()
+      existing.view.setVisible(false)
+      if (hadFocus && !existing.win.isDestroyed() && !existing.win.webContents.isDestroyed()) {
+        existing.win.webContents.focus()
+      }
+    }
     return
   }
   const entry = ensureBrowser(event.sender, id)
