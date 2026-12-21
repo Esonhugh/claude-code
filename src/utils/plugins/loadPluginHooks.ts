@@ -62,6 +62,7 @@ function convertPluginHooksToMatchers(
     FileChanged: [],
     DirectoryAdded: [],
     MessageDisplay: [],
+    Interrupt: [],
   }
 
   if (!plugin.hooksConfig) {
@@ -130,6 +131,7 @@ export const loadPluginHooks = memoize(async (): Promise<void> => {
     FileChanged: [],
     DirectoryAdded: [],
     MessageDisplay: [],
+    Interrupt: [],
   }
 
   // Process each enabled plugin. Plugins the organization enables go first, so
