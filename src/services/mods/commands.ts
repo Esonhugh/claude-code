@@ -17,7 +17,7 @@ export type ModCommandRunResult = { text?: string; context?: readonly string[]; 
 export type ModCommandOwner = object
 
 export type ModCommands = {
-  register(owner: ModCommandOwner, spec: ModCommandSpec): { command: string }
+  register(owner: ModCommandOwner, spec: ModCommandSpec, onDispose?: (dispose: () => void) => void): { command: string }
   validateCommit(owner: ModCommandOwner, replacedOwner?: ModCommandOwner, preparedOwners?: readonly ModCommandOwner[]): void
   commit(owner: ModCommandOwner, replacedOwner?: ModCommandOwner): void
   release(owner: ModCommandOwner): void
@@ -184,7 +184,7 @@ export function createModCommands({
 
   return {
     validateCommit,
-    register(owner, input) {
+    register(owner, input, onDispose) {
       validateOwner(owner)
       const spec = copySpec(input)
       for (const builtin of getBuiltinCommands()) {
@@ -196,11 +196,24 @@ export function createModCommands({
         ) continue
         throw new Error(`Command /${spec.name} refused: it is the built-in /${builtin.name}`)
       }
+      const projected = projectCommand(spec)
+      onDispose?.(() => {
+        const staged = candidates.get(owner)
+        if (staged?.get(spec.name) === projected) {
+          staged.delete(spec.name)
+          return
+        }
+        const current = active.get(spec.name)
+        if (publishedOwners.has(owner) && current?.owner === owner && current.command === projected) {
+          active.delete(spec.name)
+          publish()
+        }
+      })
       if (publishedOwners.has(owner)) {
         const current = active.get(spec.name)
         if (current && current.owner !== owner)
           throw new Error(`Mod command /${spec.name} is already owned by another activation`)
-        active.set(spec.name, { command: projectCommand(spec), owner })
+        active.set(spec.name, { command: projected, owner })
         publish()
         return { command: spec.name }
       }
@@ -209,7 +222,7 @@ export function createModCommands({
         owned = new Map()
         candidates.set(owner, owned)
       }
-      owned.set(spec.name, projectCommand(spec))
+      owned.set(spec.name, projected)
       return { command: spec.name }
     },
 

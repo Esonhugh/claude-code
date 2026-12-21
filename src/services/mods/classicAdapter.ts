@@ -13,10 +13,23 @@ import {
   executeSubagentStartHooks,
   executePermissionRequestHooks,
   executeUserPromptSubmitHooks,
+  executeInterruptHooks,
   getPreToolHookBlockingMessage,
   type AggregatedHookResult,
   type HookSourceScope,
 } from '../../utils/hooks.js'
+import type { ModOrigin } from './types.js'
+
+/**
+ * Computes `next.origin` for a settings hook's own MCP call at `tool.check`:
+ * `"hook:<event>"` at `"prepend"` for an organization-managed hook, else `"user"`.
+ */
+export function modSettingsHookOrigin(event: string, isManaged = false): ModOrigin {
+  return Object.freeze({
+    plugin: `hook:${event}`,
+    tier: isManaged ? 'prepend' : 'user',
+  })
+}
 
 export type ModClassicAdapterOptions = {
   sourceScope?: HookSourceScope
@@ -67,6 +80,7 @@ type ClassicEvent =
   | 'SessionStart'
   | 'Setup'
   | 'SubagentStart'
+  | 'Interrupt'
 
 function validateInput(event: ClassicEvent, input: unknown): void {
   if (!input || typeof input !== 'object' || Array.isArray(input))
@@ -115,6 +129,14 @@ function validateInput(event: ClassicEvent, input: unknown): void {
     !['init', 'maintenance'].includes(value.trigger as string)
   )
     throw new TypeError('classic.Setup requires a valid trigger')
+  if (event === 'Interrupt') {
+    if (!['user', 'session', 'peer', 'system'].includes(value.source as string))
+      throw new TypeError('classic.Interrupt requires a valid source')
+    if (value.reason !== undefined && typeof value.reason !== 'string')
+      throw new TypeError('classic.Interrupt reason must be a string')
+    if (value.via !== undefined && !['terminal', 'client'].includes(value.via as string))
+      throw new TypeError('classic.Interrupt via must be terminal or client')
+  }
 }
 export type ClassicResult = {
   block?: string
@@ -408,6 +430,26 @@ export function createModClassicAdapter(options: ModClassicAdapterOptions) {
           ),
           signal,
         )
+      },
+      async Interrupt(
+        input: ClassicInput<'Interrupt'> | {
+          hook_event_name: 'Interrupt'
+          source: 'user' | 'session' | 'peer' | 'system'
+          reason?: string
+          via?: 'terminal' | 'client'
+          during_tool_use?: boolean
+        },
+      ): Promise<ClassicResult> {
+        validateInput('Interrupt', input)
+        const context = options.getToolUseContext()
+        await executeInterruptHooks({
+          abortReason: input.reason,
+          source: (input.source === 'session' ? 'peer' : input.source) as ClassicInput<'Interrupt'>['source'],
+          duringToolUse: 'during_tool_use' in input ? input.during_tool_use : undefined,
+          permissionMode: context.getAppState().toolPermissionContext.mode,
+          toolUseContext: context,
+        })
+        return {}
       },
       async UserPromptSubmit(
         input: ClassicInput<'UserPromptSubmit'>,

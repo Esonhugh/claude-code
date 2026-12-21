@@ -51,6 +51,7 @@ export type ModRegistration = {
   event: string
   matcher?: { readonly [key: string]: ModMatcher }
   hasCatch: boolean
+  isStream?: boolean
 }
 
 export type ModModule = {
@@ -80,7 +81,7 @@ export type ModDeclaration = {
   wasm?: { files: { path: string; spellings: string[]; sha256: string | null }[]; isMadeAtRunTime?: true }
   events: string[]
   calls: string[]
-  /** Hosts the module's literal $.http.fetch / $.audio.play URLs name, and the calls whose host is not read. */
+  /** Hosts the module's literal $.http.fetch / $.http.stream / $.audio.play URLs name, and the calls whose host is not read. */
   hosts?: { named: string[]; unread: string[] }
   /** Static command names carried by an original shipped module scan. */
   runCommands?: string[]
@@ -105,7 +106,7 @@ export type ModDeclaration = {
     telemetryRefusal?: string
   }
   env?: { reads: string[]; writes: string[] }
-  state?: { reads: ModStateReference[]; writes: ModStateReference[] }
+  state?: { reads: ModStateReference[]; writes: ModStateReference[]; kept?: ModStateReference[] }
   nextTiers: ModTier[]
   options: ModInput
   tier: ModTier

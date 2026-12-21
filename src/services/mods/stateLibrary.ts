@@ -66,7 +66,7 @@ export const derive = (sources, compute) => {
 
 export const read = async ($, source) => (await peek($.state, source)).value;
 
-export const update = async ($, target, change) => {
+export const update = async ($, target, change, options) => {
   const state = $.state;
   const ref = isAtom(target) ? target.ref : target;
   for (let tries = 0; tries < 64; tries += 1) {
@@ -75,7 +75,10 @@ export const update = async ($, target, change) => {
     const next = change(current);
     const stored = isAtom(target) && target.shape !== undefined
       ? { shape: target.shape, value: next } : next;
-    const wrote = await state.set(ref, stored, { ifVersion: held.version });
+    const setOptions = options?.lasts !== undefined
+      ? { ifVersion: held.version, lasts: options.lasts }
+      : { ifVersion: held.version };
+    const wrote = await state.set(ref, stored, setOptions);
     if (wrote.isSet) return next;
   }
   throw new Error('update: the value was written by another every time it was read, up ' +

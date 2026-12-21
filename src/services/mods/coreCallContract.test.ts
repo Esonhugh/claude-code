@@ -3,7 +3,7 @@ import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import ts from 'typescript'
-import officialDeclaration from '../../../assets/mods-2.1.329.d.ts.txt' with {type:'text'}
+import officialDeclaration from '../../../assets/mods-2.1.352.d.ts.txt' with {type:'text'}
 import { OFFICIAL_CORE_CALLS } from './coreCalls.js'
 import { loadModDeclaration } from './loader.js'
 import { createModsRuntime } from './runtime.js'
@@ -16,13 +16,14 @@ function findCore(node: ts.Node) {
 }
 findCore(source)
 if (!core) throw new Error('Official CoreEngineInterface missing')
-const declared = core.members.flatMap(noun => {
+const declared = [...new Set(core.members.flatMap(noun => {
   if (!ts.isPropertySignature(noun) || !noun.type || !ts.isTypeLiteralNode(noun.type) || noun.name.getText(source) === 'plugin') return []
-  // Aliases with overloaded signatures are calls too (e.g. command.run, fs.read).
+  // Aliases and method overload declarations are calls too (e.g. command.run, fs.read, model.complete, model.stream).
   return noun.type.members.map(method => `${noun.name.getText(source)}.${method.name!.getText(source)}`)
-}).sort()
+}))].sort()
 
 test('public core call inventory covers every official method, including overloads', () => {
+  expect(declared).toHaveLength(115)
   expect(declared).toEqual([...OFFICIAL_CORE_CALLS].sort())
 })
 

@@ -117,11 +117,49 @@ export function rewriteSessionAppendContent(original: readonly SessionAppendBloc
   return content
 }
 
-/** The engine message a host keeps for a plugin's own row. */
-export function sessionAppendEngineMessage({ message, uuid }: { message: SessionAppendMessage; uuid: string }): Message {
+/** The engine message a host keeps for a plugin's own row, or for an engine `state:kept` notice. */
+export function sessionAppendEngineMessage({
+  message,
+  uuid,
+  modStateKept,
+}: {
+  message: SessionAppendMessage
+  uuid: string
+  modStateKept?: readonly import('./state.js').ModKeptStateEntry[]
+}): Message {
+  if (message.type === 'system' && message.name === 'state:kept') {
+    return {
+      ...createSystemMessage('', 'info'),
+      isMeta: true,
+      uuid: uuid as UUID,
+      ...(modStateKept === undefined ? {} : { modStateKept: structuredClone(modStateKept) }),
+    } as Message
+  }
   const texts = message.content.map(block => block.text as string)
-  if (message.type === 'system') return { ...createSystemMessage(texts[0]!, 'info'), uuid: uuid as UUID }
+  if (message.type === 'system') return { ...createSystemMessage(texts[0] ?? '', 'info'), uuid: uuid as UUID }
   return createUserMessage({ content: texts.map(text => ({ type: 'text' as const, text })), isMeta: true, uuid })
+}
+
+export function createKeptStateNoticeInput(uuid: string = randomUUID()): SessionAppendInput {
+  return {
+    message: { type: 'system', name: 'state:kept', content: [] },
+    door: 'notice',
+    origin: { kind: 'engine' },
+    uuid,
+  }
+}
+
+export function extractKeptStateFromMessages(
+  messages: readonly Message[],
+): import('./state.js').ModKeptStateEntry[] | undefined {
+  let latest: readonly import('./state.js').ModKeptStateEntry[] | undefined
+  for (const row of messages) {
+    const payload = (row as unknown as { modStateKept?: unknown }).modStateKept
+    if (Array.isArray(payload)) {
+      latest = payload as readonly import('./state.js').ModKeptStateEntry[]
+    }
+  }
+  return latest ? structuredClone([...latest]) : undefined
 }
 
 /**

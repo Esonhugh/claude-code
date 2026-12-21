@@ -834,6 +834,20 @@ export function createModsSession(options: ModsSessionOptions) {
         await runtime.bind(binding)
         runtimeBound = true
       }
+      const enginePlugins = loaded.flatMap((plugin): { name: string; scope: string; state: 'enabled' | 'disabled' | 'failed' }[] => {
+        const storageId = getPluginStorageId(plugin)
+        const hasHooks = Boolean(plugin.hookModules?.some(group => group.paths.length))
+        const isLoaded = runtime?.loaded?.(storageId) !== undefined
+        if (plugin.enabled === false) {
+          return [{ name: plugin.name, scope: plugin.source, state: 'disabled' }]
+        }
+        if (hasHooks && !isLoaded) {
+          const failedLoad = diagnostics.some(err => 'plugin' in err && (err.plugin === plugin.name || err.plugin === storageId))
+          return failedLoad ? [{ name: plugin.name, scope: plugin.source, state: 'failed' }] : []
+        }
+        return [{ name: plugin.name, scope: plugin.source, state: 'enabled' }]
+      })
+      if (!stopped) await runtime.setEngineState?.('plugins', enginePlugins)
     }
     if (stopped) return
     if (disabled) watchedPlugins.clear()

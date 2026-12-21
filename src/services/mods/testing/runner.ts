@@ -8,7 +8,7 @@ import { createPluginFromPath } from '../../../utils/plugins/pluginLoader.js'
 import { validateUserConfig, type UserConfigValues } from '../../../utils/plugins/mcpbHandler.js'
 import { errorMessage } from '../../../utils/errors.js'
 import { createModsRuntime, type ModDiagnostic, type ModPluginInput } from '../runtime.js'
-import { loadModDeclaration } from '../loader.js'
+import { engineEventNouns, loadModDeclaration } from '../loader.js'
 import type { ModDeclaration, ModInput, ModContinuation, ModTier, ModRegistration } from '../types.js'
 import type { ModRenderComponent, ModRenderInput, ModRenderSite, ModRenderSurface, ModUiCallback } from '../ui.js'
 import { createModUiRealm } from '../uiRealm.js'
@@ -16,7 +16,7 @@ import { expect } from './expect.js'
 import { createMock } from './mock.js'
 import { modStateLibrarySource } from '../stateLibrary.js'
 import { createModHookStream, createModProcessStream } from '../protocol.js'
-import { isModEventPattern, normalizeModMatcher } from '../matcher.js'
+import { isModBroadEventPattern, isModEventPattern, normalizeModMatcher } from '../matcher.js'
 import { HOOK_EVENTS } from '../../../entrypoints/sdk/coreTypes.js'
 import { runWithDeadline, type DeadlineClock } from './deadline.js'
 
@@ -58,12 +58,28 @@ function replayTestClause(runtime: ReturnType<typeof createModsRuntime>, clause:
     ? async (engine:Record<string,unknown>, input:ModInput, next:TestNext) => await (handler as TestHook['handler'])(engine,input,next)
     : handler
   const callback = held(rest.at(-1))
+  const isCustomExact = !isModBroadEventPattern(event) && !event.startsWith('!') && !engineEventNouns.has(event.split('.')[0]!)
+  let hookIsStream = false
   const checkHandler = (handler: unknown, catching: boolean): TestHook['handler'] => {
     if (typeof handler !== 'function' || isProxy(handler))
       throw new TypeError(catching ? 'Invalid hook catch registration: takes a function' : 'Invalid hook registration: takes a function')
     const tag = Object.prototype.toString.call(handler)
-    if ((event === 'turn.step' || event === 'process.spawn') ? tag !== '[object AsyncGeneratorFunction]' : tag === '[object AsyncGeneratorFunction]' || tag === '[object GeneratorFunction]')
+    const isAsyncGen = tag === '[object AsyncGeneratorFunction]'
+    const isSyncGen = tag === '[object GeneratorFunction]'
+    if (isSyncGen)
       throw new TypeError(catching ? 'Invalid hook catch registration: generator hooks require exact turn.step or process.spawn' : 'Invalid hook registration: generator hooks require exact turn.step or process.spawn')
+    if (catching) {
+      if (isAsyncGen !== hookIsStream)
+        throw new TypeError('Invalid hook catch registration: generator hooks require exact turn.step or process.spawn')
+    } else if (event === 'turn.step' || event === 'process.spawn') {
+      if (!isAsyncGen)
+        throw new TypeError('Invalid hook registration: generator hooks require exact turn.step or process.spawn')
+      hookIsStream = true
+    } else if (isCustomExact) {
+      hookIsStream = isAsyncGen
+    } else if (isAsyncGen) {
+      throw new TypeError('Invalid hook registration: generator hooks require exact turn.step or process.spawn')
+    }
     return handler as TestHook['handler']
   }
   if (!isModEventPattern(event)) throw new TypeError('Invalid hook registration event')
@@ -80,7 +96,7 @@ function replayTestClause(runtime: ReturnType<typeof createModsRuntime>, clause:
     return next.event === 'ui.render' ? Promise.resolve(result).then(value => structuredClone(value)) : result
   }
   runtime.registerHostCallback({
-    tier:'core', registration:{id, event, matcher:matcher as TestHook['matcher'], hasCatch:catcher !== undefined},
+    tier:'core', registration:{id, event, matcher:matcher as TestHook['matcher'], hasCatch:catcher !== undefined, ...(hookIsStream ? {isStream:true} : {})},
   }, wrap(hook), catcher && wrap(catcher))
 }
 
