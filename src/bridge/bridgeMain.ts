@@ -18,6 +18,7 @@ import { isEnvTruthy, isInProtectedNamespace } from '../utils/envUtils.js'
 import { errorMessage } from '../utils/errors.js'
 import { truncateToWidth } from '../utils/format.js'
 import { logError } from '../utils/log.js'
+import { expandTilde } from '../utils/path.js'
 import { sleep } from '../utils/sleep.js'
 import { createAgentWorktree, removeAgentWorktree } from '../utils/worktree.js'
 import {
@@ -1761,9 +1762,9 @@ export function parseArgs(args: string[]): ParsedArgs {
     } else if (arg === '--no-sandbox') {
       sandbox = false
     } else if (arg === '--debug-file' && i + 1 < args.length) {
-      debugFile = resolve(args[++i]!)
+      debugFile = resolve(expandTilde(args[++i]!))
     } else if (arg.startsWith('--debug-file=')) {
-      debugFile = resolve(arg.slice('--debug-file='.length))
+      debugFile = resolve(expandTilde(arg.slice('--debug-file='.length)))
     } else if (arg === '--session-timeout' && i + 1 < args.length) {
       sessionTimeoutMs = parseInt(args[++i]!, 10) * 1000
     } else if (arg.startsWith('--session-timeout=')) {

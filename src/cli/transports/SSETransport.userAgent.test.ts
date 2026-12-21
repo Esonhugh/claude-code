@@ -12,7 +12,7 @@ afterEach(() => {
 afterAll(() => post.mockRestore())
 
 test.each([
-  [undefined, 'claude-code/2.1.327'],
+  [undefined, 'claude-code/2.1.352'],
   ['api-custom', 'claude-code/api-custom'],
 ])('SSETransport POST User-Agent follows ClaudeApiClientVersion %p', async (version, userAgent) => {
   setSessionSettingsCache({

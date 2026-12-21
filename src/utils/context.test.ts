@@ -184,19 +184,20 @@ test('unknown and legacy models keep their existing limits', () => {
   })
 })
 
-// Fixed 2.1.292 wE/fDe/ld: environment integers and numeric prefixes differ
-// from command/settings suffix parsing; grouped/scientific forms use ld.
+// Official 2.1.339: numeric environment variables accept `k` units (e.g. 200k -> 200000)
+// and reject duration suffixes (`60s`) or trailing garbage instead of truncating via parseInt.
 test.each([
-  ["200k", 100000, "env"],
+  ["200k", 200000, "env"],
   ["200000", 200000, "env"],
-  ["123.456k", 100000, "env"],
-  ["123.456k trailing", 100000, "env"],
+  ["123.456k", 123456, "env"],
+  ["123.456k trailing", 150000, "settings"],
   ["99999", 100000, "env"],
   ["1000001", 1000000, "env"],
   ["0", 150000, "settings"],
   ["-2", 150000, "settings"],
   ["auto", 150000, "settings"],
   ["garbage", 150000, "settings"],
+  ["60s", 150000, "settings"],
   ["0x30", 150000, "settings"],
   ["200_000", 200000, "env"],
   ["200,000", 200000, "env"],
@@ -210,12 +211,12 @@ test.each([
   ["9999999999999999999999999999999999999999", 1000000, "env"],
   ["00300000", 300000, "env"],
   ["+200000", 200000, "env"],
-  ["250000garbage", 250000, "env"],
-  ["150.9", 100000, "env"],
-  ["1.5m", 100000, "env"],
-  ["200,00", 100000, "env"],
-  ["1,000_000", 100000, "env"],
-] as const)('environment window %s matches official integer parsing', (value, window, source) => {
+  ["250000garbage", 150000, "settings"],
+  ["150.9", 150000, "settings"],
+  ["1.5m", 150000, "settings"],
+  ["200,00", 150000, "settings"],
+  ["1,000_000", 150000, "settings"],
+] as const)('environment window %s matches official 2.1.339 numeric env parsing', (value, window, source) => {
   process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = value
   expect(resolveContextWindow('claude-sonnet-4-6[1m]', 150_000)).toEqual({ window, source })
 })

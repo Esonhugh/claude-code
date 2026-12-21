@@ -13,8 +13,8 @@ import { getClaudeCodeUserAgent } from '../userAgent.js'
 import { getMCPUserAgent, getUserAgent, getWebFetchUserAgent } from '../http.js'
 
 const DEFAULTS = {
-  ClaudeOAuthClientVersion: '2.1.327',
-  ClaudeApiClientVersion: '2.1.327',
+  ClaudeOAuthClientVersion: '2.1.352',
+  ClaudeApiClientVersion: '2.1.352',
   CodexVersion: '0.170.0',
   ClaudeSDKVersion: '0.128.0',
 }
@@ -66,26 +66,26 @@ test('versionNumber supports a partial object and preserves field casing in JSON
   expect(schema.properties.versionNumber.required ?? []).toEqual([])
 })
 
-test.each([null, [], '2.1.327', { CodexVersion: 170 }].map(value => [value]))('versionNumber rejects invalid object/field types %j', versionNumber => {
+test.each([null, [], '2.1.352', { CodexVersion: 170 }].map(value => [value]))('versionNumber rejects invalid object/field types %j', versionNumber => {
   expect(SettingsSchema().safeParse({ versionNumber }).success).toBe(false)
 })
 
 test('default versions do not depend on the build macro', () => {
   setSessionSettingsCache({ settings: {}, errors: [] })
   expect(getClientVersions()).toEqual(DEFAULTS)
-  expect(getUserAgent()).toStartWith('claude-cli/2.1.327 ')
-  expect(getMCPUserAgent()).toStartWith('claude-code/2.1.327')
+  expect(getUserAgent()).toStartWith('claude-cli/2.1.352 ')
+  expect(getMCPUserAgent()).toStartWith('claude-code/2.1.352')
 })
 
 test('partial versions fall back per field and follow settings cache changes', () => {
   setSessionSettingsCache({ settings: { versionNumber: { CodexVersion: 'custom-next' } }, errors: [] })
   expect(getClientVersions()).toEqual({
-    ClaudeOAuthClientVersion: '2.1.327', ClaudeApiClientVersion: '2.1.327',
+    ClaudeOAuthClientVersion: '2.1.352', ClaudeApiClientVersion: '2.1.352',
     CodexVersion: 'custom-next', ClaudeSDKVersion: '0.128.0',
   })
   setSessionSettingsCache({ settings: { versionNumber: { ClaudeApiClientVersion: 'api-next' } }, errors: [] })
   expect(getClientVersions()).toEqual({
-    ClaudeOAuthClientVersion: '2.1.327', ClaudeApiClientVersion: 'api-next',
+    ClaudeOAuthClientVersion: '2.1.352', ClaudeApiClientVersion: 'api-next',
     CodexVersion: '0.170.0', ClaudeSDKVersion: '0.128.0',
   })
   expect(getUserAgent()).toStartWith('claude-cli/api-next ')
@@ -102,7 +102,7 @@ test('existing settings merge preserves partial version fields across sources', 
   )
   setSessionSettingsCache({ settings: merged, errors: [] })
   expect(getClientVersions()).toEqual({
-    ClaudeOAuthClientVersion: 'oauth-base', ClaudeApiClientVersion: '2.1.327',
+    ClaudeOAuthClientVersion: 'oauth-base', ClaudeApiClientVersion: '2.1.352',
     CodexVersion: 'codex-override', ClaudeSDKVersion: 'sdk-override',
   })
 })
@@ -114,7 +114,7 @@ test('user and project settings files merge version fields with project preceden
   })
   expect(getSettingsWithErrors().errors).toEqual([])
   expect(getClientVersions()).toEqual({
-    ClaudeOAuthClientVersion: 'user-oauth', ClaudeApiClientVersion: '2.1.327',
+    ClaudeOAuthClientVersion: 'user-oauth', ClaudeApiClientVersion: '2.1.352',
     CodexVersion: 'project-codex', ClaudeSDKVersion: '0.128.0',
   })
 })
@@ -147,12 +147,12 @@ test('an invalid version field is dropped with a warning and the rest of the fil
     'versionNumber.ClaudeApiClientVersion', 'versionNumber.ClaudeSDKVersion',
   ])
   expect(getClientVersions()).toEqual({
-    ClaudeOAuthClientVersion: '2.1.327', ClaudeApiClientVersion: '2.1.327',
+    ClaudeOAuthClientVersion: '2.1.352', ClaudeApiClientVersion: '2.1.352',
     CodexVersion: 'user-codex', ClaudeSDKVersion: '0.128.0',
   })
 })
 
-test.each([null, [], '2.1.327'].map(value => [value]))('a non-object versionNumber %j is dropped without discarding the file', versionNumber => {
+test.each([null, [], '2.1.352'].map(value => [value]))('a non-object versionNumber %j is dropped without discarding the file', versionNumber => {
   const { configDir } = useSettingsFiles('invalid-object', {
     user: { env: { VERSION_NUMBER_TEST_ENV: 'kept' }, versionNumber },
   })

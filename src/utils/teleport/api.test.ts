@@ -12,7 +12,7 @@ afterEach(resetSettingsCache)
 test('getOAuthHeaders uses the default API client version instead of the build version', async () => {
   const { getOAuthHeaders } = await import('./api.js')
   expect(getOAuthHeaders('tok')).toEqual({
-    'User-Agent': 'claude-code/2.1.327',
+    'User-Agent': 'claude-code/2.1.352',
     Authorization: 'Bearer tok',
     'Content-Type': 'application/json',
     'anthropic-version': '2023-06-01',
@@ -47,7 +47,7 @@ test('getOAuthHeaders preserves the API default when only another version is con
     errors: [],
   })
   expect(getOAuthHeaders('tok')).toEqual({
-    'User-Agent': 'claude-code/2.1.327',
+    'User-Agent': 'claude-code/2.1.352',
     Authorization: 'Bearer tok',
     'Content-Type': 'application/json',
     'anthropic-version': '2023-06-01',

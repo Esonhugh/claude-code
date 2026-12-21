@@ -4,6 +4,7 @@ import { logEvent } from 'src/services/analytics/index.js'
 import { setHasUnknownModelCost } from '../bootstrap/state.js'
 import { isFastModeEnabled } from './fastMode.js'
 import { formatTokens } from './format.js'
+import { getInitialSettings } from './settings/settings.js'
 import {
   CLAUDE_3_5_HAIKU_CONFIG,
   CLAUDE_3_5_V2_SONNET_CONFIG,
@@ -39,6 +40,8 @@ export type ModelCosts = {
   inputTokens: number
   outputTokens: number
   promptCacheWriteTokens: number
+  /** Optional explicit 1h cache write price per Mtok; defaults to 2x inputTokens when omitted. */
+  promptCacheWrite1hTokens?: number
   promptCacheReadTokens: number
   webSearchRequests: number
   /** Rates that apply once a request's prompt exceeds abovePromptTokens. */
@@ -365,6 +368,8 @@ function tokensToUSDCost(costs: ModelCosts, usage: Usage): number {
     Math.max(usage.cache_creation?.ephemeral_1h_input_tokens ?? 0, 0),
     cacheWriteTokens,
   )
+  const cacheWrite1hRate =
+    modelCosts.promptCacheWrite1hTokens ?? modelCosts.inputTokens * 2
   const tokenCost =
     (usage.input_tokens / 1_000_000) * modelCosts.inputTokens +
     (usage.output_tokens / 1_000_000) * modelCosts.outputTokens +
@@ -372,7 +377,7 @@ function tokensToUSDCost(costs: ModelCosts, usage: Usage): number {
       modelCosts.promptCacheReadTokens +
     ((cacheWriteTokens - cacheWrite1hTokens) / 1_000_000) *
       modelCosts.promptCacheWriteTokens +
-    (cacheWrite1hTokens / 1_000_000) * modelCosts.inputTokens * 2
+    (cacheWrite1hTokens / 1_000_000) * cacheWrite1hRate
   // US-only inference is billed at 1.1x token prices.
   const geoMultiplier = usage.inference_geo === 'us' ? 1.1 : 1
   return (
@@ -404,7 +409,116 @@ function lookupModelCosts(shortName: string): ModelCosts | undefined {
   return undefined
 }
 
+export type RawModelPricingOverride = Record<string, unknown>
+
+export function resolveModelPricingOverride(
+  raw: RawModelPricingOverride | undefined,
+  fallback?: ModelCosts,
+): ModelCosts | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const num = (...keys: string[]): number | undefined => {
+    for (const k of keys) {
+      const v = raw[k]
+      if (typeof v === 'number' && Number.isFinite(v) && v >= 0) return v
+    }
+    return undefined
+  }
+  const inputTokens =
+    num('inputTokens', 'input', 'input_tokens') ?? fallback?.inputTokens
+  const outputTokens =
+    num('outputTokens', 'output', 'output_tokens') ?? fallback?.outputTokens
+  if (inputTokens === undefined || outputTokens === undefined) {
+    return undefined
+  }
+  const promptCacheWriteTokens =
+    num(
+      'cacheWrite5m',
+      'cache_write_5m',
+      'promptCacheWriteTokens',
+      'cacheWrite',
+      'cache_write',
+    ) ??
+    fallback?.promptCacheWriteTokens ??
+    inputTokens * 1.25
+  const promptCacheWrite1hTokens =
+    num('cacheWrite1h', 'cache_write_1h') ?? fallback?.promptCacheWrite1hTokens
+  const promptCacheReadTokens =
+    num('promptCacheReadTokens', 'cacheRead', 'cache_read') ??
+    fallback?.promptCacheReadTokens ??
+    inputTokens * 0.1
+  const webSearchRequests =
+    num('webSearchRequests', 'web_search_requests') ??
+    fallback?.webSearchRequests ??
+    0.01
+
+  const rawLong = (raw.longPrompt ?? raw.long_prompt) as
+    | RawModelPricingOverride
+    | undefined
+  let longPrompt = fallback?.longPrompt
+  if (rawLong && typeof rawLong === 'object') {
+    const above =
+      typeof rawLong.abovePromptTokens === 'number' &&
+      rawLong.abovePromptTokens > 0
+        ? rawLong.abovePromptTokens
+        : typeof rawLong.above_prompt_tokens === 'number' &&
+            rawLong.above_prompt_tokens > 0
+          ? rawLong.above_prompt_tokens
+          : (fallback?.longPrompt?.abovePromptTokens ?? 200_000)
+    const baseForLong: ModelCosts = fallback?.longPrompt ?? {
+      inputTokens,
+      outputTokens,
+      promptCacheWriteTokens,
+      ...(promptCacheWrite1hTokens !== undefined && {
+        promptCacheWrite1hTokens,
+      }),
+      promptCacheReadTokens,
+      webSearchRequests,
+    }
+    const resolvedLong = resolveModelPricingOverride(rawLong, baseForLong)
+    if (resolvedLong) {
+      const { longPrompt: _nested, ...tierRates } = resolvedLong
+      longPrompt = { ...tierRates, abovePromptTokens: above }
+    }
+  }
+
+  return {
+    inputTokens,
+    outputTokens,
+    promptCacheWriteTokens,
+    ...(promptCacheWrite1hTokens !== undefined && { promptCacheWrite1hTokens }),
+    promptCacheReadTokens,
+    webSearchRequests,
+    ...(longPrompt !== undefined && { longPrompt }),
+  }
+}
+
+export function lookupConfiguredModelPricing(
+  model: string,
+): ModelCosts | undefined {
+  let configured: Record<string, unknown> | undefined
+  try {
+    configured = getInitialSettings().modelPricing as
+      | Record<string, unknown>
+      | undefined
+  } catch {
+    return undefined
+  }
+  if (!configured || typeof configured !== 'object') return undefined
+  const normalizedApi = normalizeModelStringForAPI(model)
+  const shortName = getCanonicalName(normalizedApi)
+  const rawEntry = (configured[model] ??
+    configured[normalizedApi] ??
+    configured[shortName]) as RawModelPricingOverride | undefined
+  if (!rawEntry) return undefined
+  return resolveModelPricingOverride(rawEntry, lookupModelCosts(shortName))
+}
+
 export function getModelCosts(model: string, usage: Usage): ModelCosts {
+  const configured = lookupConfiguredModelPricing(model)
+  if (configured) {
+    return configured
+  }
+
   const shortName = getCanonicalName(normalizeModelStringForAPI(model))
 
   if (usage.speed === 'fast') {
