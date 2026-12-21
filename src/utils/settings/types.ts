@@ -10,7 +10,11 @@ import {
 import { MarketplaceSourceSchema } from '../plugins/schemas.js'
 import { CLAUDE_CODE_SETTINGS_SCHEMA_URL } from './constants.js'
 import { EDITOR_MODES, NOTIFICATION_CHANNELS } from '../configConstants.js'
-import { PermissionRuleSchema } from './permissionValidation.js'
+import {
+  AllowPermissionRuleSchema,
+  AskPermissionRuleSchema,
+  DenyPermissionRuleSchema,
+} from './permissionValidation.js'
 
 // Re-export hook schemas and types from centralized location for backward compatibility
 export {
@@ -49,15 +53,15 @@ export const PermissionsSchema = lazySchema(() =>
   z
     .object({
       allow: z
-        .array(PermissionRuleSchema())
+        .array(AllowPermissionRuleSchema())
         .optional()
         .describe('List of permission rules for allowed operations'),
       deny: z
-        .array(PermissionRuleSchema())
+        .array(DenyPermissionRuleSchema())
         .optional()
         .describe('List of permission rules for denied operations'),
       ask: z
-        .array(PermissionRuleSchema())
+        .array(AskPermissionRuleSchema())
         .optional()
         .describe(
           'List of permission rules that should always prompt for confirmation',
@@ -99,6 +103,12 @@ export const PermissionsSchema = lazySchema(() =>
         .optional()
         .describe(
           "Never wait for a person to answer a tool permission prompt: a call that would prompt is denied at once, the model is told, and the turn carries on. This is what --permission-prompts none does for -p, in every kind of session, subagents and agent teams included. Allow rules, the permission mode, auto mode's classifier and PermissionRequest hooks decide first; it only ever denies. Claude's questions and plan mode's tools are not offered to the model. Read from user settings, --settings and managed settings; project and local settings are ignored, and true in any of those sources wins.",
+        ),
+      webFetchAllowRulesSkipAsk: z
+        .boolean()
+        .optional()
+        .describe(
+          'Allow WebFetch domain allow rules to approve matching URLs without prompting even when a broader WebFetch ask rule covers other sites (official 2.1.345). Read from managed, --settings and user settings; project and local settings are ignored.',
         ),
     })
     .passthrough(),
@@ -285,6 +295,82 @@ export const SettingsSchema = lazySchema(() =>
         CodexVersion: ClientVersionSchema().optional(),
         ClaudeSDKVersion: ClientVersionSchema().optional(),
       }).optional().describe('HTTP client version identifiers; omitted fields use built-in defaults. Does not change the build version or installed SDK.'),
+      modelPricing: z
+        .record(
+          z.string(),
+          z
+            .object({
+              inputTokens: z.number().nonnegative().optional(),
+              input: z.number().nonnegative().optional(),
+              input_tokens: z.number().nonnegative().optional(),
+              outputTokens: z.number().nonnegative().optional(),
+              output: z.number().nonnegative().optional(),
+              output_tokens: z.number().nonnegative().optional(),
+              cacheWrite5m: z.number().nonnegative().optional(),
+              cache_write_5m: z.number().nonnegative().optional(),
+              promptCacheWriteTokens: z.number().nonnegative().optional(),
+              cacheWrite: z.number().nonnegative().optional(),
+              cache_write: z.number().nonnegative().optional(),
+              cacheWrite1h: z.number().nonnegative().optional(),
+              cache_write_1h: z.number().nonnegative().optional(),
+              promptCacheReadTokens: z.number().nonnegative().optional(),
+              cacheRead: z.number().nonnegative().optional(),
+              cache_read: z.number().nonnegative().optional(),
+              webSearchRequests: z.number().nonnegative().optional(),
+              web_search_requests: z.number().nonnegative().optional(),
+              longPrompt: z
+                .object({
+                  abovePromptTokens: z.number().positive().optional(),
+                  above_prompt_tokens: z.number().positive().optional(),
+                  inputTokens: z.number().nonnegative().optional(),
+                  input: z.number().nonnegative().optional(),
+                  input_tokens: z.number().nonnegative().optional(),
+                  outputTokens: z.number().nonnegative().optional(),
+                  output: z.number().nonnegative().optional(),
+                  output_tokens: z.number().nonnegative().optional(),
+                  cacheWrite5m: z.number().nonnegative().optional(),
+                  cache_write_5m: z.number().nonnegative().optional(),
+                  promptCacheWriteTokens: z.number().nonnegative().optional(),
+                  cacheWrite: z.number().nonnegative().optional(),
+                  cache_write: z.number().nonnegative().optional(),
+                  cacheWrite1h: z.number().nonnegative().optional(),
+                  cache_write_1h: z.number().nonnegative().optional(),
+                  promptCacheReadTokens: z.number().nonnegative().optional(),
+                  cacheRead: z.number().nonnegative().optional(),
+                  cache_read: z.number().nonnegative().optional(),
+                  webSearchRequests: z.number().nonnegative().optional(),
+                  web_search_requests: z.number().nonnegative().optional(),
+                })
+                .optional(),
+              long_prompt: z
+                .object({
+                  abovePromptTokens: z.number().positive().optional(),
+                  above_prompt_tokens: z.number().positive().optional(),
+                  inputTokens: z.number().nonnegative().optional(),
+                  input: z.number().nonnegative().optional(),
+                  input_tokens: z.number().nonnegative().optional(),
+                  outputTokens: z.number().nonnegative().optional(),
+                  output: z.number().nonnegative().optional(),
+                  output_tokens: z.number().nonnegative().optional(),
+                  cacheWrite5m: z.number().nonnegative().optional(),
+                  cache_write_5m: z.number().nonnegative().optional(),
+                  promptCacheWriteTokens: z.number().nonnegative().optional(),
+                  cacheWrite: z.number().nonnegative().optional(),
+                  cache_write: z.number().nonnegative().optional(),
+                  cacheWrite1h: z.number().nonnegative().optional(),
+                  cache_write_1h: z.number().nonnegative().optional(),
+                  promptCacheReadTokens: z.number().nonnegative().optional(),
+                  cacheRead: z.number().nonnegative().optional(),
+                  cache_read: z.number().nonnegative().optional(),
+                  webSearchRequests: z.number().nonnegative().optional(),
+                  web_search_requests: z.number().nonnegative().optional(),
+                })
+                .optional(),
+            })
+            .passthrough(),
+        )
+        .optional()
+        .describe('Custom per-model token pricing overrides (USD per million tokens). Supports cacheWrite5m, cacheWrite1h, and longPrompt tiers as well as legacy keys.'),
       crossSessionInbound: z
         .enum(['accept', 'hold', 'refuse'])
         .optional()

@@ -41,9 +41,11 @@ if (process.env[childFlag] !== '1') {
   } = await import(
     '../../bootstrap/state.js'
   )
-  const { SandboxManager, convertToSandboxRuntimeConfig } = await import(
-    './sandbox-adapter.js'
-  )
+  const {
+    SandboxManager,
+    convertToSandboxRuntimeConfig,
+    resolveLinuxSandboxBinary,
+  } = await import('./sandbox-adapter.js')
 
   const project = mkdtempSync(join(tmpdir(), 'cc-sandbox-adapter-'))
   setOriginalCwd(project)
@@ -242,7 +244,9 @@ if (process.env[childFlag] !== '1') {
       expect(loose.filesystem.disabled).toBe(true)
       expect(loose.network.allowedDomains).toEqual(['repo.example'])
       expect(loose.credentials).toBeUndefined()
-      expect(loose.bwrapPath).toBeUndefined()
+      expect(loose.bwrapPath).toBe(
+        resolveLinuxSandboxBinary('bwrap', undefined),
+      )
 
       set({
         userSettings: { filesystem: { disabled: true } },
@@ -367,6 +371,7 @@ if (process.env[childFlag] !== '1') {
 
   test('a network ask is answered by the permission mode', async () => {
     const { wrapSandboxAskCallback } = await import('./sandbox-adapter.js')
+    const base = await import('@anthropic-ai/sandbox-runtime')
     const host = { host: 'unlisted.example', port: 443 }
     let asked = 0
     const ask = async () => {
@@ -375,6 +380,11 @@ if (process.env[childFlag] !== '1') {
     }
     const answer = (mode: string) =>
       wrapSandboxAskCallback(ask, () => ({ mode }) as never)(host)
+    await SandboxManager.reset()
+    const deps = spyOn(base.SandboxManager, 'checkDependencies').mockReturnValue({
+      errors: [],
+      warnings: [],
+    })
     setSessionSettingsCache({
       settings: { sandbox: { enabled: true } },
       errors: [],
@@ -396,6 +406,8 @@ if (process.env[childFlag] !== '1') {
       })
       expect(await answer('bypassPermissions')).toBe(false)
     } finally {
+      deps.mockRestore()
+      await SandboxManager.reset()
       setCachedSettingsForSource('policySettings', null)
       setCachedSettingsForSource('userSettings', null)
       setSessionSettingsCache({ settings: {}, errors: [] })

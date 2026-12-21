@@ -35,6 +35,12 @@ export const SandboxNetworkConfigSchema = lazySchema(() =>
           'If true, allow all Unix sockets (disables blocking on both platforms).',
         ),
       allowLocalBinding: z.boolean().optional(),
+      allowLocalPorts: z
+        .array(z.number().int().min(1).max(65535))
+        .optional()
+        .describe(
+          'macOS only: localhost TCP/UDP ports that sandboxed commands may connect to directly (official 2.1.352). Grants no binding or accepting.',
+        ),
       allowMachLookup: z
         .array(z.string())
         .optional()
@@ -88,6 +94,12 @@ const CredentialMaskOptions = {
 export const SandboxCredentialsConfigSchema = lazySchema(() =>
   z
     .object({
+      preset: z
+        .enum(['default', 'none'])
+        .optional()
+        .describe(
+          'Credential hiding preset (official 2.1.346). Defaults to masking local SSH and cloud credential paths (~/.ssh, ~/.aws, ~/.okta, etc.) in sandbox denyRead; set to "none" in trusted settings or re-open specific paths via sandbox.filesystem.allowRead.',
+        ),
       files: z
         .array(
           z.object({
@@ -225,6 +237,18 @@ export const SandboxSettingsSchema = lazySchema(() =>
         .boolean()
         .optional()
         .describe('macOS only: let sandboxed commands send Apple Events.'),
+      allowNewRepositories: z
+        .boolean()
+        .optional()
+        .describe(
+          'macOS only: let sandboxed commands run git init or git clone to create new git repositories inside writable project directories while keeping existing .git/hooks and .git/config protected (official 2.1.346).',
+        ),
+      allowManagedExcludedCommandsOnly: z
+        .boolean()
+        .optional()
+        .describe(
+          'When true (and set in managed settings), only sandbox.excludedCommands from managed/policy settings are respected; user, project, local, and flag excludedCommands are ignored (official 2.1.341).',
+        ),
       bwrapPath: z
         .string()
         .optional()

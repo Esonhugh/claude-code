@@ -98,14 +98,13 @@ export const MonitorTool = buildTool({
     return getMonitorPrompt()
   },
   async checkPermissions(input, context) {
-    // Same rules as Bash: an allowed Bash(prefix:*) also allows the monitor.
-    // Sandbox auto-allow does not apply to monitors, so evaluate the rules
-    // as if the command ran unsandboxed.
+    // Same rules as Bash: an allowed Bash(prefix:*) also allows the monitor,
+    // and when sandbox.autoAllowBashIfSandboxed is enabled, sandboxed monitors
+    // follow Bash's sandbox auto-allow (official 2.1.349).
     const result = await bashToolHasPermission(
       {
         command: input.command,
         description: input.description,
-        dangerouslyDisableSandbox: true,
       },
       context,
     )

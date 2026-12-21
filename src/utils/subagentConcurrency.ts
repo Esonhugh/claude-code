@@ -1,8 +1,11 @@
+import { totalmem } from 'node:os'
 import type { ToolUseContext } from '../Tool.js'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../services/analytics/growthbook.js'
 import { isWorkflowScriptsFeatureEnabled, shouldEnableWorkflows } from '../tools/WorkflowTool/workflowFeatureFlags.js'
 import { logForDebugging } from './debug.js'
 import { modelSupportsXHighEffort } from './effort.js'
+
+const FOUR_GIB_BYTES = 4 * 1024 * 1024 * 1024
 
 export class AgentPreconditionError extends Error {
   constructor(message: string) {
@@ -11,10 +14,15 @@ export class AgentPreconditionError extends Error {
   }
 }
 
-export function getMaxConcurrentSubagents(): number {
+export function getMaxConcurrentSubagents(
+  totalMemoryBytes: number = totalmem(),
+): number {
   const raw = process.env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS?.trim() ?? ''
   const parsed = Number(raw)
-  return /^[+-]?\d+$/.test(raw) && Number.isFinite(parsed) && parsed >= 1 ? parsed : 20
+  if (/^[+-]?\d+$/.test(raw) && Number.isFinite(parsed) && parsed >= 1) {
+    return parsed
+  }
+  return totalMemoryBytes <= FOUR_GIB_BYTES ? 32 : 64
 }
 
 export function assertSubagentCapacity(context: ToolUseContext): void {

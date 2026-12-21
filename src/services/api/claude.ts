@@ -248,7 +248,10 @@ import {
 } from '../../tools/REPLTool/codeModeGate.js'
 import { count } from '../../utils/array.js'
 import { insertBlockAfterToolResults } from '../../utils/contentArray.js'
-import { validateBoundedIntEnvVar } from '../../utils/envValidation.js'
+import {
+  parseNumericEnvVar,
+  validateBoundedIntEnvVar,
+} from '../../utils/envValidation.js'
 import { safeParseJSON } from '../../utils/json.js'
 import { getInferenceProfileBackingModel } from '../../utils/model/bedrock.js'
 import {
@@ -560,7 +563,7 @@ export function getStreamIdleWatchdogConfig(): {
   enabled: boolean
   idleTimeoutMs: number
 } {
-  const configured = parseInt(process.env.CLAUDE_STREAM_IDLE_TIMEOUT_MS || '', 10)
+  const configured = parseNumericEnvVar(process.env.CLAUDE_STREAM_IDLE_TIMEOUT_MS)
   return {
     enabled: !isEnvDefinedFalsy(process.env.CLAUDE_ENABLE_STREAM_WATCHDOG),
     idleTimeoutMs: Math.max(
@@ -1013,8 +1016,8 @@ function shouldDeferLspTool(tool: Tool): boolean {
  * approaching the API's 10-minute non-streaming boundary.
  */
 function getNonstreamingFallbackTimeoutMs(): number {
-  const override = parseInt(process.env.API_TIMEOUT_MS || '', 10)
-  if (override) return override
+  const override = parseNumericEnvVar(process.env.API_TIMEOUT_MS)
+  if (override > 0) return override
   return isEnvTruthy(process.env.CLAUDE_CODE_REMOTE) ? 120_000 : 300_000
 }
 
@@ -2703,16 +2706,45 @@ async function* queryModelRequest(
           }
           case 'content_block_start':
             switch (part.content_block.type) {
-              case 'tool_use':
+              case 'tool_use': {
+                // Compatible gateways may send the entire tool input object at
+                // once in content_block_start without subsequent input_json_delta
+                // chunks (official 2.1.352, anthropics/claude-code#117301).
+                // Preserve a non-empty initial input unless real delta JSON arrives.
+                const rawInput = part.content_block.input as unknown
+                const hasInitialObject =
+                  rawInput !== null &&
+                  typeof rawInput === 'object' &&
+                  !Array.isArray(rawInput) &&
+                  Object.keys(rawInput).length > 0
+                const initialInput =
+                  typeof rawInput === 'string' && rawInput.length > 0
+                    ? rawInput
+                    : hasInitialObject
+                      ? rawInput
+                      : ''
                 contentBlocks[part.index] = {
                   ...part.content_block,
-                  input: '',
+                  input: initialInput,
                 }
                 break
-              case 'server_tool_use':
+              }
+              case 'server_tool_use': {
+                const rawInput = part.content_block.input as unknown
+                const hasInitialObject =
+                  rawInput !== null &&
+                  typeof rawInput === 'object' &&
+                  !Array.isArray(rawInput) &&
+                  Object.keys(rawInput).length > 0
+                const initialInput =
+                  typeof rawInput === 'string' && rawInput.length > 0
+                    ? rawInput
+                    : hasInitialObject
+                      ? rawInput
+                      : ''
                 contentBlocks[part.index] = {
                   ...part.content_block,
-                  input: '' as unknown as { [key: string]: unknown },
+                  input: initialInput as { [key: string]: unknown },
                 }
                 if ((part.content_block.name as string) === 'advisor') {
                   isAdvisorInProgress = true
@@ -2725,6 +2757,7 @@ async function* queryModelRequest(
                   })
                 }
                 break
+              }
               case 'text':
                 contentBlocks[part.index] = {
                   ...part.content_block,
@@ -2838,6 +2871,17 @@ async function* queryModelRequest(
                     throw new Error('Content block is not a input_json block')
                   }
                   if (typeof contentBlock.input !== 'string') {
+                    if (
+                      contentBlock.input !== null &&
+                      typeof contentBlock.input === 'object' &&
+                      !Array.isArray(contentBlock.input)
+                    ) {
+                      if (!delta.partial_json) {
+                        break
+                      }
+                      contentBlock.input = delta.partial_json
+                      break
+                    }
                     logEvent('tengu_streaming_error', {
                       error_type:
                         'content_block_input_not_string' as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,

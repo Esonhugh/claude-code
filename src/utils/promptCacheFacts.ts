@@ -2,7 +2,11 @@ import { getCacheControl } from '../services/api/claude.js'
 import type { Message } from '../types/message.js'
 import { SYNTHETIC_MODEL } from './messages.js'
 import { getCanonicalName, normalizeModelStringForAPI } from './model/model.js'
-import { getModelCosts, MODEL_COSTS } from './modelCost.js'
+import {
+  getModelCosts,
+  lookupConfiguredModelPricing,
+  MODEL_COSTS,
+} from './modelCost.js'
 
 export type PromptCacheFacts = {
   secondsSinceLastResponse: number
@@ -82,12 +86,14 @@ export function getModelSwitchCacheFacts(
     (getCacheControl({ querySource: 'repl_main_thread' }).ttl === '1h'
       ? '1h'
       : '5m')
+  const isConfigured = lookupConfiguredModelPricing(toModel) !== undefined
   return {
     promptCacheWarm: facts !== undefined && !facts.promptCacheLikelyExpired,
     cacheTtl,
     estimatedCacheWriteUsd: cacheWriteUsd(toModel, contextTokens, cacheTtl),
-    pricing:
-      getCanonicalName(normalizeModelStringForAPI(toModel)) in MODEL_COSTS
+    pricing: isConfigured
+      ? 'configured'
+      : getCanonicalName(normalizeModelStringForAPI(toModel)) in MODEL_COSTS
         ? 'catalog'
         : 'default',
   }
@@ -100,8 +106,11 @@ function cacheWriteUsd(
   usage: object = {},
 ): number {
   const costs = getModelCosts(model, usage as Parameters<typeof getModelCosts>[1])
-  // A 1h cache write costs 2x input; the 5m rate is the catalog's cache-write price.
+  // A 1h cache write uses an explicit 1h rate when configured, otherwise 2x input;
+  // the 5m rate is the catalog/configured 5m cache-write price.
   const perMillion =
-    cacheTtl === '1h' ? costs.inputTokens * 2 : costs.promptCacheWriteTokens
+    cacheTtl === '1h'
+      ? (costs.promptCacheWrite1hTokens ?? costs.inputTokens * 2)
+      : costs.promptCacheWriteTokens
   return Math.round((tokens / 1_000_000) * perMillion * 1e4) / 1e4
 }

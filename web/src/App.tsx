@@ -1400,12 +1400,24 @@ export function App() {
       dispatch({ type: 'chat', id, action: { type: 'pageCommand', text, output, isError } })
     try {
       const body = await requestAsync(id, REQUEST_PREFIX.ext, { subtype: 'reload_plugins' })
-      const names = (Array.isArray(body.plugins) ? body.plugins : []).map(p => String((p as { name?: unknown }).name ?? ''))
+      const plugins = Array.isArray(body.plugins) ? body.plugins : []
+      const names = plugins.map(p => String((p as { name?: unknown }).name ?? '').trim()).filter(Boolean)
       const errors = typeof body.error_count === 'number' ? body.error_count : 0
+      const counts = [
+        `${plugins.length} ${plugins.length === 1 ? 'plugin' : 'plugins'}`,
+        ...(Array.isArray(body.commands) ? [`${body.commands.length} ${body.commands.length === 1 ? 'command' : 'commands'}`] : []),
+        ...(Array.isArray(body.agents) ? [`${body.agents.length} ${body.agents.length === 1 ? 'agent' : 'agents'}`] : []),
+        ...(Array.isArray(body.mcpServers)
+          ? [`${body.mcpServers.length} ${body.mcpServers.length === 1 ? 'MCP server' : 'MCP servers'}`]
+          : []),
+      ]
       const lines = [
-        names.length
-          ? t('reloadedPlugins', { n: String(names.length), names: names.join(', ') })
-          : t('reloadedNoPlugins'),
+        counts.length > 1
+          ? `Reloaded: ${counts.join(' · ')}`
+          : names.length
+            ? t('reloadedPlugins', { n: String(names.length), names: names.join(', ') })
+            : t('reloadedNoPlugins'),
+        ...(counts.length > 1 && names.length > 0 ? [`Plugins: ${names.join(', ')}`] : []),
         ...(errors > 0 ? [t('reloadErrors', { n: String(errors) })] : []),
       ]
       done(lines.join('\n'))

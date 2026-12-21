@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test'
+import { afterEach, beforeEach, expect, test } from 'bun:test'
 import React from 'react'
 import { PassThrough } from 'node:stream'
 import stripAnsi from 'strip-ansi'
@@ -6,6 +6,29 @@ import { render, useStdin } from '../ink.js'
 import { KeybindingSetup } from '../keybindings/KeybindingProviderSetup.js'
 import { AppStateProvider } from '../state/AppState.js'
 import { ModelPicker } from './ModelPicker.js'
+
+const PROVIDER_ENV_KEYS = [
+  'CLAUDE_CODE_USE_GEMINI',
+  'CLAUDE_CODE_USE_OPENAI',
+  'CLAUDE_CODE_USE_BEDROCK',
+  'CLAUDE_CODE_USE_VERTEX',
+  'CLAUDE_CODE_USE_FOUNDRY',
+] as const
+const savedProviderEnv = new Map<string, string | undefined>()
+
+beforeEach(() => {
+  for (const key of PROVIDER_ENV_KEYS) {
+    savedProviderEnv.set(key, process.env[key])
+    delete process.env[key]
+  }
+})
+
+afterEach(() => {
+  for (const [key, val] of savedProviderEnv) {
+    if (val === undefined) delete process.env[key]
+    else process.env[key] = val
+  }
+})
 
 const settle = (ms = 25) => new Promise(resolve => setTimeout(resolve, ms))
 

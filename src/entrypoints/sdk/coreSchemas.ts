@@ -422,6 +422,7 @@ export const HOOK_EVENTS = [
   'FileChanged',
   'DirectoryAdded',
   'MessageDisplay',
+  'Interrupt',
 ] as const
 
 export const HookEventSchema = lazySchema(() => z.enum(HOOK_EVENTS))
@@ -462,6 +463,20 @@ export const BaseHookInputSchema = lazySchema(() =>
       .describe(
         'Active effort level, when the session model supports effort. Command hooks also get it as $CLAUDE_EFFORT.',
       ),
+    model: z
+      .string()
+      .optional()
+      .describe(
+        'Active model ID for Tool, Permission, Stop, and Interrupt hook events (official 2.1.345).',
+      ),
+    context_window: z
+      .object({
+        context_window_size: z.number(),
+      })
+      .optional()
+      .describe(
+        'Context window metadata for Tool, Permission, Stop, and Interrupt hook events (official 2.1.345).',
+      ),
   }),
 )
 
@@ -473,6 +488,12 @@ export const PreToolUseHookInputSchema = lazySchema(() =>
       tool_name: z.string(),
       tool_input: z.unknown(),
       tool_use_id: z.string(),
+      built_in: z
+        .boolean()
+        .optional()
+        .describe(
+          'Present on MCP tool calls: true when the MCP server is built in (official 2.1.337).',
+        ),
     }),
   ),
 )
@@ -484,6 +505,7 @@ export const PermissionRequestHookInputSchema = lazySchema(() =>
       tool_name: z.string(),
       tool_input: z.unknown(),
       permission_suggestions: z.array(PermissionUpdateSchema()).optional(),
+      built_in: z.boolean().optional(),
     }),
   ),
 )
@@ -500,6 +522,7 @@ export const PostToolUseHookInputSchema = lazySchema(() =>
         .number()
         .optional()
         .describe('Tool execution time in milliseconds. Excludes permission-prompt and hook time.'),
+      built_in: z.boolean().optional(),
     }),
   ),
 )
@@ -517,6 +540,7 @@ export const PostToolUseFailureHookInputSchema = lazySchema(() =>
         .number()
         .optional()
         .describe('Tool execution time in milliseconds. Excludes permission-prompt and hook time.'),
+      built_in: z.boolean().optional(),
     }),
   ),
 )
@@ -527,6 +551,7 @@ export const PostToolBatchToolCallSchema = lazySchema(() =>
     tool_input: z.unknown(),
     tool_use_id: z.string(),
     tool_response: z.unknown().optional(),
+    built_in: z.boolean().optional(),
   }),
 )
 
@@ -551,6 +576,7 @@ export const PermissionDeniedHookInputSchema = lazySchema(() =>
       tool_input: z.unknown(),
       tool_use_id: z.string(),
       reason: z.string(),
+      built_in: z.boolean().optional(),
     }),
   ),
 )
@@ -566,12 +592,32 @@ export const NotificationHookInputSchema = lazySchema(() =>
   ),
 )
 
+export const UserPromptSubmitAttachmentSchema = lazySchema(() =>
+  z.object({
+    type: z.enum(['image', 'document']),
+    media_type: z.string().optional(),
+    filename: z.string().optional(),
+    file_path: z
+      .string()
+      .optional()
+      .describe(
+        'Local filesystem path when an image attachment originated from a local file (official 2.1.348).',
+      ),
+  }),
+)
+
 export const UserPromptSubmitHookInputSchema = lazySchema(() =>
   BaseHookInputSchema().and(
     z.object({
       hook_event_name: z.literal('UserPromptSubmit'),
       prompt: z.string(),
       session_title: z.string().optional(),
+      attachments: z
+        .array(UserPromptSubmitAttachmentSchema())
+        .optional()
+        .describe(
+          'Images and documents submitted alongside the prompt (official 2.1.348).',
+        ),
     }),
   ),
 )
@@ -809,6 +855,7 @@ export const ElicitationHookInputSchema = lazySchema(() =>
       z.object({
         hook_event_name: z.literal('Elicitation'),
         mcp_server_name: z.string(),
+        built_in: z.boolean().optional(),
         message: z.string(),
         mode: z.enum(['form', 'url']).optional(),
         url: z.string().optional(),
@@ -827,6 +874,7 @@ export const ElicitationResultHookInputSchema = lazySchema(() =>
       z.object({
         hook_event_name: z.literal('ElicitationResult'),
         mcp_server_name: z.string(),
+        built_in: z.boolean().optional(),
         elicitation_id: z.string().optional(),
         mode: z.enum(['form', 'url']).optional(),
         action: z.enum(['accept', 'decline', 'cancel']),
@@ -1056,6 +1104,27 @@ export const SessionEndHookInputSchema = lazySchema(() =>
   ),
 )
 
+export const INTERRUPT_SOURCES = ['user', 'peer', 'system'] as const
+
+export const InterruptHookInputSchema = lazySchema(() =>
+  BaseHookInputSchema()
+    .and(
+      z.object({
+        hook_event_name: z.literal('Interrupt'),
+        source: z
+          .enum(INTERRUPT_SOURCES)
+          .describe(
+            'Origin of the turn interruption: "user", "peer" (cross-session), or "system".',
+          ),
+        reason: z.string().optional(),
+        during_tool_use: z.boolean().optional(),
+      }),
+    )
+    .describe(
+      'Hook input for the Interrupt event (official 2.1.335). Fired when an active turn is interrupted.',
+    ),
+)
+
 export const HookInputSchema = lazySchema(() =>
   z.union([
     PreToolUseHookInputSchema(),
@@ -1091,6 +1160,7 @@ export const HookInputSchema = lazySchema(() =>
     FileChangedHookInputSchema(),
     DirectoryAddedHookInputSchema(),
     MessageDisplayHookInputSchema(),
+    InterruptHookInputSchema(),
   ]),
 )
 
@@ -1261,6 +1331,13 @@ export const MessageDisplayHookSpecificOutputSchema = lazySchema(() =>
   }),
 )
 
+export const InterruptHookSpecificOutputSchema = lazySchema(() =>
+  z.object({
+    hookEventName: z.literal('Interrupt'),
+    additionalContext: z.string().optional(),
+  }),
+)
+
 export const CwdChangedHookSpecificOutputSchema = lazySchema(() =>
   z.object({
     hookEventName: z.literal('CwdChanged'),
@@ -1308,6 +1385,7 @@ export const SyncHookJSONOutputSchema = lazySchema(() =>
         PreModelSwitchHookSpecificOutputSchema(),
         PostModelSwitchHookSpecificOutputSchema(),
         MessageDisplayHookSpecificOutputSchema(),
+        InterruptHookSpecificOutputSchema(),
         ElicitationHookSpecificOutputSchema(),
         ElicitationResultHookSpecificOutputSchema(),
         CwdChangedHookSpecificOutputSchema(),
