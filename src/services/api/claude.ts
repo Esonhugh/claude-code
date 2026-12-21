@@ -291,11 +291,13 @@ import {
 } from './errors.js'
 import { extractConnectionErrorDetails } from './errorUtils.js'
 import {
+  type ApiRequestStatus,
   EMPTY_USAGE,
   type GlobalCacheStrategy,
   logAPIError,
   logAPIQuery,
   logAPISuccessAndDuration,
+  logOTelApiRequestEvent,
   type NonNullableUsage,
 } from './logging.js'
 import {
@@ -387,6 +389,117 @@ export function getExtraBodyParams(betaHeaders?: string[]): JsonObject {
   }
 
   return result
+}
+
+/**
+ * Reconcile a `thinking` field inside `CLAUDE_CODE_EXTRA_BODY` with the target
+ * model's thinking contract and sub-call constraints (official 2.1.352, #99832):
+ * - When `CLAUDE_CODE_EXTRA_BODY` turns thinking off (`{type: "disabled"}` or `null`/`false`)
+ *   on a model that allows turning thinking off, returns `forcesThinkingOff: true` so
+ *   `context_management` (`clear_thinking_20251015`) is NOT sent alongside disabled thinking.
+ * - On models that refuse turning thinking off (always-on adaptive or `rejectsDisabledThinking`),
+ *   or on sub-calls (`hook_prompt`, `web_fetch_apply`, `verify_api_key`, `mechanical`, forced
+ *   `tool_choice`), or models that reject the requested thinking type, drops/adapts the
+ *   incompatible `thinking` override instead of letting `...extraBodyParams` cause HTTP 400.
+ */
+export function sanitizeExtraBodyForModel(
+  extraBodyParams: JsonObject,
+  context: {
+    model: string
+    querySource?: string
+    toolChoice?: unknown
+    mechanical?: boolean
+  },
+): {
+  sanitizedExtraBody: JsonObject
+  forcesThinkingOff: boolean
+  extraThinkingOverride?: BetaMessageStreamParams['thinking']
+} {
+  if (!('thinking' in extraBodyParams)) {
+    return { sanitizedExtraBody: extraBodyParams, forcesThinkingOff: false }
+  }
+
+  const sanitizedExtraBody: JsonObject = { ...extraBodyParams }
+  const rawThinking = sanitizedExtraBody.thinking
+  delete sanitizedExtraBody.thinking
+
+  const { model, querySource, toolChoice, mechanical } = context
+  const isForcedToolChoice =
+    typeof toolChoice === 'object' &&
+    toolChoice !== null &&
+    'type' in toolChoice &&
+    ((toolChoice as { type?: string }).type === 'tool' ||
+      (toolChoice as { type?: string }).type === 'any')
+  const isProtectedSubCall =
+    mechanical === true ||
+    isForcedToolChoice ||
+    querySource === 'hook_prompt' ||
+    querySource === 'web_fetch_apply' ||
+    querySource === 'verify_api_key'
+
+  const alwaysOnAdaptive = requiresAlwaysOnAdaptiveThinking(model)
+  const rejectsDisabled = rejectsDisabledThinking(model)
+  const adaptiveOnly = requiresAdaptiveThinkingContract(model)
+  const supportsThinking = modelSupportsThinking(model)
+  const isCustomNonClaudeGateway =
+    getAPIProvider() === 'firstParty' &&
+    !isFirstPartyAnthropicBaseUrl() &&
+    !/claude|opus|sonnet|haiku|fable|mythos/i.test(model)
+
+  const wantsDisabled =
+    rawThinking === null ||
+    rawThinking === false ||
+    (typeof rawThinking === 'object' &&
+      rawThinking !== null &&
+      !Array.isArray(rawThinking) &&
+      (rawThinking as { type?: unknown }).type === 'disabled')
+
+  if (wantsDisabled) {
+    if (alwaysOnAdaptive || rejectsDisabled) {
+      return { sanitizedExtraBody, forcesThinkingOff: false }
+    }
+    if (!supportsThinking || isCustomNonClaudeGateway || mechanical) {
+      return { sanitizedExtraBody, forcesThinkingOff: true }
+    }
+    return {
+      sanitizedExtraBody,
+      forcesThinkingOff: true,
+      extraThinkingOverride: { type: 'disabled' },
+    }
+  }
+
+  if (isProtectedSubCall || !supportsThinking || isCustomNonClaudeGateway) {
+    return { sanitizedExtraBody, forcesThinkingOff: false }
+  }
+
+  if (
+    typeof rawThinking === 'object' &&
+    rawThinking !== null &&
+    !Array.isArray(rawThinking)
+  ) {
+    const reqType = (rawThinking as { type?: unknown }).type
+    if (
+      reqType === 'enabled' &&
+      adaptiveOnly &&
+      !supportsManualThinkingBudget(model)
+    ) {
+      return {
+        sanitizedExtraBody,
+        forcesThinkingOff: false,
+        extraThinkingOverride: { type: 'adaptive' },
+      }
+    }
+    if (
+      reqType === 'adaptive' &&
+      !adaptiveOnly &&
+      !modelSupportsAdaptiveThinking(model)
+    ) {
+      return { sanitizedExtraBody, forcesThinkingOff: false }
+    }
+  }
+
+  sanitizedExtraBody.thinking = rawThinking
+  return { sanitizedExtraBody, forcesThinkingOff: false }
 }
 
 export function getPromptCachingEnabled(model: string): boolean {
@@ -555,10 +668,10 @@ function should1hCacheTTL(querySource?: QuerySource): boolean {
  * Configure effort parameters for API request.
  *
  */
-const MIN_STREAM_IDLE_TIMEOUT_MS = 300_000
+const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 300_000
 
 // On for every provider unless CLAUDE_ENABLE_STREAM_WATCHDOG is explicitly
-// falsy. CLAUDE_STREAM_IDLE_TIMEOUT_MS can only lengthen the 5-minute window.
+// falsy. Any positive CLAUDE_STREAM_IDLE_TIMEOUT_MS overrides the 5-minute default.
 export function getStreamIdleWatchdogConfig(): {
   enabled: boolean
   idleTimeoutMs: number
@@ -566,10 +679,8 @@ export function getStreamIdleWatchdogConfig(): {
   const configured = parseNumericEnvVar(process.env.CLAUDE_STREAM_IDLE_TIMEOUT_MS)
   return {
     enabled: !isEnvDefinedFalsy(process.env.CLAUDE_ENABLE_STREAM_WATCHDOG),
-    idleTimeoutMs: Math.max(
-      configured > 0 ? configured : 0,
-      MIN_STREAM_IDLE_TIMEOUT_MS,
-    ),
+    idleTimeoutMs:
+      configured > 0 ? configured : DEFAULT_STREAM_IDLE_TIMEOUT_MS,
   }
 }
 
@@ -705,6 +816,10 @@ export async function verifyApiKey(
           }),
         async anthropic => {
           const messages: MessageParam[] = [{ role: 'user', content: 'test' }]
+          const { sanitizedExtraBody } = sanitizeExtraBodyForModel(
+            getExtraBodyParams(),
+            { model, querySource: 'verify_api_key' },
+          )
           const verificationThinking: BetaMessageStreamParams['thinking'] | undefined =
             requiresAlwaysOnAdaptiveThinking(model) ||
             rejectsDisabledThinking(model)
@@ -712,8 +827,9 @@ export async function verifyApiKey(
               : requiresAdaptiveThinkingContract(model)
                 ? { type: 'disabled' }
                 : undefined
+          const verifyStart = Date.now()
           // biome-ignore lint/plugin: API key verification is intentionally a minimal direct call
-          await anthropic.beta.messages.create({
+          const verifyResponse = await anthropic.beta.messages.create({
             model,
             max_tokens: 1,
             messages,
@@ -722,7 +838,24 @@ export async function verifyApiKey(
               : { temperature: 1 }),
             ...(betas.length > 0 && { betas }),
             metadata: getAPIMetadata(),
-            ...getExtraBodyParams(),
+            ...sanitizedExtraBody,
+          })
+          const verifyUsage: NonNullableUsage = {
+            ...EMPTY_USAGE,
+            input_tokens: verifyResponse?.usage?.input_tokens ?? 0,
+            output_tokens: verifyResponse?.usage?.output_tokens ?? 0,
+            cache_read_input_tokens:
+              verifyResponse?.usage?.cache_read_input_tokens ?? 0,
+            cache_creation_input_tokens:
+              verifyResponse?.usage?.cache_creation_input_tokens ?? 0,
+          }
+          logOTelApiRequestEvent({
+            model: verifyResponse?.model || model,
+            usage: verifyUsage,
+            costUSD: calculateUSDCost(model, verifyUsage),
+            durationMs: Date.now() - verifyStart,
+            requestStatus: 'success',
+            querySource: 'verify_api_key',
           })
           return true
         },
@@ -1059,6 +1192,7 @@ export async function* executeNonStreamingRequest(
   originatingRequestId?: string | null,
 ): AsyncGenerator<SystemAPIErrorMessage, BetaMessage> {
   const fallbackTimeoutMs = getNonstreamingFallbackTimeoutMs()
+  let lastFallbackAttemptStart = Date.now()
   const generator = withRetry(
     () =>
       getAnthropicClient({
@@ -1069,7 +1203,19 @@ export async function* executeNonStreamingRequest(
         openAITurnScope: clientOptions.openAITurnScope,
       }),
     async (anthropic, attempt, context) => {
+      if (attempt > 1) {
+        logOTelApiRequestEvent({
+          model: clientOptions.model,
+          usage: EMPTY_USAGE,
+          costUSD: 0,
+          durationMs: Date.now() - lastFallbackAttemptStart,
+          fastMode: context.fastMode ?? false,
+          requestStatus: 'retried',
+          querySource: retryOptions.querySource,
+        })
+      }
       const start = Date.now()
+      lastFallbackAttemptStart = start
       const retryParams = await paramsFromContext(context)
       captureRequest(retryParams)
       onAttempt(attempt, start, retryParams.max_tokens)
@@ -2058,10 +2204,15 @@ async function* queryModelRequest(
     }
   }
 
-  // Only latch from agentic queries so a classifier call doesn't flip the
-  // main thread's context_management mid-turn.
+  // Only latch from agentic queries on first-party endpoints so a classifier
+  // call doesn't flip context_management mid-turn and custom-named gateway
+  // sessions keep historical thinking & prompt cache across resume (2.1.346).
   let thinkingClearLatched = getThinkingClearLatched() === true
-  if (!thinkingClearLatched && isAgenticQuery) {
+  if (
+    !thinkingClearLatched &&
+    isAgenticQuery &&
+    isFirstPartyAnthropicBaseUrl()
+  ) {
     const lastCompletion = getLastApiCompletionTimestamp()
     if (
       lastCompletion !== null &&
@@ -2129,12 +2280,15 @@ async function* queryModelRequest(
   let clientRequestId: string | undefined = undefined
   // eslint-disable-next-line eslint-plugin-n/no-unsupported-features/node-builtins -- Response is available in Node 18+ and is used by the SDK
   let streamResponse: Response | undefined = undefined
+  let cleanupAttemptAbortListener: (() => void) | null = null
 
   // Release all stream resources to prevent native memory leaks.
   // The Response object holds native TLS/socket buffers that live outside the
   // V8 heap (observed on the Node.js/npm path; see GH #32920), so we must
   // explicitly cancel and release it regardless of how the generator exits.
   function releaseStreamResources(): void {
+    cleanupAttemptAbortListener?.()
+    cleanupAttemptAbortListener = null
     cleanupStream(stream)
     stream = undefined
     if (streamResponse) {
@@ -2166,16 +2320,16 @@ async function* queryModelRequest(
             ...(toolSearchHeader ? [toolSearchHeader] : []),
           ]
         : []
-    const extraBodyParams = getExtraBodyParams(bedrockBetas)
+    const rawExtraBodyParams = getExtraBodyParams(bedrockBetas)
 
     const outputConfig: BetaOutputConfig = {
-      ...((extraBodyParams.output_config as BetaOutputConfig) ?? {}),
+      ...((rawExtraBodyParams.output_config as BetaOutputConfig) ?? {}),
     }
 
     configureEffortParams(
       effort,
       outputConfig,
-      extraBodyParams,
+      rawExtraBodyParams,
       betasParams,
       options.model,
     )
@@ -2212,26 +2366,46 @@ async function* queryModelRequest(
     const adaptiveDisabled = isEnvTruthy(
       process.env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING,
     )
+    const mechanical =
+      thinkingConfig.type === 'disabled' && thinkingConfig.mechanical === true
+    const {
+      sanitizedExtraBody: extraBodyParams,
+      forcesThinkingOff: extraBodyDisablesThinking,
+      extraThinkingOverride,
+    } = sanitizeExtraBodyForModel(rawExtraBodyParams, {
+      model: options.model,
+      querySource: options.querySource,
+      toolChoice: options.toolChoice,
+      mechanical,
+    })
     const thinkingDisabled =
+      extraBodyDisablesThinking ||
       thinkingConfig.type === 'disabled' ||
       isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_THINKING) ||
       (adaptiveOnly && adaptiveDisabled)
-    const mechanical =
-      thinkingConfig.type === 'disabled' && thinkingConfig.mechanical === true
     const hasThinking =
-      !mechanical && (alwaysOnAdaptive || rejectsDisabled || !thinkingDisabled)
-    let thinking: BetaMessageStreamParams['thinking'] | undefined = mechanical
-      ? undefined
-      : alwaysOnAdaptive || (rejectsDisabled && thinkingDisabled)
-        ? { type: 'adaptive' }
-        : adaptiveOnly && !hasThinking
-          ? { type: 'disabled' }
-          : undefined
+      !mechanical &&
+      !extraBodyDisablesThinking &&
+      (alwaysOnAdaptive || rejectsDisabled || !thinkingDisabled)
+    let thinking: BetaMessageStreamParams['thinking'] | undefined =
+      extraThinkingOverride !== undefined
+        ? extraThinkingOverride
+        : mechanical
+          ? undefined
+          : alwaysOnAdaptive || (rejectsDisabled && thinkingDisabled)
+            ? { type: 'adaptive' }
+            : adaptiveOnly && !hasThinking
+              ? { type: 'disabled' }
+              : undefined
 
     // IMPORTANT: Do not change the adaptive-vs-budget thinking selection below
     // without notifying the model launch DRI and research. This is a sensitive
     // setting that can greatly affect model quality and bashing.
-    if (hasThinking && modelSupportsThinking(options.model)) {
+    if (
+      extraThinkingOverride === undefined &&
+      hasThinking &&
+      modelSupportsThinking(options.model)
+    ) {
       if (
         !adaptiveDisabled &&
         (!manualThinkingBudget || thinkingConfig.type !== 'enabled') &&
@@ -2419,9 +2593,12 @@ async function* queryModelRequest(
   let partialMessage: BetaMessage | undefined = undefined
   const contentBlocks: (BetaContentBlock | ConnectorTextBlock)[] = []
   const stoppedBlockIndexes = new Set<number>()
+  const initialThinkingBlockIndexes = new Set<number>()
   let usage: NonNullableUsage = EMPTY_USAGE
   let costUSD = 0
   let usageBilled = false
+  let attemptApiRequestLogged = false
+  let reachedNormalCompletion = false
   // A subagent's requests, and side work run inside its context, are its own spend.
   const creditedAgentId = options.agentId ?? getAgentContext()?.agentId
   const agentCredit = (answeredModel: string | undefined) =>
@@ -2430,10 +2607,11 @@ async function* queryModelRequest(
     options.querySource.startsWith('repl_main_thread') ||
     options.querySource.startsWith('agent:') ||
     options.querySource === 'sdk'
-  // Like official: a request cut before message_delta (abort, dropped stream)
-  // already read its prompt and wrote what streamed, so it is billed once
-  // with the output estimated from the blocks received.
-  const billCutRequest = () => {
+  // Like official 2.1.349: a request cut before message_delta (abort, dropped
+  // stream, retry) already read its prompt and wrote what streamed, so it is
+  // billed once with its own api_request event and request_status, without
+  // carrying its cost into a subsequent retry's cost_usd.
+  const billCutRequest = (statusHint?: Exclude<ApiRequestStatus, 'success'>) => {
     if (!partialMessage || usageBilled) return
     usageBilled = true
     const streamed = contentBlocks
@@ -2447,20 +2625,32 @@ async function* queryModelRequest(
               : '',
       )
       .join('')
-    const cutUsage = {
+    const cutUsage: NonNullableUsage = {
       ...usage,
       output_tokens: Math.max(
         usage.output_tokens,
         roughTokenCountEstimation(streamed, bytesPerTokenForModel(options.model)),
       ),
     }
-    costUSD += addToTotalSessionCost(
+    const cutCostUSD = addToTotalSessionCost(
       // @ts-ignore - recovered code
       calculateUSDCost(resolvedModel, cutUsage),
       cutUsage,
       options.model,
       agentCredit(partialMessage.model),
     )
+    const requestStatus: ApiRequestStatus =
+      statusHint ?? (signal.aborted ? 'interrupted' : 'error')
+    logOTelApiRequestEvent({
+      model: partialMessage.model || options.model,
+      usage: cutUsage,
+      costUSD: cutCostUSD,
+      durationMs: Date.now() - start,
+      fastMode: isFastModeRequest,
+      requestStatus,
+      querySource: options.querySource,
+    })
+    attemptApiRequestLogged = true
   }
   let stopReason: BetaStopReason | null = null
   let didFallBackToNonStreaming = false
@@ -2484,7 +2674,20 @@ async function* queryModelRequest(
           openAITurnScope: options.openAITurnScope,
         }),
       async (anthropic, attempt, context) => {
+        if (attempt > 1 && !attemptApiRequestLogged) {
+          logOTelApiRequestEvent({
+            model: options.model,
+            usage: EMPTY_USAGE,
+            costUSD: 0,
+            durationMs: Date.now() - start,
+            fastMode: isFastModeRequest,
+            requestStatus: 'retried',
+            querySource: options.querySource,
+          })
+        }
         attemptNumber = attempt
+        costUSD = 0
+        attemptApiRequestLogged = false
         isFastModeRequest = context.fastMode ?? false
         start = Date.now()
         attemptStartTimes.push(start)
@@ -2518,25 +2721,73 @@ async function* queryModelRequest(
             ? randomUUID()
             : undefined
 
-        // Use raw stream instead of BetaMessageStream to avoid O(n²) partial JSON parsing
-        // BetaMessageStream calls partialParse() on every input_json_delta, which we don't need
-        // since we handle tool input accumulation ourselves
-        // biome-ignore lint/plugin: main conversation loop handles attribution separately
-        const result = await anthropic.beta.messages
-          .create(
-            { ...params, stream: true },
-            {
-              signal,
-              ...(clientRequestId && {
-                headers: { [CLIENT_REQUEST_ID_HEADER]: clientRequestId },
-              }),
-            },
-          )
-          .withResponse()
-        queryCheckpoint('query_response_headers_received')
-        streamRequestId = result.request_id
-        streamResponse = result.response
-        return result.data
+        // Official 2.1.347: cap wait for first response on custom base URLs,
+        // gateways, Bedrock, Vertex and Foundry at 5 minutes (configurable via
+        // CLAUDE_STREAM_IDLE_TIMEOUT_MS), even when proxies buffer headers.
+        const firstResponseWatchdog = getStreamIdleWatchdogConfig()
+        const enforceFirstResponseTimeout =
+          firstResponseWatchdog.enabled &&
+          (!isFirstPartyAnthropicBaseUrl() || getAPIProvider() !== 'firstParty')
+        let firstResponseTimedOut = false
+        let firstResponseTimer: ReturnType<typeof setTimeout> | null = null
+        const attemptAbort = enforceFirstResponseTimeout
+          ? new AbortController()
+          : null
+        const onOuterAbort = () => attemptAbort?.abort(signal.reason)
+        cleanupAttemptAbortListener?.()
+        cleanupAttemptAbortListener = null
+        if (attemptAbort) {
+          if (signal.aborted) {
+            attemptAbort.abort(signal.reason)
+          } else {
+            signal.addEventListener('abort', onOuterAbort, { once: true })
+            cleanupAttemptAbortListener = () =>
+              signal.removeEventListener('abort', onOuterAbort)
+            firstResponseTimer = setTimeout(() => {
+              firstResponseTimedOut = true
+              logForDebugging(
+                `Streaming first-response timeout: no response received for ${firstResponseWatchdog.idleTimeoutMs / 1000}s`,
+                { level: 'error' },
+              )
+              attemptAbort.abort()
+            }, firstResponseWatchdog.idleTimeoutMs)
+          }
+        }
+
+        try {
+          // Use raw stream instead of BetaMessageStream to avoid O(n²) partial JSON parsing
+          // BetaMessageStream calls partialParse() on every input_json_delta, which we don't need
+          // since we handle tool input accumulation ourselves
+          // biome-ignore lint/plugin: main conversation loop handles attribution separately
+          const result = await anthropic.beta.messages
+            .create(
+              { ...params, stream: true },
+              {
+                signal: attemptAbort ? attemptAbort.signal : signal,
+                ...(clientRequestId && {
+                  headers: { [CLIENT_REQUEST_ID_HEADER]: clientRequestId },
+                }),
+              },
+            )
+            .withResponse()
+          queryCheckpoint('query_response_headers_received')
+          streamRequestId = result.request_id
+          streamResponse = result.response
+          return result.data
+        } catch (err) {
+          cleanupAttemptAbortListener?.()
+          cleanupAttemptAbortListener = null
+          if (firstResponseTimedOut && !signal.aborted) {
+            throw new APIConnectionTimeoutError({
+              message: `Request timed out waiting for first response (${firstResponseWatchdog.idleTimeoutMs / 1000}s; set CLAUDE_STREAM_IDLE_TIMEOUT_MS to wait longer)`,
+            })
+          }
+          throw err
+        } finally {
+          if (firstResponseTimer !== null) {
+            clearTimeout(firstResponseTimer)
+          }
+        }
       },
       {
         model: options.model,
@@ -2683,7 +2934,12 @@ async function* queryModelRequest(
 
         switch (part.type) {
           case 'message_start': {
-            partialMessage = part.message
+            partialMessage = part.message?.id
+              ? part.message
+              : ({
+                  ...part.message,
+                  id: `msg_${randomUUID()}`,
+                } as BetaMessage)
             ttftMs = Date.now() - start
             usage = updateUsage(usage, part.message?.usage)
             if (options.agentId && isAgentLoopRequest)
@@ -2769,15 +3025,26 @@ async function* queryModelRequest(
                   text: '',
                 }
                 break
-              case 'thinking':
+              case 'thinking': {
+                const initialThinking =
+                  typeof part.content_block.thinking === 'string'
+                    ? part.content_block.thinking
+                    : ''
+                const initialSignature =
+                  typeof part.content_block.signature === 'string'
+                    ? part.content_block.signature
+                    : ''
+                if (initialThinking.length > 0) {
+                  initialThinkingBlockIndexes.add(part.index)
+                }
                 contentBlocks[part.index] = {
                   ...part.content_block,
-                  // also awkward
-                  thinking: '',
+                  thinking: initialThinking,
                   // initialize signature to ensure field exists even if signature_delta never arrives
-                  signature: '',
+                  signature: initialSignature,
                 }
                 break
+              }
               default:
                 // even more awkwardly, the sdk mutates the contents of text blocks
                 // as it works. we want the blocks to be immutable, so that we can
@@ -2939,7 +3206,11 @@ async function* queryModelRequest(
                     })
                     throw new Error('Content block is not a thinking block')
                   }
-                  contentBlock.thinking += delta.thinking
+                  if (initialThinkingBlockIndexes.delete(part.index)) {
+                    contentBlock.thinking = delta.thinking
+                  } else {
+                    contentBlock.thinking += delta.thinking
+                  }
                   break
               }
             }
@@ -3035,11 +3306,12 @@ async function* queryModelRequest(
               lastMsg.message.stop_reason = stopReason
             }
 
-            // Update cost
+            // Update cost (strictly this attempt's cost; earlier cut attempts
+            // already logged their own api_request event via billCutRequest).
             usageBilled = true
             // @ts-ignore - recovered code
             const costUSDForPart = calculateUSDCost(resolvedModel, usage)
-            costUSD += addToTotalSessionCost(
+            costUSD = addToTotalSessionCost(
               costUSDForPart,
               // @ts-ignore - recovered code
               usage,
@@ -3213,6 +3485,7 @@ async function* queryModelRequest(
         // Store headers for gateway detection
         responseHeaders = resp.headers
       }
+      reachedNormalCompletion = true
     } catch (streamingError) {
       // Clear the idle timeout watchdog on error path too
       clearStreamIdleTimers()
@@ -3222,7 +3495,34 @@ async function* queryModelRequest(
       if (streamingError instanceof APIError && !connectionDropped) {
         usageBilled = true
       }
-      billCutRequest()
+      const isUserAbort =
+        signal.aborted ||
+        (streamingError instanceof APIUserAbortError && signal.aborted)
+      const hasYieldedToolUse = newMessages.some(m =>
+        m.message.content.some(block => block.type === 'tool_use'),
+      )
+      const fallbackDisabled =
+        isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK) ||
+        getFeatureValue_CACHED_MAY_BE_STALE(
+          'tengu_disable_streaming_to_non_streaming_fallback',
+          false,
+        )
+      const maxRetriesForCut = options.maxRetries ?? getDefaultMaxRetries()
+      const willRetryStreamOrFallback =
+        !isUserAbort &&
+        !hasYieldedToolUse &&
+        !(streamingError instanceof APIUserAbortError) &&
+        ((connectionDropped &&
+          newMessages.length === 0 &&
+          attemptNumber <= maxRetriesForCut) ||
+          !fallbackDisabled)
+      billCutRequest(
+        isUserAbort
+          ? 'interrupted'
+          : willRetryStreamOrFallback
+            ? 'retried'
+            : 'error',
+      )
 
       // Instrumentation: if the watchdog had already fired and the for-await
       // threw (rather than exiting cleanly), record that the loop DID exit and
@@ -3316,7 +3616,19 @@ async function* queryModelRequest(
       // A tool_use that already streamed may already be running (streaming tool
       // execution), and a non-streaming retry would return it again and run it a
       // second time. Like official, keep the partial response and say it was cut.
-      if (newMessages.some(m => m.message.content.some(block => block.type === 'tool_use'))) {
+      if (hasYieldedToolUse) {
+        if (!attemptApiRequestLogged) {
+          logOTelApiRequestEvent({
+            model: partialMessage?.model || options.model,
+            usage: EMPTY_USAGE,
+            costUSD: 0,
+            durationMs: Date.now() - start,
+            fastMode: isFastModeRequest,
+            requestStatus: 'error',
+            querySource: options.querySource,
+          })
+          attemptApiRequestLogged = true
+        }
         logForDebugging(
           `Stream error after ${newMessages.length} block(s) yielded, finalizing partial response: ${errorMessage(streamingError)}`,
           { level: 'warn' },
@@ -3335,23 +3647,30 @@ async function* queryModelRequest(
       // execution when streaming tool execution is active: the partial stream
       // starts a tool, then the non-streaming retry produces the same tool_use
       // and runs it again. See inc-4258.
-      const disableFallback =
-        isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK) ||
-        getFeatureValue_CACHED_MAY_BE_STALE(
-          'tengu_disable_streaming_to_non_streaming_fallback',
-          false,
-        )
+      const disableFallback = fallbackDisabled
 
       // Like official: a connection that drops before any block finished left
       // nothing to keep, so the request is streamed again with the retries
       // that remain. An error the API sent, or a stream without events, is not.
-      const maxRetries = options.maxRetries ?? getDefaultMaxRetries()
+      const maxRetries = maxRetriesForCut
       const spentAttempts = options.streamCut?.attempts ?? 0
       if (
         connectionDropped &&
         newMessages.length === 0 &&
         attemptNumber <= maxRetries
       ) {
+        if (!attemptApiRequestLogged) {
+          logOTelApiRequestEvent({
+            model: partialMessage?.model || options.model,
+            usage: EMPTY_USAGE,
+            costUSD: 0,
+            durationMs: Date.now() - start,
+            fastMode: isFastModeRequest,
+            requestStatus: 'retried',
+            querySource: options.querySource,
+          })
+          attemptApiRequestLogged = true
+        }
         const delayMs = getRetryDelay(attemptNumber)
         logForDebugging(
           `Stream connection error — retrying streaming (${spentAttempts + attemptNumber}/${spentAttempts + maxRetries}): ${errorMessage(streamingError)}`,
@@ -3463,6 +3782,22 @@ async function* queryModelRequest(
           ? 'watchdog'
           : 'other') as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
       })
+      if (!attemptApiRequestLogged) {
+        logOTelApiRequestEvent({
+          model: partialMessage?.model || options.model,
+          usage: EMPTY_USAGE,
+          costUSD: 0,
+          durationMs: Date.now() - start,
+          fastMode: isFastModeRequest,
+          requestStatus: 'retried',
+          querySource: options.querySource,
+        })
+      }
+      partialMessage = undefined
+      contentBlocks.length = 0
+      costUSD = 0
+      usageBilled = false
+      attemptApiRequestLogged = false
       const result = yield* executeNonStreamingRequest(
         {
           model: options.model,
@@ -3480,8 +3815,9 @@ async function* queryModelRequest(
           maxRetries: retriesLeft(options.maxRetries, attemptNumber),
         },
         paramsForAttempt,
-        (attempt, _startTime, tokens) => {
+        (attempt, startTime, tokens) => {
           attemptNumber = attempt
+          start = startTime
           maxOutputTokens = tokens
         },
         params => captureAPIRequest(params, options.querySource),
@@ -3514,6 +3850,7 @@ async function* queryModelRequest(
       newMessages.push(m)
       fallbackMessage = m
       yield m
+      reachedNormalCompletion = true
     } finally {
       clearStreamIdleTimers()
     }
@@ -3569,6 +3906,21 @@ async function* queryModelRequest(
           '404_stream_creation' as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
       })
 
+      if (!attemptApiRequestLogged) {
+        logOTelApiRequestEvent({
+          model: options.model,
+          usage: EMPTY_USAGE,
+          costUSD: 0,
+          durationMs: Date.now() - start,
+          fastMode: isFastModeRequest,
+          requestStatus: 'retried',
+          querySource: options.querySource,
+        })
+      }
+      costUSD = 0
+      usageBilled = false
+      attemptApiRequestLogged = false
+
       try {
         // Fall back to non-streaming mode
         const result = yield* executeNonStreamingRequest(
@@ -3583,11 +3935,13 @@ async function* queryModelRequest(
             thinkingConfig,
             ...(isFastModeEnabled() && { fastMode: isFastMode }),
             signal,
+            querySource: options.querySource,
             maxRetries: retriesLeft(options.maxRetries, attemptNumber),
           },
           paramsForAttempt,
-          (attempt, _startTime, tokens) => {
+          (attempt, startTime, tokens) => {
             attemptNumber = attempt
+            start = startTime
             maxOutputTokens = tokens
           },
           params => captureAPIRequest(params, options.querySource),
@@ -3616,6 +3970,7 @@ async function* queryModelRequest(
         newMessages.push(m)
         fallbackMessage = m
         yield m
+        reachedNormalCompletion = true
 
         // Continue to success logging below
       } catch (fallbackError) {
@@ -3650,6 +4005,20 @@ async function* queryModelRequest(
           (error instanceof APIError
             ? (error.error as { request_id?: string })?.request_id
             : undefined)
+
+        if (!attemptApiRequestLogged) {
+          logOTelApiRequestEvent({
+            model: errorModel,
+            usage: EMPTY_USAGE,
+            costUSD: 0,
+            durationMs: Date.now() - start,
+            fastMode: isFastModeRequest,
+            requestStatus:
+              error instanceof APIUserAbortError ? 'interrupted' : 'error',
+            querySource: options.querySource,
+          })
+          attemptApiRequestLogged = true
+        }
 
         logAPIError({
           error,
@@ -3773,6 +4142,20 @@ async function* queryModelRequest(
           ? (error.error as { request_id?: string })?.request_id
           : undefined)
 
+      if (!attemptApiRequestLogged) {
+        logOTelApiRequestEvent({
+          model: errorModel,
+          usage: EMPTY_USAGE,
+          costUSD: 0,
+          durationMs: Date.now() - start,
+          fastMode: isFastModeRequest,
+          requestStatus:
+            error instanceof APIUserAbortError ? 'interrupted' : 'error',
+          querySource: options.querySource,
+        })
+        attemptApiRequestLogged = true
+      }
+
       logAPIError({
         error,
         model: errorModel,
@@ -3829,8 +4212,33 @@ async function* queryModelRequest(
       // omit usage, which would otherwise crash cost calculation.
       // @ts-ignore - recovered code
       const fallbackCost = calculateUSDCost(resolvedModel, usage)
+      // Strictly assign this attempt's cost (never += onto an earlier cut attempt).
       // @ts-ignore - recovered code
-      costUSD += addToTotalSessionCost(fallbackCost, usage, options.model, agentCredit(fallbackMessage.message.model))
+      costUSD = addToTotalSessionCost(fallbackCost, usage, options.model, agentCredit(fallbackMessage.message.model))
+    }
+
+    // If the consumer terminated the generator early via .return() after tokens
+    // were already billed, logAPISuccessAndDuration below will not run — emit
+    // this attempt's api_request event so it is never lost.
+    if (
+      !reachedNormalCompletion &&
+      !attemptApiRequestLogged &&
+      (fallbackMessage !== undefined || usageBilled)
+    ) {
+      logOTelApiRequestEvent({
+        model:
+          fallbackMessage?.message.model ??
+          newMessages[0]?.message.model ??
+          partialMessage?.model ??
+          options.model,
+        usage,
+        costUSD,
+        durationMs: Date.now() - start,
+        fastMode: isFastModeRequest,
+        requestStatus: 'interrupted',
+        querySource: options.querySource,
+      })
+      attemptApiRequestLogged = true
     }
   }
 

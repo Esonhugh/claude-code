@@ -39,6 +39,7 @@
 | 差异项 | 官方行为 | 本仓库坚持的实现 | 历史依据 |
 |---|---|---|---|
 | **禁止 `refusal` 自动切模型重试（`switchModelsOnFlag`）** | 触发 `stop_reason: "refusal"` 时静默丢弃、发送 `system/model_refusal_fallback` 并自动切到降级模型重试 | 明确 `Closing as not planned`：不自动切模型，直接保留并暴露 refusal（不发 `system/model_refusal_fallback`） | `#412`, `#415`, `#1126`, `#1130`, `#1457`, `#1461` |
+| **禁止自定义 `ANTHROPIC_BASE_URL` 网关自动降级模型** | 2.1.352 在自定义网关返回 400/404/422 模型不存在错误时，自动向旧代 `opus`/`sonnet` 同族模型静默降级重试 | 明确不移植：自定义 `ANTHROPIC_BASE_URL` 下 400/404/422 模型未找到错误直接原样透传，不自动回退到旧代 `opus`/`sonnet` | `#1761` |
 
 ### 4. 通用个人 Agent 定位红线
 | 差异项 | 官方行为 | 本仓库坚持的实现 | 历史依据 |
@@ -135,7 +136,7 @@
 - 遥测默认开启、`/feedback`、问卷或对话上传通道
 - 默认内置/展示或在线拉取 `anthropic-plugin-directory`（默认仅使用 `Esonhugh-Marketplace`）
 - 会话消息数组中插入 `role: "system"`
-- `refusal` 自动切模型重试
+- `refusal` 自动切模型重试，或自定义 `ANTHROPIC_BASE_URL` 网关 400/404/422 模型未找到时自动降级到旧代 `opus`/`sonnet`（`#1761`）
 - Git 指令或 `Co-Authored-By` / `attribution` 默认注入
 - `planModeAvailable` 默认开启
 - Headless（`-p` / SDK）默认 effort 从 `high` 改为 `medium`
