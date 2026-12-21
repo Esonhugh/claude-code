@@ -370,24 +370,44 @@ function LocalCommandBody({
             </div>
           ))}
         </div>
+        {parsed.plugins && parsed.plugins.length > 0 && (
+          <div className="cmd-chips">
+            {parsed.plugins.map((name, i) => (
+              <code key={i} className="cmd-code" title={name}>
+                {name}
+              </code>
+            ))}
+          </div>
+        )}
         {parsed.warning && <div className="cmd-callout warn">{parsed.warning}</div>}
       </div>
     )
   }
 
-  const { markdown, card } = normalizeCommandMarkdown(text, command)
-  if (card) {
+  if (parsed?.kind === 'reload-skills') {
     return (
-      <div className="cmd-card">
-        <div className="md">
-          <Markdown filesBase={files.base} text={markdown} />
+      <div className="cmd-card" data-cmd="reload-skills">
+        <div className="cmd-head">
+          <span className="cmd-title">{t('cmdReloadedSkillsTitle')}</span>
+        </div>
+        <div className="cmd-kv cmd-kv-compact">
+          {parsed.items.map((it, i) => (
+            <div key={i} className="cmd-kv-item">
+              <span className="cmd-kv-v">{it.count}</span>
+              <span className="cmd-kv-k">{it.label}</span>
+            </div>
+          ))}
         </div>
       </div>
     )
   }
+
+  const { markdown, card } = normalizeCommandMarkdown(text, command)
   return (
-    <div className="md">
-      <Markdown filesBase={files.base} text={markdown} />
+    <div className={`cmd-card${card ? '' : ' compact'}`} {...(command && { 'data-cmd': command })}>
+      <div className="md">
+        <Markdown filesBase={files.base} text={markdown} />
+      </div>
     </div>
   )
 }
@@ -1305,12 +1325,11 @@ function MessageView({
           const cmd = typeof p.command === 'string' && p.command ? p.command : item.command
           return (
             <div className={`msg local${errored ? ' err' : ''}`}>
-              <span className="rm" aria-hidden="true">
-                ⎿
-              </span>
-              {/* Errors stay plain text so placeholders and backticks survive; stdout renders structured tables or Markdown. */}
+              {/* Errors stay plain text so placeholders and backticks survive; all immediate local command outputs render as cards without ⎿. */}
               {errored ? (
-                <span className="md">{rawText}</span>
+                <div className="cmd-card compact err" {...(cmd && { 'data-cmd': cmd })}>
+                  <span className="md">{rawText}</span>
+                </div>
               ) : (
                 <LocalCommandBody command={cmd} text={rawText} files={files} t={t} />
               )}

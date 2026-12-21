@@ -9,6 +9,7 @@ import {
   parseListAgentsOutput,
   parseOutputStyleOutput,
   parseReloadPluginsOutput,
+  parseReloadSkillsOutput,
   parseSkillDoctorOutput,
 } from './commandOutput'
 
@@ -273,11 +274,60 @@ describe('other structured command parsers', () => {
       resolvedNote: '1 dependency resolved',
       warning: '1 error during load. Run /doctor for details.',
     })
+
+    // Live Web /reload-plugins output with Plugins line and localized single-line fallback
+    expect(
+      parseReloadPluginsOutput(
+        'Reloaded: 2 plugins · 18 commands · 4 agents · 1 MCP server\nPlugins: cc-plugin-plugin-authoring, cc-plugin-agents-md',
+      ),
+    ).toEqual({
+      kind: 'reload-plugins',
+      items: [
+        { count: '2', label: 'plugins' },
+        { count: '18', label: 'commands' },
+        { count: '4', label: 'agents' },
+        { count: '1', label: 'MCP server' },
+      ],
+      plugins: ['cc-plugin-plugin-authoring', 'cc-plugin-agents-md'],
+    })
+
+    expect(parseReloadPluginsOutput('Reloaded 2 plugins: alpha, beta')).toEqual({
+      kind: 'reload-plugins',
+      items: [{ count: '2', label: 'plugins' }],
+      plugins: ['alpha', 'beta'],
+    })
+
+    expect(parseReloadPluginsOutput('已重新加载 1 个插件：alpha\n加载时出现 1 个错误，详见插件面板。')).toEqual({
+      kind: 'reload-plugins',
+      items: [{ count: '1', label: 'plugins' }],
+      plugins: ['alpha'],
+      warning: '加载时出现 1 个错误，详见插件面板。',
+    })
+
+    expect(parseReloadPluginsOutput('Reloaded: no plugins enabled')).toEqual({
+      kind: 'reload-plugins',
+      items: [{ count: '0', label: 'plugins' }],
+    })
+
+    expect(
+      parseReloadSkillsOutput('Reloaded 4 skills (user 1 skill, project 2 skills, plugin 1 skill)'),
+    ).toEqual({
+      kind: 'reload-skills',
+      items: [
+        { count: '4', label: 'total' },
+        { count: '1', label: 'user' },
+        { count: '2', label: 'project' },
+        { count: '1', label: 'plugin' },
+      ],
+    })
   })
 
   it('dispatches via parseCommandOutput by command name or signature', () => {
     expect(parseCommandOutput('Files in context:\nsrc/index.ts', 'files')?.kind).toBe('files')
     expect(parseCommandOutput('No subagents, teammates or other Claude sessions.', undefined)?.kind).toBe('list-agents')
+    expect(
+      parseCommandOutput('Reloaded 3 skills (user 1 skill, project 2 skills, plugin 0 skills)', 'reload-skills')?.kind,
+    ).toBe('reload-skills')
   })
 })
 
@@ -291,6 +341,15 @@ describe('normalizeCommandMarkdown', () => {
     expect(res.markdown).toContain('### Version 2.1.297')
     expect(res.markdown).toContain('- run `make build` for **built-claude**')
     expect(res.markdown).toContain('- see [docs](https://example.com)')
+  })
+
+  it('converts Unicode • bullet lines (/agents) into Markdown lists', () => {
+    const res = normalizeCommandMarkdown(
+      'Edit files directly:\n  • .claude/agents/ (this project)\n  • ~/.claude/agents/ (all projects)',
+      'agents',
+    )
+    expect(res.markdown).toContain('- .claude/agents/ (this project)')
+    expect(res.markdown).toContain('- ~/.claude/agents/ (all projects)')
   })
 
   it('preserves line breaks between consecutive prose lines and wraps Usage placeholders in code spans', () => {

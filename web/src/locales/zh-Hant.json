@@ -836,5 +836,6 @@
   "cmdOutputStyleTitle": "輸出風格",
   "cmdOutputStyleCurrent": "目前",
   "cmdColDescription": "說明",
-  "cmdReloadedTitle": "已重載擴充功能"
+  "cmdReloadedTitle": "已重載擴充功能",
+  "cmdReloadedSkillsTitle": "已重載技能"
 }

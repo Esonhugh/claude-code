@@ -84,8 +84,14 @@ export type OutputStyleOutput = {
 export type ReloadPluginsOutput = {
   kind: 'reload-plugins'
   items: { count: string; label: string }[]
+  plugins?: string[]
   resolvedNote?: string
   warning?: string
+}
+
+export type ReloadSkillsOutput = {
+  kind: 'reload-skills'
+  items: { count: string; label: string }[]
 }
 
 export type ParsedCommandOutput =
@@ -96,6 +102,7 @@ export type ParsedCommandOutput =
   | ConfigUsageOutput
   | OutputStyleOutput
   | ReloadPluginsOutput
+  | ReloadSkillsOutput
 
 export function agentStatusTone(status: string): AgentStatusTone {
   const s = status.trim().toLowerCase()
@@ -371,33 +378,109 @@ export function parseOutputStyleOutput(raw: string): OutputStyleOutput | undefin
   return styles.length > 0 ? { kind: 'output-style', current, styles, usage } : undefined
 }
 
+const WEB_RELOADED_PLUGINS_LINE =
+  /^(?:Reloaded\s+(\d+)\s+(plugins?):\s*(.+)|已重新(?:加载|載入)\s*(\d+)\s*(?:个插件|個插件)[：:]\s*(.+))$/i
+const WEB_RELOADED_NONE_LINE =
+  /^(?:Reloaded:\s*no\s+plugins\s+enabled|已重新(?:加载|載入)[：:]\s*(?:没有启用的插件|沒有啟用的插件))$/i
+
 export function parseReloadPluginsOutput(raw: string): ReloadPluginsOutput | undefined {
-  const lines = raw.replace(/\r\n/g, '\n').trim().split('\n')
-  const first = lines[0]?.trim() ?? ''
-  if (!first.startsWith('Reloaded: ') || !first.includes(' · ')) return undefined
-  if (lines.length > 2) return undefined
-  let body = first.slice('Reloaded: '.length)
-  let resolvedNote: string | undefined
-  const depMatch = /,\s*(\d+\s+dependenc(?:y|ies)\s+resolved)$/i.exec(body)
-  if (depMatch) {
-    resolvedNote = depMatch[1]!
-    body = body.slice(0, depMatch.index)
-  }
-  const items: { count: string; label: string }[] = []
-  for (const part of body.split(/\s+·\s+/)) {
-    const m = /^(\d+)\s+(.+)$/.exec(part.trim())
-    if (!m) return undefined
-    items.push({ count: m[1]!, label: m[2]! })
-  }
-  const warning = lines[1]?.trim() || undefined
-  return items.length > 0
-    ? {
-        kind: 'reload-plugins',
-        items,
-        ...(resolvedNote && { resolvedNote }),
-        ...(warning && { warning }),
+  const lines = raw
+    .replace(/\r\n/g, '\n')
+    .trim()
+    .split('\n')
+    .map(l => l.trim())
+    .filter(Boolean)
+  const first = lines[0] ?? ''
+  if (!first || lines.length > 3) return undefined
+
+  if (first.startsWith('Reloaded: ') && first.includes(' · ')) {
+    let body = first.slice('Reloaded: '.length)
+    let resolvedNote: string | undefined
+    const depMatch = /,\s*(\d+\s+dependenc(?:y|ies)\s+resolved)$/i.exec(body)
+    if (depMatch) {
+      resolvedNote = depMatch[1]!
+      body = body.slice(0, depMatch.index)
+    }
+    const items: { count: string; label: string }[] = []
+    for (const part of body.split(/\s+·\s+/)) {
+      const m = /^(\d+)\s+(.+)$/.exec(part.trim())
+      if (!m) return undefined
+      items.push({ count: m[1]!, label: m[2]! })
+    }
+    let plugins: string[] | undefined
+    let warning: string | undefined
+    for (const extra of lines.slice(1)) {
+      if (/^Plugins:\s*/i.test(extra)) {
+        const parsedNames = extra
+          .replace(/^Plugins:\s*/i, '')
+          .split(',')
+          .map(s => s.trim())
+          .filter(Boolean)
+        if (parsedNames.length > 0) plugins = parsedNames
+      } else if (!warning) {
+        warning = extra
+      } else {
+        return undefined
       }
-    : undefined
+    }
+    return items.length > 0
+      ? {
+          kind: 'reload-plugins',
+          items,
+          ...(plugins && { plugins }),
+          ...(resolvedNote && { resolvedNote }),
+          ...(warning && { warning }),
+        }
+      : undefined
+  }
+
+  if (lines.length > 2) return undefined
+  const webMatch = WEB_RELOADED_PLUGINS_LINE.exec(first)
+  if (webMatch) {
+    const count = (webMatch[1] ?? webMatch[4])!
+    const label = webMatch[2]?.toLowerCase() ?? 'plugins'
+    const namesRaw = (webMatch[3] ?? webMatch[5])!
+    const plugins = namesRaw
+      .split(/[,，]/)
+      .map(s => s.trim())
+      .filter(Boolean)
+    const warning = lines[1] || undefined
+    return {
+      kind: 'reload-plugins',
+      items: [{ count, label }],
+      ...(plugins.length > 0 && { plugins }),
+      ...(warning && { warning }),
+    }
+  }
+
+  if (WEB_RELOADED_NONE_LINE.test(first)) {
+    const warning = lines[1] || undefined
+    return {
+      kind: 'reload-plugins',
+      items: [{ count: '0', label: 'plugins' }],
+      ...(warning && { warning }),
+    }
+  }
+
+  return undefined
+}
+
+const RELOADED_SKILLS_RE =
+  /^Reloaded\s+(\d+)\s+skills?\s+\(user\s+(\d+)\s+skills?,\s*project\s+(\d+)\s+skills?,\s*plugin\s+(\d+)\s+skills?\)$/i
+
+export function parseReloadSkillsOutput(raw: string): ReloadSkillsOutput | undefined {
+  const text = raw.replace(/\r\n/g, '\n').trim()
+  const m = RELOADED_SKILLS_RE.exec(text)
+  if (!m) return undefined
+  return {
+    kind: 'reload-skills',
+    items: [
+      { count: m[1]!, label: 'total' },
+      { count: m[2]!, label: 'user' },
+      { count: m[3]!, label: 'project' },
+      { count: m[4]!, label: 'plugin' },
+    ],
+  }
 }
 
 /** Parses known structured CLI command outputs into rich Web UI table/card models. */
@@ -431,6 +514,10 @@ export function parseCommandOutput(text: string, command?: string): ParsedComman
     const parsed = parseReloadPluginsOutput(text)
     if (parsed) return parsed
   }
+  if (cmd === 'reload-skills') {
+    const parsed = parseReloadSkillsOutput(text)
+    if (parsed) return parsed
+  }
 
   // Signature fallback for synthetic/replayed outputs without an attached command name.
   return (
@@ -440,7 +527,8 @@ export function parseCommandOutput(text: string, command?: string): ParsedComman
     parseFilesOutput(text) ??
     parseConfigUsageOutput(text) ??
     parseOutputStyleOutput(text) ??
-    parseReloadPluginsOutput(text)
+    parseReloadPluginsOutput(text) ??
+    parseReloadSkillsOutput(text)
   )
 }
 
@@ -459,8 +547,8 @@ function wrapUsagePlaceholders(line: string): string {
 
 /**
  * Normalizes plain-text/semi-Markdown slash command stdout (such as
- * `/release-notes`, `/context`, `/autocompact`, `/model status`) so GFM
- * lists/tables render cleanly and single-newline CLI lines keep hard breaks.
+ * `/release-notes`, `/context`, `/agents`, `/autocompact`, `/model status`) so
+ * GFM lists/tables render cleanly and single-newline CLI lines keep hard breaks.
  */
 export function normalizeCommandMarkdown(
   raw: string,
@@ -495,6 +583,11 @@ export function normalizeCommandMarkdown(
       continue
     }
 
+    const bulletMatch = /^\s*•\s+(.+)$/.exec(line)
+    if (bulletMatch) {
+      line = `- ${bulletMatch[1]!}`
+    }
+
     if (/^\s*#{1,6}\s/.test(line) || (/^\s*\|.+\|\s*$/.test(line) && /^\s*\|[\s:|-]+\|\s*$/.test(lines[i + 1] ?? ''))) {
       hasTableOrHeading = true
     }
@@ -502,12 +595,13 @@ export function normalizeCommandMarkdown(
     line = wrapUsagePlaceholders(line)
 
     const next = lines[i + 1]
+    const nextNormalized = next !== undefined && /^\s*•\s+/.test(next) ? `- ${next.trim().slice(1).trim()}` : next
     const isPlain = line.trim() !== '' && !MD_BLOCK_LINE.test(line)
     const nextIsPlain =
-      next !== undefined &&
-      next.trim() !== '' &&
-      !MD_BLOCK_LINE.test(next) &&
-      !/^ {0,3}(`{3,}|~{3,})/.test(next)
+      nextNormalized !== undefined &&
+      nextNormalized.trim() !== '' &&
+      !MD_BLOCK_LINE.test(nextNormalized) &&
+      !/^ {0,3}(`{3,}|~{3,})/.test(nextNormalized)
 
     if (isPlain && nextIsPlain && !line.endsWith('  ')) {
       out.push(`${line}  `)

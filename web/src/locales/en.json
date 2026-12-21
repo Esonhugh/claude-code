@@ -836,5 +836,6 @@
   "cmdOutputStyleTitle": "Output style",
   "cmdOutputStyleCurrent": "Current",
   "cmdColDescription": "Description",
-  "cmdReloadedTitle": "Reloaded extensions"
+  "cmdReloadedTitle": "Reloaded extensions",
+  "cmdReloadedSkillsTitle": "Reloaded skills"
 }

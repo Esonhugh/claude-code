@@ -395,13 +395,36 @@ describe('local command output', () => {
       kind: 'local',
       id: 'rp1',
       command: 'reload-plugins',
-      text: 'Reloaded: 1 plugin · 2 commands · 3 skills',
+      text: 'Reloaded: 2 plugins · 4 commands · 3 agents · 0 MCP servers\nPlugins: cc-plugin-plugin-authoring, cc-plugin-agents-md',
     })
     expect(reloadHtml).toContain('data-cmd="reload-plugins"')
+    expect(reloadHtml).toContain('cc-plugin-plugin-authoring')
+    expect(reloadHtml).not.toContain('⎿')
+
+    const reloadSkillsHtml = await render({
+      kind: 'local',
+      id: 'rs1',
+      command: 'reload-skills',
+      text: 'Reloaded 4 skills (user 1 skill, project 2 skills, plugin 1 skill)',
+    })
+    expect(reloadSkillsHtml).toContain('data-cmd="reload-skills"')
+    expect(reloadSkillsHtml).not.toContain('⎿')
+
+    const plainNoticeHtml = await render({
+      kind: 'local',
+      id: 'plain1',
+      command: 'model',
+      text: 'Set model to Sonnet 5.5',
+    })
+    expect(plainNoticeHtml).toContain('class="cmd-card compact"')
+    expect(plainNoticeHtml).toContain('data-cmd="model"')
+    expect(plainNoticeHtml).not.toContain('⎿')
   })
 
-  it('keeps errors as plain text', async () => {
+  it('keeps errors as plain text inside an error card without ⎿', async () => {
     const html = await render({ kind: 'local', id: 'l2', text: 'Unknown `x` <name>', isError: true })
+    expect(html).toContain('class="cmd-card compact err"')
+    expect(html).not.toContain('⎿')
     expect(html).toContain('Unknown `x` &lt;name&gt;')
     expect(html).not.toContain('<code>')
   })

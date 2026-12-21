@@ -943,20 +943,19 @@ a.btn { text-decoration: none; color: var(--fg); display: inline-block }
 /* messages the protocol adds beyond the prototype */
 .msg .bubble { white-space: pre-wrap; overflow-wrap: anywhere }
 .msg.user .who { align-self: flex-end }
-.msg.local { color: var(--fg); font-size: 13px; flex-direction: row; gap: 8px; align-items: flex-start }
-.msg.local .rm { flex: none; font-family: var(--f-mono); color: var(--muted); line-height: 1.55 }
-.msg.local > .md { flex: 1; min-width: 0; color: var(--muted); overflow-wrap: anywhere }
-.msg.local > .md > :last-child { margin-bottom: 0 }
-.msg.local > .md code { color: var(--fg); background: var(--sunken); padding: 1px 5px; border-radius: 4px; font-size: 12px }
-.msg.local.err, .msg.local.err > .md { color: var(--bad) }
-.msg.local.err > .md { white-space: pre-wrap }
-.cmd-card { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); padding: 10px 14px; color: var(--fg); display: flex; flex-direction: column; gap: 10px; overflow-wrap: anywhere }
+.msg.local { color: var(--fg); font-size: 13px; flex-direction: row; align-items: flex-start }
+.cmd-card { container-type: inline-size; flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); padding: 10px 14px; color: var(--fg); display: flex; flex-direction: column; gap: 10px; overflow-wrap: anywhere }
+.cmd-card.compact { padding: 8px 12px; gap: 6px }
+.cmd-card.err { border-color: var(--bad); background: var(--bad-soft); color: var(--bad) }
+.cmd-card.err > .md { white-space: pre-wrap; color: var(--bad) }
+.cmd-card > .md > :first-child { margin-top: 0 }
 .cmd-card > .md > :last-child { margin-bottom: 0 }
 .cmd-card .md h2, .cmd-card .md h3, .cmd-card .md h4, .cmd-card .md h5 { font-size: 13px; font-weight: 600; margin: 10px 0 6px; color: var(--fg) }
 .cmd-card .md h2:first-child, .cmd-card .md h3:first-child, .cmd-card .md h4:first-child, .cmd-card .md h5:first-child { margin-top: 0 }
 .cmd-card .md code { background: var(--sunken); padding: 1px 5px; border-radius: 4px; font-size: 12px }
-.cmd-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap }
-.cmd-title { font-weight: 600; font-size: 12.5px; color: var(--fg); display: inline-flex; align-items: center; gap: 6px }
+.cmd-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; min-width: 0 }
+.cmd-head .cmd-pill { max-width: 100%; overflow: hidden; text-overflow: ellipsis }
+.cmd-title { font-weight: 600; font-size: 12.5px; color: var(--fg); display: inline-flex; align-items: center; gap: 6px; min-width: 0 }
 .cmd-count { font-size: 11px; font-weight: 500; padding: 0 7px; border-radius: 999px; background: var(--sunken); color: var(--muted); font-variant-numeric: tabular-nums }
 .cmd-self { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 6px 10px; border-radius: 7px; background: var(--sunken); font-size: 12.5px }
 .cmd-self-k { font-weight: 600; color: var(--fg); font-size: 12px }
@@ -973,20 +972,23 @@ a.btn { text-decoration: none; color: var(--fg); display: inline-block }
 .cmd-table th.num, .cmd-table td.num { text-align: right; white-space: nowrap }
 .cmd-table th.idx, .cmd-table td.idx { width: 1%; text-align: right; white-space: nowrap }
 .cmd-table td.nowrap { white-space: nowrap }
-.cmd-table td.path { font-family: var(--f-mono); font-size: 12px; color: var(--muted); max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.cmd-table td.path { font-family: var(--f-mono); font-size: 12px; color: var(--muted); width: 100%; max-width: 0; min-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .cmd-pill { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 500; padding: 1px 8px; border-radius: 999px; white-space: nowrap; background: var(--sunken); color: var(--muted) }
 .cmd-pill::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none }
 .cmd-pill.ok { background: var(--ok-soft); color: var(--ok) }
 .cmd-pill.run { background: var(--accent-soft); color: var(--accent) }
 .cmd-pill.warn { background: var(--warn-soft); color: var(--warn) }
 .cmd-pill.bad { background: var(--bad-soft); color: var(--bad) }
-.cmd-kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px }
-.cmd-kv.cmd-kv-compact { grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)) }
-.cmd-kv-item { background: var(--sunken); border-radius: 7px; padding: 6px 10px; display: flex; flex-direction: column; gap: 2px }
+.cmd-kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 6px }
+.cmd-kv.cmd-kv-compact { grid-template-columns: repeat(auto-fit, minmax(min(100px, 100%), 1fr)) }
+@container (max-width: 440px) { .cmd-kv.cmd-kv-compact { grid-template-columns: repeat(2, minmax(0, 1fr)) } }
+@container (max-width: 210px) { .cmd-kv.cmd-kv-compact { grid-template-columns: minmax(0, 1fr) } }
+.cmd-kv-item { min-width: 0; background: var(--sunken); border-radius: 7px; padding: 6px 10px; display: flex; flex-direction: column; gap: 2px }
 .cmd-kv-item.wide { grid-column: 1 / -1 }
-.cmd-kv-k { font-size: 11px; color: var(--muted) }
-.cmd-kv-v { font-size: 12.5px; font-weight: 600; color: var(--fg); font-variant-numeric: tabular-nums }
-.cmd-chips { display: flex; flex-wrap: wrap; gap: 4px }
+.cmd-kv-k { font-size: 11px; color: var(--muted); overflow-wrap: anywhere }
+.cmd-kv-v { font-size: 12.5px; font-weight: 600; color: var(--fg); font-variant-numeric: tabular-nums; overflow-wrap: anywhere }
+.cmd-chips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0 }
+.cmd-chips .cmd-code { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .cmd-legends { display: flex; flex-direction: column; gap: 2px }
 .cmd-note { font-size: 12px; color: var(--muted); line-height: 1.5 }
 .cmd-callout { font-size: 12px; padding: 7px 10px; border-radius: 7px; line-height: 1.5; background: var(--sunken); color: var(--fg) }
