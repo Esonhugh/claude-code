@@ -305,4 +305,39 @@ assert.equal(
   false,
 )
 
+// Resuming a failed run where an earlier parallel branch failed does NOT re-run completed siblings (#1762).
+let failOnceArmed = true
+const originalAgentCall = agentTool.call
+agentTool.call = async (input: { prompt: string }, agentContext: ToolUseContext) => {
+  if (input.prompt === 'flaky first' && failOnceArmed) {
+    prompts.push(input.prompt)
+    agentContext.pushApiMetricsEntry?.(1)
+    throw new Error('controlled failure for flaky first')
+  }
+  return originalAgentCall(input, agentContext)
+}
+prompts.length = 0
+const partialFailed = await run({
+  script: script('checkpoint-resume', `const [a, b] = await parallel([
+  () => agent('flaky first', { label: 'flaky' }),
+  () => agent('stable sibling', { label: 'stable' }),
+])
+if (!a) throw new Error('flaky branch failed')
+return [a, b]`),
+})
+assert.equal(taskOf(partialFailed).status, 'failed')
+assert.deepEqual([...prompts].sort(), ['flaky first', 'stable sibling'])
+dequeueAllMatching(command => command.mode === 'task-notification')
+
+failOnceArmed = false
+prompts.length = 0
+const checkpointResumed = await run({
+  scriptPath: scriptPathOf(partialFailed),
+  resumeFromRunId: runIdOf(partialFailed),
+})
+assert.equal(taskOf(checkpointResumed).status, 'completed')
+assert.deepEqual(prompts, ['flaky first'])
+dequeueAllMatching(command => command.mode === 'task-notification')
+agentTool.call = originalAgentCall
+
 console.log('WorkflowFacadeTool.officialParity.test.ts passed')

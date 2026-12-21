@@ -144,6 +144,7 @@ await writeFile(
     taskId: persistedTaskId,
     workflowRunId: persistedRunId,
     workflowName: 'Persisted Workflow',
+    scriptPath: '/tmp/persisted-workflow.js',
     sessionId: getSessionId(),
     status: 'failed',
     resumeCacheEntries: [],
@@ -331,5 +332,16 @@ assert.match(pausedDetailResult.value, /Workflow\(\{scriptPath: "\/tmp\/research
 assert.doesNotMatch(pausedDetailResult.value, /\/workflows pause w-test/)
 assert.doesNotMatch(pausedDetailResult.value, /\/workflows retry-agent w-test <phase-id> <agent-id>/)
 assert.doesNotMatch(pausedDetailResult.value, /\/workflows skip-agent w-test <phase-id> <agent-id>/)
+
+const persistedResumeResult = await call('resume w-persisted', context)
+assert.equal(persistedResumeResult.type, 'text')
+assert.match(
+  persistedResumeResult.value,
+  /Workflow\(\{scriptPath: "\/tmp\/persisted-workflow\.js", resumeFromRunId: "wf_persisted"\}\)/,
+)
+
+const stopAgentUsage = await call('stop-agent w-test', context)
+assert.equal(stopAgentUsage.type, 'text')
+assert.match(stopAgentUsage.value, /Usage: \/workflows stop-agent/)
 
 console.log('workflows.test.ts passed')

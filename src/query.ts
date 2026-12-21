@@ -997,6 +997,7 @@ async function* queryLoop(
     // routes to sidechain file (AgentTool resume) or session file (/resume).
     // Ephemeral runForkedAgent callers (agent_summary etc.) don't persist.
     const persistReplacements =
+      querySource === 'sdk' ||
       querySource.startsWith('agent:') ||
       querySource.startsWith('repl_main_thread')
     messagesForQuery = await applyToolResultBudget(

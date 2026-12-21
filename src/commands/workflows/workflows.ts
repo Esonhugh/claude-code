@@ -305,16 +305,6 @@ async function formatWorkflowTaskStatus(
   return formatWorkflowStatus(persistedWorkflowTask(persisted), options)
 }
 
-function splitAgentControlSelector(
-  selector: string,
-): { taskId: string; phaseId: string; agentId: string } {
-  const [taskId = '', phaseId = '', agentId = ''] = selector
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean)
-  return { taskId, phaseId, agentId }
-}
-
 function parseArgs(args: string): { action: string; selector: string } {
   const trimmedArgs = args.trim()
   if (!trimmedArgs) return { action: 'runs', selector: '' }
@@ -395,12 +385,19 @@ export async function call(
     }
   }
 
-  if (action === 'skip-agent' || action === 'retry-agent') {
-    const { taskId, phaseId, agentId } = splitAgentControlSelector(selector)
-    if (!taskId || !phaseId || !agentId) {
+  if (action === 'skip-agent' || action === 'stop-agent' || action === 'retry-agent') {
+    const tokens = selector.trim().split(/\s+/).filter(Boolean)
+    const taskId = tokens[0] ?? ''
+    const hasExplicitPhase = tokens.length >= 3 || action !== 'stop-agent'
+    const phaseId = hasExplicitPhase ? (tokens[1] ?? '') : ''
+    const agentId = hasExplicitPhase ? (tokens[2] ?? '') : (tokens[1] ?? '')
+    if (!taskId || (hasExplicitPhase && !phaseId) || !agentId) {
       return {
         type: 'text',
-        value: `Usage: /workflows ${action} <workflow-task-id> <phase-id> <agent-id>`,
+        value:
+          action === 'stop-agent'
+            ? 'Usage: /workflows stop-agent <workflow-task-id> [<phase-id>] <agent-id>'
+            : `Usage: /workflows ${action} <workflow-task-id> <phase-id> <agent-id>`,
       }
     }
     const task = workflowTaskFromContext(context, taskId)
@@ -412,10 +409,10 @@ export async function call(
     }
     const setAppState = workflowSetAppState(context)
     if (!setAppState) return { type: 'text', value: `Workflow ${action} requires AppState access` }
-    if (action === 'skip-agent') {
-      skipWorkflowAgent(taskId, agentId, setAppState as never)
+    if (action === 'skip-agent' || action === 'stop-agent') {
+      skipWorkflowAgent(task.id, agentId, setAppState as never)
     } else {
-      retryWorkflowAgent(taskId, agentId, setAppState as never)
+      retryWorkflowAgent(task.id, agentId, setAppState as never)
     }
     return { type: 'text', value: await formatWorkflowTaskStatus(cwd, context, task.id) }
   }
@@ -437,13 +434,23 @@ export async function call(
 
   if (action === 'resume') {
     if (!selector) return { type: 'text', value: 'Usage: /workflows resume <workflow-task-id>' }
-    const task = workflowTaskFromContext(context, selector)
-    if (!task) return { type: 'text', value: `Workflow task not found: ${selector}` }
-    return { type: 'text', value: formatWorkflowResumeInstruction(task) }
+    const liveTask = workflowTaskFromContext(context, selector)
+    if (liveTask) {
+      return { type: 'text', value: formatWorkflowResumeInstruction(liveTask) }
+    }
+    const persistedByRunId = await loadWorkflowRunSession({
+      cwd,
+      workflowRunId: selector,
+    })
+    const persisted = persistedByRunId ?? (
+      await listWorkflowRunSessions(cwd)
+    ).find(session => session.taskId === selector)
+    if (!persisted) return { type: 'text', value: `Workflow task not found: ${selector}` }
+    return { type: 'text', value: formatWorkflowResumeInstruction(persistedWorkflowTask(persisted)) }
   }
 
   return {
     type: 'text',
-    value: 'Usage: /workflows [list|show|dry-run|run|templates|save-template|run-template|status|detail|pause|resume|retry-agent|skip-agent] [name-or-path]',
+    value: 'Usage: /workflows [list|show|dry-run|run|templates|save-template|run-template|status|detail|pause|resume|retry-agent|skip-agent|stop-agent] [name-or-path]',
   }
 }

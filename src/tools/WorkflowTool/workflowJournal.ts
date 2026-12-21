@@ -118,7 +118,7 @@ export async function readWorkflowJournalCacheEntries(
   transcriptDir: string,
 ): Promise<WorkflowResumeCacheEntry[]> {
   const entries = await readWorkflowJournalEntries(transcriptDir)
-  return entries.flatMap((entry, index): WorkflowResumeCacheEntry[] => {
+  const raw = entries.flatMap((entry, index): WorkflowResumeCacheEntry[] => {
     if (entry.type !== 'result') return []
     return [
       {
@@ -131,4 +131,12 @@ export async function readWorkflowJournalCacheEntries(
       },
     ]
   })
+  const latestV2Index = new Map<string, number>()
+  for (let i = 0; i < raw.length; i++) {
+    const id = raw[i]!.identity
+    if (id.startsWith('v2:')) {
+      latestV2Index.set(id, i)
+    }
+  }
+  return raw.filter((item, i) => !item.identity.startsWith('v2:') || latestV2Index.get(item.identity) === i)
 }

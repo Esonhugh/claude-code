@@ -6,9 +6,13 @@ import {
   killWorkflowTask,
   type LocalWorkflowTaskState,
   pauseWorkflowTask,
+  recordWorkflowAgentController,
+  recordWorkflowAgentRuntimeId,
+  recordWorkflowAgentStarted,
   registerWorkflowTask,
+  startWorkflowPhase,
 } from './LocalWorkflowTask.js'
-import { stopRefusalStatus } from '../stopTask.js'
+import { stopRefusalStatus, stopTask } from '../stopTask.js'
 
 const plan: WorkflowDryRunPlan = {
   name: 'stop', description: 'probe workflow',
@@ -30,6 +34,7 @@ async function queued() {
 }
 
 beforeEach(() => {
+  clearCommandQueue()
   state = { tasks: {} } as unknown as AppState
 })
 afterEach(() => clearCommandQueue())
@@ -88,4 +93,48 @@ test('stopping a paused workflow or one with no tool call queues no stop notice'
   expect(task(running)).toMatchObject({ status: 'killed', notified: true })
   expect(stopRefusalStatus(task(paused))).toBe('killed')
   expect(await queued()).toEqual([])
+})
+
+test('stopTask stops a single running agent in a workflow while sibling agents continue (#1762)', async () => {
+  const { id } = registerWorkflowTask({
+    plan,
+    setAppState,
+    toolUseId: 'toolu_single',
+    workflowRunId: 'wf_single',
+    scriptPath: '/s/probe.js',
+  })
+  startWorkflowPhase(id, 'root', setAppState)
+  const ctrlA = new AbortController()
+  const ctrlB = new AbortController()
+  recordWorkflowAgentStarted({ taskId: id, phaseId: 'root', agentId: 'worker-a', index: 0, setAppState })
+  recordWorkflowAgentController({ taskId: id, agentId: 'worker-a', abortController: ctrlA, index: 0, setAppState })
+  recordWorkflowAgentRuntimeId({ taskId: id, agentId: 'worker-a', runtimeAgentId: 'rt_worker_a', setAppState })
+
+  recordWorkflowAgentStarted({ taskId: id, phaseId: 'root', agentId: 'worker-b', index: 1, setAppState })
+  recordWorkflowAgentController({ taskId: id, agentId: 'worker-b', abortController: ctrlB, index: 1, setAppState })
+  recordWorkflowAgentRuntimeId({ taskId: id, agentId: 'worker-b', runtimeAgentId: 'rt_worker_b', setAppState })
+
+  // Stop worker-a by its runtime subagent ID (as reported to SDK / Web / Desktop):
+  const resA = await stopTask('rt_worker_a', {
+    source: 'user',
+    getAppState: () => state,
+    setAppState,
+  })
+  expect(resA.taskType).toBe('local_workflow_agent')
+  expect(ctrlA.signal.aborted).toBe(true)
+  expect(ctrlB.signal.aborted).toBe(false)
+  expect(task(id).status).toBe('running')
+  expect(task(id).phases[0]?.skippedAgentIds).toEqual(['worker-a'])
+  expect(task(id).liveAgents?.['worker-b']).toBeDefined()
+
+  // Stop worker-b by `<workflowTaskId>:<agentId>` selector:
+  const resB = await stopTask(`${id}:worker-b`, {
+    source: 'model',
+    getAppState: () => state,
+    setAppState,
+  })
+  expect(resB.taskType).toBe('local_workflow_agent')
+  expect(ctrlB.signal.aborted).toBe(true)
+  expect(task(id).status).toBe('running')
+  expect(task(id).phases[0]?.skippedAgentIds).toEqual(['worker-a', 'worker-b'])
 })
