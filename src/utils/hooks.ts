@@ -168,7 +168,6 @@ import { SUMMARY_TAG, TASK_NOTIFICATION_TAG } from '../constants/xml.js'
 import {
   escapeSystemReminderTags,
   extractTextContent,
-  getLastAssistantMessage,
   wrapInSystemReminder,
 } from './messages.js'
 import {
