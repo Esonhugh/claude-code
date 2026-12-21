@@ -728,7 +728,9 @@ export function startWebServer(
   // Load once, only after the first authenticated request that needs branding.
   let brandIcon: ReturnType<typeof loadBrandIcon> | undefined
   const getBrandIcon = () => brandIcon ??= loadBrandIcon(configDir, config.stdio ? 'desktop' : 'web')
-  const defaultWorkspace = config.usesDefaultWorkspace ? defaultTreeWorkspace(configDir, config.workspace) : undefined
+  let defaultWorkspace: TreeRoot | undefined
+  const getDefaultWorkspace = () =>
+    (defaultWorkspace ??= config.usesDefaultWorkspace ? defaultTreeWorkspace(configDir, config.workspace) : undefined)
   const treeAvailable = (local: boolean) => local && projectTreeSupported()
   // Object keys isolate reused IDs, with no ID-based exit callback to clear a newer binding.
   const sessionTreeRoots = new WeakMap<SessionInfo, { root: TreeRoot; projectId?: string }>()
@@ -1211,7 +1213,7 @@ export function startWebServer(
         return Boolean(coldRoot && !sessionManager.get(id))
       }
       if (!path || !authorized() || !treeRootTrusted(path)) return unavailable()
-      const tree = await listProjectTree(path, parts, { configDir, uploadsDir: config.uploadsDir, defaultWorkspace, sessionRoot }, req.signal)
+      const tree = await listProjectTree(path, parts, { configDir, uploadsDir: config.uploadsDir, defaultWorkspace: getDefaultWorkspace(), sessionRoot }, req.signal)
       if (tree && !req.signal.aborted && authorized() && treeRootTrusted(path)) {
         return uncached(Response.json(tree))
       }

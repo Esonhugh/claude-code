@@ -1,12 +1,13 @@
 // End-to-end check of the app on this machine, run by CI after staging the
 // sidecar: `bun run e2e` (under xvfb-run on Linux). Exits 1 on the first failure.
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { app, BrowserWindow, dialog, nativeTheme, shell } from 'electron'
 
-const home = mkdtempSync(join(tmpdir(), 'claude-desktop-e2e-'))
+const canonPath = p => (realpathSync.native ?? realpathSync)(p)
+const home = canonPath(mkdtempSync(join(tmpdir(), 'claude-desktop-e2e-')))
 process.env.CLAUDE_CONFIG_DIR = join(home, 'config')
 app.setPath('userData', join(home, 'electron'))
 
@@ -396,9 +397,6 @@ async function run() {
   log('ok   posts from a previewed site are refused')
 
   // End-to-end UI & sidecar regression suite for #1770, #1771, #1772, and #1773.
-  const { mkdirSync, realpathSync, writeFileSync } = await import('node:fs')
-  // On Windows, Node's JS realpathSync preserves DOS 8.3 short names (RUNNER~1) while Bun resolves GetFinalPathNameByHandleW (runneradmin).
-  const canonPath = p => (realpathSync.native ?? realpathSync)(p)
   const samePath = (a, b) => {
     if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false
     const ca = canonPath(a)
@@ -468,7 +466,7 @@ async function run() {
       const r = await fetch('/api/sessions', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ cwd: ${JSON.stringify(workspaceDir)} }),
+        body: JSON.stringify({ cwd: ${JSON.stringify(workspaceDir)}, trust: true }),
       })
       return r.json()
     })()`)
