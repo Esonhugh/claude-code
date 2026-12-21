@@ -6,6 +6,7 @@ import { Select } from '../../components/CustomSelect/select.js'
 import { Byline } from '../../components/design-system/Byline.js'
 import { Pane } from '../../components/design-system/Pane.js'
 import { Tab, Tabs } from '../../components/design-system/Tabs.js'
+import { Spinner } from '../../components/Spinner.js'
 import { getCodexAppsEligibility } from '../../services/apps/auth.js'
 import { useExitOnCtrlCDWithKeybindings } from '../../hooks/useExitOnCtrlCDWithKeybindings.js'
 import { Box, Text } from '../../ink.js'
@@ -18,11 +19,16 @@ import type { LocalJSXCommandOnDone } from '../../types/command.js'
 import type { PluginError } from '../../types/plugin.js'
 import { errorMessage } from '../../utils/errors.js'
 import { clearAllCaches } from '../../utils/plugins/cacheUtils.js'
+import {
+  installPluginFromDirectSpec,
+  isDirectInstallSpec,
+} from '../../utils/plugins/directInstall.js'
 import { loadMarketplacesWithGracefulDegradation } from '../../utils/plugins/marketplaceHelpers.js'
 import {
   loadKnownMarketplacesConfig,
   removeMarketplaceSource,
 } from '../../utils/plugins/marketplaceManager.js'
+import { refreshActivePlugins } from '../../utils/plugins/refresh.js'
 import { getPluginEditableScopes } from '../../utils/plugins/pluginStartupCheck.js'
 import type { EditableSettingSource } from '../../utils/settings/constants.js'
 import {
@@ -699,6 +705,60 @@ function ErrorsTabContent({
   )
 }
 
+function DirectInstallView({
+  spec,
+  onComplete,
+  setViewState,
+  onMarketplaceAdded,
+}: {
+  spec: string
+  onComplete: LocalJSXCommandOnDone
+  setViewState: (state: ViewState) => void
+  onMarketplaceAdded: () => void
+}): React.ReactNode {
+  const setAppState = useSetAppState()
+  const [progress, setProgress] = useState(`Installing ${spec}…`)
+  const startedRef = useRef(false)
+
+  useEffect(() => {
+    if (startedRef.current) return
+    startedRef.current = true
+    void (async () => {
+      try {
+        const res = await installPluginFromDirectSpec(spec, {
+          onProgress: setProgress,
+        })
+        if (res.outcome === 'installed') {
+          await refreshActivePlugins(setAppState)
+          onComplete(res.message)
+          return
+        }
+        if (res.outcome === 'browse-marketplace') {
+          if (res.marketplaceAdded) {
+            onMarketplaceAdded()
+          }
+          setViewState({
+            type: 'browse-marketplace',
+            targetMarketplace: res.marketplaceName,
+            targetPlugin: res.targetPlugin,
+          })
+          return
+        }
+        onComplete(`${figures.cross} ${res.message}`)
+      } catch (err) {
+        onComplete(`${figures.cross} ${errorMessage(err)}`)
+      }
+    })()
+  }, [spec, onComplete, setViewState, setAppState, onMarketplaceAdded])
+
+  return (
+    <Box>
+      <Spinner />
+      <Text>{progress}</Text>
+    </Box>
+  )
+}
+
 function getInitialViewState(parsedCommand: ParsedCommand): ViewState {
   switch (parsedCommand.type) {
     case 'help':
@@ -715,6 +775,12 @@ function getInitialViewState(parsedCommand: ParsedCommand): ViewState {
       }
     case 'install':
       if (parsedCommand.marketplace) {
+        const spec = parsedCommand.plugin
+          ? `${parsedCommand.plugin}@${parsedCommand.marketplace}`
+          : parsedCommand.marketplace
+        if (isDirectInstallSpec(spec)) {
+          return { type: 'direct-install', spec }
+        }
         return {
           type: 'browse-marketplace',
           targetMarketplace: parsedCommand.marketplace,
@@ -1027,6 +1093,17 @@ export function PluginSettings({
 
   if (viewState.type === 'usage-error') {
     return null
+  }
+
+  if (viewState.type === 'direct-install') {
+    return (
+      <DirectInstallView
+        spec={viewState.spec}
+        onComplete={onComplete}
+        setViewState={setViewState}
+        onMarketplaceAdded={markPluginsChanged}
+      />
+    )
   }
 
   if (viewState.type === 'add-marketplace-confirm') {

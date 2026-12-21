@@ -1,4 +1,7 @@
 import type { UUID } from 'crypto'
+import { statSync } from 'node:fs'
+import { join } from 'node:path'
+import isEqual from 'lodash-es/isEqual.js'
 import { getMainThreadAgentType, getSessionId } from '../bootstrap/state.js'
 import type { HookResultMessage, Message } from '../types/message.js'
 import { createAttachmentMessage } from './attachments.js'
@@ -9,9 +12,38 @@ import { updateWatchPaths } from './hooks/fileChangedWatcher.js'
 import { shouldAllowManagedHooksOnly } from './hooks/hooksConfigSnapshot.js'
 import { executeSessionStartHooks, executeSetupHooks } from './hooks.js'
 import { logError } from './log.js'
+import { clearAllCaches } from './plugins/cacheUtils.js'
+import {
+  clearInstalledPluginsCache,
+  getInstalledPluginsFilePath,
+  resetInMemoryState,
+} from './plugins/installedPluginsManager.js'
 import { loadPluginHooks } from './plugins/loadPluginHooks.js'
+import { getPluginsDirectory } from './plugins/pluginDirectories.js'
 import { getPromptCacheFacts } from './promptCacheFacts.js'
 import { saveCustomTitle } from './sessionStorage.js'
+import { getInitialSettings } from './settings/settings.js'
+import { resetSettingsCache } from './settings/settingsCache.js'
+
+const sessionStartPluginChangeListeners = new Set<() => void>()
+
+export function subscribeSessionStartPluginChanges(
+  listener: () => void,
+): () => void {
+  sessionStartPluginChangeListeners.add(listener)
+  return () => {
+    sessionStartPluginChangeListeners.delete(listener)
+  }
+}
+
+function statSignature(filePath: string): string {
+  try {
+    const st = statSync(filePath)
+    return `${st.mtimeMs}:${st.size}`
+  } catch {
+    return 'missing'
+  }
+}
 
 type SessionStartHooksOptions = {
   sessionId?: string
@@ -133,6 +165,17 @@ export async function processSessionStartHooks(
     }
   }
 
+  const installedPluginsPath = getInstalledPluginsFilePath()
+  const knownMarketplacesPath = join(
+    getPluginsDirectory(),
+    'known_marketplaces.json',
+  )
+  const beforeInstalledSig = statSignature(installedPluginsPath)
+  const beforeMarketplacesSig = statSignature(knownMarketplacesPath)
+  const beforeSettings = getInitialSettings()
+  const beforeEnabledPlugins = beforeSettings.enabledPlugins
+  const beforeExtraMarketplaces = beforeSettings.extraKnownMarketplaces
+
   // Execute SessionStart hooks, ignoring blocking errors
   // Use the provided agentType or fall back to the one stored in bootstrap state
   const resolvedAgentType = agentType ?? getMainThreadAgentType()
@@ -169,6 +212,42 @@ export async function processSessionStartHooks(
     }
     if (hookResult.reloadSkills) {
       shouldReloadSkills = true
+    }
+  }
+
+  resetSettingsCache()
+  const afterInstalledSig = statSignature(installedPluginsPath)
+  const afterMarketplacesSig = statSignature(knownMarketplacesPath)
+  const afterSettings = getInitialSettings()
+  if (
+    beforeInstalledSig !== afterInstalledSig ||
+    beforeMarketplacesSig !== afterMarketplacesSig ||
+    !isEqual(beforeEnabledPlugins, afterSettings.enabledPlugins) ||
+    !isEqual(beforeExtraMarketplaces, afterSettings.extraKnownMarketplaces)
+  ) {
+    logForDebugging(
+      'SessionStart hook modified installed plugins or settings; refreshing plugin caches',
+    )
+    clearInstalledPluginsCache()
+    resetInMemoryState()
+    clearAllCaches()
+    if (!shouldAllowManagedHooksOnly()) {
+      try {
+        await loadPluginHooks()
+      } catch (error) {
+        logForDebugging(
+          `Failed to reload plugin hooks after SessionStart plugin change: ${error instanceof Error ? error.message : String(error)}`,
+          { level: 'warn' },
+        )
+      }
+    }
+    shouldReloadSkills = true
+    for (const listener of [...sessionStartPluginChangeListeners]) {
+      try {
+        listener()
+      } catch (error) {
+        logError(error)
+      }
     }
   }
 

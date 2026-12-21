@@ -1,6 +1,6 @@
 import figures from 'figures'
 import * as React from 'react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ConfigurableShortcutHint } from '../../components/ConfigurableShortcutHint.js'
 import { Byline } from '../../components/design-system/Byline.js'
 import { SearchBox } from '../../components/SearchBox.js'
@@ -19,6 +19,10 @@ import { openBrowser } from '../../utils/browser.js'
 import { logForDebugging } from '../../utils/debug.js'
 import { errorMessage } from '../../utils/errors.js'
 import { clearAllCaches } from '../../utils/plugins/cacheUtils.js'
+import {
+  installPluginFromDirectSpec,
+  isDirectInstallSpec,
+} from '../../utils/plugins/directInstall.js'
 import {
   formatInstallCount,
   getInstallCounts,
@@ -93,6 +97,59 @@ export function DiscoverPlugins({
     number
   > | null>(null)
 
+  // Direct install from search query state
+  const [directInstallingSpec, setDirectInstallingSpec] = useState<
+    string | null
+  >(null)
+  const [directInstallProgress, setDirectInstallProgress] = useState('')
+  const [directInstallError, setDirectInstallError] = useState<string | null>(
+    null,
+  )
+  const lastSearchExitKeyRef = useRef<'return' | 'down' | null>(null)
+  const directInstallCandidateRef = useRef<string | null>(null)
+
+  const handleDirectInstall = useCallback(
+    async (rawSpec: string) => {
+      const spec = rawSpec.trim()
+      if (!spec || directInstallingSpec) return
+      setDirectInstallingSpec(spec)
+      setDirectInstallProgress('')
+      setDirectInstallError(null)
+      try {
+        const res = await installPluginFromDirectSpec(spec, {
+          onProgress: setDirectInstallProgress,
+        })
+        if (res.outcome === 'installed') {
+          setDirectInstallingSpec(null)
+          setResult(res.message)
+          if (onInstallComplete) {
+            await onInstallComplete()
+          }
+          setParentViewState({ type: 'menu' })
+          return
+        }
+        if (res.outcome === 'browse-marketplace') {
+          setDirectInstallingSpec(null)
+          if (res.marketplaceAdded && onInstallComplete) {
+            await onInstallComplete()
+          }
+          setParentViewState({
+            type: 'browse-marketplace',
+            targetMarketplace: res.marketplaceName,
+            targetPlugin: res.targetPlugin,
+          })
+          return
+        }
+        setDirectInstallingSpec(null)
+        setDirectInstallError(res.message)
+      } catch (err) {
+        setDirectInstallingSpec(null)
+        setDirectInstallError(errorMessage(err))
+      }
+    },
+    [directInstallingSpec, onInstallComplete, setParentViewState, setResult],
+  )
+
   // Search state
   const [isSearchMode, setIsSearchModeRaw] = useState(false)
   const setIsSearchMode = useCallback(
@@ -102,6 +159,18 @@ export function DiscoverPlugins({
     },
     [onSearchModeChange],
   )
+  useInput(
+    (_input, key) => {
+      if (key.return) {
+        lastSearchExitKeyRef.current = 'return'
+      } else if (key.downArrow) {
+        lastSearchExitKeyRef.current = 'down'
+      } else {
+        lastSearchExitKeyRef.current = null
+      }
+    },
+    { isActive: viewState === 'plugin-list' && isSearchMode && !loading },
+  )
   const {
     query: searchQuery,
     setQuery: setSearchQuery,
@@ -109,7 +178,12 @@ export function DiscoverPlugins({
   } = useSearchInput({
     isActive: viewState === 'plugin-list' && isSearchMode && !loading,
     onExit: () => {
+      const exitKey = lastSearchExitKeyRef.current
+      lastSearchExitKeyRef.current = null
       setIsSearchMode(false)
+      if (exitKey === 'return' && directInstallCandidateRef.current) {
+        void handleDirectInstall(directInstallCandidateRef.current)
+      }
     },
     onEscapeEmpty: () => {
       setIsSearchMode(false)
@@ -161,6 +235,13 @@ export function DiscoverPlugins({
     )
   }, [availablePlugins, marketplaceFilter, searchQuery])
 
+  const trimmedSearchQuery = searchQuery.trim()
+  const directInstallSpec =
+    filteredPlugins.length === 0 && isDirectInstallSpec(trimmedSearchQuery)
+      ? trimmedSearchQuery
+      : null
+  directInstallCandidateRef.current = directInstallSpec
+
   // Selection state
   const [selectedIndex, setSelectedIndex] = useState(0)
   const [selectedForInstall, setSelectedForInstall] = useState<Set<string>>(
@@ -179,6 +260,7 @@ export function DiscoverPlugins({
   // Reset selection when search query changes
   useEffect(() => {
     setSelectedIndex(0)
+    setDirectInstallError(null)
   }, [searchQuery])
 
   // Details view state
@@ -466,7 +548,7 @@ export function DiscoverPlugins({
           // Don't enter search mode for navigation keys
           input !== 'j' &&
           input !== 'k' &&
-          input !== 'i'
+          (input !== 'i' || selectedForInstall.size === 0)
         ) {
           setIsSearchMode(true)
           setSearchQuery(input)
@@ -492,7 +574,9 @@ export function DiscoverPlugins({
         }
       },
       'select:accept': () => {
-        if (
+        if (filteredPlugins.length === 0 && directInstallSpec) {
+          void handleDirectInstall(directInstallSpec)
+        } else if (
           selectedIndex === filteredPlugins.length &&
           selectedForInstall.size > 0
         ) {
@@ -742,17 +826,74 @@ export function DiscoverPlugins({
     )
   }
 
-  // Empty state
+  const renderDirectInstallRow = (spec: string): React.ReactNode => (
+    <Box marginBottom={1}>
+      {directInstallingSpec ? (
+        <Text>
+          {figures.ellipsis} Installing {spec}
+          {directInstallProgress ? ` (${directInstallProgress})` : ''}…
+        </Text>
+      ) : (
+        <Text color={!isSearchMode ? 'suggestion' : undefined}>
+          {figures.pointer} Install <Text bold>{spec}</Text>
+          <Text dimColor> (user scope · press Enter)</Text>
+        </Text>
+      )}
+    </Box>
+  )
+
+  // Empty state — keep <SearchBox> rendered so users can type a direct git URL,
+  // owner/repo, or plugin@marketplace even before any marketplace plugins exist.
   if (availablePlugins.length === 0) {
     return (
       <Box flexDirection="column">
-        <Box marginBottom={1}>
+        <Box>
           <Text bold>Discover plugins</Text>
         </Box>
-        <EmptyStateMessage reason={emptyReason} />
+        <Box marginBottom={1}>
+          <SearchBox
+            query={searchQuery}
+            isFocused={isSearchMode}
+            isTerminalFocused={isTerminalFocused}
+            width={terminalWidth - (insideModal ? 2 : 4)}
+            cursorOffset={searchCursorOffset}
+          />
+        </Box>
+        {directInstallSpec ? (
+          renderDirectInstallRow(directInstallSpec)
+        ) : searchQuery ? (
+          <Box marginBottom={1}>
+            <Text dimColor>No plugins match &quot;{searchQuery}&quot;</Text>
+          </Box>
+        ) : (
+          <EmptyStateMessage reason={emptyReason} />
+        )}
+        {directInstallError && (
+          <Box marginTop={1}>
+            <Text color="error">
+              {figures.cross} {directInstallError}
+            </Text>
+          </Box>
+        )}
         <Box marginTop={1}>
           <Text dimColor italic>
-            Esc to go back
+            <Byline>
+              <Text>Type git URL or owner/repo to install</Text>
+              {directInstallSpec && (
+                <ConfigurableShortcutHint
+                  action="select:accept"
+                  context="Select"
+                  fallback="Enter"
+                  description="install"
+                />
+              )}
+              <ConfigurableShortcutHint
+                action="confirm:no"
+                context="Confirmation"
+                fallback="Esc"
+                description={searchQuery.length > 0 ? 'clear' : 'go back'}
+              />
+            </Byline>
           </Text>
         </Box>
       </Box>
@@ -835,11 +976,16 @@ export function DiscoverPlugins({
         </Box>
       )}
 
-      {/* No search results */}
-      {filteredPlugins.length === 0 && searchQuery && (
-        <Box marginBottom={1}>
-          <Text dimColor>No plugins match &quot;{searchQuery}&quot;</Text>
-        </Box>
+      {/* Direct install option or no search results */}
+      {filteredPlugins.length === 0 && directInstallSpec ? (
+        renderDirectInstallRow(directInstallSpec)
+      ) : (
+        filteredPlugins.length === 0 &&
+        searchQuery && (
+          <Box marginBottom={1}>
+            <Text dimColor>No plugins match &quot;{searchQuery}&quot;</Text>
+          </Box>
+        )
       )}
 
       {/* Scroll up indicator */}
@@ -911,10 +1057,10 @@ export function DiscoverPlugins({
       )}
 
       {/* Error messages */}
-      {error && (
+      {(error || directInstallError) && (
         <Box marginTop={1}>
           <Text color="error">
-            {figures.cross} {error}
+            {figures.cross} {error ?? directInstallError}
           </Text>
         </Box>
       )}

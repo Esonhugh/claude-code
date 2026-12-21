@@ -19,7 +19,7 @@
  */
 
 import axios from 'axios'
-import { writeFile } from 'fs/promises'
+import { cp, mkdir, rename, rm, writeFile } from 'fs/promises'
 import isEqual from 'lodash-es/isEqual.js'
 import memoize from 'lodash-es/memoize.js'
 import mergeWith from 'lodash-es/mergeWith.js'
@@ -1387,6 +1387,113 @@ export async function reconcileSparseCheckout(
  * @param ref - Optional git branch or tag to checkout
  * @param onProgress - Optional callback to report progress
  */
+/**
+ * Inspect an existing git marketplace checkout before replacing it with a fresh
+ * clone. If it contains uncommitted/untracked files, unpushed local commits, or
+ * stashed changes, move it aside to `~/.claude/plugins/.trash/<name>-<ISO-ts>`
+ * so user edits are never destroyed.
+ *
+ * Returns the backup path under `.trash` if moved, or `null` if clean / absent.
+ */
+export async function preserveDirtyMarketplaceToTrash(
+  cachePath: string,
+  onProgress?: MarketplaceProgressCallback,
+): Promise<string | null> {
+  if (!(await pathExists(join(cachePath, '.git')))) {
+    return null
+  }
+
+  const env = { ...process.env, ...GIT_NO_PROMPT_ENV }
+  const statusRes = await execFileNoThrowWithCwd(
+    gitExe(),
+    ['status', '--porcelain'],
+    { cwd: cachePath, stdin: 'ignore', env },
+  )
+  const hasUncommitted =
+    statusRes.code === 0 && statusRes.stdout.trim().length > 0
+
+  let hasUnpushedCommits = false
+  const originRefs = await execFileNoThrowWithCwd(
+    gitExe(),
+    ['for-each-ref', '--format=%(refname)', 'refs/remotes/origin'],
+    { cwd: cachePath, stdin: 'ignore', env },
+  )
+  if (originRefs.code === 0 && originRefs.stdout.trim().length > 0) {
+    const revList = await execFileNoThrowWithCwd(
+      gitExe(),
+      ['rev-list', 'HEAD', '--branches', '--not', '--remotes=origin'],
+      { cwd: cachePath, stdin: 'ignore', env },
+    )
+    hasUnpushedCommits = revList.code === 0 && revList.stdout.trim().length > 0
+  } else {
+    const tagRefs = await execFileNoThrowWithCwd(
+      gitExe(),
+      ['for-each-ref', '--format=%(refname)', 'refs/tags'],
+      { cwd: cachePath, stdin: 'ignore', env },
+    )
+    if (tagRefs.code === 0 && tagRefs.stdout.trim().length > 0) {
+      const revList = await execFileNoThrowWithCwd(
+        gitExe(),
+        ['rev-list', 'HEAD', '--branches', '--not', '--tags'],
+        { cwd: cachePath, stdin: 'ignore', env },
+      )
+      hasUnpushedCommits =
+        revList.code === 0 && revList.stdout.trim().length > 0
+    } else {
+      const headRes = await execFileNoThrowWithCwd(
+        gitExe(),
+        ['rev-parse', '--verify', '-q', 'HEAD'],
+        { cwd: cachePath, stdin: 'ignore', env },
+      )
+      hasUnpushedCommits =
+        headRes.code === 0 && headRes.stdout.trim().length > 0
+    }
+  }
+
+  const stashRes = await execFileNoThrowWithCwd(
+    gitExe(),
+    ['rev-parse', '--verify', '-q', 'refs/stash'],
+    { cwd: cachePath, stdin: 'ignore', env },
+  )
+  const hasStash = stashRes.code === 0 && stashRes.stdout.trim().length > 0
+
+  if (!hasUncommitted && !hasUnpushedCommits && !hasStash) {
+    return null
+  }
+
+  const reasons: string[] = []
+  if (hasUncommitted) reasons.push('uncommitted changes')
+  if (hasUnpushedCommits) reasons.push('unpushed commits')
+  if (hasStash) reasons.push('stashed changes')
+
+  const trashDir = join(getPluginsDirectory(), '.trash')
+  await mkdir(trashDir, { recursive: true })
+  const isoTs = new Date().toISOString().replace(/[:.]/g, '-')
+  let trashPath = join(trashDir, `${basename(cachePath)}-${isoTs}`)
+  if (await pathExists(trashPath)) {
+    trashPath = `${trashPath}-${Math.random().toString(36).slice(2, 6)}`
+  }
+
+  try {
+    await rename(cachePath, trashPath)
+  } catch (err) {
+    if (getErrnoCode(err) === 'EXDEV') {
+      await cp(cachePath, trashPath, {
+        recursive: true,
+        verbatimSymlinks: true,
+      })
+      await rm(cachePath, { recursive: true, force: true })
+    } else {
+      throw err
+    }
+  }
+
+  const warning = `Preserved modified marketplace checkout (${reasons.join(', ')}) to ${trashPath}`
+  logForDebugging(warning, { level: 'warn' })
+  safeCallProgress(onProgress, warning)
+  return trashPath
+}
+
 async function cacheMarketplaceFromGit(
   gitUrl: string,
   cachePath: string,
@@ -1449,6 +1556,7 @@ async function cacheMarketplaceFromGit(
         `Failed to clone marketplace repository: ${result.stderr}`,
       )
     }
+    await preserveDirtyMarketplaceToTrash(cachePath, onProgress)
   }, undefined, staging, () =>
     safeCallProgress(onProgress, 'Replacing the existing marketplace clone…'),
   )
@@ -2007,6 +2115,7 @@ async function loadAndCacheMarketplace(
             { level: 'warn' },
           )
         }
+        await preserveDirtyMarketplaceToTrash(finalCachePath, onProgress)
         await fs.rm(finalCachePath, { recursive: true, force: true })
         // Rename temp cache to final name
         await fs.rename(temporaryCachePath, finalCachePath)
@@ -2256,6 +2365,10 @@ export async function addMarketplaceSource(
         resolvedOld.startsWith(cacheDir + sep)
       ) {
         const fs = getFsImplementation()
+        await preserveDirtyMarketplaceToTrash(
+          oldEntry.installLocation,
+          onProgress,
+        )
         await fs.rm(oldEntry.installLocation, { recursive: true, force: true })
       } else {
         logForDebugging(
