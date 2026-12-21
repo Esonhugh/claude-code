@@ -2472,3 +2472,252 @@ describe('branch and background fork endpoint', () => {
     expect(JSON.parse(coldOpen.body).target).toBe(mediaPath)
   })
 })
+
+describe('claude web SSH host sessions (#1780)', () => {
+  const FAKE_REMOTE_SSH_CHILD = `
+    const out = m => process.stdout.write(JSON.stringify(m) + '\\n')
+    out({ type: 'system', subtype: 'init', session_id: process.env.TEST_SID || 'sid', cwd: '/srv/remote-app', model: 'claude-sonnet-4-6' })
+    let buf = ''
+    process.stdin.on('data', chunk => {
+      buf += chunk
+      let i
+      while ((i = buf.indexOf('\\n')) !== -1) {
+        const msg = JSON.parse(buf.slice(0, i))
+        buf = buf.slice(i + 1)
+        if (msg.type === 'control_request') {
+          if (msg.request?.subtype === 'ssh_file_suggestions') {
+            const q = String(msg.request.query || '').toLowerCase()
+            const all = ['src/index.ts', 'src/remoteOnly.ts', 'README.md']
+            out({
+              type: 'control_response',
+              response: {
+                subtype: 'success',
+                request_id: msg.request_id,
+                response: {
+                  items: all.filter(p => !q || p.toLowerCase().includes(q)).map(path => ({ path, label: path })),
+                },
+              },
+            })
+            continue
+          }
+          out({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: {} } })
+          continue
+        }
+        if (msg.type === 'user') {
+          const content = msg.message?.content
+          const text = Array.isArray(content) ? content[0]?.text : content
+          out({ type: 'system', subtype: 'session_state_changed', state: 'running' })
+          out({
+            type: 'assistant',
+            parent_tool_use_id: null,
+            message: { id: 'm-ssh-1', role: 'assistant', content: [{ type: 'text', text: 'remote:' + text }] },
+          })
+          out({ type: 'result', subtype: 'success', is_error: false, result: 'remote:' + text })
+          out({ type: 'system', subtype: 'session_state_changed', state: 'idle' })
+        }
+      }
+    })
+  `
+
+  it('lists ~/.ssh/config hosts on loopback and denies LAN clients', async () => {
+    const sshCfgDir = mkdtempSync(join(tmpdir(), 'web-ssh-cfg-'))
+    const sshCfgPath = join(sshCfgDir, 'config')
+    writeFileSync(
+      sshCfgPath,
+      [
+        'Host orb',
+        '  HostName 192.168.64.2',
+        '  User ubuntu',
+        '  Port 2222',
+        'Host *.wildcard',
+        '  User ignored',
+      ].join('\n'),
+    )
+    try {
+      const r = start({ host: '0.0.0.0', allowLocalNetwork: true, sshConfigPath: sshCfgPath })
+      const cookie = await signIn(r)
+      const res = await fetch(`${r.base}/api/ssh/hosts`, { headers: { cookie } })
+      expect(res.status).toBe(200)
+      const body = (await res.json()) as {
+        hosts: { id: string; name: string; sshHost: string; hostName?: string; user?: string; port?: number }[]
+        supported: boolean
+      }
+      expect(body.supported).toBe(true)
+      expect(body.hosts.some(h => h.name === 'orb' && h.hostName === '192.168.64.2' && h.user === 'ubuntu' && h.port === 2222)).toBe(true)
+      expect(body.hosts.some(h => h.name.includes('*'))).toBe(false)
+
+      // Non-loopback LAN client must receive 403 for both host enumeration and SSH session creation
+      const lanIp = Object.values(networkInterfaces())
+        .flat()
+        .find(i => i && i.family === 'IPv4' && addressKind(i.address) === 'lan')?.address
+      if (lanIp) {
+        const port = new URL(r.base).port
+        const lanBase = `http://${lanIp}:${port}`
+        const lanSignIn = await fetch(`${lanBase}/?token=${TOKEN}`, { redirect: 'manual' })
+        const lanCookie = (lanSignIn.headers.get('set-cookie') ?? '').split(';')[0]!
+        const lanHosts = await fetch(`${lanBase}/api/ssh/hosts`, { headers: { cookie: lanCookie } })
+        expect(lanHosts.status).toBe(403)
+        const lanCreate = await fetch(`${lanBase}/api/sessions`, {
+          method: 'POST',
+          headers: { cookie: lanCookie, origin: lanBase, 'content-type': 'application/json' },
+          body: JSON.stringify({ ssh_host: 'orb' }),
+        })
+        expect(lanCreate.status).toBe(403)
+      }
+    } finally {
+      rmSync(sshCfgDir, { recursive: true, force: true })
+    }
+  })
+
+  it('spawns, mirrors, queries remote @ files, isolates local fs, resumes, and deletes SSH sessions', async () => {
+    const r = start({}, options => {
+      if (options.sshHost) {
+        setTimeout(() => {
+          options.onSSHReady?.({
+            remoteCwd: '/srv/remote-app',
+            sshRemoteToken: 'remote-tok-1',
+            target: `ubuntu@${options.sshHost}`,
+          })
+        }, 5)
+        return spawn(process.execPath, ['-e', FAKE_REMOTE_SSH_CHILD], {
+          cwd: r.workspace,
+          env: { ...process.env, ...options.env, TEST_SID: options.sessionId },
+          stdio: ['pipe', 'pipe', 'pipe'],
+        })
+      }
+      return spawn(process.execPath, ['-e', FAKE_CHILD], {
+        cwd: options.cwd,
+        env: { ...process.env, ...options.env },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      })
+    })
+    const cookie = await signIn(r)
+    const postHeaders = { cookie, origin: r.origin, 'content-type': 'application/json' }
+
+    // Rejects invalid option injection and temporary+ssh_host combinations
+    expect(
+      (
+        await fetch(`${r.base}/api/sessions`, {
+          method: 'POST',
+          headers: postHeaders,
+          body: JSON.stringify({ ssh_host: '-oProxyCommand=evil' }),
+        })
+      ).status,
+    ).toBe(400)
+    expect(
+      (
+        await fetch(`${r.base}/api/sessions`, {
+          method: 'POST',
+          headers: postHeaders,
+          body: JSON.stringify({ ssh_host: 'orb', temporary: true }),
+        })
+      ).status,
+    ).toBe(400)
+
+    // Create SSH session
+    const createRes = await fetch(`${r.base}/api/sessions`, {
+      method: 'POST',
+      headers: postHeaders,
+      body: JSON.stringify({ ssh_host: 'orb', cwd: '~/app' }),
+    })
+    expect(createRes.status).toBe(200)
+    const created = (await createRes.json()) as { session_id: string; work_dir: string; ssh_host?: string }
+    expect(created.ssh_host).toBe('orb')
+    expect(created.work_dir).toBe('~/app')
+    expect(r.spawned[0]?.sshHost).toBe('orb')
+
+    const sid = created.session_id
+    const ws = new WebSocket(`${r.base.replace('http', 'ws')}/api/sessions/${sid}/ws`, {
+      headers: { cookie, origin: r.origin },
+    } as unknown as string[])
+
+    const received: Record<string, unknown>[] = []
+    await new Promise<void>((resolve, reject) => {
+      ws.addEventListener('open', () => {
+        ws.send(
+          JSON.stringify({
+            type: 'user',
+            uuid: 'u-ssh-1',
+            message: { role: 'user', content: [{ type: 'text', text: 'uname -a' }] },
+          }),
+        )
+      })
+      ws.addEventListener('message', ev => {
+        const parsed = JSON.parse(String(ev.data)) as Record<string, unknown>
+        received.push(parsed)
+        if (parsed.type === 'result') resolve()
+      })
+      ws.addEventListener('error', reject)
+    })
+
+    expect(received.some(m => m.type === 'result' && m.result === 'remote:uname -a')).toBe(true)
+
+    // Remote @ file autocomplete delegates to ssh_file_suggestions control_request
+    const filesRes = await fetch(`${r.base}/api/files/${sid}/list?q=remoteOnly`, { headers: { cookie } })
+    expect(filesRes.status).toBe(200)
+    expect(await filesRes.json()).toEqual({ files: ['src/remoteOnly.ts'] })
+
+    // Local filesystem isolation: /open returns 404 and local workspace files cannot be read through SSH session
+    const localSecret = join(r.workspace, 'local-only.txt')
+    writeFileSync(localSecret, 'DO_NOT_LEAK')
+    const openRes = await fetch(`${r.base}/api/sessions/${sid}/open`, {
+      method: 'POST',
+      headers: postHeaders,
+      body: JSON.stringify({ path: localSecret }),
+    })
+    expect(openRes.status).toBe(404)
+    const readLocalRes = await fetch(`${r.base}/api/files/${sid}?path=${encodeURIComponent(localSecret)}`, {
+      headers: { cookie },
+    })
+    expect(readLocalRes.status).toBe(404)
+
+    ws.close()
+
+    // Sidebar and history mirror reflect sshHost and remote cwd
+    const sidebar = (await (await fetch(`${r.base}/api/sidebar?limit=20`, { headers: { cookie } })).json()) as {
+      sessions: { id: string; title: string; cwd?: string; sshHost?: string }[]
+    }
+    const row = sidebar.sessions.find(s => s.id === sid)
+    expect(row).toMatchObject({
+      id: sid,
+      title: 'uname -a',
+      cwd: '/srv/remote-app',
+      sshHost: 'orb',
+    })
+
+    const hist = (await (await fetch(`${r.base}/api/history/${sid}/messages?limit=50`, { headers: { cookie } })).json()) as {
+      total: number
+      cwd?: string
+      ssh_host?: string
+    }
+    expect(hist).toMatchObject({
+      cwd: '/srv/remote-app',
+      ssh_host: 'orb',
+    })
+    expect(hist.total).toBeGreaterThanOrEqual(2)
+
+    // Stop live process, then resume WITHOUT passing ssh_host — server auto-recovers stored ssh_host ('orb')!
+    await fetch(`${r.base}/api/sessions/${sid}`, { method: 'DELETE', headers: { cookie, origin: r.origin } })
+    const resumeRes = await fetch(`${r.base}/api/sessions`, {
+      method: 'POST',
+      headers: postHeaders,
+      body: JSON.stringify({ resume: sid }),
+    })
+    expect(resumeRes.status).toBe(200)
+    expect(await resumeRes.json()).toMatchObject({
+      session_id: sid,
+      ssh_host: 'orb',
+      work_dir: '/srv/remote-app',
+    })
+    expect(r.spawned[1]?.sshHost).toBe('orb')
+    expect(r.spawned[1]?.resume).toBe(true)
+
+    // DELETE ?transcript=1 removes both the SSH mirror transcript and session_ssh metadata
+    const delRes = await fetch(`${r.base}/api/sessions/${sid}?transcript=1`, {
+      method: 'DELETE',
+      headers: { cookie, origin: r.origin },
+    })
+    expect(delRes.status).toBe(204)
+    expect((await fetch(`${r.base}/api/history/${sid}/messages?limit=50`, { headers: { cookie } })).status).toBe(404)
+  })
+})

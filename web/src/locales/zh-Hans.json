@@ -852,5 +852,17 @@
   "cmdOutputStyleCurrent": "当前",
   "cmdColDescription": "说明",
   "cmdReloadedTitle": "已重载扩展",
-  "cmdReloadedSkillsTitle": "已重载技能"
+  "cmdReloadedSkillsTitle": "已重载技能",
+  "envThisComputer": "此电脑",
+  "envThisComputerHint": "在本机运行",
+  "envSshHost": "SSH 主机",
+  "envSshConfigSection": "SSH 配置",
+  "envSearchHosts": "搜索主机…",
+  "envConnectSshHost": "连接到 SSH 主机…",
+  "envNoSshHosts": "未在 ~/.ssh/config 中找到主机",
+  "envCustomHostPh": "user@hostname 或主机别名",
+  "envRemoteDir": "远端目录",
+  "envRemoteDirPh": "远端路径（如 ~/projects 或 /srv/app）",
+  "envRemoteHomeHint": "默认目录（远端 ~ 主目录）",
+  "tipSshHost": "SSH 主机"
 }

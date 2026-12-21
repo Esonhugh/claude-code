@@ -1,9 +1,17 @@
 import { type ChildProcess, spawn } from 'child_process'
 import { isInBundledMode } from '../../utils/bundledMode.js'
+import {
+  type CreateSSHSessionFn,
+  type SSHReadyInfo,
+  spawnSSHSessionBridge,
+} from '../../web/sshSessionBridge.js'
 
 export type SpawnSessionOptions = {
   sessionId: string
   cwd: string
+  /** SSH host alias or `user@host` when running via `claude ssh` (#1780). */
+  sshHost?: string
+  onSSHReady?: (info: SSHReadyInfo) => void
   permissionMode?: string
   model?: string
   /** `--effort` (low, medium, high, xhigh, max). */
@@ -66,12 +74,16 @@ export class DangerousBackend {
       mcpAppsHost?: boolean
       /** More flags every session starts with (`claude web`'s plugin and settings flags). */
       sessionArgs?: string[]
+      /** Optional override for `createSSHSession` (tests). */
+      createSSHSessionFn?: CreateSSHSessionFn
     } = {},
   ) {}
 
   spawn({
     sessionId,
     cwd,
+    sshHost,
+    onSSHReady,
     permissionMode,
     model,
     effort,
@@ -83,6 +95,31 @@ export class DangerousBackend {
     env: extraEnv,
     settings,
   }: SpawnSessionOptions): ChildProcess {
+    if (sshHost) {
+      return spawnSSHSessionBridge({
+        sshHost,
+        sessionId,
+        ...(cwd ? { cwd } : {}),
+        localVersion: MACRO.VERSION,
+        permissionMode,
+        model,
+        effort,
+        autoCompactWindow,
+        resume,
+        channels,
+        systemPrompt,
+        appendSystemPrompt,
+        includePartialMessages: this.options.includePartialMessages,
+        includeHookEvents: this.options.includeHookEvents,
+        fileCheckpointing: this.options.fileCheckpointing,
+        emitSessionState: this.options.emitSessionState,
+        mcpAppsHost: this.options.mcpAppsHost,
+        sessionArgs: this.options.sessionArgs,
+        extraEnv,
+        createSessionFn: this.options.createSSHSessionFn,
+        onReady: onSSHReady,
+      })
+    }
     const [command, ...entry] = isInBundledMode()
       ? [process.execPath]
       : [process.execPath, process.argv[1]!]

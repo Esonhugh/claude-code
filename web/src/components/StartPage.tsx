@@ -1,5 +1,5 @@
-import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
-import { type Daybreak, listFolderFiles, loadSnippet } from '../api'
+import { type CSSProperties, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type Daybreak, listFolderFiles, listSSHHosts, loadSnippet, type SSHHostOption } from '../api'
 import type { SlashCommand } from '../commands'
 import { ext } from '../extApi'
 import { tilde } from '../files'
@@ -25,6 +25,248 @@ function greeting(t: T): string {
 }
 
 const folderName = (dir: string) => dir.split(/[\\/]/).filter(Boolean).at(-1) ?? dir
+
+export function isValidSSHTarget(raw: string): boolean {
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.length > 256 || trimmed.startsWith('-') || /\s/.test(trimmed)) return false
+  return /^[A-Za-z0-9._-]+(@[A-Za-z0-9._-]+)?$/.test(trimmed)
+}
+
+export function formatSSHHostDetail(host: SSHHostOption): string {
+  const target = [
+    host.user ? `${host.user}@${host.hostName ?? host.sshHost}` : host.hostName,
+    host.port ? `:${host.port}` : '',
+  ]
+    .filter(Boolean)
+    .join('')
+  const parts: string[] = []
+  if (target && target !== host.name) parts.push(target)
+  if (host.startDirectory) parts.push(host.startDirectory)
+  return parts.join(' · ')
+}
+
+export function filterSSHHosts(hosts: SSHHostOption[], query: string): SSHHostOption[] {
+  const q = query.trim().toLowerCase()
+  if (!q) return hosts
+  return hosts.filter(h =>
+    [h.name, h.sshHost, h.hostName ?? '', h.user ?? '', h.startDirectory ?? ''].some(field =>
+      field.toLowerCase().includes(q),
+    ),
+  )
+}
+
+export function localFoldersForStart(
+  workspace: string | undefined,
+  history: HistoryEntry[],
+  tempRoot?: string,
+): string[] {
+  const isTemp = (dir?: string) => !!tempRoot && !!dir?.startsWith(tempRoot)
+  return [
+    ...new Set(
+      [workspace, ...history.filter(h => !h.sshHost).map(h => h.cwd)].filter(
+        (d): d is string => !!d && !isTemp(d),
+      ),
+    ),
+  ]
+}
+
+export function recentSessionsForStart(
+  history: HistoryEntry[],
+  options: StartOptions,
+  cwd: string | undefined,
+  tempRoot?: string,
+): HistoryEntry[] {
+  if (options.sshHost) {
+    const remoteDir = options.remoteCwd?.trim()
+    return history
+      .filter(h => h.sshHost === options.sshHost && (!remoteDir || (h.cwd ?? '') === remoteDir))
+      .slice(0, 3)
+  }
+  const isTemp = (dir?: string) => !!tempRoot && !!dir?.startsWith(tempRoot)
+  return history
+    .filter(h => !h.sshHost && (options.temporary ? isTemp(h.cwd) : (h.cwd ?? '') === (cwd ?? '')))
+    .slice(0, 3)
+}
+
+function ComputerIcon() {
+  return (
+    <svg className="env-ico" viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+      <rect x="2" y="2.5" width="12" height="8.5" rx="1.5" stroke="currentColor" strokeWidth="1.35" />
+      <path d="M5.5 13.5h5M8 11v2.5" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+    </svg>
+  )
+}
+
+function SSHHostIcon() {
+  return (
+    <svg className="env-ico" viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+      <rect x="1.75" y="2.5" width="12.5" height="11" rx="1.8" stroke="currentColor" strokeWidth="1.35" />
+      <path
+        d="M4.5 6.2L6.9 8L4.5 9.8M8.1 9.8h3.2"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
+function SearchIcon() {
+  return (
+    <svg className="env-ico" viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true">
+      <circle cx="7" cy="7" r="4.3" stroke="currentColor" strokeWidth="1.35" />
+      <path d="M10.3 10.3L13.5 13.5" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+    </svg>
+  )
+}
+
+function SSHHostFlyout({
+  t,
+  hosts,
+  selectedHost,
+  supported,
+  unsupportedReason,
+  onSelect,
+}: {
+  t: T
+  hosts: SSHHostOption[]
+  selectedHost?: string
+  supported: boolean
+  unsupportedReason?: string
+  onSelect: (sshHost: string, startDirectory?: string) => void
+}) {
+  const [hostQuery, setHostQuery] = useState('')
+  const [customOpen, setCustomOpen] = useState(false)
+  const [customValue, setCustomValue] = useState('')
+  const flyoutRef = useRef<HTMLDivElement>(null)
+  const [flyoutStyle, setFlyoutStyle] = useState<CSSProperties>()
+  const filtered = filterSSHHosts(hosts, hostQuery)
+
+  useLayoutEffect(() => {
+    const el = flyoutRef.current
+    if (!el || typeof window === 'undefined' || window.innerWidth <= 640) {
+      setFlyoutStyle(undefined)
+      return
+    }
+    const r = el.getBoundingClientRect()
+    const next: CSSProperties = {}
+    if (r.right > window.innerWidth - 8) {
+      next.left = 'auto'
+      next.right = 'calc(100% + 6px)'
+    }
+    if (r.bottom > window.innerHeight - 8) {
+      const shift = Math.min(r.top - 8, r.bottom - (window.innerHeight - 8))
+      if (shift > 0) next.top = `${-4 - shift}px`
+    }
+    setFlyoutStyle(Object.keys(next).length ? next : undefined)
+  }, [filtered.length, customOpen])
+
+  const submitCustom = (raw: string) => {
+    const trimmed = raw.trim()
+    if (!isValidSSHTarget(trimmed)) return false
+    const match = hosts.find(h => h.sshHost === trimmed || h.name === trimmed)
+    onSelect(match ? match.sshHost : trimmed, match?.startDirectory)
+    return true
+  }
+
+  return (
+    <div className="pop wl-ssh-flyout" ref={flyoutRef} style={flyoutStyle} role="menu" aria-label={t('envSshHost')}>
+      <div className="wl-ssh-search">
+        <SearchIcon />
+        <input
+          placeholder={t('envSearchHosts')}
+          aria-label={t('envSearchHosts')}
+          autoComplete="off"
+          autoFocus
+          value={hostQuery}
+          onChange={e => setHostQuery(e.target.value)}
+          onKeyDown={e => {
+            if (e.key !== 'Enter') return
+            const q = hostQuery.trim().toLowerCase()
+            if (!q) return
+            const exact = filtered.find(h => h.name.toLowerCase() === q || h.sshHost.toLowerCase() === q)
+            if (exact) {
+              onSelect(exact.sshHost, exact.startDirectory)
+              return
+            }
+            if (filtered.length === 1) {
+              onSelect(filtered[0]!.sshHost, filtered[0]!.startDirectory)
+              return
+            }
+            submitCustom(hostQuery)
+          }}
+        />
+      </div>
+      {!supported && unsupportedReason && <div className="wl-ssh-warn">{unsupportedReason}</div>}
+      <div className="wl-ssh-sec">{t('envSshConfigSection')}</div>
+      <div className="wl-ssh-list">
+        {filtered.length > 0 ? (
+          filtered.map(host => {
+            const detail = formatSSHHostDetail(host)
+            const checked = selectedHost === host.sshHost || selectedHost === host.name
+            return (
+              <button
+                type="button"
+                role="menuitemradio"
+                key={host.id}
+                aria-checked={checked}
+                className="wl-env-item"
+                onClick={() => onSelect(host.sshHost, host.startDirectory)}
+              >
+                <SSHHostIcon />
+                <span className="wl-env-lbl">
+                  <span>{host.name}</span>
+                  {detail && <small>{detail}</small>}
+                </span>
+                <span className="wl-env-mark" aria-hidden="true">
+                  {checked ? '✓' : ''}
+                </span>
+              </button>
+            )
+          })
+        ) : (
+          <div className="wl-ssh-empty">{t('envNoSshHosts')}</div>
+        )}
+      </div>
+      <div className="wl-ssh-foot">
+        {customOpen ? (
+          <input
+            className="wl-ssh-custom-in"
+            placeholder={t('envCustomHostPh')}
+            aria-label={t('envConnectSshHost')}
+            autoComplete="off"
+            autoFocus
+            value={customValue}
+            onChange={e => setCustomValue(e.target.value)}
+            onKeyDown={e => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                submitCustom(customValue)
+              } else if (e.key === 'Escape') {
+                e.stopPropagation()
+                setCustomOpen(false)
+              }
+            }}
+          />
+        ) : (
+          <button
+            type="button"
+            className="wl-env-item wl-ssh-connect"
+            onClick={() => {
+              if (hostQuery.trim() && submitCustom(hostQuery)) return
+              setCustomValue(hostQuery.trim())
+              setCustomOpen(true)
+            }}
+          >
+            <span className="mono">+</span>
+            <span className="wl-env-lbl">{t('envConnectSshHost')}</span>
+          </button>
+        )}
+      </div>
+    </div>
+  )
+}
 
 const snippetCache = new Map<string, string>()
 
@@ -74,10 +316,98 @@ export function mergeSkills(commands: SlashCommand[], skills: { name: string; de
   ]
 }
 
-/** The new-session page: greeting, big input, folder / mode / model, recent sessions. */
+function EnvironmentMenuBody({
+  t,
+  options,
+  setOptions,
+  hosts,
+  supported,
+  unsupportedReason,
+  onReload,
+  close,
+}: {
+  t: T
+  options: StartOptions
+  setOptions: (patch: Partial<StartOptions>) => void
+  hosts: SSHHostOption[]
+  supported: boolean
+  unsupportedReason?: string
+  onReload: () => void
+  close: () => void
+}) {
+  const [flyoutOpen, setFlyoutOpen] = useState(() => Boolean(options.sshHost))
+  useEffect(() => {
+    onReload()
+  }, [onReload])
+
+  return (
+    <>
+      <button
+        type="button"
+        role="menuitemradio"
+        aria-checked={!options.sshHost}
+        className="wl-env-item"
+        onMouseEnter={() => {
+          if (!options.sshHost) setFlyoutOpen(false)
+        }}
+        onClick={() => {
+          setOptions({ sshHost: undefined, remoteCwd: undefined })
+          close()
+        }}
+      >
+        <ComputerIcon />
+        <span className="wl-env-lbl">
+          <span>{t('envThisComputer')}</span>
+          <small>{t('envThisComputerHint')}</small>
+        </span>
+        <span className="wl-env-mark" aria-hidden="true">
+          {!options.sshHost ? '✓' : ''}
+        </span>
+      </button>
+      <hr />
+      <button
+        type="button"
+        role="menuitem"
+        aria-haspopup="menu"
+        aria-expanded={flyoutOpen}
+        className="wl-env-item"
+        onMouseEnter={() => setFlyoutOpen(true)}
+        onClick={() => setFlyoutOpen(true)}
+      >
+        <SSHHostIcon />
+        <span className="wl-env-lbl">
+          <span>{t('envSshHost')}</span>
+        </span>
+        <span className="wl-env-mark wl-env-chev" aria-hidden="true">
+          ›
+        </span>
+      </button>
+      {flyoutOpen && (
+        <SSHHostFlyout
+          t={t}
+          hosts={hosts}
+          selectedHost={options.sshHost}
+          supported={supported}
+          unsupportedReason={unsupportedReason}
+          onSelect={(sshHost, startDirectory) => {
+            setOptions({
+              sshHost,
+              remoteCwd: startDirectory,
+              temporary: false,
+            })
+            close()
+          }}
+        />
+      )}
+    </>
+  )
+}
+
+/** The new-session page: greeting, big input, environment / folder / mode / model, recent sessions. */
 export function StartPage({
   t,
   env,
+  local = true,
   options,
   setOptions,
   workspace,
@@ -104,6 +434,8 @@ export function StartPage({
 }: {
   t: T
   env: SessionEnv
+  /** Whether the session runs on the local machine (enables `~/.ssh/config` SSH Host picker). */
+  local?: boolean
   options: StartOptions
   setOptions: (patch: Partial<StartOptions>) => void
   workspace?: string
@@ -133,7 +465,28 @@ export function StartPage({
   signedOut?: boolean
 }) {
   const [query, setQuery] = useState('')
+  const [remoteDirQuery, setRemoteDirQuery] = useState('')
+  const [sshHosts, setSshHosts] = useState<SSHHostOption[]>([])
+  const [sshSupported, setSshSupported] = useState(true)
+  const [sshUnsupportedReason, setSshUnsupportedReason] = useState<string | undefined>()
   const folderInput = useRef<HTMLInputElement>(null)
+
+  const reloadSSHHosts = useCallback(() => {
+    if (!local || typeof fetch !== 'function') return
+    listSSHHosts().then(
+      res => {
+        setSshHosts(res.hosts)
+        setSshSupported(res.supported)
+        setSshUnsupportedReason(res.unsupported_reason)
+      },
+      () => {},
+    )
+  }, [local])
+
+  useEffect(() => {
+    reloadSSHHosts()
+  }, [reloadSSHHosts])
+
   const openTyped = (close: () => void) => {
     const path = query.trim()
     if (!/^(\/|[A-Za-z]:[\\/])/.test(path)) return false
@@ -142,15 +495,17 @@ export function StartPage({
     close()
     return true
   }
-  const isTemp = (dir?: string) => !!tempRoot && !!dir?.startsWith(tempRoot)
-  const dirs = [
-    ...new Set([workspace, ...history.map(h => h.cwd)].filter((d): d is string => !!d && !isTemp(d))),
-  ]
+  const dirs = localFoldersForStart(workspace, history, tempRoot)
   const cwd = options.cwd ?? workspace
   const shown = dirs.filter(d => !query || d.toLowerCase().includes(query.toLowerCase())).slice(0, 12)
-  const recent = history
-    .filter(h => (options.temporary ? isTemp(h.cwd) : (h.cwd ?? '') === (cwd ?? '')))
-    .slice(0, 3)
+  const recent = recentSessionsForStart(history, options, cwd, tempRoot)
+  const selectedSSHHost = options.sshHost
+    ? sshHosts.find(h => h.sshHost === options.sshHost || h.name === options.sshHost)
+    : undefined
+  const activeRemoteDir = options.remoteCwd?.trim() || selectedSSHHost?.startDirectory || '~'
+  const recentRemoteDirs = options.sshHost
+    ? [...new Set(history.filter(h => h.sshHost === options.sshHost && h.cwd && h.cwd !== '~').map(h => h.cwd!))].slice(0, 8)
+    : []
   const name = env.account?.email?.split('@')[0]
   const snippets = useSnippets(recent.map(h => h.id))
   const greet = greeting(t)
@@ -200,9 +555,9 @@ export function StartPage({
           setFiles={setFiles}
           commands={palette}
           skills={skills.map(x => x.name)}
-          listFiles={options.temporary ? undefined : listFiles}
+          listFiles={options.temporary || options.sshHost ? undefined : listFiles}
           onShiftTab={() => setOptions({ mode: nextMode(options.mode, env.planMode) })}
-          history={options.temporary || !cwd ? undefined : { cwd }}
+          history={options.temporary || options.sshHost || !cwd ? undefined : { cwd }}
         />
         {error && (
           <div className="notice" role="alert">
@@ -210,93 +565,194 @@ export function StartPage({
           </div>
         )}
         <div className="wl-bar">
-          <FootMenu
-            menuClass="pop wl-pick"
-            fixed
-            button={
-              <>
-                <span className="mono">{options.temporary ? '◌' : '⌂'}</span>{' '}
-                <span>{options.temporary ? t('temporaryChats') : folderName(cwd ?? '')}</span>
-              </>
-            }
-          >
-            {close => (
-              <>
-                <input
-                  ref={folderInput}
-                  placeholder={t('searchOrOpenFolder')}
-                  aria-label={t('searchFolder')}
-                  autoComplete="off"
-                  value={query}
-                  autoFocus
-                  onChange={e => setQuery(e.target.value)}
-                  onKeyDown={e => {
-                    // An absolute path opens that folder.
-                    if (e.key === 'Enter') openTyped(close)
-                  }}
-                />
-                {tempRoot && (
-                  <button
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={!!options.temporary}
-                    onClick={() => {
-                      setOptions({ cwd: undefined, temporary: true })
-                      close()
-                    }}
-                  >
-                    <span className="mono">◌</span>
-                    <span>
-                      {t('temporaryChats')}
-                      <small>{t('noFolderHint')}</small>
-                    </span>
-                  </button>
+          <span className="wl-bar-left">
+            {local && (
+              <FootMenu
+                menuClass="pop wl-pick wl-env-pick"
+                fixed
+                label={options.sshHost ? t('envSshHost') : t('envThisComputer')}
+                button={
+                  options.sshHost ? (
+                    <>
+                      <SSHHostIcon /> <span>{selectedSSHHost?.name ?? options.sshHost}</span>
+                    </>
+                  ) : (
+                    <>
+                      <ComputerIcon /> <span>{t('envThisComputer')}</span>
+                    </>
+                  )
+                }
+              >
+                {close => (
+                  <EnvironmentMenuBody
+                    t={t}
+                    options={options}
+                    setOptions={setOptions}
+                    hosts={sshHosts}
+                    supported={sshSupported}
+                    unsupportedReason={sshUnsupportedReason}
+                    onReload={reloadSSHHosts}
+                    close={close}
+                  />
                 )}
-                {shown.map(dir => (
-                  <button
-                    type="button"
-                    role="menuitemradio"
-                    key={dir}
-                    aria-checked={!options.temporary && dir === cwd}
-                    onClick={() => {
-                      setOptions({ cwd: dir, temporary: false })
-                      close()
-                    }}
-                  >
-                    <span className="mono">⌂</span>
-                    <span>
-                      {folderName(dir)}
-                      <small>{tilde(dir)}</small>
-                    </span>
-                  </button>
-                ))}
-                <hr />
-                <button
-                  type="button"
-                  data-open-folder
-                  onClick={() => {
-                    if (openTyped(close)) return
-                    if (canPickDirectory()) {
-                      void pickDirectory(cwd).then(dir => {
-                        if (!dir) return
-                        setOptions({ cwd: dir, temporary: false })
-                        setQuery('')
-                        close()
-                      })
-                      return
-                    }
-                    folderInput.current?.focus()
-                  }}
-                >
-                  <span className="mono">+</span>
-                  <span>
-                    {t('openFolder')}
-                    <small>{t('openFolderHint')}</small>
-                  </span>
-                </button>
-              </>
+              </FootMenu>
             )}
-          </FootMenu>
+            {options.sshHost ? (
+              <FootMenu
+                menuClass="pop wl-pick"
+                fixed
+                label={t('envRemoteDir')}
+                button={
+                  <>
+                    <span className="mono">⌂</span> <span>{activeRemoteDir}</span>
+                  </>
+                }
+              >
+                {close => (
+                  <>
+                    <input
+                      placeholder={t('envRemoteDirPh')}
+                      aria-label={t('envRemoteDir')}
+                      autoComplete="off"
+                      value={remoteDirQuery}
+                      autoFocus
+                      onChange={e => setRemoteDirQuery(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.key !== 'Enter') return
+                        const path = remoteDirQuery.trim()
+                        setOptions({ remoteCwd: path || undefined })
+                        setRemoteDirQuery('')
+                        close()
+                      }}
+                    />
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={!options.remoteCwd?.trim()}
+                      onClick={() => {
+                        setOptions({ remoteCwd: undefined })
+                        setRemoteDirQuery('')
+                        close()
+                      }}
+                    >
+                      <span className="mono">⌂</span>
+                      <span>
+                        {selectedSSHHost?.startDirectory ?? '~'}
+                        <small>{t('envRemoteHomeHint')}</small>
+                      </span>
+                    </button>
+                    {recentRemoteDirs.map(dir => (
+                      <button
+                        type="button"
+                        role="menuitemradio"
+                        key={dir}
+                        aria-checked={options.remoteCwd?.trim() === dir}
+                        onClick={() => {
+                          setOptions({ remoteCwd: dir })
+                          setRemoteDirQuery('')
+                          close()
+                        }}
+                      >
+                        <span className="mono">⌂</span>
+                        <span>
+                          {folderName(dir)}
+                          <small>{dir}</small>
+                        </span>
+                      </button>
+                    ))}
+                  </>
+                )}
+              </FootMenu>
+            ) : (
+              <FootMenu
+                menuClass="pop wl-pick"
+                fixed
+                button={
+                  <>
+                    <span className="mono">{options.temporary ? '◌' : '⌂'}</span>{' '}
+                    <span>{options.temporary ? t('temporaryChats') : folderName(cwd ?? '')}</span>
+                  </>
+                }
+              >
+                {close => (
+                  <>
+                    <input
+                      ref={folderInput}
+                      placeholder={t('searchOrOpenFolder')}
+                      aria-label={t('searchFolder')}
+                      autoComplete="off"
+                      value={query}
+                      autoFocus
+                      onChange={e => setQuery(e.target.value)}
+                      onKeyDown={e => {
+                        // An absolute path opens that folder.
+                        if (e.key === 'Enter') openTyped(close)
+                      }}
+                    />
+                    {tempRoot && (
+                      <button
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={!!options.temporary}
+                        onClick={() => {
+                          setOptions({ cwd: undefined, temporary: true })
+                          close()
+                        }}
+                      >
+                        <span className="mono">◌</span>
+                        <span>
+                          {t('temporaryChats')}
+                          <small>{t('noFolderHint')}</small>
+                        </span>
+                      </button>
+                    )}
+                    {shown.map(dir => (
+                      <button
+                        type="button"
+                        role="menuitemradio"
+                        key={dir}
+                        aria-checked={!options.temporary && dir === cwd}
+                        onClick={() => {
+                          setOptions({ cwd: dir, temporary: false })
+                          close()
+                        }}
+                      >
+                        <span className="mono">⌂</span>
+                        <span>
+                          {folderName(dir)}
+                          <small>{tilde(dir)}</small>
+                        </span>
+                      </button>
+                    ))}
+                    <hr />
+                    <button
+                      type="button"
+                      data-open-folder
+                      onClick={() => {
+                        if (openTyped(close)) return
+                        if (canPickDirectory()) {
+                          void pickDirectory(cwd).then(dir => {
+                            if (!dir) return
+                            setOptions({ cwd: dir, temporary: false })
+                            setQuery('')
+                            close()
+                          })
+                          return
+                        }
+                        folderInput.current?.focus()
+                      }}
+                    >
+                      <span className="mono">+</span>
+                      <span>
+                        {t('openFolder')}
+                        <small>{t('openFolderHint')}</small>
+                      </span>
+                    </button>
+                  </>
+                )}
+              </FootMenu>
+            )}
+          </span>
           <span className="wl-bar-right">
             <FootMenu
               menuClass="pop wl-pick wl-profiles"
@@ -399,7 +855,15 @@ export function StartPage({
         </div>
         <div className="wl-recent">
           <div className="rh">
-            <span>{options.temporary ? t('recentTemporary') : t('recentIn', { path: tilde(cwd ?? '') })}</span>
+            <span>
+              {options.sshHost
+                ? t('recentIn', {
+                    path: `SSH · ${selectedSSHHost?.name ?? options.sshHost}${options.remoteCwd?.trim() ? `:${options.remoteCwd.trim()}` : ''}`,
+                  })
+                : options.temporary
+                  ? t('recentTemporary')
+                  : t('recentIn', { path: tilde(cwd ?? '') })}
+            </span>
             <button type="button" onClick={onViewAll}>
               {t('viewAll')}
             </button>

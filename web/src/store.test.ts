@@ -58,6 +58,22 @@ describe('groupSidebar', () => {
     // A moved session belongs to its project; search still finds it.
     expect(groupSidebar(entries, { filter: 'bet' }).folders[0]!.entries.map(e => e.id)).toEqual(['b'])
   })
+
+  it('isolates SSH sessions under SSH · <host> groups without colliding with local folders or tempRoot', () => {
+    const entries = [
+      { id: 'loc', title: 'Local App', cwd: '/srv/app', lastModified: 2 },
+      { id: 'rem-1', title: 'Remote App', cwd: '/srv/app', sshHost: 'orb', lastModified: 8 },
+      { id: 'rem-tmp', title: 'Remote Temp Path', cwd: '/tmp/web-temp/chat-1', sshHost: 'orb', lastModified: 6 },
+    ]
+    const groups = groupSidebar(entries, { tempRoot: '/tmp/web-temp', folders: { '/srv/app': 100 } })
+    expect(groups.temporary).toEqual([])
+    // Local /srv/app uses folders['/srv/app'] = 100; SSH · orb uses only its own sessions' timestamps (8).
+    expect(groups.folders.map(g => ({ cwd: g.cwd, name: g.name, sshHost: g.sshHost, ids: g.entries.map(e => e.id) }))).toEqual([
+      { cwd: '/srv/app', name: 'app', sshHost: undefined, ids: ['loc'] },
+      { cwd: 'ssh:orb', name: 'SSH · orb', sshHost: 'orb', ids: ['rem-1', 'rem-tmp'] },
+    ])
+    expect(groupSidebar(entries, { filter: 'orb' }).folders.map(g => g.name)).toEqual(['SSH · orb'])
+  })
 })
 
 describe('appReducer', () => {

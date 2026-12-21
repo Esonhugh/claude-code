@@ -483,7 +483,9 @@ export function App() {
   const previewing = !!preview && preview.sessionId === view
   const since = useTurnStart(chat?.busy, view)
 
-  const historyCwd = view ? state.history.find(h => h.id === view)?.cwd : undefined
+  const historyEntry = view ? state.history.find(h => h.id === view) : undefined
+  const historyCwd = historyEntry?.cwd
+  const chatSshHost = chat?.sshHost ?? historyEntry?.sshHost
   const chatCwd = chat?.cwd ?? chat?.workDir ?? project?.cwd ?? historyCwd
   const openFile = useCallback(
     (path: string) => {
@@ -1099,6 +1101,7 @@ export function App() {
       messages: page.messages,
       start: page.start,
       workDir: page.cwd,
+      sshHost: page.ssh_host,
       prepend: before !== undefined,
       rewindPoints: page.rewindPoints,
       settings: page.settings,
@@ -1134,7 +1137,7 @@ export function App() {
   }
   const loadSession = async (entry: HistoryEntry) => {
     if (stateRef.current.chats[entry.id]) return reclaim(entry.id)
-    dispatch({ type: 'mode', id: entry.id, mode: 'readonly', workDir: entry.cwd })
+    dispatch({ type: 'mode', id: entry.id, mode: 'readonly', workDir: entry.cwd, sshHost: entry.sshHost })
     const findLive = async () => (await listRunning().catch(() => [])).find(r => r.id === entry.id)
     for (let wait = 200; ; wait *= 2) {
       try {
@@ -1153,7 +1156,14 @@ export function App() {
           }
           // Still running with nothing to read (a worker fed only peer prompts never writes a
           // visible turn): open it empty and attach below rather than report it missing.
-          dispatch({ type: 'loaded', id: entry.id, messages: [], start: 0, workDir: live.work_dir })
+          dispatch({
+            type: 'loaded',
+            id: entry.id,
+            messages: [],
+            start: 0,
+            workDir: live.work_dir,
+            sshHost: live.ssh_host ?? entry.sshHost,
+          })
           break
         }
         dispatch({
@@ -1166,9 +1176,22 @@ export function App() {
     }
     // A session still running with no tab attached is picked up directly.
     const live = await findLive()
-    if (live?.attached) dispatch({ type: 'mode', id: entry.id, mode: 'elsewhere', workDir: live.work_dir })
-    else if (live) {
-      dispatch({ type: 'mode', id: entry.id, mode: 'connecting', workDir: live.work_dir })
+    if (live?.attached) {
+      dispatch({
+        type: 'mode',
+        id: entry.id,
+        mode: 'elsewhere',
+        workDir: live.work_dir,
+        sshHost: live.ssh_host ?? entry.sshHost,
+      })
+    } else if (live) {
+      dispatch({
+        type: 'mode',
+        id: entry.id,
+        mode: 'connecting',
+        workDir: live.work_dir,
+        sshHost: live.ssh_host ?? entry.sshHost,
+      })
       await attach(entry.id).catch(() => {})
     }
   }
@@ -1179,7 +1202,7 @@ export function App() {
     const live = (await listRunning().catch(() => undefined))?.find(r => r.id === id)
     if (live?.attached || stateRef.current.chats[id]?.mode !== 'elsewhere') return
     if (live) {
-      dispatch({ type: 'mode', id, mode: 'connecting', workDir: live.work_dir })
+      dispatch({ type: 'mode', id, mode: 'connecting', workDir: live.work_dir, sshHost: live.ssh_host })
       await attach(id).catch(() => {})
     } else dispatch({ type: 'mode', id, mode: 'readonly' })
   }
@@ -1344,9 +1367,11 @@ export function App() {
       const spawned = !running && !owner
       if (owner) await openCoordinator(owner.id)
       else {
+        const resumeSshHost = current.sshHost ?? entry?.sshHost
         await createSession({
           resume: id,
-          cwd: current.workDir ?? entry?.cwd,
+          cwd: current.cwd ?? current.workDir ?? entry?.cwd,
+          ...(resumeSshHost && { ssh_host: resumeSshHost }),
           ...(current.permissionMode && { permission_mode: current.permissionMode }),
           // The picker's own value (`sonnet`, not its id), so the new process lists no extra row for it.
           ...(spawned && carry && current.model && { model: modelOption(current.model, current.models)?.value ?? current.model }),
@@ -1498,7 +1523,11 @@ export function App() {
           ...(current.effort && { effort: current.effort }),
         },
       })
-      newChat({ cwd: current.workDir })
+      newChat(
+        current.sshHost
+          ? { sshHost: current.sshHost, remoteCwd: current.cwd ?? current.workDir }
+          : { cwd: current.workDir },
+      )
       return true
     }
     if ('menu' in native) {
@@ -1609,12 +1638,16 @@ export function App() {
     if (!pending.length && openNative(text, '')) return
     const target = beginNavigation()
     const current = () => navigation.current === target
-    const { cwd, mode, model, temporary, effort, contextWindow, profileId } = state.start
+    const { cwd, sshHost, remoteCwd, mode, model, temporary, effort, contextWindow, profileId } = state.start
     setTrustDir(undefined)
     let createdId: string | undefined
     try {
       const created = await createSession({
-        ...(temporary ? { temporary: true } : cwd && { cwd, ...(trust && { trust }) }),
+        ...(sshHost
+          ? { ssh_host: sshHost, ...(remoteCwd?.trim() && { cwd: remoteCwd.trim() }) }
+          : temporary
+            ? { temporary: true }
+            : cwd && { cwd, ...(trust && { trust }) }),
         ...(mode !== 'default' && { permission_mode: mode }),
         ...(model && { model }),
         ...(profileId && { profile_id: profileId }),
@@ -1639,6 +1672,7 @@ export function App() {
         type: 'created',
         id,
         workDir: created.work_dir,
+        sshHost: created.ssh_host ?? sshHost,
         title: (text || pending[0]!.name).split('\n')[0]!.slice(0, 80),
         start: state.start,
         runs: startModel,
@@ -1981,12 +2015,22 @@ export function App() {
     )
   }
 
-  function newChat({ cwd, temporary = false }: { cwd?: string; temporary?: boolean } = {}) {
+  function newChat({
+    cwd,
+    sshHost,
+    remoteCwd,
+    temporary = false,
+  }: {
+    cwd?: string
+    sshHost?: string
+    remoteCwd?: string
+    temporary?: boolean
+  } = {}) {
     beginNavigation()
     setProjectId(undefined)
     setStartError(undefined)
     setSidebarOpen(false)
-    dispatch({ type: 'startOptions', patch: { cwd, temporary } })
+    dispatch({ type: 'startOptions', patch: { cwd, sshHost, remoteCwd, temporary } })
     dispatch({ type: 'view', id: null })
   }
 
@@ -2241,11 +2285,14 @@ export function App() {
   }, [view, planned, live, itemCount, chat?.busy, statusRequest])
   const derivedTodos = useMemo(() => currentTodos(chatItems ?? []), [chatItems])
   const todos = taskList?.view === view ? taskList.todos : derivedTodos
-  // The session's folder for the shared ↑ history; a temporary chat has none.
+  // The session's folder for the shared ↑ history; a temporary or remote SSH chat has none on this host.
   const historyDir = chat?.workDir ?? chat?.cwd
   const historyScope = useMemo(
-    () => (view && historyDir && !(info.tempRoot && historyDir.startsWith(info.tempRoot)) ? { cwd: historyDir, sessionId: view } : undefined),
-    [view, historyDir, info.tempRoot],
+    () =>
+      view && historyDir && !chatSshHost && !(info.tempRoot && historyDir.startsWith(info.tempRoot))
+        ? { cwd: historyDir, sessionId: view }
+        : undefined,
+    [view, historyDir, chatSshHost, info.tempRoot],
   )
   const chatTasks = chat?.tasks
   const team = useMemo(() => (chatTasks && chatItems ? buildTeam(chatTasks, chatItems) : undefined), [chatTasks, chatItems])
@@ -2349,6 +2396,7 @@ export function App() {
     <StartPage
       t={t}
       env={env}
+      local={info.local}
       options={state.start}
       setOptions={patch => dispatch({ type: 'startOptions', patch })}
       workspace={info.workspace}
@@ -2382,7 +2430,14 @@ export function App() {
               <span className={`dot ${chat.busy ? 'running' : chat.mode === 'live' ? 'completed' : 'idle'}`} />
               {statusText}
             </span>
-            {info.local ? (
+            {chatSshHost ? (
+              <span
+                className="chip mono ssh-chip"
+                title={`${t('tipSshHost')}: ${chatSshHost}${chatCwd ? ` (${chatCwd})` : ''}`}
+              >
+                {`SSH · ${chatSshHost}${chatCwd ? `:${chatCwd}` : ''}`}
+              </span>
+            ) : info.local ? (
               <button
                 type="button"
                 className="chip mono cwd"
@@ -2880,7 +2935,11 @@ export function App() {
                 onClose={() => closeCanvas(preview.sessionId, 'file')}
                 files={chatFiles}
                 onOpen={openFile}
-                onOpenLocal={info.local ? reveal => openOnMachine(preview.sessionId, preview.path, reveal) : undefined}
+                onOpenLocal={
+                  info.local && !chatSshHost
+                    ? reveal => openOnMachine(preview.sessionId, preview.path, reveal)
+                    : undefined
+                }
                 image={preview.image}
                 onComment={signedOut ? undefined : text => void sendComment(preview.sessionId, text)}
               />
@@ -2969,7 +3028,7 @@ export function App() {
           tab={sideTab}
           tabRequest={sideTabReq}
           setTab={selectSideTab}
-          workspaceTreeSupported={info.workspaceTree}
+          workspaceTreeSupported={info.workspaceTree && !chatSshHost}
           previewOrigins={info.previewOrigins}
           fallbackCwd={historyCwd}
           sessionId={view}
