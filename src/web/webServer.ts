@@ -786,21 +786,54 @@ export function startWebServer(
   }
   const resolvedFolderTrust = () => config.folderTrust ?? defaultFolderTrust
 
+  function projectCwdForSession(id: string): string | undefined {
+    const coordProject = db()
+      .query('SELECT cwd, archived_at FROM projects WHERE coordinator_session_id = ?')
+      .get(id) as { cwd: string; archived_at: number | null } | null
+    const metaProject = db()
+      .query(
+        'SELECT p.cwd, p.archived_at FROM session_meta m JOIN projects p ON p.id = m.project_id WHERE m.session_id = ? AND m.archived_at IS NULL',
+      )
+      .get(id) as { cwd: string; archived_at: number | null } | null
+    const raw =
+      coordProject && coordProject.archived_at === null
+        ? coordProject.cwd
+        : metaProject && metaProject.archived_at === null
+          ? metaProject.cwd
+          : undefined
+    return raw && isDirectory(raw) && treeRootTrusted(realOr(raw)) ? realOr(raw) : undefined
+  }
+
   async function sessionCwd(id: string): Promise<string | undefined> {
-    return sessionManager.get(id)?.workDir ?? (await transcriptFileScope(id)).cwd
+    const running = sessionManager.get(id)
+    return (
+      running?.workDir ??
+      (await transcriptFileScope(id)).cwd ??
+      (running ? sessionTreeRoots.get(running)?.root.path : (await confirmedTranscriptTreeRoot(id))?.path) ??
+      projectCwdForSession(id)
+    )
   }
 
   async function sessionFile(id: string, path: string): Promise<string | undefined> {
     if (!path) return undefined
     const running = sessionManager.get(id)
     const transcript = await transcriptFileScope(id)
-    const treeRoot = running ? sessionTreeRoots.get(running)?.root.path : undefined
-    const cwd = running?.workDir ?? transcript.cwd ?? treeRoot
+    const treeRoot = running
+      ? sessionTreeRoots.get(running)?.root.path
+      : (await confirmedTranscriptTreeRoot(id))?.path
+    const projectCwd = projectCwdForSession(id)
+    const cwd = running?.workDir ?? transcript.cwd ?? treeRoot ?? projectCwd
     const candidate = isAbsolute(path) ? path : cwd ? resolve(cwd, path) : undefined
     if (!candidate) return undefined
     const extraCwds = (transcript.cwds ?? []).filter(d => isDirectory(d) && treeRootTrusted(realOr(d)))
     return resolveAllowedFile(candidate, {
-      roots: [join(config.uploadsDir, id), ...(cwd ? [cwd] : []), ...(treeRoot ? [treeRoot] : []), ...extraCwds],
+      roots: [
+        join(config.uploadsDir, id),
+        ...(cwd ? [cwd] : []),
+        ...(treeRoot ? [treeRoot] : []),
+        ...(projectCwd ? [projectCwd] : []),
+        ...extraCwds,
+      ],
       files: transcript.files,
       configDir: config.configDir ?? getClaudeConfigHomeDir(),
     })

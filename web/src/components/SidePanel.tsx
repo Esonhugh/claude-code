@@ -658,6 +658,7 @@ export function SidePanel({
   setTab,
   workspaceTreeSupported,
   previewOrigins,
+  fallbackCwd,
   sessionId,
   chat,
   title,
@@ -692,6 +693,7 @@ export function SidePanel({
   setTab: (tab: SideTab) => void
   workspaceTreeSupported?: boolean
   previewOrigins?: readonly string[]
+  fallbackCwd?: string
   sessionId: string
   chat: SessionChat
   title: string
@@ -746,7 +748,8 @@ export function SidePanel({
     (requestedTab === 'workspace' && !workspaceTreeSupported) || (requestedTab.startsWith('mod:') && !modPane)
       ? 'status'
       : requestedTab
-  const chatCwd = chat.cwd ?? chat.workDir
+  const chatCwd = chat.cwd ?? chat.workDir ?? fallbackCwd
+  const startupCwd = chat.workDir ?? chat.cwd ?? fallbackCwd
   const files = useMemo(() => sessionFiles(chat.items, chatCwd).length, [chat.items, chatCwd])
   const agents = Object.keys(agentTasks(chat.tasks)).length
   const bg = useBackground(sessionId, chat.tasks, ['terminals', 'monitor', 'bg'].includes(baseTab), onRequest)
@@ -918,7 +921,7 @@ export function SidePanel({
           <WorkspaceFiles
             scope={{ kind: 'session', id: sessionId }}
             sessionMode={chat.mode}
-            cwd={chatCwd}
+            cwd={startupCwd}
             onOpenFile={onOpenFile}
             active={tab === 'workspace' && (compact ? open : desktopOpen)}
             t={t}

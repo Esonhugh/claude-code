@@ -161,11 +161,11 @@ export function createTerminalInputHandlers(
   getInput?: () => { value: string } | null,
 ) {
   let composing = false
-  let justComposed = false
+  let justComposedText: string | null = null
   let resetTimer: ReturnType<typeof setTimeout> | undefined
 
   const clearComposedGuard = () => {
-    justComposed = false
+    justComposedText = null
     if (resetTimer !== undefined) {
       clearTimeout(resetTimer)
       resetTimer = undefined
@@ -184,12 +184,15 @@ export function createTerminalInputHandlers(
     },
     onChange(e: ChangeEvent<HTMLTextAreaElement>) {
       if (composing) return
-      if (justComposed) {
-        e.currentTarget.value = ''
-        clearComposedGuard()
-        return
-      }
       const val = e.currentTarget.value
+      if (justComposedText !== null) {
+        const duplicate = val === justComposedText
+        clearComposedGuard()
+        if (duplicate) {
+          e.currentTarget.value = ''
+          return
+        }
+      }
       if (!val) return
       e.currentTarget.value = ''
       send(val)
@@ -203,7 +206,7 @@ export function createTerminalInputHandlers(
       const val = e.data || e.currentTarget.value
       e.currentTarget.value = ''
       if (val) {
-        justComposed = true
+        justComposedText = val
         resetTimer = setTimeout(clearComposedGuard, 0)
         send(val)
       }

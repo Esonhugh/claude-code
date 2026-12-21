@@ -587,7 +587,9 @@ export function ImageViewer({
       dims,
     }
     setResizing(handle)
-    stageRef.current?.setPointerCapture?.(e.pointerId)
+    try {
+      stageRef.current?.setPointerCapture?.(e.pointerId)
+    } catch {}
   }
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -619,7 +621,9 @@ export function ImageViewer({
     if (!cur.moved && Math.hypot(dx, dy) >= 4) {
       cur.moved = true
       justDraggedRef.current = true
-      e.currentTarget.setPointerCapture?.(e.pointerId)
+      try {
+        e.currentTarget.setPointerCapture?.(e.pointerId)
+      } catch {}
       setDragging(true)
     }
     if (cur.moved) {
@@ -632,7 +636,9 @@ export function ImageViewer({
     const cur = dragRef.current
     if (!cur || cur.pointerId !== e.pointerId) return
     if (cur.kind === 'resize' || cur.moved) {
-      e.currentTarget.releasePointerCapture?.(e.pointerId)
+      try {
+        e.currentTarget.releasePointerCapture?.(e.pointerId)
+      } catch {}
       setTimeout(() => {
         justDraggedRef.current = false
       }, 0)

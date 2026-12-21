@@ -165,6 +165,26 @@ describe('WebTerminal', () => {
     boxB.value = '/'
     hB.onChange({ currentTarget: boxB } as never)
     expect(sentB).toEqual(['~', '/'])
+
+    // Virtual keyboard (keyCode 229) committing a distinct character in the same tick after compositionend is not swallowed
+    const sentC: string[] = []
+    const boxC = { value: '' }
+    const hC = createTerminalInputHandlers(data => sentC.push(data), () => boxC)
+    hC.onCompositionStart()
+    hC.onCompositionEnd({ data: '好', currentTarget: boxC } as never)
+    hC.onKeyDown({
+      key: 'Unidentified',
+      keyCode: 229,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+      nativeEvent: { isComposing: false },
+      currentTarget: boxC,
+      preventDefault: () => {},
+    } as never)
+    boxC.value = '!'
+    hC.onChange({ currentTarget: boxC } as never)
+    expect(sentC).toEqual(['好', '!'])
   })
 
   it('sends special keys once and ignores keydown events while IME is composing (#1773)', async () => {

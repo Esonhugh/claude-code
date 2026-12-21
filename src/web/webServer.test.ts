@@ -2382,5 +2382,35 @@ describe('branch and background fork endpoint', () => {
       body: JSON.stringify({ path: join(c.r.workspace, '.env'), resolve_only: true }),
     })
     expect(deniedEnv.status).toBe(404)
+
+    // 5. Cold project session (before any coordinator turn/transcript exists) serves media on the very first open (#1770)
+    const projRes = await c.request('POST', '/api/projects', {
+      headers: [['origin', c.origin]],
+      body: JSON.stringify({ name: 'Media Project', cwd: c.r.workspace, trust: true }),
+    })
+    expect(projRes.status).toBe(201)
+    const proj = JSON.parse(projRes.body) as { id: string; coordinator_session_id: string | null }
+    // Even if coordinator has not written a transcript yet, bind a cold coordinator session id in projects DB
+    const coordRes = await c.request('POST', `/api/projects/${proj.id}/coordinator`, {
+      headers: [['origin', c.origin]],
+      body: '{}',
+    })
+    expect(coordRes.status).toBe(200)
+    const { session_id: coordSid } = JSON.parse(coordRes.body) as { session_id: string }
+    // Stop live process to simulate cold reopen of Desktop project before user sends any prompt
+    await c.request('DELETE', `/api/sessions/${coordSid}`, { headers: [['origin', c.origin]] })
+
+    const coldMedia = await c.request('GET', `/api/files/${coordSid}?path=${encodeURIComponent(mediaPath)}`, {
+      headers: [['range', 'bytes=0-15']],
+    })
+    expect(coldMedia.status).toBe(206)
+    expect(new Map(coldMedia.headers).get('content-length')).toBe('16')
+
+    const coldOpen = await c.request('POST', `/api/sessions/${coordSid}/open`, {
+      headers: [['origin', c.origin]],
+      body: JSON.stringify({ path: mediaPath, resolve_only: true }),
+    })
+    expect(coldOpen.status).toBe(200)
+    expect(JSON.parse(coldOpen.body).target).toBe(mediaPath)
   })
 })

@@ -184,7 +184,7 @@ export async function resolveAllowedFile(
   const configDir = await real(scope.configDir)
   // Not the rest of `web/`: server.json there holds the key that signs the sign-in cookie.
   const shared = configDir
-    ? await Promise.all(['uploads', 'temp'].map(name => real(join(configDir, 'web', name))))
+    ? await Promise.all(['uploads', 'temp', 'workspace'].map(name => real(join(configDir, 'web', name))))
     : []
   if (configDir && within(target, configDir) && !shared.some(dir => dir && within(target, dir))) {
     return undefined
@@ -218,6 +218,7 @@ export async function listWorkspaceFiles(
   const base = await real(root)
   if (!base) return []
   const configDir = await real(options.configDir)
+  const defaultWorkspace = configDir ? await real(join(configDir, 'web', 'workspace')) : undefined
   const needle = query.toLowerCase()
   const limit = options.limit ?? 30
   let budget = options.scanLimit ?? 20_000
@@ -226,7 +227,7 @@ export async function listWorkspaceFiles(
   while (queue.length && budget > 0) {
     const rel = queue.shift()!
     const dir = join(base, rel)
-    if (configDir && within(dir, configDir)) continue
+    if (configDir && within(dir, configDir) && (!defaultWorkspace || !within(dir, defaultWorkspace))) continue
     const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
     for (const e of entries.sort((a, b) => a.name.localeCompare(b.name))) {
       if (--budget <= 0) break

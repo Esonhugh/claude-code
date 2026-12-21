@@ -22,13 +22,16 @@ afterEach(() => {
 })
 
 describe('resolveAllowedFile', () => {
-  it('serves web uploads and temporary chats but not the cookie key or other credentials', async () => {
+  it('serves web uploads, temporary chats, and default web/workspace files, but not the cookie key or other credentials', async () => {
+    const { listWorkspaceFiles } = await import('./files.js')
     const home = join(root, 'home')
     const configDir = join(home, '.claude')
-    for (const dir of ['web/uploads/s1', 'web/temp/chat-1']) mkdirSync(join(configDir, dir), { recursive: true })
+    for (const dir of ['web/uploads/s1', 'web/temp/chat-1', 'web/workspace']) mkdirSync(join(configDir, dir), { recursive: true })
     const files = {
       upload: join(configDir, 'web/uploads/s1/a.txt'),
       temp: join(configDir, 'web/temp/chat-1/b.txt'),
+      workspaceMedia: join(configDir, 'web/workspace/demo.mp4'),
+      workspaceEnv: join(configDir, 'web/workspace/.env'),
       cookieKey: join(configDir, 'web/server.json'),
       globalConfig: join(home, '.claude.json'),
       backup: join(home, '.claude.json.backup'),
@@ -37,13 +40,15 @@ describe('resolveAllowedFile', () => {
       plain: join(home, 'notes.txt'),
     }
     for (const path of Object.values(files)) writeFileSync(path, 'x')
-    const scope = { roots: [home], files: [], configDir }
+    const scope = { roots: [home, join(configDir, 'web/workspace')], files: [], configDir }
     const allowed = Object.fromEntries(
       await Promise.all(Object.entries(files).map(async ([k, path]) => [k, (await resolveAllowedFile(path, scope)) !== undefined])),
     )
     expect(allowed).toEqual({
       upload: true,
       temp: true,
+      workspaceMedia: true,
+      workspaceEnv: false,
       cookieKey: false,
       globalConfig: false,
       backup: false,
@@ -51,6 +56,7 @@ describe('resolveAllowedFile', () => {
       sshKey: false,
       plain: true,
     })
+    expect(await listWorkspaceFiles(join(configDir, 'web/workspace'), '', { configDir })).toEqual(['demo.mp4'])
   })
 })
 

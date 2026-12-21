@@ -1501,7 +1501,7 @@ export function ProjectView({
                 <WorkspaceFiles
                   scope={workspaceTreeScope(project.id, uploadTo)}
                   sessionMode={chat.mode}
-                  cwd={chat.cwd ?? chat.workDir ?? project.cwd}
+                  cwd={project.cwd ?? chat.workDir ?? chat.cwd}
                   onOpenFile={onOpenFile}
                   active={workspaceSelected && (!compact || show === 'tasks')}
                   t={t}

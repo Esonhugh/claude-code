@@ -86,7 +86,7 @@ export type AppAction =
       settings?: SessionSettings
       sessionMode?: 'coordinator'
     }
-  | { type: 'mode'; id: string; mode: ChatMode }
+  | { type: 'mode'; id: string; mode: ChatMode; workDir?: string }
   | {
       type: 'created'
       id: string
@@ -207,7 +207,12 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         chats: {
           ...state.chats,
           // Without its socket nothing answers an approval; the server asks again on the next attach.
-          [action.id]: { ...chat, mode: action.mode, ...(action.mode !== 'live' && { approvals: [] }) },
+          [action.id]: {
+            ...chat,
+            mode: action.mode,
+            workDir: action.workDir ?? chat.workDir,
+            ...(action.mode !== 'live' && { approvals: [] }),
+          },
         },
         running:
           action.mode === 'live'
