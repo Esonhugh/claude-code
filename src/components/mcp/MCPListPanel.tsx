@@ -13,11 +13,16 @@ import { Byline } from '../design-system/Byline.js'
 import { Dialog } from '../design-system/Dialog.js'
 import { KeyboardShortcutHint } from '../design-system/KeyboardShortcutHint.js'
 import { McpParsingWarnings } from './McpParsingWarnings.js'
-import type { AgentMcpServerInfo, ServerInfo } from './types.js'
+import type {
+  AgentMcpServerInfo,
+  ServerInfo,
+  UnapprovedProjectServerInfo,
+} from './types.js'
 
 type Props = {
   servers: ServerInfo[]
   agentServers?: AgentMcpServerInfo[]
+  unapprovedProjectServers?: UnapprovedProjectServerInfo[]
   onSelectServer: (server: ServerInfo) => void
   onSelectAgentServer?: (agentServer: AgentMcpServerInfo) => void
   onComplete: (
@@ -29,7 +34,19 @@ type Props = {
 
 type SelectableItem =
   | { type: 'server'; server: ServerInfo }
+  | {
+      type: 'unapproved-project-server'
+      projectServer: UnapprovedProjectServerInfo
+    }
   | { type: 'agent-server'; agentServer: AgentMcpServerInfo }
+
+function getUnapprovedProjectServerGuidance(
+  approvalStatus: 'pending' | 'rejected',
+): string {
+  return approvalStatus === 'pending'
+    ? 'Restart `claude` in this project directory (accepting workspace trust if untrusted) and approve when prompted.'
+    : 'Run `claude mcp reset-project-choices` in this project directory (or remove from `disabledMcpjsonServers` in settings), then restart `claude`.'
+}
 
 // Define scope order for display (constant, outside component)
 // 'dynamic' (built-in) is rendered separately at the end
@@ -75,6 +92,7 @@ function groupServersByScope(
 export function MCPListPanel({
   servers,
   agentServers = [],
+  unapprovedProjectServers = [],
   onSelectServer,
   onSelectAgentServer,
   onComplete,
@@ -117,6 +135,14 @@ export function MCPListPanel({
     [serversByScope],
   )
 
+  const sortedUnapprovedProjectServers = React.useMemo(
+    () =>
+      [...unapprovedProjectServers].sort((a, b) =>
+        a.name.localeCompare(b.name),
+      ),
+    [unapprovedProjectServers],
+  )
+
   // Pre-compute dynamic heading for render
   const dynamicHeading = getScopeHeading('dynamic')
 
@@ -127,6 +153,14 @@ export function MCPListPanel({
       const scopeServers = serversByScope.get(scope) ?? []
       for (const server of scopeServers) {
         items.push({ type: 'server', server })
+      }
+      if (scope === 'project') {
+        for (const projectServer of sortedUnapprovedProjectServers) {
+          items.push({
+            type: 'unapproved-project-server',
+            projectServer,
+          })
+        }
       }
     }
     for (const server of claudeAiServers) {
@@ -145,6 +179,7 @@ export function MCPListPanel({
     return items
   }, [
     serversByScope,
+    sortedUnapprovedProjectServers,
     claudeAiServers,
     agentServers,
     codexAppsServers,
@@ -162,21 +197,43 @@ export function MCPListPanel({
     if (!item) return
     if (item.type === 'server') {
       onSelectServer(item.server)
+    } else if (item.type === 'unapproved-project-server') {
+      const statusLabel =
+        item.projectServer.approvalStatus === 'pending'
+          ? 'pending approval'
+          : 'rejected'
+      onComplete(
+        `Project MCP server "${item.projectServer.name}" is ${statusLabel}. ${getUnapprovedProjectServerGuidance(item.projectServer.approvalStatus)}`,
+      )
     } else if (item.type === 'agent-server' && onSelectAgentServer) {
       onSelectAgentServer(item.agentServer)
     }
-  }, [selectableItems, selectedIndex, onSelectServer, onSelectAgentServer])
+  }, [
+    selectableItems,
+    selectedIndex,
+    onSelectServer,
+    onSelectAgentServer,
+    onComplete,
+  ])
 
   // Use configurable keybindings for navigation and selection
   useKeybindings(
     {
       'confirm:previous': () =>
         setSelectedIndex(prev =>
-          prev === 0 ? selectableItems.length - 1 : prev - 1,
+          selectableItems.length === 0
+            ? 0
+            : prev === 0
+              ? selectableItems.length - 1
+              : prev - 1,
         ),
       'confirm:next': () =>
         setSelectedIndex(prev =>
-          prev === selectableItems.length - 1 ? 0 : prev + 1,
+          selectableItems.length === 0
+            ? 0
+            : prev === selectableItems.length - 1
+              ? 0
+              : prev + 1,
         ),
       'confirm:yes': handleSelect,
       'confirm:no': handleCancel,
@@ -191,6 +248,16 @@ export function MCPListPanel({
     )
   }
 
+  const getUnapprovedProjectServerIndex = (
+    projectServer: UnapprovedProjectServerInfo,
+  ): number => {
+    return selectableItems.findIndex(
+      item =>
+        item.type === 'unapproved-project-server' &&
+        item.projectServer === projectServer,
+    )
+  }
+
   const getAgentServerIndex = (agentServer: AgentMcpServerInfo): number => {
     return selectableItems.findIndex(
       item => item.type === 'agent-server' && item.agentServer === agentServer,
@@ -200,7 +267,11 @@ export function MCPListPanel({
   const debugMode = isDebugMode()
   const hasFailedClients = servers.some(s => s.client.type === 'failed')
 
-  if (servers.length === 0 && agentServers.length === 0) {
+  if (
+    servers.length === 0 &&
+    agentServers.length === 0 &&
+    sortedUnapprovedProjectServers.length === 0
+  ) {
     return null
   }
 
@@ -246,6 +317,31 @@ export function MCPListPanel({
     )
   }
 
+  const renderUnapprovedProjectServerItem = (
+    projectServer: UnapprovedProjectServerInfo,
+  ): React.ReactNode => {
+    const index = getUnapprovedProjectServerIndex(projectServer)
+    const isSelected = selectedIndex === index
+    const isPending = projectServer.approvalStatus === 'pending'
+    const statusIcon = isPending
+      ? color('warning', theme)('⏸')
+      : color('error', theme)(figures.cross)
+    const statusText = isPending ? 'pending approval' : 'rejected'
+
+    return (
+      <Box key={`unapproved-${projectServer.name}-${index}`}>
+        <Text color={isSelected ? 'suggestion' : undefined}>
+          {isSelected ? `${figures.pointer} ` : '  '}
+        </Text>
+        <Text color={isSelected ? 'suggestion' : undefined}>
+          {projectServer.name}
+        </Text>
+        <Text dimColor={!isSelected}> · {statusIcon} </Text>
+        <Text dimColor={!isSelected}>{statusText}</Text>
+      </Box>
+    )
+  }
+
   const renderAgentServerItem = (
     agentServer: AgentMcpServerInfo,
   ): React.ReactNode => {
@@ -270,7 +366,14 @@ export function MCPListPanel({
     )
   }
 
-  const totalServers = servers.length + agentServers.length
+  const totalServers =
+    servers.length + agentServers.length + sortedUnapprovedProjectServers.length
+  const hasPendingProjectServers = sortedUnapprovedProjectServers.some(
+    s => s.approvalStatus === 'pending',
+  )
+  const hasRejectedProjectServers = sortedUnapprovedProjectServers.some(
+    s => s.approvalStatus === 'rejected',
+  )
 
   return (
     <Box flexDirection="column">
@@ -285,8 +388,15 @@ export function MCPListPanel({
         <Box flexDirection="column">
           {/* Regular servers grouped by scope */}
           {SCOPE_ORDER.map(scope => {
-            const scopeServers = serversByScope.get(scope)
-            if (!scopeServers || scopeServers.length === 0) return null
+            const scopeServers = serversByScope.get(scope) ?? []
+            const unapprovedForScope =
+              scope === 'project' ? sortedUnapprovedProjectServers : []
+            if (
+              scopeServers.length === 0 &&
+              unapprovedForScope.length === 0
+            ) {
+              return null
+            }
             const heading = getScopeHeading(scope)
             return (
               <Box key={scope} flexDirection="column" marginBottom={1}>
@@ -295,6 +405,25 @@ export function MCPListPanel({
                   {heading.path && <Text dimColor> ({heading.path})</Text>}
                 </Box>
                 {scopeServers.map(server => renderServerItem(server))}
+                {unapprovedForScope.map(projectServer =>
+                  renderUnapprovedProjectServerItem(projectServer),
+                )}
+                {scope === 'project' && hasPendingProjectServers && (
+                  <Box paddingLeft={4}>
+                    <Text dimColor>
+                      ⏸ Pending approval:{' '}
+                      {getUnapprovedProjectServerGuidance('pending')}
+                    </Text>
+                  </Box>
+                )}
+                {scope === 'project' && hasRejectedProjectServers && (
+                  <Box paddingLeft={4}>
+                    <Text dimColor>
+                      {figures.cross} Rejected:{' '}
+                      {getUnapprovedProjectServerGuidance('rejected')}
+                    </Text>
+                  </Box>
+                )}
               </Box>
             )
           })}

@@ -348,7 +348,6 @@ import { validateUuid } from './utils/uuid.js'
 // Plugin startup checks are now handled non-blockingly in REPL.tsx
 
 import { registerMcpAddCommand } from 'src/commands/mcp/addCommand.js'
-import { registerMcpXaaIdpCommand } from 'src/commands/mcp/xaaIdpCommand.js'
 import { logPermissionContextForAnts } from 'src/services/internalLogging.js'
 import { fetchClaudeAIMcpConfigsIfEligible } from 'src/services/mcp/claudeai.js'
 import { clearServerCache } from 'src/services/mcp/client.js'
@@ -367,7 +366,6 @@ import {
   excludeResourcesByServer,
   mcpToolKey,
 } from 'src/services/mcp/utils.js'
-import { isXaaEnabled } from 'src/services/mcp/xaaIdpLogin.js'
 import { getRelevantTips } from 'src/services/tips/tipRegistry.js'
 import { logContextMetrics } from 'src/utils/api.js'
 import {
@@ -6000,10 +5998,6 @@ async function run(): Promise<CommanderCommand> {
 
   // Register the mcp add subcommand (extracted for testability)
   registerMcpAddCommand(mcp)
-
-  if (isXaaEnabled()) {
-    registerMcpXaaIdpCommand(mcp)
-  }
 
   mcp
     .command('remove <name>')

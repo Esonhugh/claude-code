@@ -519,10 +519,10 @@ export function resolvePluginMcpEnvironment(
         stdioConfig.command = resolveValue(stdioConfig.command)
       }
 
-      // Resolve args
-      if (stdioConfig.args) {
-        stdioConfig.args = stdioConfig.args.map(arg => resolveValue(arg))
-      }
+      // Resolve args (default to [] for .mcpb/.dxt manifests omitting args)
+      stdioConfig.args = Array.isArray(stdioConfig.args)
+        ? stdioConfig.args.map(arg => resolveValue(arg))
+        : []
 
       // Resolve environment variables and add CLAUDE_PLUGIN_ROOT / CLAUDE_PLUGIN_DATA
       const resolvedEnv: Record<string, string> = {

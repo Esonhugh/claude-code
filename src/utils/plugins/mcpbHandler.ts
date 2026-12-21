@@ -501,7 +501,15 @@ async function generateMcpConfig(
     throw error
   }
 
-  return mcpConfig as McpServerConfig
+  const normalizedConfig =
+    !('type' in mcpConfig && mcpConfig.type && mcpConfig.type !== 'stdio')
+      ? {
+          ...mcpConfig,
+          args: Array.isArray(mcpConfig.args) ? mcpConfig.args : [],
+        }
+      : mcpConfig
+
+  return normalizedConfig as McpServerConfig
 }
 
 /**

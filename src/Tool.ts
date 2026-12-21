@@ -629,6 +629,12 @@ export type Tool<
    */
   maxResultSizeChars: number
   /**
+   * True when `maxResultSizeChars` was explicitly declared via MCP tool
+   * metadata (`_meta['anthropic/maxResultSizeChars']`), allowing thresholds
+   * above `DEFAULT_MAX_RESULT_SIZE_CHARS` up to `MAX_MCP_RESULT_SIZE_CHARS_CEILING`.
+   */
+  maxResultSizeCharsExplicit?: boolean
+  /**
    * When true, enables strict mode for this tool, which causes the API to
    * more strictly adhere to tool instructions and parameter schemas.
    * Only applied when the tengu_tool_pear is enabled.
