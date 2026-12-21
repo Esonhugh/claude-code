@@ -90,7 +90,9 @@ async function getHighlighter(): Promise<HighlighterCore> {
 
 // Switching back to a session redraws its code blocks; highlighted ones come from here at once.
 const CACHE_SIZE = 500
+const CACHE_MAX_CHARS = 8_000_000
 const cache = new Map<string, string>()
+let cacheChars = 0
 
 /** The HTML `highlight` already made for this code, if any. */
 export function cachedHighlight(code: string, lang: string | null | undefined): string | undefined {
@@ -122,7 +124,15 @@ export async function highlight(
     lang: id,
     themes: { light: 'github-light', dark: 'github-dark' },
   })
-  if (cache.size >= CACHE_SIZE) cache.delete(cache.keys().next().value!)
-  cache.set(key, html)
+  const weight = key.length + html.length
+  if (weight <= CACHE_MAX_CHARS / 2) {
+    while (cache.size >= CACHE_SIZE || (cache.size > 0 && cacheChars + weight > CACHE_MAX_CHARS)) {
+      const [oldestKey, oldestHtml] = cache.entries().next().value!
+      cache.delete(oldestKey)
+      cacheChars -= oldestKey.length + oldestHtml.length
+    }
+    cache.set(key, html)
+    cacheChars += weight
+  }
   return html
 }

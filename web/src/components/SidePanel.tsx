@@ -2,7 +2,7 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { type AgentTask, isFinished } from '../agents'
 import { getPeers, getUsage, type Peer } from '../api'
 import { type Groups, usedPanes } from '../background'
-import { sessionFiles, tilde } from '../files'
+import { type SessionFile, sessionFiles, tilde } from '../files'
 import { type Block, isCompactPending, type ModelOption, type ModPane, type Todo } from '../protocol'
 import type { SessionChat } from '../store'
 import { selectedTmuxTool, tmuxCall, type TmuxSelection } from '../tmux'
@@ -523,16 +523,21 @@ const dirName = (path: string) => path.slice(0, Math.max(0, path.length - baseNa
 export function FilesPane({
   t,
   chat,
+  files: providedFiles,
   current,
   onOpen,
 }: {
   t: T
   chat: SessionChat
+  files?: SessionFile[]
   current?: string
   onOpen: (path: string) => void
 }) {
   const cwd = chat.cwd ?? chat.workDir
-  const files = useMemo(() => sessionFiles(chat.items, cwd), [chat.items, cwd])
+  const files = useMemo(
+    () => providedFiles ?? sessionFiles(chat.items, cwd),
+    [providedFiles, chat.items, cwd],
+  )
   if (!files.length) return <p className="note">{t('noFiles')}</p>
   return (
     <div className="filelist" style={{ maxHeight: 'none' }}>
@@ -682,6 +687,7 @@ export function SidePanel({
   onModCanvas,
   canvasMod,
   tmuxSelection,
+  sessionFileList,
   onCloseTmux,
   onClose,
 }: {
@@ -722,10 +728,14 @@ export function SidePanel({
   /** The pane shown on the canvas now, drawn there instead of here. */
   canvasMod?: string
   tmuxSelection?: TmuxSelection
+  sessionFileList?: SessionFile[]
   onCloseTmux: () => void
   onClose: () => void
 }) {
-  const tmux = selectedTmuxTool(sessionId, chat.items, tmuxSelection)
+  const tmux = useMemo(
+    () => selectedTmuxTool(sessionId, chat.items, tmuxSelection),
+    [sessionId, chat.items, tmuxSelection],
+  )
   const compact = useCompactDetailPanel()
   const [tabStateBySession, setTabStateBySession] = useState<Record<string, { opened: string[]; closed: string[] }>>({})
   const lastReqRef = useRef<{ sessionId: string; req: number }>({ sessionId, req: tabRequest ?? 0 })
@@ -750,7 +760,11 @@ export function SidePanel({
       : requestedTab
   const chatCwd = chat.cwd ?? chat.workDir ?? fallbackCwd
   const startupCwd = chat.workDir ?? chat.cwd ?? fallbackCwd
-  const files = useMemo(() => sessionFiles(chat.items, chatCwd).length, [chat.items, chatCwd])
+  const resolvedFiles = useMemo(
+    () => sessionFileList ?? sessionFiles(chat.items, chatCwd),
+    [sessionFileList, chat.items, chatCwd],
+  )
+  const files = resolvedFiles.length
   const agents = Object.keys(agentTasks(chat.tasks)).length
   const bg = useBackground(sessionId, chat.tasks, ['terminals', 'monitor', 'bg'].includes(baseTab), onRequest)
   const { terminals, monitors, background } = bg.groups
@@ -916,7 +930,7 @@ export function SidePanel({
             onCompact={onCompact}
           />
         )}
-        {tab === 'files' && <FilesPane t={t} chat={chat} current={currentFile} onOpen={onOpenFile} />}
+        {tab === 'files' && <FilesPane t={t} chat={chat} files={resolvedFiles} current={currentFile} onOpen={onOpenFile} />}
         {workspaceTreeSupported && workspaceOpen && (
           <WorkspaceFiles
             scope={{ kind: 'session', id: sessionId }}

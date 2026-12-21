@@ -43,6 +43,7 @@ import { listAllLiveSessions } from '../utils/udsClient.js'
 import { resolveSessionFilePath } from '../utils/sessionStoragePortable.js'
 import { defaultTreeWorkspace, identifyTreeRoot, listProjectTree, projectTreePath, projectTreeSupported, type TreeRoot } from './projectTree.js'
 import {
+  cleanupConvertedPdfs,
   convertToPdf,
   DEFAULT_UPLOAD_LIMITS,
   listWorkspaceFiles,
@@ -845,12 +846,29 @@ export function startWebServer(
 
   async function sessionFile(id: string, path: string): Promise<string | undefined> {
     if (!path) return undefined
+    const configDir = config.configDir ?? getClaudeConfigHomeDir()
     const running = sessionManager.get(id)
+    const liveTreeRoot = running ? sessionTreeRoots.get(running)?.root.path : undefined
+    const projectCwd = projectCwdForSession(id)
+    const fastCwd = running?.workDir ?? liveTreeRoot ?? projectCwd
+    if (fastCwd) {
+      const fastCandidate = isAbsolute(path) ? path : resolve(fastCwd, path)
+      const fastAllowed = await resolveAllowedFile(fastCandidate, {
+        roots: [
+          join(config.uploadsDir, id),
+          fastCwd,
+          ...(liveTreeRoot ? [liveTreeRoot] : []),
+          ...(projectCwd ? [projectCwd] : []),
+        ],
+        files: [],
+        configDir,
+      })
+      if (fastAllowed) return fastAllowed
+    }
     const transcript = await transcriptFileScope(id)
     const treeRoot = running
-      ? sessionTreeRoots.get(running)?.root.path
+      ? liveTreeRoot
       : (await confirmedTranscriptTreeRoot(id))?.path
-    const projectCwd = projectCwdForSession(id)
     const cwd = running?.workDir ?? transcript.cwd ?? treeRoot ?? projectCwd
     const candidate = isAbsolute(path) ? path : cwd ? resolve(cwd, path) : undefined
     if (!candidate) return undefined
@@ -864,7 +882,7 @@ export function startWebServer(
         ...extraCwds,
       ],
       files: transcript.files,
-      configDir: config.configDir ?? getClaudeConfigHomeDir(),
+      configDir,
     })
   }
 
@@ -2226,6 +2244,7 @@ export function startWebServer(
       stop: () => {
         taskStore?.stopLive('restart')
         ptyManager?.closeAll()
+        void cleanupConvertedPdfs()
         stopStdio()
       },
     }
@@ -2256,6 +2275,7 @@ export function startWebServer(
       // Before the coordinators go: their workers stop because the server does.
       taskStore?.stopLive('restart')
       ptyManager?.closeAll()
+      void cleanupConvertedPdfs()
       for (const server of servers) void server.stop(force)
     },
   }

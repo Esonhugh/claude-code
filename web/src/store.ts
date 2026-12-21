@@ -156,6 +156,41 @@ function fold(messages: unknown[]): ChatState {
   return messages.reduce<ChatState>(reduce, initialState)
 }
 
+/** Maximum detached, idle, persisted readonly transcripts kept resident in renderer RAM. */
+export const MAX_IDLE_CACHED_CHATS = 6
+
+function touchAndEvictChats(
+  chats: Record<string, SessionChat>,
+  touchId: string | null,
+  view: string | null,
+  running: Record<string, boolean>,
+  history: HistoryEntry[],
+): Record<string, SessionChat> {
+  let ordered = chats
+  if (touchId && chats[touchId]) {
+    const { [touchId]: touched, ...rest } = chats
+    ordered = { ...rest, [touchId]: touched }
+  }
+  const onDisk = new Set(history.map(h => h.id))
+  const evictable: string[] = []
+  for (const [id, chat] of Object.entries(ordered)) {
+    if (
+      id !== view &&
+      chat.mode === 'readonly' &&
+      !chat.busy &&
+      !running[id] &&
+      chat.queued.length === 0 &&
+      !chat.coordinatorMode &&
+      onDisk.has(id)
+    ) {
+      evictable.push(id)
+    }
+  }
+  if (evictable.length <= MAX_IDLE_CACHED_CHATS) return ordered
+  const drop = new Set(evictable.slice(0, evictable.length - MAX_IDLE_CACHED_CHATS))
+  return Object.fromEntries(Object.entries(ordered).filter(([id]) => !drop.has(id)))
+}
+
 export function appReducer(state: AppState, action: AppAction): AppState {
   switch (action.type) {
     case 'chat': {
@@ -165,7 +200,11 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       return { ...state, chats: { ...state.chats, [action.id]: { ...chat, ...next } } }
     }
     case 'view':
-      return { ...state, view: action.id }
+      return {
+        ...state,
+        view: action.id,
+        chats: touchAndEvictChats(state.chats, action.id, action.id, state.running, state.history),
+      }
     case 'loaded': {
       const chat = state.chats[action.id] ?? emptyChat('readonly')
       const folded = fold(action.messages)
@@ -175,29 +214,30 @@ export function appReducer(state: AppState, action: AppAction): AppState {
             ...chat.items,
           ]
         : folded.items
+      const nextChats: Record<string, SessionChat> = {
+        ...state.chats,
+        [action.id]: {
+          ...chat,
+          items,
+          // Picks this page made win; then what the server kept for the session (a reload, a new tab).
+          model: chat.model ?? action.settings?.model ?? folded.model,
+          effort: chat.effort ?? action.settings?.effort ?? undefined,
+          contextWindow: chat.contextWindow !== undefined ? chat.contextWindow : action.settings?.context_window ?? undefined,
+          permissionMode: chat.permissionMode ?? action.settings?.permission_mode ?? undefined,
+          goal: chat.goal ?? folded.goal,
+          startedAt: action.prepend ? (folded.startedAt ?? chat.startedAt) : (chat.startedAt ?? folded.startedAt),
+          start: action.start,
+          workDir: action.workDir ?? chat.workDir,
+          // A live session's own answer wins over what the transcript says a resume would list.
+          rewindPoints: chat.mode === 'live' ? chat.rewindPoints : (action.rewindPoints ?? chat.rewindPoints),
+          // Task endings the coordinator read, where it read them; an older page keeps the ones shown.
+          ...(!action.prepend && { taskNotes: folded.taskNotes, noteKeys: folded.noteKeys }),
+          ...(action.sessionMode === 'coordinator' && { coordinatorMode: true }),
+        },
+      }
       return {
         ...state,
-        chats: {
-          ...state.chats,
-          [action.id]: {
-            ...chat,
-            items,
-            // Picks this page made win; then what the server kept for the session (a reload, a new tab).
-            model: chat.model ?? action.settings?.model ?? folded.model,
-            effort: chat.effort ?? action.settings?.effort ?? undefined,
-            contextWindow: chat.contextWindow !== undefined ? chat.contextWindow : action.settings?.context_window ?? undefined,
-            permissionMode: chat.permissionMode ?? action.settings?.permission_mode ?? undefined,
-            goal: chat.goal ?? folded.goal,
-            startedAt: action.prepend ? (folded.startedAt ?? chat.startedAt) : (chat.startedAt ?? folded.startedAt),
-            start: action.start,
-            workDir: action.workDir ?? chat.workDir,
-            // A live session's own answer wins over what the transcript says a resume would list.
-            rewindPoints: chat.mode === 'live' ? chat.rewindPoints : (action.rewindPoints ?? chat.rewindPoints),
-            // Task endings the coordinator read, where it read them; an older page keeps the ones shown.
-            ...(!action.prepend && { taskNotes: folded.taskNotes, noteKeys: folded.noteKeys }),
-            ...(action.sessionMode === 'coordinator' && { coordinatorMode: true }),
-          },
-        },
+        chats: touchAndEvictChats(nextChats, action.id, state.view, state.running, state.history),
       }
     }
     case 'mode': {
@@ -290,8 +330,16 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         ...state,
         history: state.history.map(h => (h.id === action.id ? { ...h, ...action.patch } : h)),
       }
-    case 'removed':
-      return { ...state, history: state.history.filter(h => h.id !== action.id) }
+    case 'removed': {
+      const { [action.id]: _chat, ...chats } = state.chats
+      const { [action.id]: _run, ...running } = state.running
+      return {
+        ...state,
+        chats,
+        running,
+        history: state.history.filter(h => h.id !== action.id),
+      }
+    }
     case 'startOptions':
       return { ...state, start: { ...state.start, ...action.patch } }
   }

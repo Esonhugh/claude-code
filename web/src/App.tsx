@@ -188,16 +188,10 @@ type ModRow = { text: string; label?: string; description?: string }
 /** The page draws no session mode labels of its own (the TUI's `focus`, `memory paused`). */
 const NO_MODES = { modes: [] }
 
-/** Seconds since the current turn started; ticks while busy. */
+/** Timestamp when the current turn started; StatusLine ticks elapsed internally. */
 function useTurnStart(busy: boolean | undefined, view: string | null): number | undefined {
   const [since, setSince] = useState<number>()
-  const [, setTick] = useState(0)
   useEffect(() => setSince(busy ? Date.now() : undefined), [busy, view])
-  useEffect(() => {
-    if (!busy) return
-    const id = setInterval(() => setTick(n => n + 1), 1000)
-    return () => clearInterval(id)
-  }, [busy])
   return since
 }
 
@@ -286,6 +280,10 @@ export function App() {
   }, [])
   const [sheetOpen, setSheetOpen] = useState(false)
   const [sideOpen, setSideOpen] = useState(() => !isNarrow(1080))
+  const contextTabOpenRef = useRef(false)
+  contextTabOpenRef.current = sideTab === 'context' && (sheetOpen || sideOpen)
+  const refreshHistoryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => () => clearTimeout(refreshHistoryTimer.current), [])
   const sideManual = useRef(false)
   useEffect(() => {
     const mq = window.matchMedia('(max-width: 1080px)')
@@ -465,9 +463,14 @@ export function App() {
     () => (info.version && !shownEnv.version ? { ...shownEnv, version: info.version } : shownEnv),
     [shownEnv, info.version],
   )
-  const sameProviderKnown =
-    !knownModels.provider || knownModels.provider === account.account?.provider ? knownModels.models : []
-  const models = chat?.models.length ? mergeModelLists(chat.models, sameProviderKnown) : sameProviderKnown
+  const sameProviderKnown = useMemo(
+    () => (!knownModels.provider || knownModels.provider === account.account?.provider ? knownModels.models : []),
+    [knownModels, account.account?.provider],
+  )
+  const models = useMemo(
+    () => (chat?.models.length ? mergeModelLists(chat.models, sameProviderKnown) : sameProviderKnown),
+    [chat?.models, sameProviderKnown],
+  )
   const uiName = (webSettings ? webSettings.uiName : env.uiName) || DEFAULT_UI_NAME
   // /daybreak's access program applies to the ChatGPT (Codex) sign-in only, not an OpenAI API key.
   const daybreak =
@@ -1004,12 +1007,15 @@ export function App() {
       }
       if (typeof requestId === 'string' && requestId.startsWith(REQUEST_PREFIX.effort)) getSettings(id)
       if ((raw as { type?: string }).type === 'result') {
-        request(id, REQUEST_PREFIX.context, { subtype: 'get_context_usage' })
+        request(id, REQUEST_PREFIX.context, {
+          subtype: 'get_context_usage',
+          ...(contextTabOpenRef.current ? {} : { include_details: false }),
+        })
         request(id, REQUEST_PREFIX.rewindPoints, { subtype: 'rewind_points' })
         request(id, REQUEST_PREFIX.apps, { subtype: 'codex_apps' })
-        void refreshHistory()
-        // The CLI writes the turn to the transcript up to 100 ms after its result; read the title and folder again.
-        setTimeout(() => void refreshHistory(), 500)
+        // The CLI flushes the turn to the transcript up to ~100 ms after its result; coalesce into one scan.
+        clearTimeout(refreshHistoryTimer.current)
+        refreshHistoryTimer.current = setTimeout(() => void refreshHistory(), 250)
       }
     })
     if (!current()) {
@@ -1993,15 +1999,20 @@ export function App() {
   // Settings > Usage: the open session's /usage, or this machine's plan limits.
   const live = !!view && chat?.mode === 'live'
   const chatAgents = Object.values(agentTasks(chat?.tasks ?? {}))
+  const toolUsageCounts = useMemo(
+    () =>
+      (chatItems ?? []).reduce<Record<string, number>>((acc, item) => {
+        if (item.kind === 'assistant') for (const b of item.blocks) if (b.kind === 'tool') acc[b.name] = (acc[b.name] ?? 0) + 1
+        return acc
+      }, {}),
+    [chatItems],
+  )
   const usageSource = {
     usage: () => (live ? (requestAsync(view, REQUEST_PREFIX.usage, { subtype: 'get_usage' }) as Promise<Usage>) : getUsage()),
     context: live
       ? () => requestAsync(view, REQUEST_PREFIX.context, { subtype: 'get_context_usage' }) as Promise<ContextUsage>
       : undefined,
-    tools: (chat?.items ?? []).reduce<Record<string, number>>((acc, item) => {
-      if (item.kind === 'assistant') for (const b of item.blocks) if (b.kind === 'tool') acc[b.name] = (acc[b.name] ?? 0) + 1
-      return acc
-    }, {}),
+    tools: toolUsageCounts,
     subagents: { total: chatAgents.length, running: chatAgents.filter(task => !isFinished(task)).length },
     live,
   }
@@ -2236,7 +2247,9 @@ export function App() {
     () => (view && historyDir && !(info.tempRoot && historyDir.startsWith(info.tempRoot)) ? { cwd: historyDir, sessionId: view } : undefined),
     [view, historyDir, info.tempRoot],
   )
-  const team = useMemo(() => (chat ? buildTeam(chat.tasks, chat.items) : undefined), [chat])
+  const chatTasks = chat?.tasks
+  const team = useMemo(() => (chatTasks && chatItems ? buildTeam(chatTasks, chatItems) : undefined), [chatTasks, chatItems])
+  const currentTeamName = useMemo(() => (team && chatItems ? teamName(chatItems) : undefined), [team, chatItems])
   const agentMentions: MentionTarget[] = chatAgents.filter(canChat).map(task => ({
     id: task.id,
     name: team?.members.find(m => m.task.id === task.id)?.name ?? (task.description || taskName(task)),
@@ -2322,6 +2335,15 @@ export function App() {
       ▤
     </button>
   )
+
+  const modPlaced = chat?.mods.placed
+  const feedLayout = useMemo(() => {
+    if (!chatItems) return { turns: [] as ReturnType<typeof joinTurns>, placedByAnchor: undefined }
+    const helper = buildPlacedGroups(chatItems, modPlaced ?? [], id => agentNotes.has(id))
+    const turns = joinTurns(chatItems, helper.splitAfter)
+    const placedByAnchor = live && view && modPlaced?.length ? helper.group(turns) : undefined
+    return { turns, placedByAnchor }
+  }, [chatItems, modPlaced, agentNotes, live, view])
 
   const main = inProject ? null : !chat ? (
     <StartPage
@@ -2439,7 +2461,7 @@ export function App() {
             )}
             {panelButton}
           </div>
-          {team && <TeamBar t={t} team={team} name={teamName(chat.items)} onOpen={agentsValue.open} />}
+          {team && <TeamBar t={t} team={team} name={currentTeamName} onOpen={agentsValue.open} />}
           <QuoteOnSelect t={t} feed={feedRef} onQuote={quoteInChat} />
           <QuoteContext.Provider value={quoteInChat}>
           <div
@@ -2497,9 +2519,7 @@ export function App() {
               </div>
             )}
             {(() => {
-              const helper = buildPlacedGroups(chat.items, chat.mods.placed, id => agentNotes.has(id))
-              const turns = joinTurns(chat.items, helper.splitAfter)
-              const placedByAnchor = live && view && chat.mods.placed.length ? helper.group(turns) : undefined
+              const { turns, placedByAnchor } = feedLayout
               const renderPlaced = (anchor: string) =>
                 placedByAnchor?.get(anchor)?.map(row => (
                   <div key={`placed:${row.requestId}`} className="mod-placed">
@@ -2515,7 +2535,7 @@ export function App() {
                 ))
               return (
                 <>
-                  {turns.map(({ item, ids }) => {
+                  {turns.map(({ item, ids }, turnIdx) => {
                     const tail = ids.at(-1)!
                     return (
                       <Fragment key={item.id}>
@@ -2527,6 +2547,7 @@ export function App() {
                           models={models}
                           streaming={chat.busy && ids.includes(chat.streamingId ?? '')}
                           sources={ids.map(id => sourcesById.get(id)).find(Boolean)}
+                          autoOpenDiffs={turnIdx >= turns.length - 6}
                         />
                         {renderPlaced(tail)}
                         {agentNotes.get(tail)?.map(agentNote)}
@@ -2982,6 +3003,7 @@ export function App() {
           }}
           onRequest={body => requestAsync(view, REQUEST_PREFIX.background, body)}
           tmuxSelection={tmuxSelection}
+          sessionFileList={chatFiles}
           onCloseTmux={() => setTmuxSelection(undefined)}
           onClose={closePanel}
         />

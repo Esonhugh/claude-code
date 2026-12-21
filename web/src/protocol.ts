@@ -1554,19 +1554,39 @@ export type Todo = { content: string; status: string; activeForm?: string }
  * The todo list: the latest TodoWrite call's list, or, on sessions that plan
  * with TaskCreate / TaskUpdate instead, the tasks those calls left.
  */
+const parsedToolInputCache = new WeakMap<Extract<Block, { kind: 'tool' }>, Record<string, unknown> | null>()
+
+/** Parse a tool block's JSON input once once settled (`result !== undefined`), auto-GC'd with the block. */
+export function parsedToolBlockInput(block: Extract<Block, { kind: 'tool' }>): Record<string, unknown> | undefined {
+  const settled = block.result !== undefined
+  if (settled && parsedToolInputCache.has(block)) {
+    return parsedToolInputCache.get(block) ?? undefined
+  }
+  try {
+    const parsed = JSON.parse(block.input) as unknown
+    const obj = isObj(parsed) ? parsed : null
+    if (settled) parsedToolInputCache.set(block, obj)
+    return obj ?? undefined
+  } catch {
+    if (settled) parsedToolInputCache.set(block, null)
+    return undefined
+  }
+}
+
 export function currentTodos(items: Item[]): Todo[] {
   let todos: (Todo & { id?: string })[] = []
   for (const item of items) {
     if (item.kind !== 'assistant') continue
     for (const block of item.blocks) {
-      if (block.kind !== 'tool' || block.isError) continue
-      let input: Record<string, unknown>
-      try {
-        input = JSON.parse(block.input) as Record<string, unknown>
-      } catch {
-        // Still streaming; the list so far stands.
+      if (
+        block?.kind !== 'tool' ||
+        block.isError ||
+        (block.name !== 'TodoWrite' && block.name !== 'TaskCreate' && block.name !== 'TaskUpdate')
+      ) {
         continue
       }
+      const input = parsedToolBlockInput(block)
+      if (!input) continue
       if (block.name === 'TodoWrite' && Array.isArray(input.todos)) {
         todos = input.todos.filter(isObj).map(t => ({
           content: str(t.content) ?? '',
@@ -1623,12 +1643,8 @@ export function teamName(items: Item[]): string | undefined {
     if (item.kind !== 'assistant') continue
     for (const block of item.blocks) {
       if (block?.kind !== 'tool' || block.name !== 'TeamCreate') continue
-      try {
-        const name = (JSON.parse(block.input) as { team_name?: unknown }).team_name
-        if (typeof name === 'string' && name) return name
-      } catch {
-        // Still streaming.
-      }
+      const name = parsedToolBlockInput(block)?.team_name
+      if (typeof name === 'string' && name) return name
     }
   }
   return undefined

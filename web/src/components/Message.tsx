@@ -24,7 +24,7 @@ import { stripAnsi, toolMessage, toolSummary } from '../tools'
 import { firstPreviewUrl, WebPreviewContext } from '../webPreview'
 import type { Control } from './extShared'
 import { McpApp } from './McpApp'
-import { modColor, ModSite } from './Mods'
+import { modColor, ModSite, useModComponentActive } from './Mods'
 
 function LocalCommandBody({
   command,
@@ -736,11 +736,68 @@ function resultProps(block: Extract<Block, { kind: 'tool' }>) {
   return { tool_use_id: block.id, tool: block.name, output: block.result ?? '', isErrored: block.isError === true, isExpanded: true }
 }
 
-function ToolCard({ block, t, streaming }: { block: Extract<Block, { kind: 'tool' }>; t: T; streaming: boolean }) {
+const MAX_INLINE_TOOL_CHARS = 24_000
+
+function CappedPre({ className, text }: { className: string; text: string }) {
+  const [expanded, setExpanded] = useState(false)
+  if (expanded || text.length <= MAX_INLINE_TOOL_CHARS) {
+    return <pre className={className}>{text}</pre>
+  }
+  const hiddenKb = Math.max(1, Math.ceil((text.length - MAX_INLINE_TOOL_CHARS) / 1024))
+  return (
+    <>
+      <pre className={className}>{text.slice(0, MAX_INLINE_TOOL_CHARS)}…</pre>
+      <button type="button" className="chipbtn" onClick={() => setExpanded(true)}>
+        +{hiddenKb} KB
+      </button>
+    </>
+  )
+}
+
+function ToolCard({
+  block,
+  t,
+  streaming,
+  autoOpenDiffs = true,
+}: {
+  block: Extract<Block, { kind: 'tool' }>
+  t: T
+  streaming: boolean
+  autoOpenDiffs?: boolean
+}) {
   const files = useContext(FilesContext)
   const agents = useContext(AgentsContext)
   const web = useContext(WebPreviewContext)
   const chat = useContext(ChatContext)
+  const diff = useMemo(
+    () => (block.isError ? undefined : toolDiff(block.name, block.input, block.meta)),
+    [block.isError, block.name, block.input, block.meta],
+  )
+  const patched = useMemo(
+    () => (block.isError ? [] : patchFiles(block.name, block.meta)),
+    [block.isError, block.name, block.meta],
+  )
+  const input = useMemo(
+    () => (block.name === 'Bash' || block.name === 'Skill' ? parsedInput(block.input) : undefined),
+    [block.name, block.input],
+  )
+  const fields = input && typeof input === 'object' ? (input as Record<string, unknown>) : {}
+  const { command, description, ...bashOptions } = block.name === 'Bash' ? fields : {}
+  const { skill, args, ...skillOptions } = block.name === 'Skill' ? fields : {}
+  const bashInput = typeof command === 'string' && (description === undefined || typeof description === 'string')
+  const skillInput = typeof skill === 'string' && !!skill.trim() && (args === undefined || typeof args === 'string')
+  const extraInput = bashInput ? bashOptions : skillInput ? skillOptions : undefined
+  const formattedInput = useMemo(
+    () =>
+      !extraInput
+        ? prettyJson(block.input)
+        : Object.keys(extraInput).length > 0
+          ? JSON.stringify(extraInput, null, 2)
+          : '',
+    [extraInput, block.input],
+  )
+  const cleanResult = useMemo(() => (block.result !== undefined ? stripAnsi(block.result) : ''), [block.result])
+
   if (chat.openTmux && isTmuxTool(block.name)) {
     const { action, target, status, inputSummary } = tmuxCall(block)
     const summary = [action, target, inputSummary].filter(Boolean).join(' · ')
@@ -765,30 +822,21 @@ function ToolCard({ block, t, streaming }: { block: Extract<Block, { kind: 'tool
   const path = files.open && !block.isError ? toolFilePath(block.name, block.input) : undefined
   const webUrl =
     !path && block.result && web.target && web.open
-      ? firstPreviewUrl(stripAnsi(block.result), web.target)
+      ? firstPreviewUrl(cleanResult, web.target)
       : undefined
   const sentTo = block.name === 'SendMessage' && !block.isError ? agents.sentTo?.(block.input) : undefined
   const task = agents.byToolUse?.get(block.id) ?? sentTo
   const done = block.result !== undefined
-  const diff = block.isError ? undefined : toolDiff(block.name, block.input, block.meta)
-  const patched = block.isError ? [] : patchFiles(block.name, block.meta)
   const patchPath = (path: string) => (path.startsWith('/') || !files.cwd ? path : `${files.cwd}/${path}`)
   const message = toolMessage(block.name, block.input)
   const decision = chat.decisions?.[block.id]
-  const input = block.name === 'Bash' || block.name === 'Skill' ? parsedInput(block.input) : undefined
-  const fields = input && typeof input === 'object' ? input as Record<string, unknown> : {}
-  const { command, description, ...bashOptions } = block.name === 'Bash' ? fields : {}
-  const { skill, args, ...skillOptions } = block.name === 'Skill' ? fields : {}
-  const bashInput = typeof command === 'string' && (description === undefined || typeof description === 'string')
-  const skillInput = typeof skill === 'string' && !!skill.trim() && (args === undefined || typeof args === 'string')
   const bashDescription = bashInput ? description?.trim() : undefined
   const bashSummary = bashInput ? stripAnsi(command).split('\n').find(line => line.trim()) ?? '' : undefined
   const skillSummary = skillInput ? stripAnsi(`${skill} ${args ?? ''}`).replace(/\s+/g, ' ').trim() : undefined
-  const extraInput = bashInput ? bashOptions : skillInput ? skillOptions : undefined
   const card = (
     <details
       className={`toolcard${block.isError ? ' bad' : ''}`}
-      open={(diff && !diff.created) || patched.some(f => !f.diff.created) ? true : undefined}
+      open={autoOpenDiffs && ((diff && !diff.created) || patched.some(f => !f.diff.created)) ? true : undefined}
     >
       <summary>
         <span className="tname">{block.name}</span>
@@ -879,7 +927,7 @@ function ToolCard({ block, t, streaming }: { block: Extract<Block, { kind: 'tool
           <Markdown filesBase={files.base} text={message} />
           {done && (
             <ModSite component="ToolResult" id={block.id} props={resultProps(block)}>
-              {p => <div className="tlabel">{stripAnsi(String(p.output))}</div>}
+              {p => <div className="tlabel">{p.output === block.result ? cleanResult : stripAnsi(String(p.output))}</div>}
             </ModSite>
           )}
         </div>
@@ -911,7 +959,7 @@ function ToolCard({ block, t, streaming }: { block: Extract<Block, { kind: 'tool
           {(!extraInput || Object.keys(extraInput).length > 0) && (
             <>
               <div className="tlabel">{t('toolInput')}</div>
-              <pre className="tin">{extraInput ? JSON.stringify(extraInput, null, 2) : prettyJson(block.input)}</pre>
+              <CappedPre className="tin" text={formattedInput} />
             </>
           )}
           {done && (
@@ -919,7 +967,7 @@ function ToolCard({ block, t, streaming }: { block: Extract<Block, { kind: 'tool
               {p => (
                 <>
                   <div className="tlabel">{t('toolOutput')}</div>
-                  <pre className="tout">{stripAnsi(String(p.output))}</pre>
+                  <CappedPre className="tout" text={p.output === block.result ? cleanResult : stripAnsi(String(p.output))} />
                 </>
               )}
             </ModSite>
@@ -1113,6 +1161,7 @@ function sameMessage(a: MessageProps, b: MessageProps): boolean {
 }
 
 const NO_USAGE: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+const NO_TOOL_MOD_PROPS: Record<string, unknown> = {}
 
 export const Message = memo(MessageView, sameMessage)
 
@@ -1128,6 +1177,7 @@ function MessageView({
   who = 'Claude',
   taskCard,
   queued,
+  autoOpenDiffs = true,
 }: {
   item: Item
   /** Last API message id when consecutive assistant items were joined into one bubble. */
@@ -1145,10 +1195,13 @@ function MessageView({
   taskCard?: (block: Extract<Block, { kind: 'tool' }>) => ReactNode
   /** Sent during a running turn and not yet seen by the model. */
   queued?: boolean
+  /** Auto-expand non-create file diffs only on recent turns so long chats stay fast. */
+  autoOpenDiffs?: boolean
 }) {
   const files = useContext(FilesContext)
   const { rewind, turn, openTmux } = useContext(ChatContext)
   const quote = useContext(QuoteContext)
+  const toolUseModActive = useModComponentActive('ToolUse')
   const [copied, setCopied] = useState(false)
   if (item.kind === 'user') {
     const asking = rewind?.target === item.id
@@ -1404,18 +1457,22 @@ function MessageView({
         key={i}
         component="ToolUse"
         id={block.id}
-        props={{
-          tool_use_id: block.id,
-          tool: block.name,
-          input: parsedInput(block.input),
-          isRunning: block.result === undefined && streaming,
-          isErrored: block.isError === true,
-          isInterrupted: block.result === undefined && !streaming,
-          isExpanded: false,
-          ...(block.result !== undefined && { output: block.result }),
-        }}
+        props={
+          toolUseModActive
+            ? {
+                tool_use_id: block.id,
+                tool: block.name,
+                input: parsedInput(block.input),
+                isRunning: block.result === undefined && streaming,
+                isErrored: block.isError === true,
+                isInterrupted: block.result === undefined && !streaming,
+                isExpanded: false,
+                ...(block.result !== undefined && { output: block.result }),
+              }
+            : NO_TOOL_MOD_PROPS
+        }
       >
-        {() => <ToolCard block={block} t={t} streaming={streaming} />}
+        {() => <ToolCard block={block} t={t} streaming={streaming} autoOpenDiffs={autoOpenDiffs} />}
       </ModSite>
     )
   }

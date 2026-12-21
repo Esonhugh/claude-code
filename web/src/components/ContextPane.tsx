@@ -440,7 +440,13 @@ function ContextDashboardBody({
   const context = chat.context
   const detail = chat.contextDetail
 
-  const stats = useMemo(() => summarizeChat(chat), [chat])
+  useEffect(() => {
+    if (chat.mode === 'live' && !detail && chat.items.length > 0) {
+      onRefresh?.()
+    }
+  }, [chat.mode, detail, chat.items.length, onRefresh])
+
+  const stats = useMemo(() => summarizeChat(chat), [chat.items, chat.tasks])
   const { slices, freeTokens, bufferTokens, deferredCount, injectionCount, groups, topTools } = useMemo(
     () => buildBreakdown(t, context, detail, stats.toolCounts),
     [t, context, detail, stats.toolCounts],

@@ -2223,7 +2223,7 @@ export function removeExtraFields(
  *
  * Mutates the Map in place.
  */
-function applyPreservedSegmentRelinks(
+export function applyPreservedSegmentRelinks(
   messages: Map<UUID, TranscriptMessage>,
 ): void {
   type Seg = NonNullable<

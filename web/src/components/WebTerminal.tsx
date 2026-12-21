@@ -297,17 +297,19 @@ export function WebTerminal({
     }
   }, [hasOpened, sessionId, projectId, cwd, restartKey])
 
-  const timersRef = useRef<ReturnType<typeof setTimeout>[]>([])
+  const timersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set())
   useEffect(() => {
+    const timers = timersRef.current
     return () => {
-      for (const timer of timersRef.current) clearTimeout(timer)
-      timersRef.current = []
+      for (const timer of timers) clearTimeout(timer)
+      timers.clear()
     }
   }, [])
 
   const refreshSoon = useCallback((id: string) => {
     for (const delay of [35, 110]) {
       const timer = setTimeout(() => {
+        timersRef.current.delete(timer)
         if (termIdRef.current !== id) return
         void readWebTerminal(id).then(
           res => {
@@ -316,7 +318,7 @@ export function WebTerminal({
           () => {},
         )
       }, delay)
-      timersRef.current.push(timer)
+      timersRef.current.add(timer)
     }
   }, [])
 

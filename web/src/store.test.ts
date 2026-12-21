@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { appReducer, groupSidebar, initialAppState } from './store'
+import { appReducer, groupSidebar, initialAppState, MAX_IDLE_CACHED_CHATS } from './store'
 
 const replay = (uuid: string, text: string) => ({
   type: 'user',
@@ -265,5 +265,55 @@ describe('session exit and coordinator mode', () => {
       sessionMode: 'coordinator',
     })
     expect(state.chats.s2!.coordinatorMode).toBe(true)
+  })
+
+  it('releases chat and running entries on removed and LRU-evicts old persisted readonly chats (#1776)', () => {
+    let state = appReducer(initialAppState, {
+      type: 'created',
+      id: 'gone',
+      workDir: '/w',
+      title: 'Gone',
+      start: { mode: 'default' },
+    })
+    expect(state.chats.gone).toBeDefined()
+    expect(state.running.gone).toBe(true)
+    state = appReducer(state, { type: 'removed', id: 'gone' })
+    expect(state.chats.gone).toBeUndefined()
+    expect(state.running.gone).toBeUndefined()
+
+    const total = MAX_IDLE_CACHED_CHATS + 3
+    const entries = Array.from({ length: total }, (_, i) => ({
+      id: `h${i}`,
+      title: `Session ${i}`,
+      cwd: '/w',
+      lastModified: i + 1,
+    }))
+    state = appReducer(state, { type: 'history', entries, folders: {}, more: false })
+    // Load a live session and a coordinator session: neither may be evicted.
+    state = appReducer(state, {
+      type: 'created',
+      id: 'live-1',
+      workDir: '/w',
+      title: 'Live',
+      start: { mode: 'default' },
+    })
+    state = appReducer(state, {
+      type: 'loaded',
+      id: 'coord-1',
+      messages: [replay('c1', 'coord')],
+      start: 0,
+      sessionMode: 'coordinator',
+    })
+    for (let i = 0; i < total; i++) {
+      const id = `h${i}`
+      state = appReducer(state, { type: 'view', id })
+      state = appReducer(state, { type: 'loaded', id, messages: [replay(`u${i}`, `msg ${i}`)], start: 0 })
+    }
+    // Active view (h{total-1}) + MAX_IDLE_CACHED_CHATS most recent idle chats stay; oldest h0, h1 are evicted.
+    expect(state.chats.h0).toBeUndefined()
+    expect(state.chats.h1).toBeUndefined()
+    expect(state.chats[`h${total - 1}`]).toBeDefined()
+    expect(state.chats['live-1']).toBeDefined()
+    expect(state.chats['coord-1']).toBeDefined()
   })
 })

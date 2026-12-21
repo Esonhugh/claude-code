@@ -142,12 +142,18 @@ export function BuiltinBrowser({
     }
     const el = viewportRef.current
     const ro = el && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncBounds) : undefined
-    if (el && ro) ro.observe(el)
+    if (el && ro) {
+      ro.observe(el)
+      const appRoot = el.closest('.app')
+      if (appRoot) ro.observe(appRoot)
+    }
+    const appShell = el?.closest('.app') ?? document.body
     const mo =
       typeof MutationObserver !== 'undefined'
         ? new MutationObserver(syncBounds)
         : undefined
-    mo?.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] })
+    // Watch layout shell class/style changes (sidebar/panel collapse or column drag) without subtree:true on .feed.
+    mo?.observe(appShell, { attributes: true, attributeFilter: ['class', 'style'] })
     window.addEventListener('resize', syncBounds)
     window.addEventListener('scroll', syncBounds, true)
     return () => {
