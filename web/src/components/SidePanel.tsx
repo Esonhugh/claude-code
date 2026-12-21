@@ -17,7 +17,7 @@ import { compactHint, formatElapsed, modeOf, type T } from './ui'
 import { BuiltinBrowser } from './BuiltinBrowser'
 import { FileIcon } from './FileIcon'
 import { WebTerminal } from './WebTerminal'
-import { WorkspaceFiles } from './WorkspaceFiles'
+import { WorkspaceFiles, workspaceActivityKey } from './WorkspaceFiles'
 
 export type SideTab =
   | 'status'
@@ -921,6 +921,7 @@ export function SidePanel({
           <WorkspaceFiles
             scope={{ kind: 'session', id: sessionId }}
             sessionMode={chat.mode}
+            activityKey={workspaceActivityKey(chat)}
             cwd={startupCwd}
             onOpenFile={onOpenFile}
             active={tab === 'workspace' && (compact ? open : desktopOpen)}

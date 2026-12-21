@@ -1640,10 +1640,48 @@ describe('claude web over stdio', () => {
     const sessionTree = await c.request('GET', `/api/sessions/${session_id}/tree`)
     expect(sessionTree.status).toBe(root.status)
     expect(sessionTree.body).toBe(root.body)
-    // An observed replacement cannot inherit the dedicated directory exception.
+    // An observed replacement cannot inherit the dedicated directory exception,
+    // even if a new session later launches in that externally-created folder.
     renameSync(workspace, `${workspace}-prior`)
     mkdirSync(workspace)
     expect((await c.request('GET', path)).status).toBe(404)
+    const externalSession = await c.request('POST', '/api/sessions', { headers: [['origin', c.origin]], body: '{}' })
+    expect(externalSession.status).toBe(200)
+    const { session_id: externalSessionId } = JSON.parse(externalSession.body) as { session_id: string }
+    expect((await c.request('GET', `/api/sessions/${externalSessionId}/tree`)).status).toBe(404)
+
+    // When the workspace is genuinely absent (ENOENT) and the server itself
+    // recreates it for a new default session, the cache refreshes immediately
+    // while prior session bindings stay invalidated.
+    rmSync(workspace, { recursive: true, force: true })
+    const recreatedSession = await c.request('POST', '/api/sessions', { headers: [['origin', c.origin]], body: '{}' })
+    expect(recreatedSession.status).toBe(200)
+    writeFileSync(join(workspace, 'recreated.txt'), 'fresh')
+    const { session_id: recreatedSessionId } = JSON.parse(recreatedSession.body) as { session_id: string }
+    const recreatedTree = await c.request('GET', `/api/sessions/${recreatedSessionId}/tree`)
+    expect(recreatedTree.status).toBe(200)
+    expect(JSON.parse(recreatedTree.body)).toEqual({
+      entries: [{ name: 'recreated.txt', type: 'file' }],
+      truncated: false,
+    })
+    expect((await c.request('GET', `/api/sessions/${session_id}/tree`)).status).toBe(404)
+
+    // Fresh first-launch boot before `<configDir>/web/workspace` exists on disk.
+    rmSync(workspace, { recursive: true, force: true })
+    const freshBoot = stdioClient({ ...config, ...defaults })
+    const firstLaunchSession = await freshBoot.request('POST', '/api/sessions', {
+      headers: [['origin', freshBoot.origin]],
+      body: '{}',
+    })
+    expect(firstLaunchSession.status).toBe(200)
+    writeFileSync(join(workspace, 'first-boot.txt'), 'ok')
+    const { session_id: firstLaunchId } = JSON.parse(firstLaunchSession.body) as { session_id: string }
+    const firstLaunchTree = await freshBoot.request('GET', `/api/sessions/${firstLaunchId}/tree`)
+    expect(firstLaunchTree.status).toBe(200)
+    expect(JSON.parse(firstLaunchTree.body)).toEqual({
+      entries: [{ name: 'first-boot.txt', type: 'file' }],
+      truncated: false,
+    })
   })
 
   it('uses each admitted active session launch cwd without falling back on resume or project roots', async () => {
