@@ -468,3 +468,45 @@ describe('decisionText', () => {
     expect(decisionText({ toolName: 'Bash', choice: 'deny' }, t)).toBe('Denied')
   })
 })
+
+describe('long-session DOM bounding (#1776)', () => {
+  it('caps >24 KB inline tool outputs with an expand button and folds older turn diffs when autoOpenDiffs is false', async () => {
+    const react = await import('react')
+    ;(globalThis as { React?: unknown }).React ??= react
+    const { renderToStaticMarkup } = await import('react-dom/server')
+    const { Message } = await import('./Message')
+    const t = (key: Parameters<typeof translate>[1]) => translate('en', key)
+
+    const hugeOutput = 'A'.repeat(30_000)
+    const bashItem: Item = {
+      kind: 'assistant',
+      id: 'a-huge',
+      streamed: false,
+      blocks: [{ kind: 'tool', id: 't-huge', name: 'Read', input: '{"file_path":"big.log"}', result: hugeOutput }],
+    }
+    const hugeHtml = renderToStaticMarkup(react.createElement(Message, { item: bashItem, t, streaming: false }))
+    expect(hugeHtml).toContain('+6 KB</button>')
+    expect(hugeHtml).not.toContain(hugeOutput)
+
+    const editItem: Item = {
+      kind: 'assistant',
+      id: 'a-edit',
+      streamed: false,
+      blocks: [
+        {
+          kind: 'tool',
+          id: 't-edit',
+          name: 'Edit',
+          input: JSON.stringify({ file_path: '/w/app.ts', old_string: 'const a = 1', new_string: 'const a = 2' }),
+          result: 'Updated',
+        },
+      ],
+    }
+    const recentHtml = renderToStaticMarkup(react.createElement(Message, { item: editItem, t, streaming: false }))
+    const olderHtml = renderToStaticMarkup(
+      react.createElement(Message, { item: editItem, t, streaming: false, autoOpenDiffs: false }),
+    )
+    expect(recentHtml).toContain('<details class="toolcard" open="">')
+    expect(olderHtml).toContain('<details class="toolcard">')
+  })
+})

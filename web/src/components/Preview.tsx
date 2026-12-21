@@ -104,19 +104,31 @@ function HtmlFrame({ html, width }: { html: string; width?: number }) {
 }
 
 function SvgImage({ url, name, t }: { url: string; name: string; t: T }) {
-  const { value, error } = useLoad(async () => {
-    const [text, p] = await Promise.all([fetchText(url), purify()])
-    const clean = p.sanitize(text.text, { USE_PROFILES: { svg: true, svgFilters: true } })
-    return URL.createObjectURL(new Blob([clean], { type: 'image/svg+xml' }))
+  const [src, setSrc] = useState<string>()
+  const [error, setError] = useState<unknown>()
+  useEffect(() => {
+    let blobUrl: string | undefined
+    let live = true
+    setSrc(undefined)
+    setError(undefined)
+    void Promise.all([fetchText(url), purify()]).then(
+      ([text, p]) => {
+        if (!live) return
+        const clean = p.sanitize(text.text, { USE_PROFILES: { svg: true, svgFilters: true } })
+        blobUrl = URL.createObjectURL(new Blob([clean], { type: 'image/svg+xml' }))
+        setSrc(blobUrl)
+      },
+      err => {
+        if (live) setError(err)
+      },
+    )
+    return () => {
+      live = false
+      if (blobUrl) URL.revokeObjectURL(blobUrl)
+    }
   }, [url])
-  useEffect(
-    () => () => {
-      if (value) URL.revokeObjectURL(value)
-    },
-    [value],
-  )
   if (error) throw error
-  return value ? <ImageViewer src={value} alt={name} t={t} vector /> : null
+  return src ? <ImageViewer src={src} alt={name} t={t} vector /> : null
 }
 
 /** Where on the file a comment points. */

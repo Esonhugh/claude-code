@@ -78,7 +78,12 @@ const host = {
   post(id, text) { send({ op: 'post', id, text }) },
   fault(id, reason) { fault(id, 'run', reason) },
 }
+let activeModuleUrls = []
 async function load(bundle) {
+  for (const oldUrl of activeModuleUrls) {
+    try { URL.revokeObjectURL(oldUrl) } catch {}
+  }
+  activeModuleUrls = []
   const files = new Map(bundle.files.map(f => [f.key, f.source]))
   const urls = new Map()
   const visiting = new Set()
@@ -91,6 +96,7 @@ async function load(bundle) {
     const text = source.replace(/(["'])((?:surface:\/\/\/|claude:)[^"'\n]*)\1/g, (m, q, spec) => files.has(spec) ? JSON.stringify(urlOf(spec)) : m)
     visiting.delete(key)
     const url = URL.createObjectURL(new Blob([text], { type: 'text/javascript' }))
+    activeModuleUrls.push(url)
     urls.set(key, url)
     return url
   }
@@ -155,19 +161,22 @@ self.addEventListener('message', async event => {
 const FRAME = String.raw`(() => {
   const WORKER = ${JSON.stringify(WORKER)}
   const LIMIT = 200000
-  let port, worker, bundle, beat = 0, watch = 0, loaded = false, broken
+  let port, worker, workerUrl, bundle, beat = 0, watch = 0, loaded = false, broken
   const mounted = new Set()
   const toPage = msg => port.postMessage(msg)
   const die = (phase, reason) => {
     if (worker) worker.terminate()
     worker = undefined
+    if (workerUrl) { URL.revokeObjectURL(workerUrl); workerUrl = undefined }
     clearInterval(watch)
     for (const id of mounted) toPage({ op: 'fault', id, phase, reason })
     mounted.clear()
   }
   const start = () => {
     loaded = false
-    worker = new Worker(URL.createObjectURL(new Blob([WORKER], { type: 'text/javascript' })))
+    if (workerUrl) URL.revokeObjectURL(workerUrl)
+    workerUrl = URL.createObjectURL(new Blob([WORKER], { type: 'text/javascript' }))
+    worker = new Worker(workerUrl)
     worker.onerror = e => { e.preventDefault(); broken = String(e.message || 'the Client runtime failed to start'); die('load', broken) }
     worker.onmessage = e => fromWorker(e.data)
     worker.postMessage({ op: 'load', bundle })

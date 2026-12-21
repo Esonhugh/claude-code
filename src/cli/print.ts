@@ -4125,7 +4125,11 @@ function runHeadlessStreaming(
                   appendSystemPrompt: options.appendSystemPrompt,
                 },
               },
-              { includeDetails: true },
+              {
+                includeDetails:
+                  (message.request as { include_details?: boolean })
+                    .include_details !== false,
+              },
             )
             sendControlResponseSuccess(message, { ...data })
           } catch (error) {

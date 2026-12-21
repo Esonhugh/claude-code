@@ -250,6 +250,9 @@ function resolveSessionPath(path: string, cwd: string | undefined): string {
  * Files a chat touched, newest first: uploads and @-mentions in user messages
  * and file tools in the transcript. A file keeps its strongest action.
  */
+const userMentionsCache = new WeakMap<Extract<Item, { kind: 'user' }>, SessionFile[]>()
+const settledToolPathCache = new WeakMap<object, string | null>()
+
 export function sessionFiles(items: Item[], cwd?: string): SessionFile[] {
   const found = new Map<string, SessionFile['source']>()
   const add = (path: string, source: SessionFile['source']) => {
@@ -260,9 +263,20 @@ export function sessionFiles(items: Item[], cwd?: string): SessionFile[] {
   }
   for (const item of items) {
     if (item.kind === 'user') {
-      for (const seg of splitMentions(item.text)) {
-        if ('path' in seg) add(seg.path, /[\\/]web[\\/]uploads[\\/]/.test(seg.path) ? 'upload' : 'read')
+      let mentions = userMentionsCache.get(item)
+      if (!mentions) {
+        mentions = []
+        for (const seg of splitMentions(item.text)) {
+          if ('path' in seg) {
+            mentions.push({
+              path: seg.path,
+              source: /[\\/]web[\\/]uploads[\\/]/.test(seg.path) ? 'upload' : 'read',
+            })
+          }
+        }
+        userMentionsCache.set(item, mentions)
       }
+      for (const m of mentions) add(m.path, m.source)
     }
     if (item.kind !== 'assistant') continue
     for (const block of item.blocks) {
@@ -270,12 +284,21 @@ export function sessionFiles(items: Item[], cwd?: string): SessionFile[] {
       if (!source || block?.kind !== 'tool') continue
       // An edit awaiting approval, denied or failed has not changed the file.
       if (source !== 'read' && (block.result === undefined || block.isError)) continue
+      const settled = block.result !== undefined
+      if (settled && settledToolPathCache.has(block)) {
+        const cached = settledToolPathCache.get(block)
+        if (cached) add(cached, source)
+        continue
+      }
       try {
         const input = JSON.parse(block.input) as { file_path?: unknown; notebook_path?: unknown }
         const path = input.file_path ?? input.notebook_path
-        if (typeof path === 'string' && path) add(path, source)
+        const valid = typeof path === 'string' && path ? path : null
+        if (settled) settledToolPathCache.set(block, valid)
+        if (valid) add(valid, source)
       } catch {
         // Input still streaming.
+        if (settled) settledToolPathCache.set(block, null)
       }
     }
   }

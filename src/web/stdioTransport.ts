@@ -25,7 +25,7 @@ type HeaderList = [string, string][]
 type AppFrame =
   | { t: 'req'; id: number; method: string; path: string; headers: HeaderList; body?: string }
   | { t: 'cancel'; id: number }
-  | { t: 'ws'; id: number; path: string; headers: HeaderList }
+  | { t: 'ws'; id: number; path: string; headers: HeaderList; raw?: boolean }
   | { t: 'wsmsg'; id: number; data: string }
   | { t: 'wsclose'; id: number; code?: number; reason?: string }
 
@@ -123,9 +123,20 @@ export function serveStdio<D>(
       sockets.delete(frame.id)
       handlers.websocket.close(ws)
     }
+    const useRaw = frame.raw === true
     const ws: StdioSocket<D> = {
       data,
-      send: message => open && send({ t: 'wsmsg', id: frame.id, data: message }),
+      send: message => {
+        if (!open) return false
+        if (useRaw) {
+          const hasTrailingLf = message.endsWith('\n')
+          const rawLine = hasTrailingLf ? message.slice(0, -1) : message
+          if (!rawLine.includes('\n') && !rawLine.includes('\r')) {
+            return io.output.write(`${STDIO_FRAME_PREFIX}wsraw:${frame.id}:${hasTrailingLf ? '1' : '0'}:${rawLine}\n`)
+          }
+        }
+        return send({ t: 'wsmsg', id: frame.id, data: message })
+      },
       close: (code = 1000, reason = '') => {
         if (!open) return
         send({ t: 'wsclose', id: frame.id, code, reason })
@@ -163,10 +174,11 @@ export function serveStdio<D>(
   let buffer = ''
   const onData = (chunk: string) => {
     buffer += chunk
+    let offset = 0
     let newline: number
-    while ((newline = buffer.indexOf('\n')) !== -1) {
-      const line = buffer.slice(0, newline)
-      buffer = buffer.slice(newline + 1)
+    while ((newline = buffer.indexOf('\n', offset)) !== -1) {
+      const line = buffer.slice(offset, newline)
+      offset = newline + 1
       if (!line.startsWith(STDIO_FRAME_PREFIX)) continue
       let frame: AppFrame
       try {
@@ -176,6 +188,9 @@ export function serveStdio<D>(
         continue
       }
       dispatch(frame)
+    }
+    if (offset > 0) {
+      buffer = offset === buffer.length ? '' : buffer.slice(offset)
     }
   }
   io.input.setEncoding('utf8')

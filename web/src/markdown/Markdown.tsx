@@ -411,16 +411,23 @@ function renderNode(node: RootContent, ctx: Ctx, key: number): ReactNode {
 
 // Opening a session again draws the same replies; their parse trees are kept (oldest dropped first).
 const PARSED_SIZE = 300
+const PARSED_MAX_CHARS = 2_000_000
 const parsed = new Map<string, Root>()
+let parsedChars = 0
 
 function parseSettled(text: string, keep: boolean): Root {
   const hit = parsed.get(text)
   if (hit) return hit
   const root = parseMarkdown(text)
   // A streaming reply's settled prefix grows paragraph by paragraph; only finished text is worth keeping.
-  if (!keep) return root
-  if (parsed.size >= PARSED_SIZE) parsed.delete(parsed.keys().next().value!)
+  if (!keep || text.length > PARSED_MAX_CHARS / 2) return root
+  while (parsed.size >= PARSED_SIZE || (parsed.size > 0 && parsedChars + text.length > PARSED_MAX_CHARS)) {
+    const oldest = parsed.keys().next().value!
+    parsed.delete(oldest)
+    parsedChars -= oldest.length
+  }
   parsed.set(text, root)
+  parsedChars += text.length
   return root
 }
 

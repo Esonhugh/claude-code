@@ -131,6 +131,7 @@ async function listTranscripts(limit: number, always: Set<string>): Promise<{ li
 }
 
 const FILE_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit'])
+const MAX_SCANNED_CACHE = 400
 const scanned = new Map<string, { key: string; files: string[] }>()
 
 /** Paths the session's file tools wrote, cached by transcript mtime and size. */
@@ -138,7 +139,11 @@ async function writtenFiles(t: Transcript): Promise<string[] | undefined> {
   if (t.size > SCAN_MAX_BYTES) return undefined
   const key = `${t.mtime}:${t.size}`
   const hit = scanned.get(t.filePath)
-  if (hit?.key === key) return hit.files
+  if (hit?.key === key) {
+    scanned.delete(t.filePath)
+    scanned.set(t.filePath, hit)
+    return hit.files
+  }
   const text = await readFile(t.filePath, 'utf8').catch(() => undefined)
   if (text === undefined) return undefined
   const files = new Set<string>()
@@ -158,8 +163,14 @@ async function writtenFiles(t: Transcript): Promise<string[] | undefined> {
       if (typeof path === 'string') files.add(path)
     }
   }
-  scanned.set(t.filePath, { key, files: [...files] })
-  return [...files]
+  const list = [...files]
+  scanned.delete(t.filePath)
+  if (scanned.size >= MAX_SCANNED_CACHE) {
+    const oldest = scanned.keys().next().value
+    if (oldest !== undefined) scanned.delete(oldest)
+  }
+  scanned.set(t.filePath, { key, files: list })
+  return list
 }
 
 async function newestMtime(paths: string[]): Promise<number> {

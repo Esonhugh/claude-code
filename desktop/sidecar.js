@@ -60,19 +60,35 @@ export function startSidecar({ command, args = ['web', '--stdio'], env, appOrigi
   child.stdout.setEncoding('utf8')
   child.stdout.on('data', chunk => {
     stdout += chunk
+    let offset = 0
     let newline
-    while ((newline = stdout.indexOf('\n')) !== -1) {
-      const line = stdout.slice(0, newline)
-      stdout = stdout.slice(newline + 1)
+    while ((newline = stdout.indexOf('\n', offset)) !== -1) {
+      const line = stdout.slice(offset, newline)
+      offset = newline + 1
       if (!line.startsWith(FRAME_PREFIX)) {
         if (line.trim()) log(line)
         continue
       }
+      const payload = line.slice(FRAME_PREFIX.length)
+      if (payload.startsWith('wsraw:')) {
+        const c1 = payload.indexOf(':', 6)
+        const c2 = c1 !== -1 ? payload.indexOf(':', c1 + 1) : -1
+        if (c1 !== -1 && c2 !== -1) {
+          const id = Number(payload.slice(6, c1))
+          const suffix = payload.slice(c1 + 1, c2) === '1' ? '\n' : ''
+          const listener = sockets.get(id)
+          if (listener) listener('message', payload.slice(c2 + 1) + suffix)
+          continue
+        }
+      }
       try {
-        receive(JSON.parse(line.slice(FRAME_PREFIX.length)))
+        receive(JSON.parse(payload))
       } catch (err) {
         log(`bad frame: ${err.message}`)
       }
+    }
+    if (offset > 0) {
+      stdout = offset === stdout.length ? '' : stdout.slice(offset)
     }
   })
   child.stderr.setEncoding('utf8')
@@ -168,7 +184,7 @@ export function startSidecar({ command, args = ['web', '--stdio'], env, appOrigi
       return { send: () => {}, close: () => {} }
     }
     sockets.set(id, onEvent)
-    send({ t: 'ws', id, path, headers: toServerHeaders([['origin', appOrigin]]) })
+    send({ t: 'ws', id, path, headers: toServerHeaders([['origin', appOrigin]]), raw: true })
     return {
       send: data => {
         if (sockets.has(id)) send({ t: 'wsmsg', id, data })

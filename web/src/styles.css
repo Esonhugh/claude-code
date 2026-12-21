@@ -1104,6 +1104,7 @@ a.btn { text-decoration: none; color: var(--fg); display: inline-block }
 /* ---------- markdown (web/src/markdown) on the prototype's tokens ---------- */
 .markdown { overflow-wrap: anywhere }
 /* A long chat lays out and paints only the replies near the viewport; each keeps its last measured height. */
+.main > .feed > .msg:not(:nth-last-child(-n+6)) { content-visibility: auto; contain-intrinsic-size: auto 120px }
 .main > .feed .msg .markdown { content-visibility: auto; contain-intrinsic-size: auto 240px }
 .markdown > :first-child { margin-top: 0 }
 .markdown > :last-child { margin-bottom: 0 }
