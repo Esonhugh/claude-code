@@ -170,10 +170,17 @@ export async function getAnthropicClient({
   const resolvedFetch = buildFetch(fetchOverride, source)
 
   const parsedApiTimeout = parseNumericEnvVar(process.env.API_TIMEOUT_MS)
+  const parsedStreamIdleTimeout = parseNumericEnvVar(
+    process.env.CLAUDE_STREAM_IDLE_TIMEOUT_MS,
+  )
+  const defaultSdkTimeout = Math.max(
+    600 * 1000,
+    parsedStreamIdleTimeout > 0 ? parsedStreamIdleTimeout : 0,
+  )
   const ARGS = {
     defaultHeaders,
     maxRetries,
-    timeout: parsedApiTimeout > 0 ? parsedApiTimeout : 600 * 1000,
+    timeout: parsedApiTimeout > 0 ? parsedApiTimeout : defaultSdkTimeout,
     dangerouslyAllowBrowser: true,
     fetchOptions: getProxyFetchOptions({
       forAnthropicAPI: true,

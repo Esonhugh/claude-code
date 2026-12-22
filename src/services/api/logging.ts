@@ -722,15 +722,14 @@ export function logAPISuccessAndDuration({
     betas,
   })
   // Log API request event for OTLP
-  void logOTelEvent('api_request', {
+  logOTelApiRequestEvent({
     model,
-    input_tokens: String(usage.input_tokens),
-    output_tokens: String(usage.output_tokens),
-    cache_read_tokens: String(usage.cache_read_input_tokens),
-    cache_creation_tokens: String(usage.cache_creation_input_tokens),
-    cost_usd: String(costUSD),
-    duration_ms: String(durationMs),
-    speed: fastMode ? 'fast' : 'normal',
+    usage,
+    costUSD,
+    durationMs,
+    fastMode,
+    requestStatus: 'success',
+    querySource,
   })
 
   // Extract model output, thinking output, and tool call flag when beta tracing is enabled
@@ -792,4 +791,37 @@ export function logAPISuccessAndDuration({
     })
     markFirstTeleportMessageLogged()
   }
+}
+
+export type ApiRequestStatus = 'success' | 'retried' | 'interrupted' | 'error'
+
+export function logOTelApiRequestEvent({
+  model,
+  usage,
+  costUSD,
+  durationMs,
+  fastMode,
+  requestStatus = 'success',
+  querySource,
+}: {
+  model: string
+  usage: NonNullableUsage
+  costUSD: number
+  durationMs: number
+  fastMode?: boolean
+  requestStatus?: ApiRequestStatus
+  querySource?: string
+}): void {
+  void logOTelEvent('api_request', {
+    model,
+    input_tokens: String(usage.input_tokens),
+    output_tokens: String(usage.output_tokens),
+    cache_read_tokens: String(usage.cache_read_input_tokens),
+    cache_creation_tokens: String(usage.cache_creation_input_tokens),
+    cost_usd: String(costUSD),
+    duration_ms: String(durationMs),
+    speed: fastMode ? 'fast' : 'normal',
+    request_status: requestStatus,
+    ...(querySource && { query_source: querySource }),
+  })
 }

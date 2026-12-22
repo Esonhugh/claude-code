@@ -39,11 +39,13 @@ test('CLAUDE_ENABLE_STREAM_WATCHDOG=0 opts out', () => {
   expect(getStreamIdleWatchdogConfig().enabled).toBe(true)
 })
 
-test('CLAUDE_STREAM_IDLE_TIMEOUT_MS can only lengthen the idle window', () => {
+test('any positive CLAUDE_STREAM_IDLE_TIMEOUT_MS overrides the 5-minute default', () => {
   process.env.CLAUDE_STREAM_IDLE_TIMEOUT_MS = '90000'
-  expect(getStreamIdleWatchdogConfig().idleTimeoutMs).toBe(300_000)
+  expect(getStreamIdleWatchdogConfig().idleTimeoutMs).toBe(90_000)
   process.env.CLAUDE_STREAM_IDLE_TIMEOUT_MS = '600000'
   expect(getStreamIdleWatchdogConfig().idleTimeoutMs).toBe(600_000)
+  process.env.CLAUDE_STREAM_IDLE_TIMEOUT_MS = '0'
+  expect(getStreamIdleWatchdogConfig().idleTimeoutMs).toBe(300_000)
   process.env.CLAUDE_STREAM_IDLE_TIMEOUT_MS = 'nope'
   expect(getStreamIdleWatchdogConfig().idleTimeoutMs).toBe(300_000)
 })
