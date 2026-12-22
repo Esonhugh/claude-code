@@ -45,6 +45,14 @@ const TIP_MATCHERS: TipMatcher[] = [
   },
   {
     matches: (ctx): boolean =>
+      ctx.path === 'customHeadersHelper' && ctx.code === 'invalid_type',
+    tip: {
+      suggestion:
+        'Provide a shell command that outputs a JSON object of HTTP headers to stdout. Example: "/bin/generate_gateway_headers.sh"',
+    },
+  },
+  {
+    matches: (ctx): boolean =>
       ctx.path === 'cleanupPeriodDays' &&
       ctx.code === 'too_small' &&
       ctx.expected === '0',

@@ -419,6 +419,12 @@ export const SettingsSchema = lazySchema(() =>
         .string()
         .optional()
         .describe('Path to a script that outputs authentication values'),
+      customHeadersHelper: z
+        .string()
+        .optional()
+        .describe(
+          'Path to a script or command that outputs JSON HTTP headers for model API requests',
+        ),
       awsCredentialExport: z
         .string()
         .optional()

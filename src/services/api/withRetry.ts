@@ -18,6 +18,7 @@ import {
 import {
   clearApiKeyHelperCache,
   clearAwsCredentialsCache,
+  clearCustomHeadersHelperCache,
   clearGcpCredentialsCache,
   getClaudeAIOAuthTokens,
   handleOAuth401Error,
@@ -983,6 +984,7 @@ function shouldRetry(error: APIError): boolean {
   // OAuth token handling is done in the main retry loop via handleOAuth401Error.
   if (error.status === 401) {
     clearApiKeyHelperCache()
+    clearCustomHeadersHelperCache()
     return true
   }
 
