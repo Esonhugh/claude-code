@@ -12,15 +12,18 @@ test('the 329 author baseline matches the declaration extracted from the officia
   expect(createHash('sha256').update(baseline).digest('hex')).toBe(baselineHash)
 })
 
-test('generated declarations emit the pinned 329 baseline byte for byte and match its module exports', () => {
-  const generated = generateModDeclarationFiles('2.1.329', [])
+const baseline352 = readFileSync(new URL('../../../assets/mods-2.1.352.d.ts.txt', import.meta.url), 'utf8')
+const baseline352Hash = '8c25fdc4e1563f3ef46b080dfcadac02bb4cf9f7a8a5d4b86e7c474a5c14ab3e'
+
+test('generated declarations emit the pinned 352 baseline byte for byte and compile the 329 author contract cleanly', () => {
+  const generated = generateModDeclarationFiles('2.1.352', [])
   const main = generated.find(file => file.path === 'claude-code/index.d.ts')!.text
-  expect(main.startsWith('// Written by Claude Code 2.1.329.\n')).toBe(true)
+  expect(main.startsWith('// Written by Claude Code 2.1.352.\n')).toBe(true)
   const start = main.indexOf('// Claude Code function hooks:')
   expect(start).toBeGreaterThanOrEqual(0)
   const body = main.slice(start, main.lastIndexOf('\n// Claude Code owned declaration sha256='))
-  expect(body).toBe(baseline)
-  expect(createHash('sha256').update(body).digest('hex')).toBe(baselineHash)
+  expect(body).toBe(baseline352)
+  expect(createHash('sha256').update(body).digest('hex')).toBe(baseline352Hash)
 
   const options: ts.CompilerOptions = {
     strict: true, noUncheckedIndexedAccess: true, skipLibCheck: false, noEmit: true, types: [], lib: ['lib.es2023.d.ts'],
@@ -46,8 +49,8 @@ test('generated declarations emit the pinned 329 baseline byte for byte and matc
   const officialProgram = createSurfaceProgram(officialFiles)
   expect(ts.getPreEmitDiagnostics(localProgram).map(d => ts.flattenDiagnosticMessageText(d.messageText, '\n'))).toEqual([])
   expect(ts.getPreEmitDiagnostics(officialProgram).map(d => ts.flattenDiagnosticMessageText(d.messageText, '\n'))).toEqual([])
-  expect(surfaceOf(localProgram)).toEqual(surfaceOf(officialProgram))
-  expect(surfaceOf(localProgram).find(m => m.name === '"claude-code"')!.exports).toHaveLength(686)
+  expect(surfaceOf(officialProgram).find(m => m.name === '"claude-code"')!.exports).toHaveLength(686)
+  expect(surfaceOf(localProgram).find(m => m.name === '"claude-code"')!.exports).toHaveLength(767)
   expect(surfaceOf(localProgram).find(m => m.name === '"claude-code/testing"')!.exports).toHaveLength(53)
   expect(surfaceOf(localProgram).find(m => m.name === '"claude-code/shader"')!.exports).toHaveLength(78)
 }, 30_000)

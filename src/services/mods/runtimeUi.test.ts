@@ -81,7 +81,7 @@ test('ui.resolve composes frozen per-plugin tables once at load and retires old 
   await value.bind(binding(root));await value.reconcile([decorator,consumer])
 
   const surfaces = ['terminal', 'desktop', 'mobile', 'vscode']
-  const components = ['AskUserQuestion', 'UserMessage', 'AssistantMessage', 'ToolUse', 'ToolResult', 'ToolGroup', 'ToolProgress', 'CommandOutput', 'Spinner', 'TurnDuration', 'InfoNotice', 'SessionMode', 'PromptHint', 'AbovePrompt', 'Pane', 'AbovePromptList', 'AgentRow', 'ContextMenu', 'Placed', 'Backdrop']
+  const components = ['AskUserQuestion', 'Ask', 'UserMessage', 'AssistantMessage', 'CodeBlock', 'ToolUse', 'ToolResult', 'ToolGroup', 'ToolProgress', 'CommandOutput', 'Spinner', 'TurnDuration', 'InfoNotice', 'Welcome', 'SessionMode', 'PromptHint', 'StatusLine', 'Placeholder', 'AbovePrompt', 'AbovePromptList', 'BesidePrompt', 'BesidePromptList', 'AgentRow', 'CommandRow', 'ContextMenu', 'Pane', 'Placed', 'Backdrop', 'Underlay', 'UnderlayList']
   const expected = surfaces.flatMap(surface => components.map(component => `${surface}:${component}`)).sort()
   const decoratorProbe=await value.dispatch('tool.call',{tool:'ResolveProbe',surface:'terminal',component:'Pane'},async()=>({result:null})) as any
   expect(decoratorProbe.result.calls.map((call: {surface: string, component: string}) => `${call.surface}:${call.component}`).sort()).toEqual(expected)

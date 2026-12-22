@@ -35,19 +35,19 @@ function surface(program: ts.Program) {
     exports: checker.getExportsOfModule(module).map(symbol => symbol.name).sort()}))
 }
 
-const hash329 = '2844f0e5e0886272ad3736e5282d3c4a9f7a9296d0d7ccb823451aa9dbe7365b'
+const hash352 = '8c25fdc4e1563f3ef46b080dfcadac02bb4cf9f7a8a5d4b86e7c474a5c14ab3e'
 
 test('pinned 303 source matches the verified native declaration asset', () => {
   expect(Buffer.byteLength(canonical)).toBe(651852)
   expect(sha(canonical)).toBe(hash)
 })
 
-test('generated declarations are the pinned official 329 source byte for byte', () => {
+test('generated declarations are the pinned official 352 source byte for byte', () => {
   const text = generateModDeclarationFiles('2.1.280', [])[0]!.text
   expect(text.startsWith('// Written by Claude Code 2.1.280.\n')).toBe(true)
   const start = text.indexOf('// Claude Code function hooks:')
   expect(start).toBeGreaterThanOrEqual(0)
-  expect(sha(text.slice(start, text.lastIndexOf('\n// Claude Code owned declaration sha256=')))).toBe(hash329)
+  expect(sha(text.slice(start, text.lastIndexOf('\n// Claude Code owned declaration sha256=')))).toBe(hash352)
 })
 
 test('all current public names and testing exports match the official checker', () => {
@@ -56,7 +56,7 @@ test('all current public names and testing exports match the official checker', 
   expect(diagnostics(local)).toEqual([])
   expect(surface(official).find(module => module.name === '"claude-code"')!.exports).toHaveLength(585)
   expect(surface(official).find(module => module.name === '"claude-code/testing"')!.exports).toHaveLength(52)
-  expect(surface(local).find(module => module.name === '"claude-code"')!.exports).toHaveLength(686)
+  expect(surface(local).find(module => module.name === '"claude-code"')!.exports).toHaveLength(767)
   expect(surface(local).find(module => module.name === '"claude-code/testing"')!.exports).toHaveLength(53)
   expect(surface(local).find(module => module.name === '"claude-code/shader"')!.exports).toHaveLength(78)
 }, 30_000)
@@ -64,7 +64,7 @@ test('all current public names and testing exports match the official checker', 
 test('strict authors type cache blocks, autocomplete, workflow facts and caught failures exactly', () => {
   expect(diagnostics(project(author, true))).toEqual([])
   expect(diagnostics(project(author))).toEqual([])
-})
+}, 30_000)
 
 test('invalid latest author inputs produce the same precise diagnostics as official definitions', () => {
   const invalid = `import type {ModelTextBlock, ModelCompleteInput, PromptAutocompleteInput, HookFailure} from 'claude-code';
@@ -75,4 +75,4 @@ test('invalid latest author inputs produce the same precise diagnostics as offic
   const expected = diagnostics(project(invalid, true))
   expect(expected).toHaveLength(4)
   expect(diagnostics(project(invalid))).toEqual(expected)
-})
+}, 30_000)

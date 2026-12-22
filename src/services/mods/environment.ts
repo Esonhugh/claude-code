@@ -65,9 +65,19 @@ export function createModInterfaceBridge<T extends HostFunction>(call: T, operat
 }
 const streamBridges = new WeakMap<HostFunction, 'invocation' | 'environment'>()
 const timerWaits = new WeakSet<HostFunction>()
-const modelMethods = new WeakMap<HostFunction, 'complete' | 'fork' | 'classify'>()
-export function createModModelBridge<T extends HostFunction>(call: T, method: 'complete' | 'fork' | 'classify'): T {
+const modelMethods = new WeakMap<HostFunction, 'complete' | 'stream' | 'fork' | 'classify'>()
+export function createModModelBridge<T extends HostFunction>(call: T, method: 'complete' | 'stream' | 'fork' | 'classify'): T {
   modelMethods.set(call, method)
+  return call
+}
+const httpStreamBridges = new WeakSet<HostFunction>()
+export function createModHttpStreamBridge<T extends HostFunction>(call: T): T {
+  httpStreamBridges.add(call)
+  return call
+}
+const waitUntilBridges = new WeakSet<HostFunction>()
+export function createModWaitUntilBridge<T extends HostFunction>(call: T): T {
+  waitUntilBridges.add(call)
   return call
 }
 // Capabilities whose second argument may carry `{ signal }`, which the Worker cannot send.
@@ -352,7 +362,7 @@ export function createModEnvironmentHost({
       const stateMethod = stateMethods.get(value as HostFunction)
       const modelMethod = modelMethods.get(value as HostFunction)
       const signalOption = signalOptions.get(value as HostFunction)
-      return { type: 'host-function', id: hostHandle(environment, value as HostFunction), ...(mutableResults.has(value as HostFunction) ? {mutableResult:true} : {}), ...(storeMethod === undefined ? {} : { storeMethod }), ...(stateMethod === undefined ? {} : { stateMethod }), ...(streamBridges.has(value as HostFunction) ? { stream: true } : {}), ...(streamBridges.get(value as HostFunction) === 'environment' ? {streamLifetime:'environment' as const} : {}), ...(modelMethod ? {modelMethod} : {}), ...(signalOption ? {signalOption} : {}), ...(wasmBridges.has(value as HostFunction) ? {wasmMethod:'compile' as const} : {}) }
+      return { type: 'host-function', id: hostHandle(environment, value as HostFunction), ...(mutableResults.has(value as HostFunction) ? {mutableResult:true} : {}), ...(storeMethod === undefined ? {} : { storeMethod }), ...(stateMethod === undefined ? {} : { stateMethod }), ...(streamBridges.has(value as HostFunction) ? { stream: true } : {}), ...(streamBridges.get(value as HostFunction) === 'environment' ? {streamLifetime:'environment' as const} : {}), ...(modelMethod ? {modelMethod} : {}), ...(httpStreamBridges.has(value as HostFunction) ? {httpStream:true as const} : {}), ...(waitUntilBridges.has(value as HostFunction) ? {waitUntil:true as const} : {}), ...(signalOption ? {signalOption} : {}), ...(wasmBridges.has(value as HostFunction) ? {wasmMethod:'compile' as const} : {}) }
     }
     if (seen.has(value) || seen.size > 100) throw new Error('Unsupported module value')
     const ui = uiBridges.get(value)
@@ -690,11 +700,23 @@ export function createModEnvironmentHost({
       if (fn?.environment !== message.environment || typeof fn.call !== 'function') throw new Error('Unknown or unloaded module capability')
       if (fn.invocation !== undefined && (fn.invocation !== message.invocation || !contexts.has(fn.invocation))) throw new Error('Module invocation already settled')
       const args = message.args.map(value => decode(message.environment, value))
-      const signalOption = modelMethods.get(fn.call) === 'complete' ? 'model.complete' : signalOptions.get(fn.call)
+      const modelMethodTag = modelMethods.get(fn.call)
+      const isHttpStream = httpStreamBridges.has(fn.call)
+      const signalOption = modelMethodTag === 'complete'
+        ? 'model.complete'
+        : modelMethodTag === 'stream'
+          ? 'model.stream'
+          : isHttpStream
+            ? 'http.stream'
+            : signalOptions.get(fn.call)
       if (signalOption) {
-        const isCustomNoun = signalOption !== 'model.complete' && signalOption !== 'agent.call'
-        if (isCustomNoun ? args.length > 1 : args.length !== 1) throw new TypeError(`${signalOption} requires one request`)
-        if (isCustomNoun && args.length === 0) args.push(undefined)
+        const isCustomNoun = !['model.complete', 'model.stream', 'http.stream', 'agent.call'].includes(signalOption)
+        if (isHttpStream) {
+          if (args.length < 1 || args.length > 3) throw new TypeError('http.stream requires (url, init?, options?)')
+        } else {
+          if (isCustomNoun ? args.length > 1 : args.length !== 1) throw new TypeError(`${signalOption} requires one request`)
+          if (isCustomNoun && args.length === 0) args.push(undefined)
+        }
         const state = stateFor(message.environment)
         const key = `${message.environment}:${message.call}`
         const cancellation = new AbortController()
@@ -703,7 +725,13 @@ export function createModEnvironmentHost({
         const revoke = () => { modelCalls.delete(key); cancellation.abort() }
         state.cleanups.add(revoke)
         releaseModelCall = () => { modelCalls.delete(key); state.cleanups.delete(revoke) }
-        args.push({signal:cancellation.signal})
+        if (isHttpStream) {
+          while (args.length < 3) args.push(undefined)
+          const existingOpts = args[2] && typeof args[2] === 'object' ? args[2] as Record<string, unknown> : {}
+          args[2] = { ...existingOpts, signal: cancellation.signal }
+        } else {
+          args.push({signal:cancellation.signal})
+        }
       }
       const context = contexts.get(message.invocation)
       if (streamBridges.get(fn.call) === 'invocation' && !context) throw new Error('Module invocation already settled')
