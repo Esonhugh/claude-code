@@ -23,6 +23,7 @@ const keys = [
   'ANTHROPIC_UNIX_SOCKET',
   'CLAUDE_CODE_OPENAI_AUTH_MODE',
   'CLAUDE_CODE_OPENAI_UNIX_SOCKET',
+  'CLAUDE_CODE_GEMINI_UNIX_SOCKET',
   'CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST',
   'CLAUDE_CODE_SSH_LOCAL_UI',
   'CLAUDE_CODE_SSH_REMOTE',
@@ -182,6 +183,7 @@ test('SSH tunnel routing is not overridden by settings env', () => {
       ANTHROPIC_UNIX_SOCKET: '/tmp/settings-api.sock',
       CLAUDE_CODE_OPENAI_AUTH_MODE: 'platform',
       CLAUDE_CODE_OPENAI_UNIX_SOCKET: '/tmp/settings-openai.sock',
+      CLAUDE_CODE_GEMINI_UNIX_SOCKET: '/tmp/settings-gemini.sock',
       OPENAI_API_KEY: 'settings-openai-key',
       OPENAI_BASE_URL: 'https://openai.example',
       GEMINI_API_KEY: 'settings-gemini-key',
@@ -199,8 +201,30 @@ test('SSH tunnel routing is not overridden by settings env', () => {
   assert.equal(process.env.ANTHROPIC_BASE_URL, undefined)
   assert.equal(process.env.CLAUDE_CODE_OPENAI_AUTH_MODE, undefined)
   assert.equal(process.env.CLAUDE_CODE_OPENAI_UNIX_SOCKET, undefined)
+  assert.equal(process.env.CLAUDE_CODE_GEMINI_UNIX_SOCKET, undefined)
   assert.equal(process.env.OPENAI_API_KEY, undefined)
   assert.equal(process.env.OPENAI_BASE_URL, undefined)
+  assert.equal(process.env.GEMINI_API_KEY, undefined)
+  assert.equal(process.env.GEMINI_BASE_URL, undefined)
+  assert.equal(process.env.SSH_TEST_PASSTHROUGH, 'kept')
+})
+
+test('Gemini SSH tunnel routing is not overridden by settings env', () => {
+  process.env.CLAUDE_CODE_GEMINI_UNIX_SOCKET = '/tmp/host-gemini.sock'
+  setFlagSettingsInline({
+    env: {
+      CLAUDE_CODE_GEMINI_UNIX_SOCKET: '/tmp/settings-gemini.sock',
+      GEMINI_API_KEY: 'settings-gemini-key',
+      GEMINI_BASE_URL: 'https://gemini.example',
+      SSH_TEST_PASSTHROUGH: 'kept',
+    },
+  })
+  resetSettingsCache()
+
+  applySafeConfigEnvironmentVariables()
+  applyConfigEnvironmentVariables()
+
+  assert.equal(process.env.CLAUDE_CODE_GEMINI_UNIX_SOCKET, '/tmp/host-gemini.sock')
   assert.equal(process.env.GEMINI_API_KEY, undefined)
   assert.equal(process.env.GEMINI_BASE_URL, undefined)
   assert.equal(process.env.SSH_TEST_PASSTHROUGH, 'kept')

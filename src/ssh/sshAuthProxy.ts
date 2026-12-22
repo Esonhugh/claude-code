@@ -5,7 +5,10 @@ import { dirname } from 'node:path'
 import { mkdir } from 'node:fs/promises'
 import {
   checkAndRefreshOAuthTokenIfNeeded,
+  DEFAULT_GEMINI_BASE_URL,
   getClaudeAIOAuthTokens,
+  getGeminiAuthInfo,
+  getGeminiBaseUrl,
   getOpenAIAuthInfo,
 } from '../utils/auth.js'
 import { getAuthHeaders } from '../utils/http.js'
@@ -15,6 +18,7 @@ import { getProxyFetchOptions } from '../utils/proxy.js'
 
 const DEFAULT_UPSTREAM = 'https://api.anthropic.com'
 const DEFAULT_OPENAI_UPSTREAM = 'https://api.openai.com/v1'
+const DEFAULT_GEMINI_UPSTREAM = `${DEFAULT_GEMINI_BASE_URL}/v1beta`
 const CHATGPT_UPSTREAM = 'https://chatgpt.com/backend-api/codex'
 const MAX_REQUEST_BODY_BYTES = 32 * 1024 * 1024
 const HOP_BY_HOP_HEADERS = new Set([
@@ -30,14 +34,17 @@ const HOP_BY_HOP_HEADERS = new Set([
 const AUTH_HEADERS = new Set([
   'authorization',
   'x-api-key',
+  'x-goog-api-key',
   'chatgpt-account-id',
   'cookie',
   'origin',
   'referer',
 ])
 const RESPONSE_HEADERS_TO_STRIP = new Set(['set-cookie', 'set-cookie2'])
+const GEMINI_MODEL_ACTION_ROUTE =
+  /^\/models\/[A-Za-z0-9._@+-]+:(?:streamGenerateContent|generateContent|countTokens)$/
 
-type SSHProxyProvider = 'anthropic' | 'openai'
+type SSHProxyProvider = 'anthropic' | 'openai' | 'gemini'
 type SSHProxyAuthKind = 'oauth' | 'api-key'
 
 export type SSHProxyAuth = {
@@ -54,6 +61,13 @@ export type SSHProxyRouting = {
 function normalizeOpenAIBaseURL(value: string): string {
   const normalized = value.replace(/\/+$/, '')
   return normalized.endsWith('/v1') ? normalized : `${normalized}/v1`
+}
+
+function normalizeGeminiBaseURL(value: string): string {
+  const trimmed = value.trim().replace(/\/+$/, '')
+  if (!trimmed) return DEFAULT_GEMINI_UPSTREAM
+  if (/\/v1(?:alpha|beta)?$/i.test(trimmed)) return trimmed
+  return `${trimmed}/v1beta`
 }
 
 function validateUpstream(value: string): string {
@@ -129,9 +143,32 @@ export function resolveSSHAuthProxyOptions(): {
       },
     }
   }
+  if (provider === 'gemini') {
+    getGeminiAuthInfo.cache.clear?.()
+    const initialAuth = getGeminiAuthInfo()
+    return {
+      provider,
+      upstream: validateUpstream(
+        normalizeGeminiBaseURL(initialAuth?.baseUrl ?? getGeminiBaseUrl()),
+      ),
+      getAuth: async () => {
+        getGeminiAuthInfo.cache.clear?.()
+        const auth = getGeminiAuthInfo()
+        if (!auth) {
+          throw new Error(
+            'No Gemini API key found. Set GEMINI_API_KEY or run /login in an interactive session to configure Gemini.',
+          )
+        }
+        return {
+          kind: 'api-key',
+          headers: { 'x-goog-api-key': auth.apiKey },
+        }
+      },
+    }
+  }
   if (provider !== 'firstParty') {
     throw new Error(
-      `claude ssh does not support the ${provider} provider; use Anthropic OAuth, OpenAI, ANTHROPIC_API_KEY, or an Anthropic-compatible ANTHROPIC_BASE_URL gateway`,
+      `claude ssh does not support the ${provider} provider; use Anthropic OAuth, OpenAI, Gemini, ANTHROPIC_API_KEY, or an Anthropic-compatible ANTHROPIC_BASE_URL gateway`,
     )
   }
 
@@ -294,13 +331,20 @@ async function proxyRequest(
       req.method === 'POST' &&
       (opts.provider === 'openai'
         ? requested.pathname === '/responses'
-        : requested.pathname === '/v1/messages' ||
-          requested.pathname === '/v1/messages/count_tokens')
+        : opts.provider === 'gemini'
+          ? !requested.pathname.includes('..') &&
+            (requested.pathname === '/cachedContents' ||
+              GEMINI_MODEL_ACTION_ROUTE.test(requested.pathname))
+          : requested.pathname === '/v1/messages' ||
+            requested.pathname === '/v1/messages/count_tokens')
     if (!allowedRoute) {
       res.statusCode = 404
       res.setHeader('content-type', 'text/plain; charset=utf-8')
       res.end(`Unsupported SSH ${opts.provider} proxy route`)
       return
+    }
+    if (opts.provider === 'gemini') {
+      requested.searchParams.delete('key')
     }
     const upstreamBase = new URL(`${opts.upstream.replace(/\/$/, '')}/`)
     const upstream = new URL(
@@ -377,7 +421,11 @@ export async function startSSHAuthProxy(
       (provider === 'openai' && openAIAuthMode === 'chatgpt'
         ? CHATGPT_UPSTREAM
         : defaults?.upstream) ??
-      (provider === 'openai' ? DEFAULT_OPENAI_UPSTREAM : DEFAULT_UPSTREAM),
+      (provider === 'openai'
+        ? DEFAULT_OPENAI_UPSTREAM
+        : provider === 'gemini'
+          ? DEFAULT_GEMINI_UPSTREAM
+          : DEFAULT_UPSTREAM),
   )
   const fetchImpl = options.fetch ?? globalThis.fetch
   const getFetchOptions = options.getFetchOptions ?? getProxyFetchOptions

@@ -250,6 +250,7 @@ const AUTH_ENV_VARS_TO_UNSET = [
   'GEMINI_BASE_URL',
   'CLAUDE_CODE_OPENAI_UNIX_SOCKET',
   'CLAUDE_CODE_OPENAI_AUTH_MODE',
+  'CLAUDE_CODE_GEMINI_UNIX_SOCKET',
   'CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST',
   'CLAUDE_CODE_SSH_LOCAL_UI',
   'CLAUDE_CODE_SSH_REMOTE',
@@ -279,7 +280,7 @@ function authEnvironment(
         ]
       : []),
     `CLAUDE_CODE_USE_OPENAI=${proxy.provider === 'openai' ? '1' : '0'}`,
-    'CLAUDE_CODE_USE_GEMINI=0',
+    `CLAUDE_CODE_USE_GEMINI=${proxy.provider === 'gemini' ? '1' : '0'}`,
     'CLAUDE_CODE_USE_BEDROCK=0',
     'CLAUDE_CODE_USE_VERTEX=0',
     'CLAUDE_CODE_USE_FOUNDRY=0',
@@ -291,13 +292,18 @@ function authEnvironment(
           `CLAUDE_CODE_OPENAI_AUTH_MODE=${proxy.openAIAuthMode ?? 'platform'}`,
           'CLAUDE_CODE_OAUTH_TOKEN=ssh-anthropic-placeholder',
         ]
-      : [
-          `ANTHROPIC_UNIX_SOCKET=${socketPath}`,
-          'ANTHROPIC_BASE_URL=http://localhost',
-          ...(proxy.authKind === 'oauth'
-            ? ['CLAUDE_CODE_OAUTH_TOKEN=ssh-oauth-placeholder']
-            : ['ANTHROPIC_API_KEY=ssh-api-key-placeholder']),
-        ]),
+      : proxy.provider === 'gemini'
+        ? [
+            `CLAUDE_CODE_GEMINI_UNIX_SOCKET=${socketPath}`,
+            'CLAUDE_CODE_OAUTH_TOKEN=ssh-anthropic-placeholder',
+          ]
+        : [
+            `ANTHROPIC_UNIX_SOCKET=${socketPath}`,
+            'ANTHROPIC_BASE_URL=http://localhost',
+            ...(proxy.authKind === 'oauth'
+              ? ['CLAUDE_CODE_OAUTH_TOKEN=ssh-oauth-placeholder']
+              : ['ANTHROPIC_API_KEY=ssh-api-key-placeholder']),
+          ]),
   ]
 }
 

@@ -6,7 +6,12 @@ import { join } from 'node:path'
 import { describe, it } from 'bun:test'
 import { resolveSSHAuthProxyOptions, startSSHAuthProxy } from './sshAuthProxy.js'
 import { saveOpenAIAuth } from '../services/openai-oauth/storage.js'
-import { getChatGPTOAuthInfo, getOpenAIAuthInfo } from '../utils/auth.js'
+import {
+  getChatGPTOAuthInfo,
+  getGeminiApiKey,
+  getGeminiAuthInfo,
+  getOpenAIAuthInfo,
+} from '../utils/auth.js'
 import { getSessionSettingsCache, resetSettingsCache, setSessionSettingsCache } from '../utils/settings/settingsCache.js'
 
 function requestUnixSocket(
@@ -519,6 +524,160 @@ describe('SSH auth proxy', () => {
       assert.equal(observedHeaders?.get('host'), 'gateway.example.test')
     } finally {
       proxy.stop()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('forwards Gemini inference routes, strips remote x-goog-api-key and key query param, and injects local key', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'claude-ssh-gemini-proxy-'))
+    const observed: Array<{ url: string; headers: Headers }> = []
+    const proxy = await startSSHAuthProxy({
+      socketPath: join(dir, 'proxy.sock'),
+      provider: 'gemini',
+      upstream: 'https://generativelanguage.googleapis.com/v1beta',
+      getAuth: () => ({
+        kind: 'api-key',
+        headers: { 'x-goog-api-key': 'local-gemini-key' },
+      }),
+      fetch: async (input, init) => {
+        observed.push({
+          url: String(input),
+          headers: new Headers(init?.headers),
+        })
+        return new Response('ok', { status: 200 })
+      },
+    })
+
+    try {
+      const streamRes = await requestUnixSocket(
+        proxy.socketPath,
+        {
+          'x-goog-api-key': 'remote-forged-key',
+          authorization: 'Bearer remote-token',
+          cookie: 'remote-cookie',
+          'content-type': 'application/json',
+        },
+        '/models/gemini-2.5-pro:streamGenerateContent?alt=sse&key=attacker-key',
+      )
+      const countRes = await requestUnixSocket(
+        proxy.socketPath,
+        { 'content-type': 'application/json' },
+        '/models/gemini-2.5-pro:countTokens',
+      )
+      const cacheRes = await requestUnixSocket(
+        proxy.socketPath,
+        { 'content-type': 'application/json' },
+        '/cachedContents',
+      )
+      const rejectedOther = await requestUnixSocket(
+        proxy.socketPath,
+        {},
+        '/v1/messages',
+      )
+      const rejectedTraversal = await requestUnixSocket(
+        proxy.socketPath,
+        {},
+        '/models/..:generateContent',
+      )
+
+      assert.equal(streamRes.statusCode, 200, streamRes.body)
+      assert.equal(countRes.statusCode, 200, countRes.body)
+      assert.equal(cacheRes.statusCode, 200, cacheRes.body)
+      assert.equal(rejectedOther.statusCode, 404, rejectedOther.body)
+      assert.equal(rejectedTraversal.statusCode, 404, rejectedTraversal.body)
+      assert.deepEqual(
+        observed.map(entry => entry.url),
+        [
+          'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse',
+          'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:countTokens',
+          'https://generativelanguage.googleapis.com/v1beta/cachedContents',
+        ],
+      )
+      assert.equal(
+        observed[0]?.headers.get('x-goog-api-key'),
+        'local-gemini-key',
+      )
+      assert.equal(observed[0]?.headers.has('authorization'), false)
+      assert.equal(observed[0]?.headers.has('cookie'), false)
+      assert.equal(
+        observed[0]?.headers.get('host'),
+        'generativelanguage.googleapis.com',
+      )
+    } finally {
+      proxy.stop()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('resolves Gemini provider options from GEMINI_API_KEY and GEMINI_BASE_URL', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'claude-ssh-gemini-resolve-'))
+    const keys = [
+      'HOME',
+      'CLAUDE_CODE_USE_GEMINI',
+      'CLAUDE_CODE_USE_OPENAI',
+      'CLAUDE_CODE_USE_BEDROCK',
+      'CLAUDE_CODE_USE_VERTEX',
+      'CLAUDE_CODE_USE_FOUNDRY',
+      'GEMINI_API_KEY',
+      'GEMINI_BASE_URL',
+    ]
+    const previousEnv = keys.map(key => process.env[key])
+    try {
+      process.env.HOME = dir
+      process.env.CLAUDE_CODE_USE_GEMINI = '1'
+      for (const key of keys.slice(2)) delete process.env[key]
+      process.env.GEMINI_API_KEY = 'AIza-local-ssh-key'
+      process.env.GEMINI_BASE_URL = 'https://gemini-gw.example.test/proxy/'
+
+      const resolved = resolveSSHAuthProxyOptions()
+      assert.equal(resolved.provider, 'gemini')
+      assert.equal(resolved.upstream, 'https://gemini-gw.example.test/proxy/v1beta')
+      const auth = await resolved.getAuth()
+      assert.deepEqual(auth, {
+        kind: 'api-key',
+        headers: { 'x-goog-api-key': 'AIza-local-ssh-key' },
+      })
+
+      // Falls back to ~/.gemini/auth.json when env vars are unset
+      delete process.env.GEMINI_API_KEY
+      delete process.env.GEMINI_BASE_URL
+      const { saveGeminiAuth } = await import('../services/gemini-auth/storage.js')
+      await saveGeminiAuth(
+        {
+          apiKey: 'AIza-file-ssh-key',
+          baseUrl: 'https://gemini-file.example.test',
+        },
+        { homeDir: dir },
+      )
+      const resolvedFromFile = resolveSSHAuthProxyOptions()
+      assert.equal(resolvedFromFile.provider, 'gemini')
+      assert.equal(
+        resolvedFromFile.upstream,
+        'https://gemini-file.example.test/v1beta',
+      )
+      assert.deepEqual(await resolvedFromFile.getAuth(), {
+        kind: 'api-key',
+        headers: { 'x-goog-api-key': 'AIza-file-ssh-key' },
+      })
+
+      // Missing key (no env and no auth.json) throws a clear error
+      await rm(join(dir, '.gemini'), { recursive: true, force: true })
+      await assert.rejects(resolvedFromFile.getAuth(), /No Gemini API key found/)
+
+      // Rejects plaintext non-loopback Gemini upstream
+      process.env.GEMINI_API_KEY = 'AIza-local-ssh-key'
+      process.env.GEMINI_BASE_URL = 'http://gemini-gw.example.test'
+      assert.throws(
+        () => resolveSSHAuthProxyOptions(),
+        /requires HTTPS for non-loopback upstreams/,
+      )
+    } finally {
+      for (const [index, key] of keys.entries()) {
+        if (previousEnv[index] === undefined) delete process.env[key]
+        else process.env[key] = previousEnv[index]
+      }
+      getGeminiAuthInfo.cache.clear?.()
+      getGeminiApiKey.cache.clear?.()
       await rm(dir, { recursive: true, force: true })
     }
   })

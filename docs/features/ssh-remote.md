@@ -99,7 +99,7 @@ claude ssh localhost /tmp/claude-0/sc --resume ed884af4-0aaa-447c-bd54-88afacca8
 | 本机 | 远端 |
 | --- | --- |
 | 界面、权限确认、Esc 中断 | 文件读写、Bash、`!命令` |
-| 模型认证（API key、OAuth、自定义 header、代理） | tools、skills、plugins、hooks、MCP |
+| 模型认证（Anthropic OAuth / API key、OpenAI、Gemini API key、自定义 header、代理） | tools、skills、plugins、hooks、MCP |
 | `--settings`、`sshConfigs`、provider 选择 | 项目上下文、文件索引、会话记录 |
 
 权限选择、`/yolo`、Shift+Tab 切模式、永久规则、额外工作目录都会同步到远端。

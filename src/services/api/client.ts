@@ -219,8 +219,9 @@ export async function getAnthropicClient({
     })
   }
   if (getAPIProvider() === 'gemini') {
-    const geminiAuth = getGeminiAuthInfo()
-    if (!geminiAuth) {
+    const geminiTunnel = Boolean(process.env.CLAUDE_CODE_GEMINI_UNIX_SOCKET)
+    const geminiAuth = geminiTunnel ? null : getGeminiAuthInfo()
+    if (!geminiTunnel && !geminiAuth) {
       throw new Error(
         'CLAUDE_CODE_USE_GEMINI=1 but no Gemini API key found. ' +
           'Set GEMINI_API_KEY or run /login in an interactive session to configure Gemini.',
@@ -228,8 +229,8 @@ export async function getAnthropicClient({
     }
     logForDebugging('[API:auth] Using Gemini-compatible client')
     return createGeminiCompatClient({
-      apiKey: geminiAuth.apiKey,
-      baseUrl: geminiAuth.baseUrl,
+      apiKey: geminiTunnel ? 'ssh-gemini-placeholder' : geminiAuth!.apiKey,
+      baseUrl: geminiTunnel ? undefined : geminiAuth!.baseUrl,
       maxRetries,
       timeout: ARGS.timeout,
       defaultHeaders,
