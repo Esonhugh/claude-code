@@ -209,6 +209,8 @@ export async function runWebCommand(opts: WebCommandOptions): Promise<void> {
       emitSessionState: true,
       // The page renders MCP Apps (ui:// resources) in a sandboxed frame.
       mcpAppsHost: true,
+      // `--stdio` is the Claude Desktop bridge; Desktop MCP subscriptions run without a 30m cutoff.
+      desktop: Boolean(opts.stdio),
       // Plugin and settings flags given to `claude web` load in each session too.
       sessionArgs: webSessionArgs(),
     }),

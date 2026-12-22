@@ -1538,7 +1538,6 @@ export async function* runAgent({
       mcpMod.killMonitorMcpTasksForAgent(
         agentId,
         toolUseContext.getAppState,
-        // @ts-ignore - recovered code
         rootSetAppState,
       )
     }

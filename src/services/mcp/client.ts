@@ -32,7 +32,14 @@ import {
   UnauthorizedError,
 } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
-import { JSONRPCMessageSchema } from '@modelcontextprotocol/core'
+import {
+  CallToolResultSchema,
+  CancelTaskResultSchema,
+  CreateTaskResultSchema,
+  GetTaskResultSchema,
+  JSONRPCMessageSchema,
+} from '@modelcontextprotocol/core'
+import { z } from 'zod/v4'
 import { parseNumericEnvVar } from '../../utils/envValidation.js'
 import mapValues from 'lodash-es/mapValues.js'
 import memoize from 'lodash-es/memoize.js'
@@ -955,6 +962,405 @@ function isIncludedMcpTool(tool: Tool): boolean {
   )
 }
 
+export type McpToolTaskSupport = 'required' | 'optional' | 'forbidden'
+
+export type McpServerEventName =
+  | 'resources/updated'
+  | 'resources/list_changed'
+  | 'tools/list_changed'
+  | 'prompts/list_changed'
+  | 'message'
+
+export const ALL_MCP_SERVER_EVENTS: readonly McpServerEventName[] = [
+  'resources/updated',
+  'resources/list_changed',
+  'tools/list_changed',
+  'prompts/list_changed',
+  'message',
+]
+
+const DESKTOP_MCP_ENTRYPOINTS = new Set([
+  'claude-desktop',
+  'claude-desktop-3p',
+  'local-agent',
+  'local_agent',
+  'desktop',
+])
+
+export function isMcpTasksEnabled(): boolean {
+  return !isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_MCP_TASKS)
+}
+
+export function isDesktopMcpSubscriptionEnvironment(): boolean {
+  return (
+    isEnvTruthy(process.env.CLAUDE_CODE_DESKTOP) ||
+    DESKTOP_MCP_ENTRYPOINTS.has(process.env.CLAUDE_CODE_ENTRYPOINT ?? '')
+  )
+}
+
+type McpNotificationListener = (
+  params: Record<string, unknown> | undefined,
+) => void
+
+const clientNotificationListeners = new WeakMap<
+  Client,
+  Map<string, Set<McpNotificationListener>>
+>()
+
+export function addMcpNotificationListener(
+  client: Client,
+  method: string,
+  listener: McpNotificationListener,
+): () => void {
+  let methodMap = clientNotificationListeners.get(client)
+  const anyClient = client as unknown as {
+    _onnotification?: (
+      raw: { method: string; params?: Record<string, unknown> },
+      extra?: unknown,
+    ) => unknown
+  }
+  if (!methodMap) {
+    methodMap = new Map()
+    clientNotificationListeners.set(client, methodMap)
+    if (typeof anyClient._onnotification === 'function') {
+      const orig = anyClient._onnotification
+      const mapRef = methodMap
+      anyClient._onnotification = function (
+        this: Client,
+        raw: { method: string; params?: Record<string, unknown> },
+        extra?: unknown,
+      ) {
+        try {
+          return orig.call(this, raw, extra)
+        } finally {
+          const listeners = mapRef.get(raw.method)
+          if (listeners && listeners.size > 0) {
+            for (const fn of [...listeners]) {
+              try {
+                fn(raw.params)
+              } catch {
+                // Listener exceptions must never disrupt MCP protocol dispatch
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  let set = methodMap.get(method)
+  if (!set) {
+    set = new Set()
+    methodMap.set(method, set)
+    if (
+      typeof anyClient._onnotification !== 'function' &&
+      typeof client.setNotificationHandler === 'function'
+    ) {
+      const setRef = set
+      client.setNotificationHandler(
+        method as never,
+        ((notification: { params?: Record<string, unknown> }) => {
+          for (const fn of [...setRef]) {
+            try {
+              fn(notification?.params)
+            } catch {
+              // Ignore listener errors
+            }
+          }
+        }) as never,
+      )
+    }
+  }
+
+  set.add(listener)
+  return () => {
+    set.delete(listener)
+  }
+}
+
+const clientCloseListeners = new WeakMap<Client, Set<() => void>>()
+
+export function addMcpCloseListener(
+  client: Client,
+  listener: () => void,
+): () => void {
+  let listeners = clientCloseListeners.get(client)
+  if (!listeners) {
+    listeners = new Set()
+    clientCloseListeners.set(client, listeners)
+    const setRef = listeners
+    const anyClient = client as unknown as {
+      _onclose?: () => unknown
+    }
+    if (typeof anyClient._onclose === 'function') {
+      const orig = anyClient._onclose
+      anyClient._onclose = function (this: Client) {
+        try {
+          return orig.call(this)
+        } finally {
+          for (const fn of [...setRef]) {
+            try {
+              fn()
+            } catch {
+              // Ignore close listener errors
+            }
+          }
+        }
+      }
+    } else {
+      const prevOnClose = client.onclose
+      client.onclose = () => {
+        try {
+          prevOnClose?.()
+        } finally {
+          for (const fn of [...setRef]) {
+            try {
+              fn()
+            } catch {
+              // Ignore close listener errors
+            }
+          }
+        }
+      }
+    }
+  }
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+  }
+}
+
+const legacyResourceSubscriptions = new WeakMap<Client, Map<string, number>>()
+
+export function canSubscribeMcpServerEvents(
+  conn: MCPServerConnection,
+): conn is ConnectedMCPServer {
+  if (conn.type !== 'connected') return false
+  if (conn.client.getProtocolEra?.() === 'modern') return true
+  const caps = conn.capabilities
+  return Boolean(
+    caps?.resources?.subscribe ||
+      caps?.resources?.listChanged ||
+      caps?.tools?.listChanged ||
+      caps?.prompts?.listChanged ||
+      caps?.logging,
+  )
+}
+
+export async function subscribeToMcpServerEvents(
+  conn: ConnectedMCPServer,
+  options: {
+    resourceUris?: readonly string[]
+    events?: readonly McpServerEventName[]
+    signal?: AbortSignal
+    onEvent: (event: {
+      event: McpServerEventName
+      params?: Record<string, unknown>
+      formatted: string
+    }) => void
+    onDisconnect?: (reason?: string) => void
+  },
+): Promise<{ close: () => Promise<void> }> {
+  const uniqueUris = options.resourceUris?.length
+    ? [...new Set(options.resourceUris.map(u => u.trim()).filter(Boolean))]
+    : []
+  const uriFilter = uniqueUris.length > 0 ? new Set(uniqueUris) : undefined
+  const activeEvents = new Set<McpServerEventName>(
+    options.events && options.events.length > 0
+      ? options.events
+      : uniqueUris.length > 0
+        ? ['resources/updated', 'resources/list_changed']
+        : ALL_MCP_SERVER_EVENTS,
+  )
+
+  let closed = false
+  const disposers: Array<() => void> = []
+  const cleanupListeners = () => {
+    while (disposers.length > 0) {
+      disposers.pop()?.()
+    }
+  }
+
+  const registerEvent = (
+    eventName: McpServerEventName,
+    wireMethod: string,
+    format: (params: Record<string, unknown> | undefined) => string | undefined,
+  ) => {
+    if (!activeEvents.has(eventName)) return
+    disposers.push(
+      addMcpNotificationListener(conn.client, wireMethod, params => {
+        if (closed) return
+        const formatted = format(params)
+        if (!formatted) return
+        options.onEvent({ event: eventName, params, formatted })
+      }),
+    )
+  }
+
+  registerEvent(
+    'resources/updated',
+    'notifications/resources/updated',
+    params => {
+      const uri = typeof params?.uri === 'string' ? params.uri : undefined
+      if (uriFilter && (!uri || !uriFilter.has(uri))) return undefined
+      return `[${conn.name}] resources/updated${uri ? `: ${uri}` : ''}`
+    },
+  )
+  registerEvent(
+    'resources/list_changed',
+    'notifications/resources/list_changed',
+    () => `[${conn.name}] resources/list_changed`,
+  )
+  registerEvent(
+    'tools/list_changed',
+    'notifications/tools/list_changed',
+    () => `[${conn.name}] tools/list_changed`,
+  )
+  registerEvent(
+    'prompts/list_changed',
+    'notifications/prompts/list_changed',
+    () => `[${conn.name}] prompts/list_changed`,
+  )
+  registerEvent('message', 'notifications/message', params => {
+    const level = typeof params?.level === 'string' ? params.level : 'info'
+    const logger =
+      typeof params?.logger === 'string' && params.logger
+        ? ` (${params.logger})`
+        : ''
+    const data =
+      typeof params?.data === 'string'
+        ? params.data
+        : params?.data !== undefined
+          ? jsonStringify(params.data)
+          : ''
+    return `[${conn.name}] message[${level}]${logger}${data ? `: ${data}` : ''}`
+  })
+
+  disposers.push(
+    addMcpCloseListener(conn.client, () => {
+      if (closed) return
+      closed = true
+      cleanupListeners()
+      options.onDisconnect?.('connection closed')
+    }),
+  )
+
+  const era = conn.client.getProtocolEra?.() ?? 'legacy'
+  let modernSub:
+    | {
+        close: () => Promise<void>
+        closed: Promise<'local' | 'remote' | 'graceful'>
+      }
+    | undefined
+  const legacySubscribedUris: string[] = []
+
+  try {
+    if (era === 'modern' && typeof conn.client.listen === 'function') {
+      const filter: {
+        resourceSubscriptions?: string[]
+        resourcesListChanged?: boolean
+        toolsListChanged?: boolean
+        promptsListChanged?: boolean
+      } = {}
+      if (uniqueUris.length > 0) {
+        filter.resourceSubscriptions = uniqueUris
+      }
+      if (activeEvents.has('resources/list_changed')) {
+        filter.resourcesListChanged = true
+      }
+      if (activeEvents.has('tools/list_changed')) {
+        filter.toolsListChanged = true
+      }
+      if (activeEvents.has('prompts/list_changed')) {
+        filter.promptsListChanged = true
+      }
+      if (Object.keys(filter).length > 0) {
+        modernSub = await conn.client.listen(
+          filter,
+          options.signal ? { signal: options.signal } : undefined,
+        )
+        void modernSub.closed.then(
+          cause => {
+            if (closed || cause === 'local') return
+            closed = true
+            cleanupListeners()
+            options.onDisconnect?.(`subscription closed (${cause})`)
+          },
+          err => {
+            if (closed) return
+            closed = true
+            cleanupListeners()
+            options.onDisconnect?.(errorMessage(err))
+          },
+        )
+      }
+    } else if (uniqueUris.length > 0) {
+      if (!conn.capabilities?.resources?.subscribe) {
+        throw new Error(
+          `MCP server "${conn.name}" does not support resource subscriptions (capabilities.resources.subscribe).`,
+        )
+      }
+      let refMap = legacyResourceSubscriptions.get(conn.client)
+      if (!refMap) {
+        refMap = new Map()
+        legacyResourceSubscriptions.set(conn.client, refMap)
+      }
+      for (const uri of uniqueUris) {
+        const count = refMap.get(uri) ?? 0
+        if (count === 0) {
+          await conn.client.subscribeResource(
+            { uri },
+            options.signal ? { signal: options.signal } : undefined,
+          )
+        }
+        refMap.set(uri, count + 1)
+        legacySubscribedUris.push(uri)
+      }
+    }
+  } catch (err) {
+    closed = true
+    cleanupListeners()
+    const refMap = legacyResourceSubscriptions.get(conn.client)
+    if (refMap) {
+      for (const uri of legacySubscribedUris) {
+        const next = (refMap.get(uri) ?? 1) - 1
+        if (next <= 0) {
+          refMap.delete(uri)
+          await conn.client.unsubscribeResource({ uri }).catch(() => {})
+        } else {
+          refMap.set(uri, next)
+        }
+      }
+    }
+    throw err
+  }
+
+  return {
+    async close() {
+      if (closed) return
+      closed = true
+      cleanupListeners()
+      if (modernSub) {
+        await modernSub.close().catch(() => {})
+      }
+      if (legacySubscribedUris.length > 0) {
+        const refMap = legacyResourceSubscriptions.get(conn.client)
+        if (refMap) {
+          for (const uri of legacySubscribedUris) {
+            const next = (refMap.get(uri) ?? 1) - 1
+            if (next <= 0) {
+              refMap.delete(uri)
+              await conn.client.unsubscribeResource({ uri }).catch(() => {})
+            } else {
+              refMap.set(uri, next)
+            }
+          }
+        }
+      }
+    },
+  }
+}
+
 /**
  * Generates the cache key for a server connection
  * @param name Server name
@@ -966,7 +1372,8 @@ export function getServerCacheKey(
   serverRef: ScopedMcpServerConfig,
 ): string {
   const trust = isHostOwnedCodexAppsConfig(serverRef) ? 'host-owned' : 'normal'
-  return `${name}-${trust}-${jsonStringify(serverRef)}`
+  const tasksSuffix = isMcpTasksEnabled() ? '' : '-notasks'
+  return `${name}-${trust}${tasksSuffix}-${jsonStringify(serverRef)}`
 }
 
 // Also used for the legacy HTTP+SSE fallback of `http` servers.
@@ -2497,6 +2904,9 @@ export const fetchToolsForClient = memoizeWithLRU(
           const explicitMaxResultSizeChars = parsedMaxResultSize.explicit
             ? parsedMaxResultSize.maxResultSizeChars
             : undefined
+          const toolTaskSupport = (
+            tool as { execution?: { taskSupport?: McpToolTaskSupport } }
+          ).execution?.taskSupport
           const normalizedDescription = validated.description ?? ''
 
           return [
@@ -2636,7 +3046,6 @@ export const fetchToolsForClient = memoizeWithLRU(
                 }
 
                 const autoBgMs =
-                  context.agentId === undefined &&
                   !context.replScriptCall &&
                   !isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS)
                     ? getConfiguredAutoBackgroundMs()
@@ -2654,6 +3063,7 @@ export const fetchToolsForClient = memoizeWithLRU(
                       signal: context.abortController.signal,
                       setAppState: context.setAppState,
                       maxResultSizeChars: explicitMaxResultSizeChars,
+                      taskSupport: toolTaskSupport,
                       onProgress:
                         onProgress && toolUseId
                           ? progressData => {
@@ -2704,6 +3114,7 @@ export const fetchToolsForClient = memoizeWithLRU(
                               content: bgRes.content,
                               effectiveMaxChars:
                                 parsedMaxResultSize.maxResultSizeChars,
+                              agentId: context.agentId,
                             })
                           },
                           bgErr => {
@@ -2722,6 +3133,7 @@ export const fetchToolsForClient = memoizeWithLRU(
                               errorText: errorMessage(bgErr),
                               effectiveMaxChars:
                                 parsedMaxResultSize.maxResultSizeChars,
+                              agentId: context.agentId,
                             })
                           },
                         )
@@ -3983,6 +4395,7 @@ export async function callMCPToolWithUrlElicitationRetry({
   setAppState,
   onProgress,
   maxResultSizeChars,
+  taskSupport,
   callToolFn = callMCPTool,
   handleElicitation,
 }: {
@@ -3995,6 +4408,7 @@ export async function callMCPToolWithUrlElicitationRetry({
   setAppState: (f: (prev: AppState) => AppState) => void
   onProgress?: (data: MCPProgress) => void
   maxResultSizeChars?: number
+  taskSupport?: McpToolTaskSupport
   /** Injectable for testing. Defaults to callMCPTool. */
   callToolFn?: (opts: {
     client: ConnectedMCPServer
@@ -4004,6 +4418,7 @@ export async function callMCPToolWithUrlElicitationRetry({
     signal: AbortSignal
     onProgress?: (data: MCPProgress) => void
     maxResultSizeChars?: number
+    taskSupport?: McpToolTaskSupport
   }) => Promise<MCPToolCallResult>
   /** Handler for URL elicitations when no hook handles them.
    * In print/SDK mode, delegates to structuredIO. In REPL, falls back to queue. */
@@ -4024,6 +4439,7 @@ export async function callMCPToolWithUrlElicitationRetry({
         signal,
         onProgress,
         maxResultSizeChars,
+        taskSupport,
       })
     } catch (error) {
       // The MCP SDK's Protocol may create a plain ProtocolError (not
@@ -4193,14 +4609,264 @@ export async function callMCPToolWithUrlElicitationRetry({
   }
 }
 
+function createMcpAbortError(): Error {
+  const err = new Error('The operation was aborted.')
+  err.name = 'AbortError'
+  return err
+}
+
+function clampMcpTaskPollIntervalMs(pollInterval?: number): number {
+  if (typeof pollInterval !== 'number' || !Number.isFinite(pollInterval)) {
+    return 1000
+  }
+  return Math.max(50, Math.min(Math.floor(pollInterval), 30_000))
+}
+
+function shouldUseMcpTask(
+  connectedServer: ConnectedMCPServer,
+  taskSupport?: McpToolTaskSupport,
+): boolean {
+  if (!isMcpTasksEnabled()) return false
+  if (!taskSupport || taskSupport === 'forbidden') return false
+  if (taskSupport === 'required') return true
+  const rawCaps = (connectedServer.capabilities ??
+    connectedServer.client.getServerCapabilities?.()) as
+    | {
+        tasks?: {
+          requests?: {
+            tools?: {
+              call?: unknown
+            }
+          }
+        }
+      }
+    | undefined
+  return Boolean(
+    rawCaps?.tasks?.requests?.tools?.call !== undefined ||
+      rawCaps?.tasks !== undefined,
+  )
+}
+
+async function executeTaskAugmentedMcpToolCall({
+  connectedServer,
+  tool,
+  args,
+  meta,
+  signal,
+  rpcTimeoutMs,
+  onProgress,
+}: {
+  connectedServer: ConnectedMCPServer
+  tool: string
+  args: Record<string, unknown>
+  meta?: Record<string, unknown>
+  signal: AbortSignal
+  rpcTimeoutMs: number
+  onProgress?: (data: MCPProgress) => void
+}): Promise<z.infer<typeof CallToolResultSchema>> {
+  const { client, name } = connectedServer
+  if (signal.aborted) {
+    throw createMcpAbortError()
+  }
+
+  const sdkOnProgress = onProgress
+    ? (sdkProgress: {
+        progress: number
+        total?: number
+        message?: string
+      }) => {
+        onProgress({
+          type: 'mcp_progress',
+          // @ts-ignore - recovered code
+          status: 'progress',
+          serverName: name,
+          toolName: tool,
+          progress: sdkProgress.progress,
+          total: sdkProgress.total,
+          progressMessage: sdkProgress.message,
+        })
+      }
+    : undefined
+
+  const initial = await client.request(
+    {
+      method: 'tools/call',
+      params: {
+        name: tool,
+        arguments: args,
+        ...(meta && Object.keys(meta).length > 0 ? { _meta: meta } : {}),
+        task: {},
+      },
+    },
+    z.union([CreateTaskResultSchema, CallToolResultSchema]),
+    {
+      signal,
+      timeout: rpcTimeoutMs,
+      onprogress: sdkOnProgress,
+    },
+  )
+
+  const createdTask = CreateTaskResultSchema.safeParse(initial)
+  if (!createdTask.success) {
+    return CallToolResultSchema.parse(initial)
+  }
+
+  const { task: created } = createdTask.data
+  const { taskId } = created
+  let status = created.status
+  let statusMessage = created.statusMessage
+  let pollIntervalMs = clampMcpTaskPollIntervalMs(created.pollInterval)
+  const deadlineAt =
+    typeof created.ttl === 'number' &&
+    Number.isFinite(created.ttl) &&
+    created.ttl > 0
+      ? Date.now() + created.ttl + rpcTimeoutMs
+      : undefined
+
+  const emitTaskStatusProgress = (msg?: string) => {
+    if (!onProgress) return
+    onProgress({
+      type: 'mcp_progress',
+      // @ts-ignore - recovered code
+      status: 'progress',
+      serverName: name,
+      toolName: tool,
+      progress: 0,
+      progressMessage: msg ?? `Task ${taskId}: ${status}`,
+    })
+  }
+  emitTaskStatusProgress(statusMessage)
+
+  const isTerminal = (s: string) =>
+    s === 'completed' || s === 'failed' || s === 'cancelled'
+
+  let wakeWaiter: (() => void) | undefined
+  let notifiedUpdate = false
+
+  const removeStatusListener = addMcpNotificationListener(
+    client,
+    'notifications/tasks/status',
+    params => {
+      if (!params || params.taskId !== taskId) return
+      if (typeof params.status === 'string') {
+        status = params.status as typeof status
+      }
+      if (typeof params.statusMessage === 'string') {
+        statusMessage = params.statusMessage
+      }
+      if (typeof params.pollInterval === 'number') {
+        pollIntervalMs = clampMcpTaskPollIntervalMs(params.pollInterval)
+      }
+      notifiedUpdate = true
+      emitTaskStatusProgress(statusMessage)
+      wakeWaiter?.()
+    },
+  )
+
+  let cancelSent = false
+  const sendCancelOnce = () => {
+    if (cancelSent || isTerminal(status)) return
+    cancelSent = true
+    void client
+      .request(
+        { method: 'tasks/cancel', params: { taskId } },
+        CancelTaskResultSchema,
+      )
+      .catch(() => {})
+  }
+
+  const onAbort = () => {
+    sendCancelOnce()
+    wakeWaiter?.()
+  }
+  signal.addEventListener('abort', onAbort, { once: true })
+
+  try {
+    while (!isTerminal(status)) {
+      if (signal.aborted) {
+        sendCancelOnce()
+        throw createMcpAbortError()
+      }
+      if (deadlineAt !== undefined && Date.now() > deadlineAt) {
+        sendCancelOnce()
+        throw new TelemetrySafeError_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS(
+          `MCP server "${name}" task "${taskId}" for tool "${tool}" exceeded TTL`,
+          'MCP task TTL exceeded',
+        )
+      }
+
+      notifiedUpdate = false
+      await new Promise<void>(resolve => {
+        const timer = setTimeout(() => {
+          wakeWaiter = undefined
+          resolve()
+        }, pollIntervalMs)
+        timer.unref?.()
+        wakeWaiter = () => {
+          clearTimeout(timer)
+          wakeWaiter = undefined
+          resolve()
+        }
+      })
+
+      if (signal.aborted) {
+        sendCancelOnce()
+        throw createMcpAbortError()
+      }
+      if (isTerminal(status)) {
+        break
+      }
+      if (!notifiedUpdate || !isTerminal(status)) {
+        const latest = await client.request(
+          { method: 'tasks/get', params: { taskId } },
+          GetTaskResultSchema,
+          { signal, timeout: rpcTimeoutMs },
+        )
+        const prevMsg = statusMessage
+        const prevStatus = status
+        status = latest.status
+        statusMessage = latest.statusMessage
+        if (typeof latest.pollInterval === 'number') {
+          pollIntervalMs = clampMcpTaskPollIntervalMs(latest.pollInterval)
+        }
+        if (statusMessage !== prevMsg || status !== prevStatus) {
+          emitTaskStatusProgress(statusMessage)
+        }
+      }
+    }
+
+    if (signal.aborted) {
+      throw createMcpAbortError()
+    }
+    if (status === 'cancelled') {
+      throw new TelemetrySafeError_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS(
+        statusMessage
+          ? `MCP server "${name}" task "${taskId}" was cancelled: ${statusMessage}`
+          : `MCP server "${name}" task "${taskId}" was cancelled`,
+        'MCP task cancelled',
+      )
+    }
+
+    return await client.request(
+      { method: 'tasks/result', params: { taskId } },
+      CallToolResultSchema,
+      { signal, timeout: rpcTimeoutMs },
+    )
+  } finally {
+    removeStatusListener()
+    signal.removeEventListener('abort', onAbort)
+  }
+}
+
 async function callMCPTool({
-  client: { client, name, config },
+  client: connectedServer,
   tool,
   args,
   meta,
   signal,
   onProgress,
   maxResultSizeChars,
+  taskSupport,
 }: {
   client: ConnectedMCPServer
   tool: string
@@ -4209,11 +4875,13 @@ async function callMCPTool({
   signal: AbortSignal
   onProgress?: (data: MCPProgress) => void
   maxResultSizeChars?: number
+  taskSupport?: McpToolTaskSupport
 }): Promise<{
   content: MCPToolResult
   _meta?: Record<string, unknown>
   structuredContent?: Record<string, unknown>
 }> {
+  const { client, name, config } = connectedServer
   const toolStartTime = Date.now()
   let progressInterval: NodeJS.Timeout | undefined
 
@@ -4234,61 +4902,76 @@ async function callMCPTool({
       tool,
     )
 
-    // Use Promise.race with our own timeout to handle cases where SDK's
-    // internal timeout doesn't work (e.g., SSE stream breaks mid-request)
     const timeoutMs = getMcpToolTimeoutMs(config)
-    let timeoutId: NodeJS.Timeout | undefined
+    const useMcpTask = shouldUseMcpTask(connectedServer, taskSupport)
 
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      timeoutId = setTimeout(
-        (reject, name, tool, timeoutMs) => {
-          reject(
-            new TelemetrySafeError_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS(
-              `MCP server "${name}" tool "${tool}" timed out after ${Math.floor(timeoutMs / 1000)}s`,
-              'MCP tool timeout',
-            ),
-          )
-        },
-        timeoutMs,
-        reject,
-        name,
+    let result: Awaited<ReturnType<Client['callTool']>>
+    if (useMcpTask) {
+      result = await executeTaskAugmentedMcpToolCall({
+        connectedServer,
         tool,
-        timeoutMs,
-      )
-    })
+        args,
+        meta,
+        signal,
+        rpcTimeoutMs: timeoutMs,
+        onProgress,
+      })
+    } else {
+      // Use Promise.race with our own timeout to handle cases where SDK's
+      // internal timeout doesn't work (e.g., SSE stream breaks mid-request)
+      let timeoutId: NodeJS.Timeout | undefined
 
-    const result = await Promise.race([
-      client.callTool(
-        {
-          name: tool,
-          arguments: args,
-          _meta: meta,
-        },
-        {
-          signal,
-          timeout: timeoutMs,
-          onprogress: onProgress
-            ? sdkProgress => {
-                onProgress({
-                  type: 'mcp_progress',
-                  // @ts-ignore - recovered code
-                  status: 'progress',
-                  serverName: name,
-                  toolName: tool,
-                  progress: sdkProgress.progress,
-                  total: sdkProgress.total,
-                  progressMessage: sdkProgress.message,
-                })
-              }
-            : undefined,
-        },
-      ),
-      timeoutPromise,
-    ]).finally(() => {
-      if (timeoutId) {
-        clearTimeout(timeoutId)
-      }
-    })
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timeoutId = setTimeout(
+          (reject, name, tool, timeoutMs) => {
+            reject(
+              new TelemetrySafeError_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS(
+                `MCP server "${name}" tool "${tool}" timed out after ${Math.floor(timeoutMs / 1000)}s`,
+                'MCP tool timeout',
+              ),
+            )
+          },
+          timeoutMs,
+          reject,
+          name,
+          tool,
+          timeoutMs,
+        )
+      })
+
+      result = await Promise.race([
+        client.callTool(
+          {
+            name: tool,
+            arguments: args,
+            _meta: meta,
+          },
+          {
+            signal,
+            timeout: timeoutMs,
+            onprogress: onProgress
+              ? sdkProgress => {
+                  onProgress({
+                    type: 'mcp_progress',
+                    // @ts-ignore - recovered code
+                    status: 'progress',
+                    serverName: name,
+                    toolName: tool,
+                    progress: sdkProgress.progress,
+                    total: sdkProgress.total,
+                    progressMessage: sdkProgress.message,
+                  })
+                }
+              : undefined,
+          },
+        ),
+        timeoutPromise,
+      ]).finally(() => {
+        if (timeoutId) {
+          clearTimeout(timeoutId)
+        }
+      })
+    }
 
     if ('isError' in result && result.isError) {
       let errorDetails = 'Unknown error'
