@@ -14,7 +14,7 @@ app.setPath('userData', join(home, 'electron'))
 const serverLog = []
 const log = console.log
 console.log = (...args) => {
-  serverLog.push(args.join(' '))
+  serverLog.push(...args.join(' ').split(/\r?\n/))
   log(...args)
 }
 const consoleErrors = []
