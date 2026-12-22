@@ -119,10 +119,13 @@ process.stdin.on('data', chunk => {
         loaded.mcpConfig,
         fakePlugin,
       )
+      if (!('command' in normalizedMcpb)) {
+        throw new Error('expected stdio config')
+      }
       const mcpbRuntimeConfig: ScopedMcpServerConfig = {
         ...normalizedMcpb,
         env: {
-          ...('env' in normalizedMcpb ? normalizedMcpb.env : undefined),
+          ...normalizedMcpb.env,
           MCP_PROTOCOL_NEGOTIATION: 'legacy',
         },
         scope: 'dynamic',
