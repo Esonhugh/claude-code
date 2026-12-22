@@ -11,14 +11,14 @@ function diagnostics(author:string):readonly string[]{
  return ts.getPreEmitDiagnostics(ts.createProgram(Object.keys(files),options,host)).map(d=>ts.flattenDiagnosticMessageText(d.messageText,'\n'))
 }
 
-test('public notification signatures and exported mutable options match official 289',()=>{
+test('public notification signatures and exported mutable options match official 352',()=>{
  expect(diagnostics(`import type{EngineInterface,UiLogSink,UiLogOptions,ToastOptions}from 'claude-code';
  type Equal<A,B>=(<T>()=>T extends A?1:2)extends(<T>()=>T extends B?1:2)?true:false;type Assert<T extends true>=T;
  type Sink=Assert<Equal<UiLogSink,'transcript'|'debug'>>;
- type LogOptions=Assert<Equal<UiLogOptions,{to?:UiLogSink}>>;type Toast=Assert<Equal<ToastOptions,{timeoutMs?:number}>>;
+ type LogOptions=Assert<Equal<UiLogOptions,{to?:UiLogSink}>>;type Toast=Assert<Equal<ToastOptions,{timeoutMs?:number;place?:'bar';key?:string;priority?:'low'|'medium'}>>;
  type Log=Assert<Equal<EngineInterface['ui']['log'],(text:string,options?:UiLogOptions)=>void>>;
  type Status=Assert<Equal<EngineInterface['ui']['status'],(text:string|undefined)=>void>>;
- type Show=Assert<Equal<EngineInterface['ui']['toast'],(text:string,options?:ToastOptions)=>void>>;
+ type Show=Assert<Equal<EngineInterface['ui']['toast'],(text:string|undefined,options?:ToastOptions)=>void>>;
  declare const $:EngineInterface;
  const log:void=$.ui.log('line'),status:void=$.ui.status(undefined),toast:void=$.ui.toast('notice');
  const options:UiLogOptions={};options.to='debug';const timeout:ToastOptions={};timeout.timeoutMs=4000;
