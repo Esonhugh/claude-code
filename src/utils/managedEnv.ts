@@ -31,7 +31,8 @@ function withoutSSHTunnelVars(
   if (
     !env ||
     (!process.env.ANTHROPIC_UNIX_SOCKET &&
-      !process.env.CLAUDE_CODE_OPENAI_UNIX_SOCKET)
+      !process.env.CLAUDE_CODE_OPENAI_UNIX_SOCKET &&
+      !process.env.CLAUDE_CODE_GEMINI_UNIX_SOCKET)
   ) {
     return env || {}
   }
@@ -43,11 +44,12 @@ function withoutSSHTunnelVars(
     CLAUDE_CODE_OAUTH_TOKEN: _5,
     CLAUDE_CODE_OPENAI_UNIX_SOCKET: _6,
     CLAUDE_CODE_OPENAI_AUTH_MODE: _7,
-    OPENAI_BASE_URL: _8,
-    OPENAI_API_KEY: _9,
-    OPENAI_AUTH_TOKEN: _10,
-    GEMINI_BASE_URL: _11,
-    GEMINI_API_KEY: _12,
+    CLAUDE_CODE_GEMINI_UNIX_SOCKET: _8,
+    OPENAI_BASE_URL: _9,
+    OPENAI_API_KEY: _10,
+    OPENAI_AUTH_TOKEN: _11,
+    GEMINI_BASE_URL: _12,
+    GEMINI_API_KEY: _13,
     ...rest
   } = env
   return rest

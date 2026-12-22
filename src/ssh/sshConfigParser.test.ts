@@ -177,6 +177,7 @@ describe('parseSSHConfigText & parseSSHConfigFile', () => {
   it('reports provider compatibility matching sshAuthProxy constraints', () => {
     expect(checkSSHProviderSupport('firstParty')).toEqual({ supported: true })
     expect(checkSSHProviderSupport('openai')).toEqual({ supported: true })
+    expect(checkSSHProviderSupport('gemini')).toEqual({ supported: true })
     const bedrock = checkSSHProviderSupport('bedrock')
     expect(bedrock.supported).toBe(false)
     expect(bedrock.reason).toContain('bedrock')

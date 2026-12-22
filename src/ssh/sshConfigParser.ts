@@ -290,12 +290,16 @@ export function checkSSHProviderSupport(provider: APIProvider): {
   supported: boolean
   reason?: string
 } {
-  if (provider === 'firstParty' || provider === 'openai') {
+  if (
+    provider === 'firstParty' ||
+    provider === 'openai' ||
+    provider === 'gemini'
+  ) {
     return { supported: true }
   }
   return {
     supported: false,
-    reason: `claude ssh does not support the ${provider} provider; use Anthropic OAuth, OpenAI, ANTHROPIC_API_KEY, or an Anthropic-compatible ANTHROPIC_BASE_URL gateway`,
+    reason: `claude ssh does not support the ${provider} provider; use Anthropic OAuth, OpenAI, Gemini, ANTHROPIC_API_KEY, or an Anthropic-compatible ANTHROPIC_BASE_URL gateway`,
   }
 }
 
