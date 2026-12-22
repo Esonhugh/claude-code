@@ -16,6 +16,7 @@ import { getUdsMessagingSocketPath } from '../../utils/udsMessaging.js'
 import {
   buildAccountProperties,
   buildAPIProviderProperties,
+  buildFrontmatterDiagnostics,
   buildIDEProperties,
   buildInstallationDiagnostics,
   buildInstallationHealthDiagnostics,
@@ -106,6 +107,7 @@ export async function buildDiagnostics(): Promise<Diagnostic[]> {
     ...(await buildInstallationDiagnostics()),
     ...(await buildInstallationHealthDiagnostics()),
     ...(await buildMemoryDiagnostics()),
+    ...buildFrontmatterDiagnostics(),
   ]
 }
 

@@ -2415,7 +2415,7 @@ export async function addMarketplaceSource(
  */
 export async function removeMarketplaceSource(
   name: string,
-): Promise<{ removedPluginIds: string[] }> {
+): Promise<{ removedPluginIds: string[]; cleanupWarnings?: string[] }> {
   const config = await loadKnownMarketplacesConfig()
   const entry = Object.hasOwn(config, name) ? config[name] : undefined
 
@@ -2533,13 +2533,20 @@ export async function removeMarketplaceSource(
   for (const installPath of orphanedPaths) {
     await markPluginVersionOrphaned(installPath)
   }
+  const cleanupWarnings: string[] = []
   for (const pluginId of removedPluginIds) {
-    deletePluginOptions(pluginId)
+    const cleanup = deletePluginOptions(pluginId)
+    if (cleanup?.warning) {
+      cleanupWarnings.push(cleanup.warning)
+    }
     await deletePluginDataDir(pluginId, getPluginIdsForDataCleanup())
   }
 
   logForDebugging(`Removed marketplace source: ${name}`)
-  return { removedPluginIds }
+  return {
+    removedPluginIds,
+    ...(cleanupWarnings.length > 0 ? { cleanupWarnings } : {}),
+  }
 }
 
 /**

@@ -741,6 +741,13 @@ export const SettingsSchema = lazySchema(() =>
         .describe(
           'Enabled plugins using plugin-id@marketplace-id format. Example: { "formatter@anthropic-tools": true }. Also supports extended format with version constraints.',
         ),
+      pluginRedirects: z
+        .record(z.string(), z.string())
+        .optional()
+        .catch(undefined)
+        .describe(
+          'Managed-only map of old plugin ID (plugin@marketplace) to replacement plugin ID in a managed marketplace. Smoothly migrates installations while inheriting enabled state and non-sensitive options.',
+        ),
       prependPlugins: z
         .array(z.string())
         .optional()

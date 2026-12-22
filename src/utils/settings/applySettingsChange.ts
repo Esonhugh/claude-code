@@ -111,10 +111,7 @@ export function applySettingsChange(
         prev.settings.extraKnownMarketplaces,
         newSettings.extraKnownMarketplaces,
       ) ||
-      !isEqual(
-        (prev.settings as { pluginRedirects?: unknown }).pluginRedirects,
-        (newSettings as { pluginRedirects?: unknown }).pluginRedirects,
-      )
+      !isEqual(prev.settings.pluginRedirects, newSettings.pluginRedirects)
     ) {
       pluginsSettingsChanged = true
     }

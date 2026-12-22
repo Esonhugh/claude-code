@@ -154,6 +154,10 @@ import { getPluginSeedDirs, getPluginsDirectory } from './pluginDirectories.js'
 import { markPluginVersionsInUse } from './pluginInUseMarkers.js'
 import { parsePluginIdentifier } from './pluginIdentifier.js'
 import { validatePathWithinBase } from './pluginInstallationHelpers.js'
+import {
+  getManagedPluginRedirects,
+  resolvePluginRedirect,
+} from './pluginPolicy.js'
 import { calculatePluginVersion } from './pluginVersioning.js'
 import { installFromCommand, isCommandPluginSource } from './commandSource.js'
 import {
@@ -2413,7 +2417,7 @@ async function loadPluginsFromMarketplaces({
   }
 
   // Filter to plugin@marketplace format and validate
-  const enabledEntries = Object.entries(enabledPlugins).filter(
+  const rawEnabledEntries = Object.entries(enabledPlugins).filter(
     ([key, value]) => {
       // Check if it's in plugin@marketplace format (includes both enabled and disabled)
       const isValidFormat = PluginIdSchema().safeParse(key).success
@@ -2425,6 +2429,53 @@ async function loadPluginsFromMarketplaces({
       )
     },
   )
+
+  // Managed pluginRedirects (official 2.1.352): transparently migrate plugins to
+  // their managed marketplace target, inheriting enabled state & non-sensitive
+  // pluginConfigs while leaving keychain secrets untouched.
+  const explicitTargetEntries = new Map(rawEnabledEntries)
+  const redirectedByOldId = new Map<string, string>()
+  const seenEnabledIds = new Set<string>()
+  const enabledEntries: Array<[string, NonNullable<(typeof enabledPlugins)[string]>]> = []
+  for (const [pluginId, value] of rawEnabledEntries) {
+    if (value === undefined) continue
+    const { targetId, redirected } = resolvePluginRedirect(pluginId)
+    if (redirected) {
+      redirectedByOldId.set(pluginId, targetId)
+      if (explicitTargetEntries.has(targetId) || seenEnabledIds.has(targetId)) {
+        continue
+      }
+      seenEnabledIds.add(targetId)
+      enabledEntries.push([targetId, value])
+    } else if (!seenEnabledIds.has(pluginId)) {
+      seenEnabledIds.add(pluginId)
+      enabledEntries.push([pluginId, value])
+    }
+  }
+  const managedRedirects = getManagedPluginRedirects()
+  if (managedRedirects) {
+    for (const oldId of Object.keys(managedRedirects)) {
+      if (redirectedByOldId.has(oldId)) continue
+      const { targetId, redirected } = resolvePluginRedirect(oldId)
+      if (redirected) {
+        redirectedByOldId.set(oldId, targetId)
+      }
+    }
+  }
+  if (!contractOnly && redirectedByOldId.size > 0) {
+    const redirectedPlugins = [...redirectedByOldId.entries()].map(
+      ([oldId, newId]) => ({ oldId, newId }),
+    )
+    try {
+      removeRenamedPluginInstallations(redirectedPlugins)
+    } catch (error) {
+      logForDebugging(
+        `removeRenamedPluginInstallations (pluginRedirects) failed: ${errorMessage(error)}`,
+        { level: 'warn' },
+      )
+    }
+    migrateRenamedPluginsInSettings(redirectedPlugins)
+  }
 
   // Load known marketplaces config to look up sources for policy checking.
   // A corrupted config doesn't crash all plugin loading: its marketplaces are
@@ -3428,8 +3479,12 @@ async function finishLoadingPluginFromPath(
       }
     }
 
-    // Process inline hooks from marketplace entry
-    if (entry.hooks) {
+    // Process inline hooks from marketplace entry (file paths / arrays are ignored)
+    if (
+      entry.hooks &&
+      typeof entry.hooks === 'object' &&
+      !Array.isArray(entry.hooks)
+    ) {
       plugin.hooksConfig = entry.hooks as HooksSettings
     }
   } else if (
@@ -3438,7 +3493,9 @@ async function finishLoadingPluginFromPath(
     (entry.commands ||
       entry.agents ||
       entry.skills ||
-      entry.hooks ||
+      (entry.hooks &&
+        typeof entry.hooks === 'object' &&
+        !Array.isArray(entry.hooks)) ||
       entry.outputStyles)
   ) {
     // In non-strict mode with plugin.json, marketplace entries for commands/agents/skills/hooks/outputStyles are conflicts
@@ -3656,8 +3713,12 @@ async function finishLoadingPluginFromPath(
       }
     }
 
-    // Supplement hooks from marketplace entry
-    if (entry.hooks) {
+    // Supplement hooks from marketplace entry (file paths / arrays are ignored)
+    if (
+      entry.hooks &&
+      typeof entry.hooks === 'object' &&
+      !Array.isArray(entry.hooks)
+    ) {
       plugin.hooksConfig = {
         ...(plugin.hooksConfig || {}),
         ...(entry.hooks as HooksSettings),

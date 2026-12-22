@@ -1507,6 +1507,17 @@ export const PluginMarketplaceEntrySchema = lazySchema(() =>
         .array(z.string())
         .optional()
         .describe('Tags for searchability and discovery'),
+      hooks: z
+        .preprocess(
+          value =>
+            value !== null && typeof value === 'object' && !Array.isArray(value)
+              ? value
+              : undefined,
+          HooksSchema().optional(),
+        )
+        .describe(
+          'Inline hook configurations for this marketplace entry (file path or array hooks belong in plugin.json or hooks/hooks.json)',
+        ),
       strict: z
         .boolean()
         .optional()

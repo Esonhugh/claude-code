@@ -25,6 +25,7 @@ import {
 import { parseMarketplaceInput } from './parseMarketplaceInput.js'
 import { parsePluginIdentifier } from './pluginIdentifier.js'
 import { cachePlugin } from './pluginLoader.js'
+import { resolvePluginRedirectId } from './pluginPolicy.js'
 import {
   ALLOWED_OFFICIAL_MARKETPLACE_NAMES,
   isBlockedOfficialName,
@@ -54,9 +55,8 @@ export type DirectInstallOutcome =
       message: string
     }
 
-// Identity redirect hook until managed pluginRedirects lands in Wave 2.
 function resolvePluginRedirect(pluginId: string): string {
-  return pluginId
+  return resolvePluginRedirectId(pluginId)
 }
 
 /**
@@ -431,7 +431,9 @@ export async function installPluginFromDirectSpec(
   }
 
   const entry = marketplace.plugins[0]!
-  const pluginId = createPluginId(entry.name, marketplaceName)
+  const pluginId = resolvePluginRedirect(
+    createPluginId(entry.name, marketplaceName),
+  )
   if (await requiresInteractiveCommandReview(pluginId, entry)) {
     return {
       outcome: 'browse-marketplace',

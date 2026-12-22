@@ -23,6 +23,10 @@ import {
 import { getDisplayPath } from './file.js'
 import { formatNumber } from './format.js'
 import {
+  getOversizedFrontmatterEntries,
+  MAX_FRONTMATTER_BYTES,
+} from './frontmatterParser.js'
+import {
   getIdeClientName,
   type IDEExtensionInstallationStatus,
   isJetBrainsIde,
@@ -205,6 +209,15 @@ export async function buildMemoryDiagnostics(): Promise<Diagnostic[]> {
   })
 
   return diagnostics
+}
+
+export function buildFrontmatterDiagnostics(): Diagnostic[] {
+  return getOversizedFrontmatterEntries().map(entry => {
+    const displayPath = entry.filePath.startsWith('<')
+      ? entry.filePath
+      : getDisplayPath(entry.filePath)
+    return `Skipped ${entry.kind} ${displayPath}: frontmatter exceeds 64 KB (${formatNumber(entry.bytes)} bytes > ${formatNumber(MAX_FRONTMATTER_BYTES)})`
+  })
 }
 
 export function buildSettingSourcesProperties(): Property[] {

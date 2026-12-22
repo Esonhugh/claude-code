@@ -20,6 +20,7 @@ import type { SettingsJson } from '../settings/types.js'
 import { jsonParse, jsonStringify } from '../slowOperations.js'
 import { getSystemDirectories } from '../systemDirectories.js'
 import { classifyFetchError, logPluginFetch } from './fetchTelemetry.js'
+import { getPluginRedirectSources } from './pluginPolicy.js'
 /**
  * User configuration values for MCPB
  */
@@ -142,10 +143,12 @@ export function getTrustedPluginConfigs(pluginId: string): PluginConfig[] {
   const inlineName = pluginId.endsWith('@inline')
     ? pluginId.slice(0, -'@inline'.length)
     : ''
-  const ids =
+  const redirectSources = getPluginRedirectSources(pluginId)
+  const baseIds =
     inlineName !== '' && !inlineName.includes('@')
       ? [inlineName, pluginId]
       : [pluginId]
+  const ids = [...new Set([...redirectSources, ...baseIds])]
   const configs: PluginConfig[] = []
   for (const source of [
     'userSettings',
@@ -777,6 +780,7 @@ export async function loadMcpbFile(
   onProgress?: ProgressCallback,
   providedUserConfig?: UserConfigValues,
   forceConfigDialog?: boolean,
+  options?: { preserveUserConfigPlaceholders?: boolean },
 ): Promise<McpbLoadResult | McpbNeedsConfigResult> {
   const fs = getFsImplementation()
   const cacheDir = getMcpbCacheDir(pluginPath)
@@ -807,6 +811,20 @@ export async function loadMcpbFile(
 
     const manifestData = new TextEncoder().encode(manifestContent)
     const manifest = await parseAndValidateManifestFromBytes(manifestData)
+
+    if (options?.preserveUserConfigPlaceholders) {
+      const mcpConfig = await generateMcpConfig(
+        { ...manifest, user_config: undefined },
+        metadata.extractedPath,
+        {},
+      )
+      return {
+        manifest,
+        mcpConfig,
+        extractedPath: metadata.extractedPath,
+        contentHash: metadata.contentHash,
+      }
+    }
 
     // Check for user_config requirement
     if (manifest.user_config && Object.keys(manifest.user_config).length > 0) {
@@ -942,6 +960,28 @@ export async function loadMcpbFile(
   // Extract to cache directory
   const extractPath = join(cacheDir, contentHash)
   await extractMcpbContents(unzipped, extractPath, modes, onProgress)
+
+  if (options?.preserveUserConfigPlaceholders) {
+    const mcpConfig = await generateMcpConfig(
+      { ...manifest, user_config: undefined },
+      extractPath,
+      {},
+    )
+    const newMetadata: McpbCacheMetadata = {
+      source,
+      contentHash,
+      extractedPath: extractPath,
+      cachedAt: new Date().toISOString(),
+      lastChecked: new Date().toISOString(),
+    }
+    await saveCacheMetadata(cacheDir, source, newMetadata)
+    return {
+      manifest,
+      mcpConfig,
+      extractedPath: extractPath,
+      contentHash,
+    }
+  }
 
   // Check for user_config requirement
   if (manifest.user_config && Object.keys(manifest.user_config).length > 0) {
