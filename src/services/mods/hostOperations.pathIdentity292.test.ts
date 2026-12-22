@@ -20,7 +20,7 @@ for (const selected of ['source', 'hard'] as const) {
       const host = createModHostOperations({ cwd: () => root, storageId: 'paths@test', signal: new AbortController().signal })
       broken = spyOn(fs, 'realpath').mockResolvedValue(selected === 'hard' ? source : hard)
       expect(await host.fs.stat(selected, { resolve: true })).toEqual({
-        kind: 'file', size: 3, mtimeMs: info.mtimeMs, isLink: false, realPath: path,
+        kind: 'file', size: 3, mtimeMs: info.mtimeMs, isLink: false, realPath: path, version: expect.any(Number),
       })
     } finally {
       broken?.mockRestore()
@@ -39,10 +39,10 @@ test('symbolic-link resolution follows symlinks and leaves dangling-link metadat
     await fs.symlink('absent', join(root, 'broken'))
     const host = createModHostOperations({ cwd: () => root, storageId: 'paths@test', signal: new AbortController().signal })
     const info = await fs.stat(join(root, 'dir/file'))
-    expect(await host.fs.stat('chain', { resolve: true })).toEqual({ kind: 'file', size: 3, mtimeMs: info.mtimeMs, isLink: true, realPath: join(root, 'dir/file') })
-    expect(await host.fs.stat('folder/file', { resolve: true })).toEqual({ kind: 'file', size: 3, mtimeMs: info.mtimeMs, isLink: false, realPath: join(root, 'dir/file') })
+    expect(await host.fs.stat('chain', { resolve: true })).toEqual({ kind: 'file', size: 3, mtimeMs: info.mtimeMs, isLink: true, realPath: join(root, 'dir/file'), version: expect.any(Number) })
+    expect(await host.fs.stat('folder/file', { resolve: true })).toEqual({ kind: 'file', size: 3, mtimeMs: info.mtimeMs, isLink: false, realPath: join(root, 'dir/file'), version: expect.any(Number) })
     const missing = await fs.lstat(join(root, 'broken'))
-    expect(await host.fs.stat('broken', { resolve: true })).toEqual({ kind: 'other', size: missing.size, mtimeMs: missing.mtimeMs, isLink: true })
+    expect(await host.fs.stat('broken', { resolve: true })).toEqual({ kind: 'other', size: missing.size, mtimeMs: missing.mtimeMs, isLink: true, version: expect.any(Number) })
     await expect(host.fs.stat('absent', { resolve: true })).rejects.toMatchObject({ code: 'ENOENT' })
   } finally {
     await fs.rm(root, { recursive: true, force: true })
@@ -60,7 +60,7 @@ test('resolves parent segments after following relative and absolute symbolic li
     const host = createModHostOperations({ cwd: () => root, storageId: 'paths@test', signal: new AbortController().signal })
     const expected = await fs.stat(join(root, 'outer/file'))
     for (const name of ['relative', 'absolute'])
-      expect(await host.fs.stat(name, { resolve: true })).toEqual({ kind: 'file', size: 3, mtimeMs: expected.mtimeMs, isLink: true, realPath: join(root, 'outer/file') })
+      expect(await host.fs.stat(name, { resolve: true })).toEqual({ kind: 'file', size: 3, mtimeMs: expected.mtimeMs, isLink: true, realPath: join(root, 'outer/file'), version: expect.any(Number) })
   } finally {
     await fs.rm(root, { recursive: true, force: true })
   }

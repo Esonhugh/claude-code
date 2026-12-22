@@ -334,7 +334,7 @@ test('trusted stream callback is lazy, preserves chunks/result and facade lifeti
     expect(next.origin).toEqual({plugin:'embedding-caller',tier:'core'})
     expect($.plugin.name).toBe('claude-code/testing')
     expect(next.signal.aborted).toBe(false)
-    expect(next.budget.ms).toBe(10_000)
+    expect(next.budget.ms).toBe(40_000)
     expect(await $.clock.now()).toBe(123)
     expect(await $.state.set(ref, 7)).toEqual({isSet:true,version:1})
     pulls++; yield streamChunk

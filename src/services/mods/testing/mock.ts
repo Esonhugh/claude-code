@@ -41,26 +41,57 @@ export function createMock(options: { settle?: () => Promise<void> } = {}): Mock
     },
     store(on, entries = {}) {
       const initial = Object.entries(entries)
-      const stores = new Map<string, Map<string, unknown>>()
+      type Entry = { value: unknown; version: number }
+      const stores = new Map<string, { nextVersion: number; values: Map<string, Entry> }>()
       const store = (next: Pick<ModNext, 'origin'>) => {
         const name = next.origin.plugin
-        let values = stores.get(name)
-        if (!values) {
-          values = new Map(initial)
-          stores.set(name, values)
+        let state = stores.get(name)
+        if (!state) {
+          let nextVersion = 0
+          const values = new Map<string, Entry>()
+          for (const [key, value] of initial) values.set(key, { value: structuredClone(value), version: ++nextVersion })
+          state = { nextVersion, values }
+          stores.set(name, state)
         }
-        return values
+        return state
       }
-      on('store.get', (_$, e, next) => ({ value: store(next).get(e.key as string) }))
+      on('store.get', (_$, e, next) => {
+        const entry = store(next).values.get(e.key as string)
+        const value = entry ? structuredClone(entry.value) : undefined
+        return e.isVersioned === true
+          ? { value, version: entry?.version ?? 0 }
+          : { value }
+      })
       on('store.set', (_$, e, next) => {
-        store(next).set(e.key as string, e.value)
+        const state = store(next)
+        const key = e.key as string
+        const current = state.values.get(key)
+        const currentVersion = current?.version ?? 0
+        if (e.ifVersion !== undefined) {
+          if (e.ifVersion !== currentVersion) return { value: { isSet: false, version: currentVersion } }
+          const version = ++state.nextVersion
+          state.values.set(key, { value: structuredClone(e.value), version })
+          return { value: { isSet: true, version } }
+        }
+        state.values.set(key, { value: structuredClone(e.value), version: ++state.nextVersion })
         return { value: undefined }
       })
       on('store.delete', (_$, e, next) => {
-        store(next).delete(e.key as string)
+        const state = store(next)
+        const key = e.key as string
+        const current = state.values.get(key)
+        const currentVersion = current?.version ?? 0
+        if (e.ifVersion !== undefined) {
+          if (currentVersion === 0 || e.ifVersion !== currentVersion) {
+            return { value: { isDeleted: false, version: currentVersion } }
+          }
+          state.values.delete(key)
+          return { value: { isDeleted: true, version: 0 } }
+        }
+        state.values.delete(key)
         return { value: undefined }
       })
-      on('store.keys', (_$, _e, next) => ({ value: [...store(next).keys()] }))
+      on('store.keys', (_$, _e, next) => ({ value: [...store(next).values.keys()] }))
     },
     clock(on, clockOptions = {}) {
       let now = clockOptions.now ?? 0

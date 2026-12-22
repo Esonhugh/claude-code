@@ -1750,6 +1750,7 @@ describe('fs', () => {
         size: info.size,
         mtimeMs: info.mtimeMs,
         isLink,
+        version: expect.any(Number),
       }
       expect(await host.fs.stat(path)).toEqual(expected)
       expect(await host.fs.stat(path, { resolve: false })).toEqual(expected)
@@ -1761,7 +1762,7 @@ describe('fs', () => {
     }
     for (const path of ['broken', 'broken-parent']) {
       const info = await lstat(join(cwd, path))
-      const expected: FsStat = { kind: 'other', size: info.size, mtimeMs: info.mtimeMs, isLink: true }
+      const expected: FsStat = { kind: 'other', size: info.size, mtimeMs: info.mtimeMs, isLink: true, version: expect.any(Number) }
       expect(await host.fs.stat(path)).toEqual(expected)
       expect(await host.fs.stat(path, { resolve: true })).toEqual(expected)
       expect(await host.fs.exists(path)).toBe(false)
@@ -1790,6 +1791,7 @@ describe('fs', () => {
       size: 2,
       mtimeMs: (await stat(join(cwd, 'nested/z'))).mtimeMs,
       isLink: false,
+      version: expect.any(Number),
     })
     expect(await host.fs.exists('nested/z')).toBe(true)
     expect(await host.fs.exists('absent')).toBe(false)
@@ -1867,7 +1869,7 @@ describe('fs', () => {
     // Official 2.1.292 retains lstat metadata when following the final link fails with ELOOP.
     for (const path of ['cycle', 'first', 'second']) {
       const link = await lstat(join(cwd, path))
-      const expected: FsStat = { kind: 'other', size: link.size, mtimeMs: link.mtimeMs, isLink: true }
+      const expected: FsStat = { kind: 'other', size: link.size, mtimeMs: link.mtimeMs, isLink: true, version: expect.any(Number) }
       expect(await host.fs.stat(path)).toEqual(expected)
       expect(await host.fs.stat(path, { resolve: false })).toEqual(expected)
       expect(await host.fs.stat(path, { resolve: true })).toEqual(expected)
@@ -1882,7 +1884,7 @@ describe('fs', () => {
       await symlink(index === 44 ? 'target' : `chain${index + 1}`, join(cwd, `chain${index}`))
     await expect(stat(join(cwd, 'chain0'))).rejects.toMatchObject({ code: 'ELOOP' })
     const link = await lstat(join(cwd, 'chain0'))
-    const expected: FsStat = { kind: 'other', size: link.size, mtimeMs: link.mtimeMs, isLink: true }
+    const expected: FsStat = { kind: 'other', size: link.size, mtimeMs: link.mtimeMs, isLink: true, version: expect.any(Number) }
     expect(await host.fs.stat('chain0')).toEqual(expected)
     expect(await host.fs.stat('chain0', { resolve: true })).toEqual(expected)
   })

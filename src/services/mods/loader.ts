@@ -28,19 +28,20 @@ const tiers: ModTier[] = ['prepend', 'user', 'append', 'builtin', 'core']
 export const coreNouns: ReadonlySet<string> = new Set([
   ...OFFICIAL_CORE_CALLS.map(call => call.split('.')[0]!),
   'engine', 'plugin', 'session', 'tool', 'clock', 'command', 'config', 'agent', 'mcp',
-  'prompt', 'model', 'turn', 'ui', 'fs', 'http', 'process', 'store', 'state', 'settings', 'env', 'wasm',
+  'prompt', 'model', 'turn', 'ui', 'fs', 'http', 'process', 'store', 'state', 'settings', 'env', 'vcs', 'wasm',
 ])
 const supportedEvents = new Set([
-  'engine.create', 'plugin.register', 'session.start', 'session.end', 'session.stop', 'session.receive', 'session.send', 'session.compact', 'session.append', 'session.attach', 'session.detach', 'session.measure', 'tool.call', 'tool.check',
+  'engine.create', 'plugin.register', 'session.start', 'session.end', 'session.stop', 'session.receive', 'session.send', 'session.compact', 'session.append', 'session.attach', 'session.detach', 'session.measure', 'session.load', 'session.state', 'session.redact', 'session.waitUntil', 'tool.call', 'tool.check',
   'clock.now', 'clock.sleep', 'clock.after', 'clock.every', 'mcp.call',
   'config.set', 'config.describe', 'session.authorize', 'http.fetch',
-  'fs.read', 'fs.write', 'fs.list', 'fs.exists', 'fs.stat', 'fs.ancestors', 'process.run', 'process.spawn',
+  'fs.read', 'fs.write', 'fs.remove', 'fs.rename', 'fs.copy', 'fs.list', 'fs.exists', 'fs.stat', 'fs.ancestors', 'process.run', 'process.spawn', 'process.open', 'process.send', 'process.end', 'process.read', 'process.signal', 'process.close',
   'store.get', 'store.set', 'store.delete', 'store.keys', 'state.get', 'state.set', 'env.get', 'env.set',
   'session.cwd', 'session.root', 'session.model', 'session.turns', 'session.id', 'session.repo', 'session.surface', 'session.surfaces', 'session.messages', 'session.usage', 'session.version', 'session.info', 'session.machine', 'process.hookEnv', 'ui.cancelNotify', 'session.identity',
   'agent.spawn', 'agent.register', 'agent.list', 'agent.limits', 'agent.call', 'command.register', 'command.list', 'command.run', 'prompt.compose', 'prompt.autocomplete', 'prompt.edit', 'prompt.submit', 'prompt.mention', 'prompt.fill', 'prompt.read', 'prompt.suggest', 'model.complete', 'model.classify', 'model.fork', 'turn.start', 'turn.step', 'turn.complete', 'turn.abort',
-  'ui.resolve', 'ui.render', 'ui.open', 'ui.close', 'ui.panes', 'ui.blit', 'ui.scroll', 'ui.focus', 'ui.invalidate', 'ui.notice', 'ui.log', 'ui.status', 'ui.toast', 'ui.notify', 'ui.selection', 'ui.copy',
+  'ui.resolve', 'ui.render', 'ui.open', 'ui.close', 'ui.panes', 'ui.blit', 'ui.scroll', 'ui.focus', 'ui.key', 'ui.tip', 'ui.offer', 'ui.invalidate', 'ui.notice', 'ui.log', 'ui.status', 'ui.toast', 'ui.notify', 'ui.selection', 'ui.copy',
   'mcp.connect',
   'ui.place', 'prompt.paint', 'theme.set', 'theme.clear', 'ui.pointer', 'ui.press', 'ui.input', 'ui.select', 'ui.message', 'ui.fault',
+  'vcs.detect', 'vcs.diff', 'vcs.isolate', 'vcs.list', 'vcs.status', 'vcs.release',
   'telemetry.log', 'telemetry.mark', 'wasm.compile',
 ])
 const telemetryStreams = ['anthropic', 'collector']
@@ -66,7 +67,7 @@ export const esmModuleExtensions = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.mts'
 // loadModDeclaration names the plugin in front, as official 2.1.329 does: `<plugin>: <file>: <message>`.
 class ModLoadError extends Error {}
 
-const urlCallSpellings = ['audio.play', 'http.fetch']
+const urlCallSpellings = ['audio.play', 'http.fetch', 'http.stream']
 const urlTextLimit = 2048
 const urlHostPattern = /^(?:[\w-]+(?:\.[\w-]+)*|\[[\da-f:.]+\])$/
 
@@ -136,13 +137,15 @@ function isFunction(node: Node): boolean {
 
 const unknownMatcherPart = Symbol('unknown matcher part')
 const renderSurfaces = ['terminal', 'desktop', 'mobile', 'vscode']
-// Official 2.1.329: the surfaces each ui.render component is raised on, in its order.
+// Official 2.1.352: the surfaces each ui.render component is raised on, in its order.
 const renderComponentSurfaces: Record<string, readonly string[]> = {
-  AskUserQuestion: renderSurfaces, UserMessage: renderSurfaces, AssistantMessage: renderSurfaces, ToolUse: renderSurfaces, ToolResult: renderSurfaces,
-  ToolGroup: renderSurfaces, ToolProgress: ['terminal'], CommandOutput: renderSurfaces, Spinner: ['terminal', 'desktop', 'vscode'], TurnDuration: ['terminal'],
-  InfoNotice: ['terminal'], SessionMode: ['terminal', 'desktop'], PromptHint: ['terminal', 'desktop', 'mobile'], AbovePrompt: ['terminal', 'desktop', 'mobile'],
-  AbovePromptList: ['terminal', 'desktop', 'mobile'], AgentRow: renderSurfaces, ContextMenu: ['desktop'], Pane: renderSurfaces, Placed: renderSurfaces,
-  Backdrop: ['desktop', 'mobile'],
+  AskUserQuestion: renderSurfaces, Ask: ['terminal'], UserMessage: renderSurfaces, AssistantMessage: renderSurfaces, CodeBlock: ['terminal'],
+  ToolUse: renderSurfaces, ToolResult: renderSurfaces, ToolGroup: renderSurfaces, ToolProgress: ['terminal'], CommandOutput: renderSurfaces,
+  Spinner: ['terminal', 'desktop', 'vscode'], TurnDuration: ['terminal'], InfoNotice: ['terminal'], Welcome: ['terminal'],
+  SessionMode: ['terminal', 'desktop'], PromptHint: ['terminal', 'desktop', 'mobile'], StatusLine: ['terminal'], Placeholder: ['terminal'],
+  AbovePrompt: renderSurfaces, AbovePromptList: renderSurfaces, BesidePrompt: ['terminal', 'desktop'], BesidePromptList: ['terminal', 'desktop'],
+  AgentRow: renderSurfaces, CommandRow: ['terminal', 'desktop'], ContextMenu: ['desktop'], Pane: renderSurfaces, Placed: renderSurfaces,
+  Backdrop: ['desktop', 'mobile'], Underlay: ['terminal'], UnderlayList: ['terminal'],
 }
 const renderComponents = Object.keys(renderComponentSurfaces)
 const sharedRenderComponents = ['SessionMode', 'PromptHint']
@@ -254,7 +257,7 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
   const otherConstantReads = new Set<Binding>()
   let helperName: string | undefined
   const env = { reads: new Set<string>(), writes: new Set<string>() }
-  const state = { reads: new Map<string, ModStateReference>(), writes: new Map<string, ModStateReference>() }
+  const state = { reads: new Map<string, ModStateReference>(), writes: new Map<string, ModStateReference>(), kept: new Map<string, ModStateReference>() }
   const nextTiers = new Set<ModTier>()
   const wasm = { literals: [] as { path: string; spelling: string; line?: number }[], isMadeAtRunTime: false }
   const urlCalls: { call: string; node: Node; scope: Scope }[] = []
@@ -532,7 +535,7 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
     return text
   }
 
-  // The hosts $.http.fetch and $.audio.play calls name, and the calls whose host is not read (official 2.1.329's Yt).
+  // The hosts $.http.fetch, $.http.stream and $.audio.play calls name, and the calls whose host is not read.
   function urlHosts(): { named: string[]; unread: string[] } | undefined {
     if (!urlCalls.length) return
     const named = new Set<string>()
@@ -542,7 +545,7 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
       (item.key.type === 'Identifier' && item.key.name === name || item.key.type === 'Literal' && item.key.value === name)
     for (const { call, node, scope } of urlCalls) {
       const [first, second] = node.arguments as (Node | undefined)[]
-      const isFetch = call === 'http.fetch'
+      const isFetch = call === 'http.fetch' || call === 'http.stream'
       const options = isFetch ? second : first
       const isRead = first?.type !== 'SpreadElement' && options?.type === 'ObjectExpression' &&
         !options.properties.some((item: Node) => !isPlain(item) || isNamed(item, '__proto__'))
@@ -627,12 +630,38 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
     return reference && [reference]
   }
 
+  function scanStateLasts(optionsNode: Node | undefined, references: readonly ModStateReference[], scope: Scope, caller: string) {
+    if (!optionsNode) return
+    if (optionsNode.type === 'Identifier' && optionsNode.name === 'undefined' && !lookup('undefined', scope)) return
+    if (optionsNode.type === 'SpreadElement')
+      fail(path, `${caller} options must be written at the call (lasts must be a literal at the call)`, optionsNode)
+    if (optionsNode.type !== 'ObjectExpression') {
+      if (caller === 'update()')
+        fail(path, `update() options must be an object literal ({ lasts: "transcript" }) at the call (got ${spelled(optionsNode)})`, optionsNode)
+      return
+    }
+    for (const prop of optionsNode.properties as Node[]) {
+      if (prop.type === 'SpreadElement')
+        fail(path, `${caller} options cannot use object spread (lasts must be a literal at the call)`, prop)
+      const key = prop.computed ? literalString(prop.key) : (prop.key.name ?? prop.key.value)
+      if (prop.computed && key === undefined)
+        fail(path, `${caller} options keys must be static`, prop)
+      if (key !== 'lasts') continue
+      if (prop.value?.type === 'Identifier' && prop.value.name === 'undefined' && !lookup('undefined', scope)) continue
+      const lastsValue = literalString(prop.value)
+      if (lastsValue !== 'transcript')
+        fail(path, `${caller} lasts must be the string literal "transcript" at the call (got ${spelled(prop.value)})`, prop.value ?? prop)
+      for (const ref of references) state.kept.set(`${ref.plugin}\0${ref.key}`, ref)
+    }
+  }
+
   function scanState(call: string, node: Node, scope: Scope) {
     if (call !== 'state.get' && call !== 'state.set') return
     const reference = node.arguments[0]
     const resolved = reference && reference.type !== 'SpreadElement' ? stateReference(reference, scope) : undefined
     if (!resolved) fail(path, `$.${call} takes a reference whose plugin and key are string literals ({ plugin: "p", key: "k" }, written there or in a const of this file; only id may be computed), so the values a module reads and writes can be listed (got ${spelled(reference)})`, reference ?? node)
     state[call === 'state.get' ? 'reads' : 'writes'].set(`${resolved.plugin}\0${resolved.key}`, resolved)
+    if (call === 'state.set') scanStateLasts(node.arguments[2], [resolved], scope, '$.state.set')
   }
 
   function bind(pattern: Node, bindings: Map<string, Binding>) {
@@ -826,7 +855,7 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
     if (properties.some(property => property.type !== 'Property')) return []
     const keys = properties.map(property => String(property.key.name ?? property.key.value))
     const component = properties.findLast(property => String(property.key.name ?? property.key.value) === 'component')
-    if (event === 'ui.render' && component && !diagnosticMatcher(component.value, value.scope).split('|').some(name => ['Pane', 'AbovePrompt', 'ContextMenu'].includes(name))) return []
+    if (event === 'ui.render' && component && !diagnosticMatcher(component.value, value.scope).split('|').some(name => ['Pane', 'AbovePrompt', 'BesidePrompt', 'Underlay', 'ContextMenu'].includes(name))) return []
     return ['plugin', 'component'].filter(key => !keys.includes(key))
   }
 
@@ -874,6 +903,8 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
 
   function recordCall(call: string) {
     calls.add(call)
+    if (call === 'http.stream') calls.add('http.fetch')
+    if (call === 'model.stream') calls.add('model.complete')
     if (collecting) return
     if (helperName === undefined) directCalls.add(call)
     else {
@@ -1091,16 +1122,20 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
     nodes.forEach(walk)
   }
 
-  // Official 2.1.329 checks only the async generator form, and only on a hook or .catch handler; a plain generator passes.
-  function visitFunction(node: Node, scope: Scope, declared: (Capability | undefined)[] = [], event?: string, handler: false | 'the hook' | 'the .catch handler' = false) {
+  // Official 2.1.352 checks only the async generator form, and only on a hook or .catch handler; a plain generator passes.
+  // An exact custom plugin noun event (<noun>.<method> outside engineEventNouns) may be either streaming or non-streaming.
+  const isCustomNounExactEvent = (name: string | undefined) =>
+    name !== undefined && !isModBroadEventPattern(name) && !name.startsWith('!') && !engineEventNouns.has(name.split('.')[0]!)
+  function visitFunction(node: Node, scope: Scope, declared: (Capability | undefined)[] = [], event?: string, handler: false | 'the hook' | 'the .catch handler' = false, expectedStream?: boolean) {
     // Outside engine.create, a hook's next is checked by refuseNextForms alone and is not tracked as a capability.
     const formsOnly = !!handler && event !== 'engine.create' && declared[2]?.role === 'next' && node.params[2]?.type === 'Identifier'
     const roles = formsOnly ? declared.map((value, index) => index === 2 ? undefined : value) : declared
     if (handler) {
-      const streaming = event === 'turn.step' || event === 'process.spawn'
+      const custom = expectedStream === undefined && isCustomNounExactEvent(event)
+      const streaming = expectedStream ?? (event === 'turn.step' || event === 'process.spawn')
       const asyncGenerator = node.async === true && node.generator === true
-      if (streaming && !asyncGenerator) fail(path, `${handler} on "${event}" is not an async generator: ${event} streams, so it takes async function* ($, e, next) { ... }, which yields the chunks and returns the result`)
-      if (!streaming && asyncGenerator) fail(path, `${handler} on "${event}" is an async generator: only a streaming event named as itself (turn.step, process.spawn) takes one; this pattern takes ($, e, next) => result`)
+      if (!custom && streaming && !asyncGenerator) fail(path, `${handler} on "${event}" is not an async generator: ${event} streams, so it takes async function* ($, e, next) { ... }, which yields the chunks and returns the result`)
+      if (!custom && !streaming && asyncGenerator) fail(path, `${handler} on "${event}" is an async generator: only a streaming event named as itself (turn.step, process.spawn) takes one; this pattern takes ($, e, next) => result`)
     }
     const inner = cachedScope(node, scope, JSON.stringify([event, !!handler, roles]), () => {
       const bindings = new Map<string, Binding>()
@@ -1390,7 +1425,10 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
         if (roleOf(node.callee, scope) === 'on') {
           if (node.optional) fail(path, 'optional registration is unsupported')
           if (!standalone) fail(path, 'registration handle escape is unsupported; use on(...).catch(...) directly')
-          registration(node, scope)
+          const registered = registration(node, scope)
+          if (event === 'session.start' && registered && ['engine.create', 'plugin.register', 'session.start'].some(forbidden => matchesModEventPattern(registered, forbidden))) {
+            fail(path, `on("${registered}") in session.start cannot select engine.create, plugin.register or session.start`)
+          }
           return
         }
         const callee = node.callee as Node
@@ -1399,9 +1437,18 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
           if (!standalone) fail(path, 'registration handle escape is unsupported')
           if (node.optional || callee.optional || callee.computed) fail(path, 'computed/optional catch is unsupported')
           const hookEvent = registration(callee.object, scope)!
+          if (event === 'session.start' && ['engine.create', 'plugin.register', 'session.start'].some(forbidden => matchesModEventPattern(hookEvent, forbidden))) {
+            fail(path, `on("${hookEvent}") in session.start cannot select engine.create, plugin.register or session.start`)
+          }
           if (hookEvent === 'engine.create') fail(path, 'engine.create catch is unsupported')
           if (node.arguments.length !== 1 || !isFunction(node.arguments[0])) fail(path, 'catch requires one inline handler')
-          visitFunction(node.arguments[0], scope, [{ role: 'engine', members: [] }, undefined, { role: 'next', members: [] }], hookEvent, 'the .catch handler')
+          let expectedStream: boolean | undefined
+          if (isCustomNounExactEvent(hookEvent)) {
+            const hookHandler = callee.object.arguments.at(-1) as Node
+            const hookNode = isFunction(hookHandler) ? hookHandler : resolveValue(hookHandler, scope)?.binding.fn?.node
+            if (hookNode) expectedStream = hookNode.async === true && hookNode.generator === true
+          }
+          visitFunction(node.arguments[0], scope, [{ role: 'engine', members: [] }, undefined, { role: 'next', members: [] }], hookEvent, 'the .catch handler', expectedStream)
           return
         }
         const stateOperation = stateHelper(node, scope)
@@ -1416,6 +1463,11 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
             const key = `${reference.plugin}\0${reference.key}`
             state.reads.set(key, reference)
             if (stateOperation === 'update') state.writes.set(key, reference)
+          }
+          if (stateOperation === 'update') {
+            if (node.arguments.length < 3 || node.arguments.length > 4)
+              fail(path, 'claude-code update() requires ($, target, updater, options?)')
+            scanStateLasts(node.arguments[3], references, scope, 'update()')
           }
           if (access) {
             // A helper's own parameter has no role until a call site passes the engine; that visit checks it.
@@ -1651,15 +1703,16 @@ function scan(programs: Map<string, Node>, links: ModDeclaration['links'], entry
   } }
 }
 
-// Official 2.1.329's events and whether a hook on each can refuse it (a gate); a pattern no known event matches counts as one.
+// Official 2.1.352's events and whether a hook on each can refuse it (a gate); a pattern no known event matches counts as one.
 const eventGates: Record<string, boolean> = Object.fromEntries([
   ...['tool.call', 'tool.check', 'tool.judge', 'tool.run', 'tool.offer', 'agent.offer', 'agent.spawn', 'agent.report', 'prompt.submit', 'prompt.mention',
     'command.run', 'config.set', 'telemetry.log', 'telemetry.mark', 'plugin.register', 'session.receive', 'session.append', 'session.send',
-    'session.compact', 'ui.scroll', 'ui.focus'].map(event => [event, true]),
+    'session.compact', 'session.load', 'vcs.isolate', 'vcs.release', 'ui.scroll', 'ui.focus', 'ui.key', 'ui.offer'].map(event => [event, true]),
   ...['tool.describe', 'prompt.fill', 'prompt.suggest', 'prompt.edit', 'prompt.change', 'prompt.autocomplete', 'prompt.section', 'prompt.context',
-    'prompt.attachment', 'prompt.compose', 'command.describe', 'config.describe', 'skill.prompt', 'attribution.text', 'session.start', 'session.attach',
-    'session.detach', 'session.measure', 'session.stop', 'session.end', 'turn.start', 'turn.step', 'turn.complete', 'ui.render', 'ui.resolve', 'ui.press',
-    'ui.input', 'ui.select', 'ui.message', 'ui.fault', 'ui.pointer', 'engine.create'].map(event => [event, false]),
+    'prompt.attachment', 'prompt.compose', 'command.describe', 'config.describe', 'skill.prompt', 'attribution.text', 'vcs.detect', 'vcs.diff',
+    'vcs.list', 'vcs.status', 'session.start', 'session.attach', 'session.detach', 'session.measure', 'session.stop', 'session.state', 'session.end',
+    'turn.start', 'turn.step', 'turn.complete', 'ui.render', 'ui.resolve', 'ui.press', 'ui.input', 'ui.select', 'ui.message', 'ui.fault', 'ui.pointer',
+    'ui.tip', 'engine.create'].map(event => [event, false]),
 ])
 
 function isGate(pattern: string): boolean {
@@ -1691,6 +1744,7 @@ export function validateModRegistrations(
         matcher: normalizeModMatcher(registration.matcher) as ModRegistration['matcher'],
       }),
       hasCatch: registration.hasCatch,
+      ...(registration.isStream === undefined ? {} : { isStream: registration.isStream }),
     }
   })
 }
@@ -1722,6 +1776,7 @@ export async function loadModDeclaration(input: ModLoadInput): Promise<ModDeclar
 
 async function readModDeclaration(input: ModLoadInput): Promise<ModDeclaration> {
   const root = resolve(input.pluginRoot)
+  if (input.name.startsWith('hook:')) fail(root, 'a plugin whose name starts with "hook:" loads no hooks')
   const rootReal = await realpath(root)
   const entrypoints = input.entrypoints.map(path => {
     if (!isAbsolute(path)) fail(path, 'entrypoint must be an absolute path resolved by the hooks adapter')
@@ -1733,7 +1788,7 @@ async function readModDeclaration(input: ModLoadInput): Promise<ModDeclaration> 
   const events = new Set<string>()
   const calls = new Set<string>()
   const env = { reads: new Set<string>(), writes: new Set<string>() }
-  const state = { reads: new Map<string, ModStateReference>(), writes: new Map<string, ModStateReference>() }
+  const state = { reads: new Map<string, ModStateReference>(), writes: new Map<string, ModStateReference>(), kept: new Map<string, ModStateReference>() }
   const nextTiers = new Set<ModTier>()
   const seen = new Set<string>()
   const programs = new Map<string, Node>()
@@ -1979,6 +2034,7 @@ async function readModDeclaration(input: ModLoadInput): Promise<ModDeclaration> 
   for (const value of scanned.env.writes) env.writes.add(value)
   for (const [key, value] of scanned.state.reads) state.reads.set(key, value)
   for (const [key, value] of scanned.state.writes) state.writes.set(key, value)
+  for (const [key, value] of scanned.state.kept) state.kept.set(key, value)
   for (const value of scanned.nextTiers) nextTiers.add(value)
   const telemetryRefusal = scanned.telemetry?.includes('anthropic') && tier !== 'builtin' && tier !== 'core'
     ? 'its hooks stand on the telemetry stream "anthropic" (a matcher names it, or a telemetry hook names no "to" and so stands on every stream), which is for the plugins built into the CLI; name the collector on each telemetry hook: on("telemetry.log", { to: "collector" }, hook)'
@@ -2027,6 +2083,7 @@ async function readModDeclaration(input: ModLoadInput): Promise<ModDeclaration> 
     ...(state.reads.size || state.writes.size ? { state: {
       reads: [...state.reads.entries()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, value]) => value),
       writes: [...state.writes.entries()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, value]) => value),
+      ...(state.kept.size ? { kept: [...state.kept.entries()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, value]) => value) } : {}),
     } } : {}),
     nextTiers: tiers.filter(value => nextTiers.has(value)), options, tier, fingerprint,
   }

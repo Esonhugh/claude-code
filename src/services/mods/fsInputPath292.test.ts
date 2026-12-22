@@ -54,7 +54,7 @@ for (const method of ['read','stat','exists','list','write'] as const) test(`fs.
   }`)
   const info = await stat(second)
   const expected = method === 'read' ? 'rewritten' : method === 'exists' ? true : method === 'list' ? [] : method === 'write' ? 'void' :
-    {kind:'file',size:9,mtimeMs:info.mtimeMs,isLink:false}
+    {kind:'file',size:9,mtimeMs:info.mtimeMs,isLink:false,version:expect.any(Number)}
   // Official 2.1.292 native: both entry and next() are raised before the next matcher.
   expect(await run()).toEqual({result:{value:expected,seen:[
     {stage:'entry',input:{path:first,...options},origin:{plugin:'paths',tier:'user'}},

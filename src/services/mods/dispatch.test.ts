@@ -803,7 +803,7 @@ describe('ordinary mod dispatch', () => {
               assert.deepEqual(next.error, {
                 kind: 'throw',
                 message: 'broken',
-                budget: 1000,
+                budget: 15_000,
               })
               assert.ok(Object.isFrozen(next.error))
               const first = next(e)
