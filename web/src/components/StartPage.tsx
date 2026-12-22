@@ -842,6 +842,7 @@ export function StartPage({
                   t={t}
                   model={options.model ?? 'default'}
                   effort={options.effort}
+                  defaultEffort="high"
                   models={models}
                   onModel={model => setOptions({ model })}
                   onEffort={effort => setOptions({ effort })}

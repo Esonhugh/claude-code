@@ -181,6 +181,7 @@ export type ModelOption = {
   displayName: string
   resolvedModel?: string
   description?: string
+  supportsEffort?: boolean
   effortLevels?: string[]
   /** Context windows the picker offers, smallest first; the last is the model maximum. */
   contextWindowTiers?: number[]
@@ -195,6 +196,7 @@ export function parseModels(raw: unknown): ModelOption[] {
         ...withoutUndefined({
           resolvedModel: str(m.resolvedModel),
           description: str(m.description),
+          supportsEffort: m.supportsEffort === false ? false : undefined,
           effortLevels:
             m.supportsEffort === true && Array.isArray(m.supportedEffortLevels)
               ? m.supportedEffortLevels.filter(l => typeof l === 'string')

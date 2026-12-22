@@ -5299,6 +5299,28 @@ function runHeadlessStreaming(
             }
           }
 
+          // Explicitly sync appState.effortValue when effortLevel is supplied via
+          // apply_flag_settings (e.g. Web/Desktop effort menu). Relying solely on
+          // prev.settings.effortLevel !== newSettings.effortLevel in applySettingsChange
+          // skips updates when disk settings already held the requested level while
+          // AppState held a different --effort startup value.
+          // @ts-ignore - recovered code
+          if ('effortLevel' in incoming) {
+            // @ts-ignore - recovered code
+            if (incoming.effortLevel === null) {
+              setAppState(prev => ({
+                ...prev,
+                effortValue: getEffortForModel(getMainLoopModel()),
+              }))
+            } else {
+              // @ts-ignore - recovered code
+              const parsedEffort = parseEffortValue(incoming.effortLevel)
+              if (parsedEffort !== undefined) {
+                setAppState(prev => ({ ...prev, effortValue: parsedEffort }))
+              }
+            }
+          }
+
           // If the model changed, inject breadcrumbs so the model sees the
           // mid-conversation switch, and notify metadata listeners (CCR).
           const newModel = getMainLoopModel()

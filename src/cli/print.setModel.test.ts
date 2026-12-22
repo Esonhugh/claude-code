@@ -211,4 +211,66 @@ if (process.env[childFlag] !== '1') {
     }
   })
 
+  test('apply_flag_settings updates effortValue for none and when disk settings already matched', async () => {
+    const frames: StdoutMessage[] = []
+    const receipts = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>()
+    const initial = getDefaultAppState()
+    const store = createStore(
+      { ...initial, effortValue: 'high', settings: { ...initial.settings, effortLevel: 'medium' } },
+      onChangeAppState,
+    )
+    const oldModel = bootstrap.getMainLoopModelOverride()
+    const oldFlags = bootstrap.getFlagSettingsInline()
+    const mocks = [
+      spyOn(grove, 'isQualifiedForGrove').mockResolvedValue(false),
+      spyOn(growthbook, 'initializeGrowthBook').mockResolvedValue(undefined),
+      spyOn(env, 'isBareMode').mockReturnValue(true),
+      spyOn(shutdown, 'gracefulShutdownSync').mockImplementation(() => {}),
+      spyOn(processUtils, 'registerProcessOutputErrorHandlers').mockImplementation(() => {}),
+      spyOn(stdoutGuard, 'installStreamJsonStdoutGuard').mockImplementation(() => () => {}),
+      spyOn(modelStrings, 'ensureModelStringsInitialized').mockResolvedValue(undefined),
+      spyOn(toolPool, 'assembleToolPool').mockReturnValue([]),
+      spyOn(SandboxManager, 'getSandboxUnavailableReason').mockReturnValue(undefined),
+      spyOn(SandboxManager, 'isSandboxingEnabled').mockReturnValue(false),
+      spyOn(StructuredIO.prototype, 'write').mockImplementation(async message => {
+        frames.push(message)
+        if (message.type === 'control_response') receipts.get(message.response.request_id)?.resolve()
+      }),
+    ]
+    const send = (id: string, request: Record<string, unknown>) => {
+      receipts.set(id, Promise.withResolvers<void>())
+      return JSON.stringify({ type: 'control_request', request_id: id, request }) + '\n'
+    }
+    async function* input() {
+      yield send('eff-none', { subtype: 'apply_flag_settings', settings: { effortLevel: 'none' } })
+      await receipts.get('eff-none')!.promise
+      yield send('get-1', { subtype: 'get_settings' })
+      await receipts.get('get-1')!.promise
+      // Simulate startup --effort high while prev.settings.effortLevel already holds 'medium'.
+      store.setState(prev => ({ ...prev, effortValue: 'high', settings: { ...prev.settings, effortLevel: 'medium' } }))
+      yield send('eff-med', { subtype: 'apply_flag_settings', settings: { effortLevel: 'medium' } })
+      await receipts.get('eff-med')!.promise
+      yield send('get-2', { subtype: 'get_settings' })
+      await receipts.get('get-2')!.promise
+    }
+    try {
+      await runHeadless(input(), store.getState, store.setState, [], [], {}, [], {
+        outputFormat: 'stream-json', verbose: true, userSpecifiedModel: 'claude-opus-5-5',
+        sessionStartHooksPromise: Promise.resolve([]),
+      } as Parameters<typeof runHeadless>[7])
+      const getRes = (id: string) => {
+        const frame = frames.find(m => m.type === 'control_response' && m.response.request_id === id)
+        return frame?.type === 'control_response' && frame.response.subtype === 'success'
+          ? (frame.response.response as { applied?: { effort?: unknown } })
+          : undefined
+      }
+      expect(getRes('get-1')?.applied?.effort).toBe('none')
+      expect(getRes('get-2')?.applied?.effort).toBe('medium')
+    } finally {
+      bootstrap.setMainLoopModelOverride(oldModel)
+      bootstrap.setFlagSettingsInline(oldFlags)
+      for (const mock of mocks) mock.mockRestore()
+    }
+  })
+
 }

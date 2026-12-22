@@ -36,8 +36,8 @@ export function getModelInfos(): ModelInfo[] {
       resolvedModel,
       displayName: option.label,
       description: option.description,
+      supportsEffort: hasEffort,
       ...(hasEffort && {
-        supportsEffort: true,
         supportedEffortLevels: fromGateway
           ? GATEWAY_EFFORT_LEVELS
           : [...getSupportedEffortLevelsForModel(resolvedModel)],

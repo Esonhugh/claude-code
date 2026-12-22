@@ -74,7 +74,9 @@ export function effectiveEffort(
  * level when the model does not list it (a settings `effortLevel`), so the menu matches the chip.
  */
 export function effortChoices(model: string | undefined, models: ModelOption[], effort: string | undefined): string[] {
-  const listed = (modelOption(model, models) ?? models.find(m => m.value === 'default'))?.effortLevels
+  const opt = modelOption(model, models) ?? models.find(m => m.value === 'default')
+  if (opt?.supportsEffort === false) return effort ? [effort] : []
+  const listed = opt?.effortLevels
   const levels = listed?.length ? listed : FALLBACK_EFFORTS
   return effort && !levels.includes(effort) ? [...levels, effort] : levels
 }
@@ -316,23 +318,27 @@ export function ModelMenu({
           </button>
         </div>
       )}
-      {onEffort && (
+      {((onEffort && levels.length > 0) || (contextWindow && tiers.length > 1)) && (
         <div className="mm-effort">
-          <div className="mh">{t('effort')}</div>
-          <div className="seg" role="radiogroup" aria-label={t('effort')}>
-            {levels.map(level => (
-              <button
-                type="button"
-                role="radio"
-                key={level}
-                disabled={locked}
-                aria-checked={selectedEffort === level}
-                onClick={() => onEffort(level)}
-              >
-                {level}
-              </button>
-            ))}
-          </div>
+          {onEffort && levels.length > 0 && (
+            <>
+              <div className="mh">{t('effort')}</div>
+              <div className="seg" role="radiogroup" aria-label={t('effort')}>
+                {levels.map(level => (
+                  <button
+                    type="button"
+                    role="radio"
+                    key={level}
+                    disabled={locked}
+                    aria-checked={selectedEffort === level}
+                    onClick={() => onEffort(level)}
+                  >
+                    {level}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
           {contextWindow && tiers.length > 1 && (
             <>
               <div className="mh">{t('contextWindow')}</div>

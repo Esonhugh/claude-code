@@ -1007,8 +1007,15 @@ export function App() {
           socket.send(JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: ask.request_id, response } }) + '\n'),
         )
       }
-      if (typeof requestId === 'string' && requestId.startsWith(REQUEST_PREFIX.effort)) getSettings(id)
+      if (
+        typeof requestId === 'string' &&
+        (requestId.startsWith(REQUEST_PREFIX.effort) ||
+          (requestId.startsWith(REQUEST_PREFIX.model) && msg.response?.subtype === 'success'))
+      ) {
+        getSettings(id)
+      }
       if ((raw as { type?: string }).type === 'result') {
+        getSettings(id)
         request(id, REQUEST_PREFIX.context, {
           subtype: 'get_context_usage',
           ...(contextTabOpenRef.current ? {} : { include_details: false }),
@@ -1532,7 +1539,8 @@ export function App() {
     }
     if ('menu' in native) {
       // The model menu under the input box (it holds the effort levels too).
-      const button = document.querySelector<HTMLElement>(`.main .footbtn[aria-label="${t('model')}"]`)
+      const scope = projectId ? '.pv-chat' : view ? '.main' : '.welcome'
+      const button = document.querySelector<HTMLElement>(`${scope} .footbtn[aria-label="${t('model')}"]`)
       if (!button) return false
       setTimeout(() => button.click())
       return true
@@ -1650,6 +1658,7 @@ export function App() {
             : cwd && { cwd, ...(trust && { trust }) }),
         ...(mode !== 'default' && { permission_mode: mode }),
         ...(model && { model }),
+        ...(effort && { effort }),
         ...(profileId && { profile_id: profileId }),
       })
       const id = created.session_id
@@ -1680,7 +1689,6 @@ export function App() {
       })
       if (info.coordinatorMode) setSideTab('agents')
       await attach(id)
-      if (effort) changeEffort(id, effort)
       if (contextWindow !== undefined) changeContextWindow(id, contextWindow)
       const uuid = newUuid()
       dispatch({ type: 'chat', id, action: { type: 'user', ...content, uuid } })

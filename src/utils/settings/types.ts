@@ -934,6 +934,7 @@ export const SettingsSchema = lazySchema(() =>
         ),
       effortLevel: z
         .enum([
+          'none',
           'minimal',
           'low',
           'medium',
