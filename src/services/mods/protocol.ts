@@ -191,7 +191,7 @@ export type ModWireValue =
   | { type: 'object'; entries: [string, ModWireValue][] }
   | { type: 'engine'; id: number; value: ModWireValue }
   | { type: 'function'; id: number; stream?: true; takesSignal?: true }
-  | { type: 'host-function'; id: number; mutableResult?: true; storeMethod?: 'get' | 'set' | 'delete'; stateMethod?: 'get' | 'set'; stream?: boolean; streamLifetime?: 'environment'; modelMethod?: 'complete' | 'fork' | 'classify'; signalOption?: string; wasmMethod?: 'compile' }
+  | { type: 'host-function'; id: number; mutableResult?: true; storeMethod?: 'get' | 'set' | 'delete'; stateMethod?: 'get' | 'set'; stream?: boolean; streamLifetime?: 'environment'; modelMethod?: 'complete' | 'stream' | 'fork' | 'classify'; httpStream?: true; waitUntil?: true; signalOption?: string; wasmMethod?: 'compile' }
   | { type: 'host-stream'; id: number; streamLifetime?: 'environment' }
   | { type: 'stream'; invocation: number }
   | { type: 'clock'; now: number; wait: number; cancel: number; run: number }

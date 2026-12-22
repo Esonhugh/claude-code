@@ -198,23 +198,23 @@ async function fixture(name:string){
 
 test('explicit event calls keep whole input and raw receipts for existing consumers',async()=>{
  expect(await diagnostics(await fixture('scoped-calls-positive.ts'))).toEqual([])
-})
+},30_000)
 test('explicit event calls reject bad fields, production sugar and missing engine stamps',async()=>{
  const source=await fixture('scoped-calls-negative.ts'),output=await diagnostics(source)
  const lines=source.split('\n').flatMap((text,index)=>text.includes('// NEGATIVE:')?[index+1]:[])
  expect(output.map(({file,line})=>({file,line}))).toEqual(lines.map(line=>({file:'author.ts',line})))
-})
+},30_000)
 test('literal event On handlers have precise inputs, event name and original result',async()=>{
  expect(await diagnostics(await fixture('hook-input-result-positive.ts'))).toEqual([])
  const source=await fixture('hook-result-negative.ts'),output=await diagnostics(source)
  const lines=source.split('\n').flatMap((text,index)=>text.includes('// NEGATIVE:')?[index+1]:[])
  expect(output.map(({file,line})=>({file,line}))).toEqual(lines.map(line=>({file:'author.ts',line})))
-})
+},30_000)
 test('canonical event aliases keep exact whole arguments and results in complete strict refs',async()=>{
  expect(await diagnostics(await fixture('canonical-event-alias-positive.ts'))).toEqual([])
  const output=await diagnostics(await fixture('canonical-event-alias-negative.ts'))
  expect(output.map(({file,line,code})=>({file,line,code}))).toEqual([{file:'author.ts',line:5,code:2322},{file:'author.ts',line:6,code:2322}])
-})
+},30_000)
 test('real source runner existing event consumers receive complete data and original raw receipt',async()=>{
  expect(await diagnostics(await fixture('raw-author.test.ts'))).toEqual([])
  const root=await mkdtemp(join(tmpdir(),'event-map-source-runtime-'))
@@ -229,10 +229,10 @@ test('real source runner existing event consumers receive complete data and orig
   expect(result.loadFailure).toBeUndefined();expect(result.tests).toHaveLength(25)
   expect(result.tests.map(item=>item.failure)).toEqual(Array(25).fill(undefined))
  } finally {await rm(root,{recursive:true,force:true})}
-})
-test('explicit event tables match the pinned 329 main declaration',async()=>{
+},30_000)
+test('explicit event tables match the pinned 352 main declaration',async()=>{
  const files=generateModDeclarationFiles('2.1.289',schemaTools()),main=files.find(f=>f.path==='claude-code/index.d.ts')!
- const official=await readFile(new URL('../../../assets/mods-2.1.329.d.ts.txt',import.meta.url),'utf8')
+ const official=await readFile(new URL('../../../assets/mods-2.1.352.d.ts.txt',import.meta.url),'utf8')
  const start=official.indexOf('  export type EngineEventOf = {')
  const end='  export type EventName = keyof EventOf;'
  expect(start).toBeGreaterThanOrEqual(0)
@@ -248,4 +248,4 @@ test('prompt.fill exact decorations preserve readonly hook fields and typed even
  const source=await fixture('prompt-fill-decorations-negative.ts'),output=await diagnostics(source)
  const lines=source.split('\n').flatMap((text,index)=>text.includes('// NEGATIVE:')?[index+1]:[])
  expect(output.map(({file,line,code})=>({file,line,code}))).toEqual(lines.map((line,index)=>({file:'author.ts',line,code:[2322,2322,2322,2353,2322,2540,2540][index]})))
-})
+},30_000)

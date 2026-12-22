@@ -52,11 +52,28 @@ import { createModToolHost, MOD_AGENT_CALL_CUT } from './toolHost.js'
 import { hasPermissionsToUseTool } from '../../utils/permissions/permissions.js'
 import { createCombinedAbortSignal } from '../../utils/combinedAbortSignal.js'
 import { removeInputDiscardedByStop } from '../../utils/messageQueueManager.js'
-import { createModMutableResultBridge, createModClockBridge, createModStreamBridge, createModEnvironmentHost, createModStateBridge, createModStoreBridge, createModModelBridge, createModUiBridge, createModUiCoreTable, createModInterfaceBridge, createModSignalOptionBridge, createModWasmBridge, isModRemoteStreamFunction, withModCustomCallSignal, type ModEnvironment } from './environment.js'
+import { createModMutableResultBridge, createModClockBridge, createModStreamBridge, createModEnvironmentHost, createModStateBridge, createModStoreBridge, createModModelBridge, createModHttpStreamBridge, createModWaitUntilBridge, createModUiBridge, createModUiCoreTable, createModInterfaceBridge, createModSignalOptionBridge, createModWasmBridge, isModRemoteStreamFunction, withModCustomCallSignal, type ModEnvironment } from './environment.js'
 import { modWasmBase64Problem, readModWasmFile } from './wasm.js'
 import type { ModWorkerFault } from './protocol.js'
 import { createModClients, copyModClientData, findModClient } from './client.js'
-import { createModUi, type ModRenderComponent, type ModRenderSurface, type ModUiOwner, type ModUiOpenArgs, type ModUiOrigin, type ModUiPresentation } from './ui.js'
+import { createModUi, MOD_RENDER_COMPONENTS, type ModRenderComponent, type ModRenderSurface, type ModUiOwner, type ModUiOpenArgs, type ModUiOrigin, type ModUiPresentation } from './ui.js'
+import {
+  createModVcsHost,
+  MAX_SESSION_REDACT_LENGTH,
+  redactModCredentials,
+  sanitizeVcsPath,
+  stripVcsRemoteCredentials,
+  validateUiKeyRewrite,
+  validateUiTipCandidatesRewrite,
+  validateUiTipResult,
+  validateVcsDiffResult,
+  validateVcsIsolateResult,
+  validateVcsListResult,
+  validateVcsReleaseResult,
+  validateVcsStatusResult,
+  validateVcsWorkingCopy,
+  type VcsWorkingCopy,
+} from './vcs.js'
 import { buildModClientBundle } from './clientBundle.js'
 import { getNativeModDeclaration } from './native.js'
 import { getShippedBuiltinModDeclaration, isCanonicalDiffMod } from '../../plugins/builtinPlugins.js'
@@ -156,6 +173,7 @@ export type ModRequestServices = {
   captureUsage?(): ModUsageReader
   modelFork?(request: ModModelForkRequest, signal?: AbortSignal, onUsage?: (usage: ModModelUsage) => void): Promise<ModModelForkResult>
   modelComplete?(request: ModModelCompleteRequest, signal?: AbortSignal): Promise<ModModelCompleteResult>
+  modelStream?(request: ModModelCompleteRequest, signal?: AbortSignal): AsyncGenerator<{ text: string }, ModModelCompleteResult>
   mcpConnect?(plugin: LoadedPlugin | undefined, server: string, signal: AbortSignal): Promise<ModMcpConnectResult>
   mcpRelease?(source: string): Promise<void>
   mcpCall?(server: string, tool: string, args: Record<string, unknown>, signal: AbortSignal): Promise<unknown>
@@ -178,6 +196,8 @@ export type ModHostServices = ModRequestServices & ModHttpServices & {
   pluginOrigin?(storageId: string): ModOrigin | undefined
   cwd?(): string
   root?(): string
+  isTrusted?(): boolean
+  sessionLoad?(input: { id?: string; messages?: readonly unknown[] }, signal?: AbortSignal): Promise<{ id: string } | { skip: string }>
   model?(): string
   turns?(): number
   commands?(): readonly Command[]
@@ -386,7 +406,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
   if (!Number.isFinite(promptEditBudgetMs) || promptEditBudgetMs <= 0) throw new TypeError('promptEditBudgetMs must be a positive finite number')
   const testTerminal = (event: string) => {
     const [noun, method] = event.split('.')
-    return testing && noun !== 'state' && !(noun === 'ui' &&
+    return testing && noun !== 'state' && event !== 'session.waitUntil' && !(noun === 'ui' &&
       ['blit', 'scroll', 'focus', 'invalidate', 'resolve', 'render'].includes(method!)) &&
       (noun === 'clock' || Object.hasOwn(coreHost[noun!] ?? {}, method!))
   }
@@ -527,10 +547,49 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
   const invocationSignal = new AsyncLocalStorage<AbortSignal>()
   const turnStepCore = new AsyncLocalStorage<(input: ModInput, signal?: AbortSignal) => AsyncGenerator<unknown, unknown>>()
   const requestServices = new AsyncLocalStorage<ModRequestServices>()
+  const vcsHost = createModVcsHost()
+  const pendingWaitUntil = new Map<string, { owner: Activation; label?: string; settle: () => void; promise: Promise<void> }>()
+  const finishedWaitIds = new Set<string>()
+  function releaseWaitUntil(owner: Activation): void {
+    for (const [key, entry] of [...pendingWaitUntil]) {
+      if (entry.owner === owner) {
+        pendingWaitUntil.delete(key)
+        entry.settle()
+      }
+    }
+    const prefix = `${owner.suggestionOwner}:`
+    for (const key of [...finishedWaitIds]) {
+      if (key.startsWith(prefix)) finishedWaitIds.delete(key)
+    }
+  }
+  async function drainWaitUntil(timeoutMs = 30_000): Promise<void> {
+    if (pendingWaitUntil.size === 0 || stopped) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const deadline = new Promise<'timeout'>(res => {
+      timer = setTimeout(() => res('timeout'), Math.min(Math.max(1, timeoutMs), 30_000))
+      timer.unref?.()
+    })
+    try {
+      while (pendingWaitUntil.size > 0 && !stopped) {
+        const snapshotPromises = [...pendingWaitUntil.values()].map(e => e.promise)
+        const outcome = await Promise.race([Promise.all(snapshotPromises).then(() => 'settled' as const), deadline])
+        if (outcome === 'timeout') {
+          for (const [, entry] of [...pendingWaitUntil]) {
+            logForDebugging(`[Mods] session.waitUntil (${entry.owner.declaration.name}${entry.label ? `, label=${entry.label}` : ''}) timed out at exit`)
+            entry.settle()
+          }
+          pendingWaitUntil.clear()
+          break
+        }
+      }
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+    }
+  }
   let forkSnapshot: CacheSafeParams | null = null
   let forkGeneration = 0
   const productionModelFork = createModModelFork(() => forkSnapshot)
-  const uiContext = new AsyncLocalStorage<{ snapshot: readonly Activation[]; table: Nouns; person: boolean; active?: boolean }>()
+  const uiContext = new AsyncLocalStorage<{ snapshot: readonly Activation[]; table: Nouns; person: boolean; active?: boolean; renderFrame?: { surface: ModRenderSurface; requestId: string; drawing?: number } }>()
   const drawingCallbackPlugin = new AsyncLocalStorage<string>()
   let publicationNotifications: Set<() => void> | undefined
   const notify = (listener: () => void) => {
@@ -1073,6 +1132,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
   function disposeActivation(owner: Activation): Promise<void> {
     if (owner.dispose) return owner.dispose
     owner.state = 'disposed'
+    releaseWaitUntil(owner)
     owner.dispose = Promise.resolve().then(() => runCleanups([
       () => commands.release(owner),
       () => tools.release(owner),
@@ -1090,6 +1150,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
     if (owner.state === 'disposed' || owner.state === 'retiring') return
     owner.suggestionEligible = false
     owner.state = 'retiring'
+    releaseWaitUntil(owner)
     void releaseUi(owner).catch(error => diagnostic(owner.declaration.name, 'ui.close', error))
     commands.release(owner)
     publishDiffOwnership()
@@ -1522,6 +1583,188 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
         validateModSessionMessagesArgs(input)
         return {...input}
       }
+      case 'process.open': {
+        const value = args[0]
+        if (args.length !== 1 || !value || typeof value !== 'object' || Array.isArray(value))
+          throw new TypeError('process.open takes { argv, cwd?, env? }')
+        if ('input' in value && (value as ModInput).input !== undefined)
+          throw new TypeError('process.open does not take input; use process.send')
+        const normalized: ModInput = {
+          argv: Array.isArray((value as ModInput).argv) ? [...((value as ModInput).argv as unknown[])] : (value as ModInput).argv,
+          ...((value as ModInput).cwd === undefined ? {} : { cwd: (value as ModInput).cwd }),
+          ...((value as ModInput).env === undefined ? {} : {
+            env: (value as ModInput).env && typeof (value as ModInput).env === 'object' && !Array.isArray((value as ModInput).env)
+              ? { ...((value as ModInput).env as ModInput) }
+              : (value as ModInput).env,
+          }),
+        }
+        validateModProcessSpawnRequest(normalized)
+        return normalized
+      }
+      case 'process.send': {
+        const value = args[0] as ModInput | undefined
+        if (args.length !== 1 || !value || typeof value !== 'object' || Array.isArray(value) ||
+            typeof value.token !== 'string' || value.token === '')
+          throw new TypeError('process.send takes { token, text } or { token, base64 }')
+        if (value.base64 !== undefined) {
+          if (typeof value.base64 !== 'string') throw new TypeError('process.send base64 must be a string')
+          const bytes = decodeModFsBase64(value.base64)
+          return { token: value.token, text: bytes.toString('utf8'), base64: value.base64 }
+        }
+        if (typeof value.text === 'string') {
+          return { token: value.token, text: value.text }
+        }
+        throw new TypeError('process.send requires text or base64')
+      }
+      case 'process.end': case 'process.close': {
+        const value = args[0] as ModInput | undefined
+        if (args.length !== 1 || !value || typeof value !== 'object' || Array.isArray(value) ||
+            typeof value.token !== 'string' || value.token === '')
+          throw new TypeError(`${op} takes { token }`)
+        return { token: value.token }
+      }
+      case 'process.read': {
+        const value = args[0] as ModInput | undefined
+        if (args.length !== 1 || !value || typeof value !== 'object' || Array.isArray(value) ||
+            typeof value.token !== 'string' || value.token === '')
+          throw new TypeError('process.read takes { token, as? }')
+        const as = value.as ?? 'text'
+        if (as !== 'text' && as !== 'bytes') throw new TypeError('process.read as must be "text" or "bytes"')
+        return { token: value.token, as }
+      }
+      case 'process.signal': {
+        const value = args[0] as ModInput | undefined
+        if (args.length !== 1 || !value || typeof value !== 'object' || Array.isArray(value) ||
+            typeof value.token !== 'string' || value.token === '')
+          throw new TypeError('process.signal takes { token, signal, to? }')
+        if (!['SIGTERM', 'SIGKILL', 'SIGINT', 'SIGHUP', 'SIGQUIT', 'SIGUSR1', 'SIGUSR2', 'SIGSTOP', 'SIGCONT', 'SIGWINCH'].includes(String(value.signal)))
+          throw new TypeError('process.signal requires a supported POSIX signal name')
+        const to = value.to ?? 'child'
+        if (to !== 'child' && to !== 'group') throw new TypeError('process.signal to must be "child" or "group"')
+        return { token: value.token, signal: value.signal, to }
+      }
+      case 'session.redact': {
+        if (args.length !== 1 || typeof args[0] !== 'string')
+          throw new TypeError('session.redact takes a string')
+        if (args[0].length > MAX_SESSION_REDACT_LENGTH)
+          throw Object.assign(new Error(`${plugin}: $.session.redact: text length ${args[0].length} exceeds ${MAX_SESSION_REDACT_LENGTH}`), { name: 'HooksError' })
+        return { text: args[0] }
+      }
+      case 'session.waitUntil': {
+        const value = args[0] as ModInput | undefined
+        if (!value || typeof value !== 'object' || Array.isArray(value) ||
+            (value.action !== 'start' && value.action !== 'end') ||
+            typeof value.waitId !== 'number' ||
+            (value.label !== undefined && typeof value.label !== 'string'))
+          throw new TypeError('session.waitUntil takes a PromiseLike and optional { label }')
+        return {
+          action: value.action,
+          waitId: value.waitId,
+          ...(value.label === undefined ? {} : { label: value.label }),
+        }
+      }
+      case 'session.load': {
+        const entry = args[0] === undefined ? {} : args[0]
+        if (args.length > 1 || !entry || typeof entry !== 'object' || Array.isArray(entry) ||
+            ((entry as ModInput).id !== undefined && typeof (entry as ModInput).id !== 'string') ||
+            ((entry as ModInput).messages !== undefined && !Array.isArray((entry as ModInput).messages)))
+          throw Object.assign(new Error(`${plugin}: $.session.load takes { id?, messages? } or nothing`), { name: 'HooksError' })
+        return {
+          ...((entry as ModInput).id === undefined ? {} : { id: (entry as ModInput).id }),
+          ...((entry as ModInput).messages === undefined ? {} : { messages: [...((entry as ModInput).messages as unknown[])] }),
+        }
+      }
+      case 'vcs.detect': case 'vcs.list': {
+        const value = args[0] as ModInput | undefined
+        if (args.length !== 1 || !value || typeof value !== 'object' || Array.isArray(value) ||
+            typeof value.path !== 'string' || value.path.trim() === '' || value.path.includes('\0'))
+          throw new TypeError(`${op} takes { path }`)
+        return { path: value.path }
+      }
+      case 'vcs.diff': {
+        const value = args[0] as ModInput | undefined
+        if (args.length !== 1 || !value || typeof value !== 'object' || Array.isArray(value) ||
+            typeof value.path !== 'string' || value.path.trim() === '' || value.path.includes('\0') ||
+            typeof value.vcs !== 'string' || value.vcs.trim() === '' ||
+            (value.base !== 'head' && value.base !== 'default') ||
+            (value.paths !== undefined && (!Array.isArray(value.paths) || !value.paths.every(p => typeof p === 'string'))) ||
+            (value.isStatOnly !== undefined && typeof value.isStatOnly !== 'boolean'))
+          throw new TypeError('vcs.diff takes { path, vcs, base, paths?, isStatOnly? }')
+        return {
+          path: value.path,
+          vcs: value.vcs,
+          base: value.base,
+          ...(value.paths === undefined ? {} : { paths: [...(value.paths as string[])] }),
+          ...(value.isStatOnly === undefined ? {} : { isStatOnly: value.isStatOnly }),
+        }
+      }
+      case 'vcs.isolate': {
+        const value = args[0] as ModInput | undefined
+        if (args.length !== 1 || !value || typeof value !== 'object' || Array.isArray(value) ||
+            typeof value.name !== 'string' || value.name === '' ||
+            typeof value.from !== 'string' || value.from.trim() === '' || value.from.includes('\0') ||
+            (value.for !== 'agent' && value.for !== 'session') ||
+            (value.base !== 'fresh' && value.base !== 'head') ||
+            (value.agentId !== undefined && typeof value.agentId !== 'string') ||
+            (value.parentAgentId !== undefined && typeof value.parentAgentId !== 'string'))
+          throw new TypeError('vcs.isolate takes { name, from, for, base, agentId?, parentAgentId? }')
+        return {
+          name: value.name,
+          from: value.from,
+          for: value.for,
+          base: value.base,
+          ...(value.agentId === undefined ? {} : { agentId: value.agentId }),
+          ...(value.parentAgentId === undefined ? {} : { parentAgentId: value.parentAgentId }),
+        }
+      }
+      case 'vcs.status': {
+        const value = args[0] as ModInput | undefined
+        if (args.length !== 1 || !value || typeof value !== 'object' || Array.isArray(value) ||
+            typeof value.path !== 'string' || value.path.trim() === '' || value.path.includes('\0') ||
+            ['name', 'vcs', 'since', 'agentId'].some(k => value[k] !== undefined && typeof value[k] !== 'string'))
+          throw new TypeError('vcs.status takes { path, name?, vcs?, since?, agentId? }')
+        return {
+          path: value.path,
+          ...(value.name === undefined ? {} : { name: value.name }),
+          ...(value.vcs === undefined ? {} : { vcs: value.vcs }),
+          ...(value.since === undefined ? {} : { since: value.since }),
+          ...(value.agentId === undefined ? {} : { agentId: value.agentId }),
+        }
+      }
+      case 'vcs.release': {
+        const value = args[0] as ModInput | undefined
+        if (args.length !== 1 || !value || typeof value !== 'object' || Array.isArray(value) ||
+            typeof value.path !== 'string' || value.path.trim() === '' || value.path.includes('\0') ||
+            typeof value.name !== 'string' || value.name === '' ||
+            typeof value.vcs !== 'string' || value.vcs === '' ||
+            typeof value.isDiscard !== 'boolean' ||
+            typeof value.reason !== 'string' ||
+            (value.agentId !== undefined && typeof value.agentId !== 'string'))
+          throw new TypeError('vcs.release takes { path, name, vcs, isDiscard, reason, agentId? }')
+        return {
+          path: value.path,
+          name: value.name,
+          vcs: value.vcs,
+          isDiscard: value.isDiscard,
+          reason: value.reason,
+          ...(value.agentId === undefined ? {} : { agentId: value.agentId }),
+        }
+      }
+      case 'ui.render': {
+        const value = args[0] as ModInput | undefined
+        if (args.length !== 1 || !value || typeof value !== 'object' || Array.isArray(value) ||
+            typeof value.plugin !== 'string' || value.plugin === '' ||
+            typeof value.component !== 'string' || value.component === '' ||
+            (value.requestId !== undefined && typeof value.requestId !== 'string') ||
+            !value.props || typeof value.props !== 'object' || Array.isArray(value.props))
+          throw new TypeError('ui.render takes { plugin, component, requestId?, props }')
+        return {
+          plugin: value.plugin,
+          component: value.component,
+          ...(value.requestId === undefined ? {} : { requestId: value.requestId }),
+          props: value.props,
+        }
+      }
       case 'session.info': case 'session.machine': case 'process.hookEnv':
         if (args.length) throw new TypeError(`${op} takes no arguments`)
         return {}
@@ -1873,6 +2116,85 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
         const builtAt = typeof MACRO !== 'undefined' ? MACRO.BUILD_TIME || undefined : undefined
         return { version, ...(base === undefined ? {} : { base }), ...(builtAt === undefined ? {} : { builtAt }) }
       }
+      case 'process.open': {
+        const combined = createCombinedAbortSignal(signal, { signalB: owner.controller.signal })
+        try {
+          const opened = await process.open(input as Parameters<typeof process.open>[0], combined.signal)
+          return { token: opened.token, ...(opened.pid === undefined ? {} : { pid: opened.pid }) }
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException | null)?.code
+          const message = error instanceof Error ? error.message : String(error)
+          const detail = combined.signal.aborted
+            ? 'aborted'
+            : `failed to start: ${code === undefined ? message : `${code}: ${message}`}`
+          throw Object.assign(new Error(`${owner.declaration.name}: $.process.open(${(input.argv as string[])[0]}) ${detail}`), { name: 'HooksError' })
+        } finally { combined.cleanup() }
+      }
+      case 'process.send': {
+        if (typeof input.text !== 'string') throw new TypeError('process.send requires string text')
+        let useBase64 = false
+        if (input.base64 !== undefined) {
+          if (typeof input.base64 !== 'string') throw new TypeError('process.send base64 must be a string')
+          const bytes = decodeModFsBase64(input.base64)
+          if (bytes.toString('utf8') !== input.text) {
+            throw Object.assign(new Error(`${owner.declaration.name}: $.process.send: text and base64 do not agree`), { name: 'HooksError' })
+          }
+          useBase64 = true
+        }
+        const combined = createCombinedAbortSignal(signal, { signalB: owner.controller.signal })
+        try {
+          await process.send(
+            useBase64
+              ? { token: input.token as string, base64: input.base64 as string }
+              : { token: input.token as string, text: input.text },
+            combined.signal,
+          )
+          return undefined
+        } finally { combined.cleanup() }
+      }
+      case 'process.end': {
+        const combined = createCombinedAbortSignal(signal, { signalB: owner.controller.signal })
+        try {
+          await process.end({ token: input.token as string }, combined.signal)
+          return undefined
+        } finally { combined.cleanup() }
+      }
+      case 'process.read': {
+        const combined = createCombinedAbortSignal(signal, { signalB: owner.controller.signal })
+        try {
+          return await process.read(
+            { token: input.token as string, as: (input.as as 'text' | 'bytes' | undefined) ?? 'text' },
+            combined.signal,
+          )
+        } finally { combined.cleanup() }
+      }
+      case 'process.signal': {
+        const combined = createCombinedAbortSignal(signal, { signalB: owner.controller.signal })
+        try {
+          await process.signal(
+            {
+              token: input.token as string,
+              signal: input.signal as string,
+              to: (input.to as 'child' | 'group' | undefined) ?? 'child',
+            },
+            combined.signal,
+          )
+          return undefined
+        } finally { combined.cleanup() }
+      }
+      case 'process.close': {
+        const combined = createCombinedAbortSignal(signal, { signalB: owner.controller.signal })
+        try {
+          await process.close({ token: input.token as string }, combined.signal)
+          return undefined
+        } finally { combined.cleanup() }
+      }
+      case 'session.redact': {
+        if (typeof input.text !== 'string') throw new TypeError('session.redact requires string text')
+        if (input.text.length > MAX_SESSION_REDACT_LENGTH)
+          throw Object.assign(new Error(`${owner.declaration.name}: $.session.redact: text length ${input.text.length} exceeds ${MAX_SESSION_REDACT_LENGTH}`), { name: 'HooksError' })
+        return redactModCredentials(input.text)
+      }
       case 'session.cwd': case 'session.root': case 'session.id':
         if (!binding) throw new Error('Module session is not bound')
         return op === 'session.cwd' ? services.cwd?.() ?? binding.cwd
@@ -1880,6 +2202,40 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
       case 'session.repo': {
         if (!binding) throw new Error('Module session is not bound')
         const cwd = services.cwd?.() ?? binding.cwd
+        const ctx = capabilityContext.getStore()
+        const snap = ctx?.snapshot ?? active
+        const tbl = ctx?.table ?? nouns
+        const hasVcsDetectHooks =
+          [...hostHooks].some(h => matchesModEventPattern(h.registration.event, 'vcs.detect')) ||
+          snap.some(item => item.environment.registrations.some(reg => matchesModEventPattern(reg.event, 'vcs.detect')))
+        if (hasVcsDetectHooks) {
+          const absPath = resolve(cwd)
+          const detected = await dispatch(
+            'vcs.detect',
+            { path: absPath },
+            async (rewritten, sig) => vcsHost.detect(rewritten.path as string, sig),
+            snap,
+            tbl,
+            {
+              signal,
+              ...(ctx?.active && ctx.hook
+                ? {
+                    callerChain: appendModCallerChain(ctx.callerChain, {
+                      plugin: ctx.hook.plugin,
+                      registration: ctx.hook.registrationId,
+                    }),
+                  }
+                : {}),
+            },
+          ) as VcsWorkingCopy | null
+          if (!detected) return null
+          return {
+            root: detected.mainRoot ?? detected.root,
+            remote: stripVcsRemoteCredentials(detected.remote),
+            internal: false,
+            name: null,
+          }
+        }
         const root = findCanonicalGitRootFresh(cwd)
         if (!root) return null
         return { root, remote: await getOriginRemoteUrlFresh(cwd), internal: false, name: null }
@@ -2133,6 +2489,22 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
         const fn=noun === 'telemetry' ? hostIdentity : (dynamic ? table[noun]?.[method] : bound)!
         const ask = fn === hostIdentity && op === 'ui.ask' ? createModUiAskRequest(args, owner.declaration.name) : undefined
         const input = ask?.input ?? (fn === hostIdentity ? hostInput(op, args, owner.declaration.name) : args[0] ?? {})
+        if (fn === hostIdentity && ['process.send', 'process.end', 'process.read', 'process.signal', 'process.close'].includes(op)) {
+          const childSubject = owner.operations.process.getHeldChildSubject((input as ModInput).token)
+            ?? (testing ? Object.freeze({ argv: Object.freeze([]), cwd: services.cwd?.() ?? binding?.cwd ?? globalThis.process.cwd() }) : undefined)
+          if (!childSubject) {
+            throw Object.assign(new Error(`${owner.declaration.name}: $.${op}: unknown or closed child process token "${String((input as ModInput).token)}"`), { name: 'HooksError' })
+          }
+          ;(input as Record<string, unknown>).subject = childSubject
+        }
+        if (fn === hostIdentity && op.startsWith('vcs.')) {
+          const vcsBaseCwd = services.cwd?.() ?? binding?.cwd ?? globalThis.process.cwd()
+          if (op === 'vcs.isolate') {
+            ;(input as Record<string, unknown>).from = sanitizeVcsPath(vcsBaseCwd, (input as ModInput).from, op)
+          } else {
+            ;(input as Record<string, unknown>).path = sanitizeVcsPath(vcsBaseCwd, (input as ModInput).path, op)
+          }
+        }
         if (op === 'env.get' || op === 'env.set') {
           const name = (input as ModInput).name
           const allowed = owner.declaration.env?.[op === 'env.get' ? 'reads' : 'writes']
@@ -2175,7 +2547,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
         const callerSignal = context?.active && context.next
           ? getModCapabilitySignal(context.next)
           : context?.active && !invocation?.aborted ? invocation : undefined
-        const signal = fn === hostIdentity && (['ui.log', 'turn.abort', 'ui.close', 'ui.invalidate'].includes(op) ||
+        const signal = fn === hostIdentity && (['ui.log', 'turn.abort', 'ui.close', 'ui.invalidate', 'session.waitUntil'].includes(op) ||
           callerSignal?.aborted && ['ui.status', 'ui.toast', 'state.get', 'state.set', 'store.get', 'store.set'].includes(op))
           ? undefined : callerSignal
         signal?.throwIfAborted()
@@ -2196,6 +2568,70 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
         const coreSignal = modelOwned?.signal ?? modelInvocation?.signal ?? customInvocation?.signal ?? signal
         try {
           if (fn === hostIdentity && op === 'wasm.compile') return await compileWasm(owner, input as ModInput, snapshot, table, signal, caller)
+          if (fn === hostIdentity && op === 'session.waitUntil') {
+            const waitKey = `${owner.suggestionOwner}:${String((input as ModInput).waitId)}`
+            if ((input as ModInput).action === 'end') {
+              finishedWaitIds.add(waitKey)
+              const existing = pendingWaitUntil.get(waitKey)
+              if (existing) {
+                pendingWaitUntil.delete(waitKey)
+                existing.settle()
+              }
+              return undefined
+            }
+            const eventInput: ModInput = (input as ModInput).label === undefined ? {} : { label: (input as ModInput).label }
+            const result = await withReference(owner, () => dispatch('session.waitUntil', eventInput, async rewritten => {
+              if (!stopped && owner.state === 'active' && !finishedWaitIds.has(waitKey)) {
+                let settle!: () => void
+                const promise = new Promise<void>(res => { settle = res })
+                pendingWaitUntil.set(waitKey, {
+                  owner,
+                  ...(typeof rewritten.label === 'string' ? { label: rewritten.label } : {}),
+                  settle,
+                  promise,
+                })
+              }
+              return { value: undefined }
+            }, snapshot, table, {
+              origin: { plugin: owner.declaration.name, tier: owner.declaration.tier },
+              ...(caller ? { caller } : {}),
+            })) as { value?: undefined; deny?: string }
+            if (typeof result?.deny === 'string') {
+              const entry = pendingWaitUntil.get(waitKey)
+              if (entry) {
+                pendingWaitUntil.delete(waitKey)
+                entry.settle()
+              }
+              logForDebugging(`[Mods] $.session.waitUntil (${owner.declaration.name}): refused: ${result.deny}`)
+            }
+            return undefined
+          }
+          if (fn === hostIdentity && op === 'ui.render') {
+            const frame = uiContext.getStore()
+            if (!frame || frame.active === false || !frame.renderFrame) {
+              throw Object.assign(new Error(`${owner.declaration.name}: $.ui.render can only be called inside an active ui.render hook`), { name: 'HooksError' })
+            }
+            const subInput: ModInput = {
+              surface: frame.renderFrame.surface,
+              plugin: (input as ModInput).plugin,
+              component: (input as ModInput).component,
+              requestId: ((input as ModInput).requestId as string | undefined) ?? frame.renderFrame.requestId,
+              props: (input as ModInput).props,
+            }
+            return await withReference(owner, () => dispatch(
+              'ui.render',
+              subInput,
+              async () => ({ type: 'Box', props: {}, children: [] }),
+              snapshot,
+              table,
+              {
+                signal: coreSignal,
+                ...(frame.renderFrame!.drawing === undefined ? {} : { drawing: frame.renderFrame!.drawing }),
+                origin: { plugin: owner.declaration.name, tier: owner.declaration.tier },
+                ...(caller ? { caller } : {}),
+              },
+            ))
+          }
           // State and drawing belong to this runtime, not to production host providers.
           if (testTerminal(op)) {
             const result = await withReference(owner, () => dispatch(op, input as ModInput,
@@ -2204,6 +2640,62 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
                 ...(caller ? { caller } : {}),
               })) as { value?: unknown; deny?: string }
             return capabilityResult(op, result)
+          }
+          if (fn === hostIdentity && op.startsWith('vcs.')) {
+            if (!binding) throw new Error(`${op} requires a bound session`)
+            const combined = createCombinedAbortSignal(coreSignal, { signalB: owner.controller.signal })
+            try {
+              const vcsOpts = {
+                signal: combined.signal,
+                origin: { plugin: owner.declaration.name, tier: owner.declaration.tier },
+                ...(caller ? { caller } : {}),
+              }
+              if (op === 'vcs.detect') {
+                const detected = await withReference(owner, () => dispatch(op, input as ModInput, async (rewritten, sig) =>
+                  vcsHost.detect(rewritten.path as string, sig ?? combined.signal), snapshot, table, vcsOpts)) as VcsWorkingCopy | null
+                return detected ? { ...detected, remote: stripVcsRemoteCredentials(detected.remote) } : null
+              }
+              if (op === 'vcs.diff') {
+                return await withReference(owner, () => dispatch(op, input as ModInput, async (rewritten, sig) =>
+                  vcsHost.diff(rewritten as Parameters<typeof vcsHost.diff>[0], sig ?? combined.signal), snapshot, table, vcsOpts))
+              }
+              if (op === 'vcs.list') {
+                return await withReference(owner, () => dispatch(op, input as ModInput, async (rewritten, sig) =>
+                  services.isTrusted?.() === false ? [] : vcsHost.list(rewritten.path as string, sig ?? combined.signal), snapshot, table, vcsOpts))
+              }
+              if (op === 'vcs.status') {
+                return await withReference(owner, () => dispatch(op, input as ModInput, async (rewritten, sig) =>
+                  services.isTrusted?.() === false
+                    ? { unknown: 'Workspace trust has not been accepted' }
+                    : vcsHost.status(rewritten as Parameters<typeof vcsHost.status>[0], sig ?? combined.signal), snapshot, table, vcsOpts))
+              }
+              if (op === 'vcs.isolate') {
+                return await withReference(owner, () => dispatch(op, input as ModInput, async (rewritten, sig) =>
+                  vcsHost.isolate(rewritten as Parameters<typeof vcsHost.isolate>[0], owner.declaration.name, services.isTrusted?.() ?? true, sig ?? combined.signal), snapshot, table, vcsOpts))
+              }
+              return await withReference(owner, () => dispatch(op, input as ModInput, async (rewritten, sig) =>
+                vcsHost.release(rewritten as Parameters<typeof vcsHost.release>[0], owner.declaration.name, sig ?? combined.signal), snapshot, table, vcsOpts))
+            } finally { combined.cleanup() }
+          }
+          if (fn === hostIdentity && op === 'session.load') {
+            const refuse = (reason: string) => Object.assign(new Error(`${owner.declaration.name}: $.session.load: ${reason}`), { name: 'HooksError' })
+            if (publicTurn) {
+              throw refuse(`a turn is running (${publicTurn.turnId}); swap the conversation between turns`)
+            }
+            if (!binding || (!services.sessionLoad && (binding.surface !== 'terminal' || !binding.isInteractive))) {
+              throw refuse('requires an interactive terminal session')
+            }
+            const combined = createCombinedAbortSignal(coreSignal, { signalB: owner.controller.signal })
+            try {
+              return await withReference(owner, () => dispatch('session.load', input as ModInput, async (rewritten, sig) => {
+                if (!services.sessionLoad) throw new Error('Session load host is unavailable on this host')
+                return services.sessionLoad(rewritten as { id?: string; messages?: readonly unknown[] }, sig ?? combined.signal)
+              }, snapshot, table, {
+                signal: combined.signal,
+                origin: { plugin: owner.declaration.name, tier: owner.declaration.tier },
+                ...(caller ? { caller } : {}),
+              }))
+            } finally { combined.cleanup() }
           }
           if (fn === hostIdentity && op === 'prompt.compose') {
             const compose = requestServices.getStore()?.composePrompt ?? services.composePrompt
@@ -3009,11 +3501,242 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
           [Symbol.asyncIterator]() { return this },
         }
       }, 'environment')
+      if (noun === 'http' && methods.stream === hostIdentity) {
+        wrapped.stream = createModHttpStreamBridge(createModStreamBridge((urlArg: unknown, initArg?: unknown, optionsArg?: unknown) => {
+          const caller = capabilityContext.getStore()
+          const callerHook = caller?.active ? caller.hook : undefined
+          const callbackOwner = caller?.active ? caller.callbackOwner : undefined
+          const parent = caller?.active && caller.next ? getModCapabilitySignal(caller.next) : invocationSignal.getStore()
+          const optsObj = optionsArg && typeof optionsArg === 'object' && !Array.isArray(optionsArg)
+            ? optionsArg as { as?: unknown; signal?: AbortSignal }
+            : undefined
+          const callOptSignal = optsObj?.signal
+          const asMode = optsObj?.as === undefined ? 'text' : optsObj.as
+          let operation: AbortController | undefined
+          let streamSignal: AbortSignal | undefined
+          const output = createModHookStream((async function* () {
+            const { snapshot, table, lease } = scope()
+            checkCall(owner, 'http.stream', table, lease)
+            if (owner.state === 'retiring') throw new Error('Module environment unloaded')
+            if (typeof urlArg !== 'string' || urlArg === '') throw new TypeError('http.stream takes a URL string')
+            if (initArg !== undefined && (!initArg || typeof initArg !== 'object' || Array.isArray(initArg)))
+              throw new TypeError('http.stream init must be an object')
+            if (asMode !== 'text' && asMode !== 'bytes')
+              throw new TypeError('http.stream options.as must be "text" or "bytes"')
+            operation = new AbortController()
+            owner.processControllers.add(operation)
+            streamSignal = AbortSignal.any([
+              operation.signal,
+              owner.controller.signal,
+              ...(parent ? [parent] : []),
+              ...(callOptSignal ? [callOptSignal] : []),
+            ])
+            try {
+              const hearsHttpFetch = testing ||
+                [...hostHooks].some(h => matchesModEventPattern(h.registration.event, 'http.fetch')) ||
+                snapshot.some(item => item.environment.registrations.some(reg =>
+                  matchesModEventPattern(reg.event, 'http.fetch') &&
+                  (item !== owner || (callbackOwner !== owner.declaration.name && reg.id !== callerHook?.registrationId)),
+                ))
+              if (hearsHttpFetch) {
+                const resume = pauseModBudget(caller?.active ? caller.next : undefined)
+                let dispatched: { value?: { status: number; ok: boolean; headers: Record<string, string>; text: string }; deny?: string }
+                try {
+                  dispatched = await withReference(owner, () => dispatch(
+                    'http.fetch',
+                    { url: urlArg, init: (initArg ?? {}) as ModInput },
+                    async (rewritten, sig) => ({
+                      value: await owner.operations.http.fetch(
+                        rewritten.url as string,
+                        rewritten.init as Parameters<typeof owner.operations.http.fetch>[1],
+                        sig ?? streamSignal!,
+                      ),
+                    }),
+                    snapshot,
+                    table,
+                    {
+                      signal: streamSignal,
+                      origin: { plugin: owner.declaration.name, tier: owner.declaration.tier },
+                      ...(callerHook ? { caller: callerHook } : {}),
+                    },
+                  )) as { value?: { status: number; ok: boolean; headers: Record<string, string>; text: string }; deny?: string }
+                } finally { resume?.() }
+                if (typeof dispatched.deny === 'string') throw new Error(dispatched.deny)
+                const resp = dispatched.value!
+                if (resp.text.length > 0) {
+                  yield asMode === 'bytes'
+                    ? { base64: Buffer.from(resp.text, 'utf8').toString('base64') }
+                    : { text: resp.text }
+                }
+                return { status: resp.status, ok: resp.ok, headers: resp.headers, text: '' }
+              }
+              const gen = owner.operations.http.stream(
+                urlArg,
+                (initArg ?? {}) as Parameters<typeof owner.operations.http.stream>[1],
+                { as: asMode },
+                streamSignal,
+              )
+              for (;;) {
+                const resume = pauseModBudget(caller?.active ? caller.next : undefined)
+                let item: IteratorResult<{ text: string } | { base64: string }, { status: number; ok: boolean; headers: Record<string, string>; text: string }>
+                try { item = await gen.next() }
+                finally { resume?.() }
+                if (item.done) return item.value
+                yield item.value
+              }
+            } finally {
+              operation.abort(new Error('HTTP stream finished'))
+              owner.processControllers.delete(operation)
+            }
+          })(), reason => { operation?.abort(reason) })
+          return {
+            next: value => output.next(value),
+            throw: error => output.throw(error),
+            return: value => {
+              const reason = streamSignal?.aborted ? streamSignal.reason : value instanceof Error ? value : new Error('Module stream closed before completion')
+              operation?.abort(reason)
+              return output.return(reason)
+            },
+            result: output.result,
+            [Symbol.asyncIterator]() { return this },
+          }
+        }, 'environment'))
+      }
+      if (noun === 'model' && methods.stream === hostIdentity) {
+        wrapped.stream = createModModelBridge(createModStreamBridge((requestArg: unknown, optionsArg?: unknown) => {
+          const caller = capabilityContext.getStore()
+          const callerHook = caller?.active ? caller.hook : undefined
+          const callbackOwner = caller?.active ? caller.callbackOwner : undefined
+          const parent = caller?.active && caller.next ? getModCapabilitySignal(caller.next) : invocationSignal.getStore()
+          const callOptSignal = optionsArg && typeof optionsArg === 'object' && !Array.isArray(optionsArg)
+            ? (optionsArg as { signal?: AbortSignal }).signal
+            : undefined
+          let operation: AbortController | undefined
+          let streamSignal: AbortSignal | undefined
+          const emptyModelUsage: ModModelUsage = {
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_creation_input_tokens: 0,
+            cache_read_input_tokens: 0,
+          }
+          const output = createModHookStream((async function* () {
+            const { snapshot, table, lease } = scope()
+            checkCall(owner, 'model.stream', table, lease)
+            if (owner.state === 'retiring') throw new Error('Module environment unloaded')
+            validateModModelCompleteInput(requestArg, owner.declaration.name)
+            if (callOptSignal?.aborted) {
+              return { isAnswered: false as const, reason: 'aborted' as const, usage: emptyModelUsage }
+            }
+            operation = new AbortController()
+            owner.processControllers.add(operation)
+            streamSignal = AbortSignal.any([
+              operation.signal,
+              owner.controller.signal,
+              ...(parent ? [parent] : []),
+              ...(callOptSignal ? [callOptSignal] : []),
+            ])
+            const reqObj = requestArg as ModInput
+            const hasFrom = Object.hasOwn(reqObj, 'from') && reqObj.from !== undefined
+            try {
+              const hearsModelComplete = testing ||
+                [...hostHooks].some(h =>
+                  matchesModEventPattern(h.registration.event, 'model.complete') ||
+                  (hasFrom && matchesModEventPattern(h.registration.event, 'model.fork')),
+                ) ||
+                snapshot.some(item => item.environment.registrations.some(reg =>
+                  (matchesModEventPattern(reg.event, 'model.complete') ||
+                    (hasFrom && matchesModEventPattern(reg.event, 'model.fork'))) &&
+                  (item !== owner || (callbackOwner !== owner.declaration.name && reg.id !== callerHook?.registrationId)),
+                ))
+              const completion = requestServices.getStore()?.modelComplete ?? services.modelComplete ?? createModModelComplete(undefined, undefined, undefined, owner.declaration.name)
+              if (hearsModelComplete) {
+                const resume = pauseModBudget(caller?.active ? caller.next : undefined)
+                let dispatched: { value?: ModModelCompleteResult; deny?: string }
+                try {
+                  dispatched = await withReference(owner, () => dispatch(
+                    'model.complete',
+                    reqObj,
+                    async (rewritten, sig) => {
+                      validateModModelCompleteInput(rewritten)
+                      return { value: await completion(rewritten as ModModelCompleteRequest, sig ?? streamSignal) }
+                    },
+                    snapshot,
+                    table,
+                    {
+                      signal: streamSignal,
+                      origin: { plugin: owner.declaration.name, tier: owner.declaration.tier },
+                      ...(callerHook ? { caller: callerHook } : {}),
+                    },
+                  )) as { value?: ModModelCompleteResult; deny?: string }
+                } catch (error) {
+                  if (callOptSignal?.aborted) return { isAnswered: false as const, reason: 'aborted' as const, usage: emptyModelUsage }
+                  throw error
+                } finally { resume?.() }
+                if (typeof dispatched.deny === 'string') {
+                  throw Object.assign(new Error(`${owner.declaration.name}: $.model.stream: ${dispatched.deny}`), { name: 'HooksError' })
+                }
+                const reply = dispatched.value!
+                if (reply.isAnswered && reply.text.length > 0) {
+                  yield { text: reply.text }
+                }
+                return reply
+              }
+              const streamService = requestServices.getStore()?.modelStream ?? services.modelStream
+              if (streamService) {
+                const gen = streamService(reqObj as ModModelCompleteRequest, streamSignal)
+                try {
+                  for (;;) {
+                    const resume = pauseModBudget(caller?.active ? caller.next : undefined)
+                    let item: IteratorResult<{ text: string }, ModModelCompleteResult>
+                    try { item = await gen.next() }
+                    finally { resume?.() }
+                    if (item.done === true) return item.value
+                    const chunk = item.value as { text: string }
+                    if (chunk.text.length > 0) yield { text: chunk.text }
+                  }
+                } catch (error) {
+                  if (callOptSignal?.aborted) return { isAnswered: false as const, reason: 'aborted' as const, usage: emptyModelUsage }
+                  throw error
+                } finally {
+                  await gen.return({ isAnswered: false, reason: 'aborted', usage: emptyModelUsage }).catch(() => {})
+                }
+              }
+              const resume = pauseModBudget(caller?.active ? caller.next : undefined)
+              let reply: ModModelCompleteResult
+              try {
+                reply = await withReference(owner, () => completion(reqObj as ModModelCompleteRequest, streamSignal))
+              } catch (error) {
+                if (callOptSignal?.aborted) return { isAnswered: false as const, reason: 'aborted' as const, usage: emptyModelUsage }
+                throw error
+              } finally { resume?.() }
+              if (reply.isAnswered && reply.text.length > 0) {
+                yield { text: reply.text }
+              }
+              return reply
+            } finally {
+              operation.abort(new Error('Model stream finished'))
+              owner.processControllers.delete(operation)
+            }
+          })(), reason => { operation?.abort(reason) })
+          return {
+            next: value => output.next(value),
+            throw: error => output.throw(error),
+            return: value => {
+              const reason = streamSignal?.aborted ? streamSignal.reason : value instanceof Error ? value : new Error('Module stream closed before completion')
+              operation?.abort(reason)
+              return output.return(reason)
+            },
+            result: output.result,
+            [Symbol.asyncIterator]() { return this },
+          }
+        }, 'environment'), 'stream')
+      }
       if (step) wrapped.step = step
       if (noun === 'model') for (const method of ['complete','fork','classify'] as const)
         if (methods[method] === hostIdentity && wrapped[method]) createModModelBridge(wrapped[method],method)
       if (noun === 'agent' && methods.call === hostIdentity && wrapped.call) createModSignalOptionBridge(wrapped.call, 'agent.call')
       if (noun === 'session' && methods.version === hostIdentity && wrapped.version) createModMutableResultBridge(wrapped.version)
+      if (noun === 'session' && methods.waitUntil === hostIdentity && wrapped.waitUntil) createModWaitUntilBridge(wrapped.waitUntil)
       if (noun === 'wasm' && methods.compile === hostIdentity && wrapped.compile) createModWasmBridge(wrapped.compile)
       if (noun === 'store') {
         for (const method of ['get', 'set', 'delete'] as const) {
@@ -3065,6 +3788,8 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
   }
 
   function capabilityResult(op: string, result: { value?: unknown; deny?: string }) {
+    if (['vcs.detect', 'vcs.diff', 'vcs.isolate', 'vcs.list', 'vcs.status', 'vcs.release', 'session.load'].includes(op))
+      return result
     if (typeof result.deny === 'string') throw new Error(result.deny)
     return ['agent.spawn', 'tool.call', 'tool.check', 'prompt.fill', 'prompt.submit',
       'prompt.suggest', 'prompt.compose', 'config.set', 'state.get', 'state.set'].includes(op) ? result : result.value
@@ -3281,7 +4006,14 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
           const person = registration.event === 'command.run'
             ? origin?.kind === 'composer' || origin?.kind === 'shortcut'
             : Boolean(parent?.person && parent.active !== false)
-          const uiInvocation = { snapshot, table, person, active: true }
+          const renderFrame = next.event === 'ui.render'
+            ? {
+                surface: input.surface as ModRenderSurface,
+                requestId: typeof input.requestId === 'string' ? input.requestId : parent?.renderFrame?.requestId ?? '',
+                ...(drawing !== undefined ? { drawing } : {}),
+              }
+            : undefined
+          const uiInvocation = { snapshot, table, person, active: true, ...(renderFrame ? { renderFrame } : {}) }
           try {
             const result = await uiContext.run(uiInvocation, () => invocationSignal.run(next.signal, () => capabilityContext.run(entered, () => owner.environment.invoke(
               catching ? registration.catchId! : registration.id,
@@ -3297,6 +4029,107 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
   }
 
   function validateResult(event: string, result: unknown, input?: ModInput) {
+    if (event === 'vcs.detect') {
+      validateVcsWorkingCopy(result)
+      return
+    }
+    if (event === 'vcs.list') {
+      validateVcsListResult(result)
+      return
+    }
+    if (event === 'vcs.diff') {
+      validateVcsDiffResult(result)
+      return
+    }
+    if (event === 'vcs.status') {
+      validateVcsStatusResult(result)
+      return
+    }
+    if (event === 'vcs.isolate') {
+      validateVcsIsolateResult(result)
+      return
+    }
+    if (event === 'vcs.release') {
+      validateVcsReleaseResult(result)
+      return
+    }
+    if (event === 'session.load') {
+      if (!result || typeof result !== 'object' || Array.isArray(result))
+        throw new TypeError('session.load must return { id } or { skip }')
+      const r = result as Record<string, unknown>
+      if (!((typeof r.id === 'string' && r.id !== '' && r.skip === undefined) ||
+            (typeof r.skip === 'string' && r.id === undefined)))
+        throw new TypeError('session.load must return { id: string } or { skip: string }, never both')
+      return
+    }
+    if (event === 'session.state') {
+      if (!result || typeof result !== 'object' || Array.isArray(result) ||
+          !['busy', 'waiting', 'idle'].includes(String((result as ModInput).status)))
+        throw new TypeError('session.state must return { status: "busy" | "waiting" | "idle" }')
+      return
+    }
+    if (event === 'session.redact') {
+      if (!result || typeof result !== 'object' || Array.isArray(result))
+        throw new TypeError('session.redact must return { value: string } or { deny: string }')
+      const r = result as { value?: unknown; deny?: unknown }
+      if (typeof r.deny === 'string' && r.value === undefined) return
+      if (typeof r.value !== 'string' || r.deny !== undefined)
+        throw new TypeError('session.redact must return { value: string } or { deny: string }')
+      return
+    }
+    if (event === 'session.waitUntil' || ['process.send', 'process.end', 'process.signal', 'process.close'].includes(event)) {
+      if (!result || typeof result !== 'object' || Array.isArray(result))
+        throw new TypeError(`${event} must return { value: undefined } or { deny: string }`)
+      const r = result as { value?: unknown; deny?: unknown }
+      if (typeof r.deny === 'string' && r.value === undefined) return
+      if (!('value' in r) || r.value !== undefined || r.deny !== undefined)
+        throw new TypeError(`${event} must return { value: undefined } or { deny: string }`)
+      return
+    }
+    if (event === 'process.open') {
+      if (!result || typeof result !== 'object' || Array.isArray(result))
+        throw new TypeError('process.open must return { value: { token, pid? } } or { deny: string }')
+      const r = result as { value?: ModInput; deny?: unknown }
+      if (typeof r.deny === 'string' && r.value === undefined) return
+      if (!r.value || typeof r.value !== 'object' || Array.isArray(r.value) ||
+          typeof r.value.token !== 'string' || r.value.token === '' ||
+          (r.value.pid !== undefined && (typeof r.value.pid !== 'number' || !Number.isInteger(r.value.pid))))
+        throw new TypeError('process.open must return { value: { token, pid? } } or { deny }')
+      return
+    }
+    if (event === 'process.read') {
+      if (!result || typeof result !== 'object' || Array.isArray(result))
+        throw new TypeError('process.read must return { value: ChildPiece } or { deny: string }')
+      const r = result as { value?: ModInput; deny?: unknown }
+      if (typeof r.deny === 'string' && r.value === undefined) return
+      const piece = r.value
+      if (!piece || typeof piece !== 'object' || Array.isArray(piece))
+        throw new TypeError('process.read value must be a ChildPiece object')
+      const validExit = Boolean(
+        piece.exit && typeof piece.exit === 'object' && !Array.isArray(piece.exit) &&
+        ((piece.exit as ModInput).code === null || typeof (piece.exit as ModInput).code === 'number') &&
+        ((piece.exit as ModInput).signal === null || typeof (piece.exit as ModInput).signal === 'string'),
+      )
+      const validChunk = ['stdout', 'stderr'].includes(String(piece.stream)) &&
+        (typeof piece.text === 'string' || typeof piece.base64 === 'string')
+      if (!validExit && !validChunk)
+        throw new TypeError('process.read value must be { stream, text|base64 } or { exit: { code, signal } }')
+      return
+    }
+    if (event === 'ui.key') {
+      if (!result || typeof result !== 'object' || Array.isArray(result) || Object.keys(result).length > 0)
+        throw new TypeError('ui.key must return {}')
+      return
+    }
+    if (event === 'ui.offer') {
+      if (!result || typeof result !== 'object' || Array.isArray(result) || typeof (result as ModInput).isShown !== 'boolean')
+        throw new TypeError('ui.offer must return { isShown: boolean }')
+      return
+    }
+    if (event === 'ui.tip') {
+      validateUiTipResult(result, input)
+      return
+    }
     if (event === 'wasm.compile') {
       const envelope = result as { value?: { base64?: unknown } | null; deny?: unknown } | null
       if (typeof envelope?.deny === 'string' && envelope.value === undefined) return
@@ -3751,7 +4584,31 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
           // Broad patterns (*, <noun>.*) skip streaming custom noun methods.
           .filter(hook => hook.registration.isStream !== true)
           // Only managed and built-in tiers hook the session's identity.
-          .filter(hook => event !== 'session.identity' || hook.tier !== 'user'),
+          .filter(hook => event !== 'session.identity' || hook.tier !== 'user')
+          // ui.key scoping: without matcher.plugin, a hook hears only its own plugin's keys and unowned (Prompt) keys.
+          .filter(hook => {
+            if (event !== 'ui.key') return true
+            const matcher = hook.registration.matcher
+            if (matcher && typeof matcher === 'object' && !Array.isArray(matcher) && Object.hasOwn(matcher, 'plugin')) {
+              return true
+            }
+            return input.plugin === undefined || input.plugin === hook.plugin
+          })
+          .map(hook => {
+            if (event !== 'ui.key') return hook
+            const matcher = hook.registration.matcher
+            if (matcher && typeof matcher === 'object' && !Array.isArray(matcher) && (matcher as Record<string, unknown>).plugin === '*') {
+              const { plugin: _wildcard, ...restMatcher } = matcher as Record<string, unknown>
+              return {
+                ...hook,
+                registration: {
+                  ...hook.registration,
+                  matcher: Object.keys(restMatcher).length > 0 ? (restMatcher as typeof matcher) : undefined,
+                },
+              }
+            }
+            return hook
+          }),
         // state.* cores are the hook's own reads and writes; everything else is
         // host work (a tool, a subagent) that must not inherit the hook's snapshot.
         core: event.startsWith('state.') ? core : (value, coreSignal) => state.outside(() => core(value, coreSignal)),
@@ -3778,6 +4635,33 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
           if (event === 'prompt.paint') validatePromptPaint(value)
           if (event === 'ui.render' && (input.component === 'Backdrop' || input.component === 'Placed') && !isDeepStrictEqual(value,input))
             throw new TypeError(`${input.component} render facts cannot be changed`)
+          if (event === 'ui.key') validateUiKeyRewrite(value, received)
+          if (event === 'ui.tip') validateUiTipCandidatesRewrite(value, received)
+          if (event === 'ui.offer' && !isDeepStrictEqual(value, received))
+            throw new TypeError('ui.offer fields are pinned and cannot be rewritten')
+          if (['vcs.detect', 'vcs.diff', 'vcs.list', 'vcs.status'].includes(event) && !isDeepStrictEqual(value, received))
+            throw new TypeError(`${event} fields are pinned and cannot be rewritten`)
+          if (event === 'vcs.isolate' && (
+            value.name !== received.name || value.from !== received.from ||
+            value.for !== received.for || value.agentId !== received.agentId ||
+            value.parentAgentId !== received.parentAgentId
+          )) {
+            throw new TypeError('vcs.isolate identity fields cannot be rewritten')
+          }
+          if (event === 'vcs.release' && (
+            value.path !== received.path || value.name !== received.name ||
+            value.vcs !== received.vcs || value.agentId !== received.agentId
+          )) {
+            throw new TypeError('vcs.release identity fields cannot be rewritten')
+          }
+          if (['process.send', 'process.end', 'process.read', 'process.signal', 'process.close'].includes(event) &&
+              (value.token !== received.token || !isDeepStrictEqual(value.subject, received.subject))) {
+            throw new TypeError(`${event} cannot rewrite token or subject`)
+          }
+          if (event === 'session.redact' && (typeof value.text !== 'string' || value.text.length > MAX_SESSION_REDACT_LENGTH))
+            throw new TypeError(`session.redact text must be a string up to ${MAX_SESSION_REDACT_LENGTH} characters`)
+          if (event === 'session.state' && !isDeepStrictEqual(value, received))
+            throw new TypeError('session.state fields are pinned and cannot be rewritten')
           if (event === 'prompt.autocomplete') validatePromptAutocompleteInput(value, received)
           if (event === 'ui.copy') validateModUiCopyArgs(value)
           if (event === 'ui.cancelNotify') validateNotifyKey(value.key)
@@ -3820,6 +4704,20 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
           if (event === 'session.measure') return received
           if (event === 'telemetry.log' && !Object.hasOwn(current,'to')) return {...current,to:received.to}
           if (event === 'prompt.autocomplete') return restorePromptAutocompleteInput(current, received)
+          if (event === 'ui.key') {
+            const restored = { ...current }
+            for (const key of ['key', 'ctrl', 'shift', 'meta', 'component', 'requestId', 'plugin']) {
+              if (!Object.hasOwn(restored, key) && Object.hasOwn(received, key)) restored[key] = received[key]
+            }
+            return restored
+          }
+          if (['process.send', 'process.end', 'process.read', 'process.signal', 'process.close'].includes(event)) {
+            const restored = { ...current }
+            for (const key of ['token', 'subject']) {
+              if (!Object.hasOwn(restored, key) && Object.hasOwn(received, key)) restored[key] = received[key]
+            }
+            return restored
+          }
           if (event === 'prompt.edit') {
             const restored = {...current}
             for (const key of ['origin', 'key']) if (!Object.hasOwn(restored, key) && Object.hasOwn(received, key)) restored[key] = received[key]
@@ -3880,7 +4778,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
                   : options.restoreResult,
         onFailure: (plugin, error) => { hookFailed(plugin, event, error); options.onFailure?.(error) },
       }))
-      if (event === 'ui.render') {
+      if (event === 'ui.render' && typeof input.plugin !== 'string') {
         const instance = `${String(input.surface)}\0${String(input.component)}\0${String(input.requestId)}`
         return await state.render(instance, () => state.dispatch(runDispatch))
       }
@@ -4091,7 +4989,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
   }
 
   const uiSurfaces: readonly ModRenderSurface[] = ['terminal', 'desktop', 'mobile', 'vscode']
-  const uiComponents: readonly ModRenderComponent[] = ['AskUserQuestion', 'UserMessage', 'AssistantMessage', 'ToolUse', 'ToolResult', 'ToolGroup', 'ToolProgress', 'CommandOutput', 'Spinner', 'TurnDuration', 'InfoNotice', 'SessionMode', 'PromptHint', 'AbovePrompt', 'Pane', 'AbovePromptList', 'AgentRow', 'ContextMenu', 'Placed', 'Backdrop']
+  const uiComponents: readonly ModRenderComponent[] = MOD_RENDER_COMPONENTS
 
   async function composeUiTables(snapshot: readonly Activation[], table: Nouns) {
     const composed = new Map<ModEnvironment, ReadonlyMap<string, object>>()
@@ -4540,6 +5438,7 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
     for (const [noun, owners] of lastInterface.withheld) crashedWithholders.set(noun, new Set(owners))
     for (const owner of activations) {
       owner.state = 'disposed'
+      releaseWaitUntil(owner)
       clients.invalidatePlugin?.(owner.declaration.name)
       for (const [id, entry] of clientOwners) {
         if (entry.participant === owner) clientOwners.delete(id)
@@ -4992,6 +5891,8 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
     restoreKeptState,
     keptStateEntries: () => state.keptEntries(),
     measure,
+    drainWaitUntil,
+    pendingWaitCount: () => pendingWaitUntil.size,
     endSession,
     async notifySessionStop(isTurnRunning: boolean): Promise<void> {
       stoppedSinceInput = true
@@ -5210,6 +6111,9 @@ export function createModsRuntime({ onDiagnostic, services = {}, testing = false
       publishDiffOwnership()
       conversations.clear()
       excludedConversations.clear()
+      for (const [, entry] of [...pendingWaitUntil]) entry.settle()
+      pendingWaitUntil.clear()
+      finishedWaitIds.clear()
       hostHooks.clear()
       publicTurn = undefined
       forkSnapshot = null

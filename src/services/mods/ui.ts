@@ -5,7 +5,39 @@ import type { ModTerminalSize } from './terminalClient.js'
 import type { ModClients, ModClientHandle, ModClientSite } from './client.js'
 
 export type ModRenderSurface = 'terminal' | 'desktop' | 'mobile' | 'vscode'
-export type ModRenderComponent = 'AskUserQuestion' | 'UserMessage' | 'AssistantMessage' | 'ToolUse' | 'ToolResult' | 'ToolGroup' | 'ToolProgress' | 'CommandOutput' | 'Spinner' | 'TurnDuration' | 'InfoNotice' | 'SessionMode' | 'PromptHint' | 'AbovePrompt' | 'Pane' | 'AbovePromptList' | 'AgentRow' | 'ContextMenu' | 'Placed' | 'Backdrop'
+export const MOD_RENDER_COMPONENTS = [
+  'AskUserQuestion',
+  'Ask',
+  'UserMessage',
+  'AssistantMessage',
+  'CodeBlock',
+  'ToolUse',
+  'ToolResult',
+  'ToolGroup',
+  'ToolProgress',
+  'CommandOutput',
+  'Spinner',
+  'TurnDuration',
+  'InfoNotice',
+  'Welcome',
+  'SessionMode',
+  'PromptHint',
+  'StatusLine',
+  'Placeholder',
+  'AbovePrompt',
+  'AbovePromptList',
+  'BesidePrompt',
+  'BesidePromptList',
+  'AgentRow',
+  'CommandRow',
+  'ContextMenu',
+  'Pane',
+  'Placed',
+  'Backdrop',
+  'Underlay',
+  'UnderlayList',
+] as const
+export type ModRenderComponent = (typeof MOD_RENDER_COMPONENTS)[number]
 export type ModRenderInput = {
   surface: ModRenderSurface
   component: ModRenderComponent
@@ -1337,7 +1369,7 @@ export function createModUi({
             if (disposed) throw new Error('Mod UI render site is stale')
             if (request.surface !== consumer.surface || !['terminal', 'desktop', 'mobile', 'vscode'].includes(request.surface))
               throw new TypeError('Mod UI render surface must match its consumer')
-            if (!['AskUserQuestion', 'UserMessage', 'AssistantMessage', 'ToolUse', 'ToolResult', 'ToolGroup', 'ToolProgress', 'CommandOutput', 'Spinner', 'TurnDuration', 'InfoNotice', 'SessionMode', 'PromptHint', 'AbovePrompt', 'Pane', 'AbovePromptList', 'AgentRow', 'ContextMenu', 'Placed', 'Backdrop'].includes(request.component))
+            if (!(MOD_RENDER_COMPONENTS as readonly string[]).includes(request.component))
               throw new TypeError('Unknown Mod UI render component')
             if (typeof request.requestId !== 'string' || !request.props || typeof request.props !== 'object' || Array.isArray(request.props))
               throw new TypeError('Mod UI render requires a requestId and props')

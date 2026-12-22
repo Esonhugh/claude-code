@@ -81,6 +81,8 @@ export type ModHttpInit = {
   body?: string
   auth?: string
   socketPath?: string
+  timeoutMs?: number
+  redirect?: 'follow' | 'manual'
 }
 export type ModHttpResponse = { status: number; ok: boolean; headers: Record<string, string>; text: string }
 export type ModHttpServices = {
@@ -690,6 +692,154 @@ export function createModHostOperations({
         signal.throwIfAborted()
         return result
       },
+      async *stream(
+        url: string,
+        init: ModHttpInit = {},
+        options: { as?: 'text' | 'bytes' } = {},
+        callSignal: AbortSignal = activationSignal,
+      ): AsyncGenerator<{ text: string } | { base64: string }, ModHttpResponse> {
+        const requestSignal = AbortSignal.any([activationSignal, callSignal])
+        requestSignal.throwIfAborted()
+        const as = options.as ?? 'text'
+        if (as !== 'text' && as !== 'bytes') {
+          throw new TypeError('http.stream options.as must be text or bytes')
+        }
+        const target = new URL(url)
+        if (target.protocol !== 'http:' && target.protocol !== 'https:') {
+          throw new Error(`http.stream: ${url} refused: takes an http or https URL`)
+        }
+        const headers = new Headers(init.headers)
+        if (init.auth !== undefined) {
+          const authorization = authorizations.get(init.auth)
+          if (!authorization || authorization.session !== sessionId())
+            throw new Error('Invalid or expired session authorization')
+          if (target.protocol !== 'https:' || target.hostname !== 'api.anthropic.com' || target.port || init.socketPath)
+            throw new Error('Session authorization requires a first-party HTTPS host')
+          const credential = await firstPartyCredential()
+          requestSignal.throwIfAborted()
+          if (
+            authorizations.get(init.auth) !== authorization ||
+            authorization.session !== sessionId() ||
+            !credential ||
+            credential.kind !== authorization.credential.kind ||
+            credential.secret !== authorization.credential.secret
+          ) {
+            authorizations.delete(init.auth)
+            throw new Error('Invalid or expired session authorization')
+          }
+          headers.delete('authorization')
+          headers.delete('x-api-key')
+          const { kind, secret } = authorization.credential
+          headers.set(kind === 'bearer' ? 'authorization' : 'x-api-key', kind === 'bearer' ? `Bearer ${secret}` : secret)
+        }
+        if (init.body !== undefined && init.body.length > MAX_BYTES) {
+          throw new Error(`http.stream: ${target.href} refused: a request body of ${init.body.length} characters is over the ${MAX_BYTES}-character limit`)
+        }
+
+        let timeoutTimer: ReturnType<typeof setTimeout> | undefined
+        const timeoutAbort = new AbortController()
+        if (init.timeoutMs !== undefined) {
+          if (typeof init.timeoutMs !== 'number' || !Number.isFinite(init.timeoutMs) || init.timeoutMs < 1) {
+            throw new TypeError('http.stream timeoutMs must be a positive number')
+          }
+          timeoutTimer = setTimeout(
+            () => timeoutAbort.abort(new Error(`http.stream timed out after ${init.timeoutMs}ms`)),
+            init.timeoutMs,
+          )
+          timeoutTimer.unref?.()
+        }
+        const effectiveSignal = AbortSignal.any([requestSignal, timeoutAbort.signal])
+
+        try {
+          let location = target
+          let method = (init.method ?? 'GET').toUpperCase()
+          let body = init.body
+          let isCredentialed = init.auth !== undefined
+          let response: Response
+          for (let redirects = 0; ; redirects++) {
+            if (isCredentialed && (location.protocol !== 'https:' || location.host !== target.host)) {
+              isCredentialed = false
+              headers.delete('authorization')
+              headers.delete('x-api-key')
+            }
+            response = await httpFetch(location.href, {
+              method,
+              headers,
+              body,
+              redirect: 'manual',
+              signal: effectiveSignal,
+              ...(init.socketPath !== undefined && { unix: init.socketPath }),
+            })
+            const next = response.headers.get('location')
+            if (!REDIRECT_STATUSES.includes(response.status) || next === null) break
+            await response.body?.cancel()
+            if (redirects + 1 > MAX_REDIRECTS)
+              throw new Error(`http.stream: more than ${MAX_REDIRECTS} redirects from ${url}`)
+            const previousOrigin = location.origin
+            location = new URL(next, location)
+            if (location.protocol !== 'http:' && location.protocol !== 'https:')
+              throw new Error(`http.stream: redirect to ${location.href} refused: takes an http or https URL`)
+            if (init.socketPath !== undefined && location.origin !== previousOrigin)
+              throw new Error(`http.stream: redirect to ${location.href} refused: a request over a Unix socket stays on ${previousOrigin}`)
+            if (response.status === 303 || ([301, 302].includes(response.status) && method === 'POST')) {
+              method = 'GET'
+              body = undefined
+            }
+            if (location.origin !== previousOrigin) {
+              const names: string[] = []
+              headers.forEach((_, name) => names.push(name))
+              for (const name of names) if (!CROSS_ORIGIN_HEADERS.includes(name)) headers.delete(name)
+            }
+          }
+
+          const length = Number(response.headers.get('content-length') ?? NaN)
+          if (method !== 'HEAD' && !EMPTY_BODY_STATUSES.includes(response.status) && Number.isFinite(length) && length > MAX_BYTES) {
+            await response.body?.cancel()
+            throw new Error(`http.stream: ${location.href} refused: body of ${length} bytes is over the ${MAX_BYTES}-byte limit`)
+          }
+          const responseHeaders: Record<string, string> = {}
+          response.headers.forEach((value, name) => { responseHeaders[name.toLowerCase()] = value })
+
+          if (response.body && method !== 'HEAD' && !EMPTY_BODY_STATUSES.includes(response.status)) {
+            const reader = response.body.getReader()
+            const decoder = as === 'text' ? new TextDecoder('utf-8') : undefined
+            let totalBytes = 0
+            try {
+              for (;;) {
+                effectiveSignal.throwIfAborted()
+                const { done, value } = await reader.read()
+                if (done) {
+                  if (decoder) {
+                    const tail = decoder.decode()
+                    if (tail) yield { text: tail }
+                  }
+                  break
+                }
+                if (!value || value.byteLength === 0) continue
+                totalBytes += value.byteLength
+                if (totalBytes > MAX_BYTES) {
+                  await reader.cancel().catch(() => {})
+                  throw new Error(`http.stream: ${location.href} refused: body exceeded ${MAX_BYTES}-byte limit`)
+                }
+                if (as === 'bytes') {
+                  yield { base64: Buffer.from(value).toString('base64') }
+                } else {
+                  const text = decoder!.decode(value, { stream: true })
+                  if (text) yield { text }
+                }
+              }
+            } finally {
+              await reader.cancel().catch(() => {})
+              reader.releaseLock()
+            }
+          }
+
+          effectiveSignal.throwIfAborted()
+          return { status: response.status, ok: response.ok, headers: responseHeaders, text: '' }
+        } finally {
+          if (timeoutTimer !== undefined) clearTimeout(timeoutTimer)
+        }
+      },
     },
     env: {
       async get(name: string): Promise<string | undefined> {
@@ -866,7 +1016,416 @@ export function createModHostOperations({
         (key: string, options?: StoreCondition): Promise<void | StoreDeleteResult>
       },
     },
-    process: {
+    process: (() => {
+      type HeldChildSubject = {
+        argv: readonly string[]
+        cwd: string
+        pid?: number
+      }
+      type HeldPiece =
+        | { stream: 'stdout' | 'stderr'; bytes: Buffer }
+        | { exit: ProcessSpawnResult }
+        | { failed: unknown }
+      type HeldChild = {
+        token: string
+        subject: HeldChildSubject
+        child: ReturnType<typeof spawn>
+        pieces: HeldPiece[]
+        queuedBytes: number
+        paused: boolean
+        ended: boolean
+        stdinEnded: boolean
+        pendingWrites: number
+        pendingWriteBytes: number
+        writeChain: Promise<void>
+        readers: Array<{
+          as: 'text' | 'bytes'
+          resolve: (piece: unknown) => void
+          reject: (err: unknown) => void
+        }>
+        stop: () => Promise<void>
+      }
+
+      const ALLOWED_CHILD_SIGNALS = new Set([
+        'SIGTERM',
+        'SIGKILL',
+        'SIGINT',
+        'SIGHUP',
+        'SIGQUIT',
+        'SIGUSR1',
+        'SIGUSR2',
+        'SIGSTOP',
+        'SIGCONT',
+        'SIGWINCH',
+      ])
+      const MAX_PENDING_SENDS = 256
+      const MAX_PENDING_SEND_BYTES = 16 * 1024 * 1024
+
+      const heldChildren = new Map<string, HeldChild>()
+      activationSignal.addEventListener(
+        'abort',
+        () => {
+          for (const [tok, entry] of [...heldChildren]) {
+            heldChildren.delete(tok)
+            while (entry.readers.length > 0) {
+              entry.readers.shift()?.reject(activationSignal.reason ?? new Error('Module environment unloaded'))
+            }
+            void entry.stop().catch(() => {})
+          }
+        },
+        { once: true },
+      )
+
+      function getHeldChild(token: unknown): HeldChild {
+        if (typeof token !== 'string' || !token) {
+          throw new TypeError('process child token must be a non-empty string')
+        }
+        const entry = heldChildren.get(token)
+        if (!entry) {
+          throw new Error(`Unknown or closed child process token "${token}"`)
+        }
+        return entry
+      }
+
+      function formatPiece(
+        piece: { stream: 'stdout' | 'stderr'; bytes: Buffer } | { exit: ProcessSpawnResult },
+        as: 'text' | 'bytes',
+      ) {
+        if ('exit' in piece) return { exit: piece.exit }
+        return as === 'bytes'
+          ? { stream: piece.stream, base64: piece.bytes.toString('base64') }
+          : { stream: piece.stream, text: piece.bytes.toString('utf8') }
+      }
+
+      return {
+      getHeldChildSubject(token: unknown): HeldChildSubject | undefined {
+        return typeof token === 'string' ? heldChildren.get(token)?.subject : undefined
+      },
+      async open(
+        request: Omit<ProcessSpawnRequest, 'input'>,
+        callSignal: AbortSignal = activationSignal,
+      ): Promise<{ token: string; pid?: number; subject: HeldChildSubject }> {
+        const effSignal = AbortSignal.any([activationSignal, callSignal])
+        effSignal.throwIfAborted()
+        validateModProcessSpawnRequest(request)
+        if ('input' in request && (request as ProcessSpawnRequest).input !== undefined) {
+          throw new TypeError('process.open does not take input; use process.send')
+        }
+        const resolvedCwd = request.cwd === undefined ? cwd() : resolve(cwd(), request.cwd)
+        const [command, ...args] = request.argv
+        const child = spawn(command!, args, {
+          cwd: resolvedCwd,
+          env: { ...process.env, ...request.env },
+          stdio: ['pipe', 'pipe', 'pipe'],
+          detached: process.platform !== 'win32',
+          windowsHide: true,
+        })
+        child.stdin?.on('error', () => {})
+
+        const token = `child_${randomUUID()}`
+        const subject: HeldChildSubject = Object.freeze({
+          argv: Object.freeze([...request.argv]),
+          cwd: resolvedCwd,
+          ...(child.pid !== undefined ? { pid: child.pid } : {}),
+        })
+
+        const closed = Promise.withResolvers<void>()
+        let stopping: Promise<void> | undefined
+        const pipes = [child.stdout!, child.stderr!]
+
+        const entry: HeldChild = {
+          token,
+          subject,
+          child,
+          pieces: [],
+          queuedBytes: 0,
+          paused: false,
+          ended: false,
+          stdinEnded: false,
+          pendingWrites: 0,
+          pendingWriteBytes: 0,
+          writeChain: Promise.resolve(),
+          readers: [],
+          stop: () =>
+            (stopping ??= (async () => {
+              if (!entry.ended && child.pid !== undefined) {
+                if (process.platform === 'win32') {
+                  await new Promise<void>((res, rej) =>
+                    treeKill(child.pid!, 'SIGKILL', err => (err ? rej(err) : res())),
+                  ).catch(() => {})
+                } else {
+                  try {
+                    process.kill(-child.pid, 'SIGTERM')
+                  } catch {
+                    // Ignore ESRCH
+                  }
+                  try {
+                    child.kill('SIGTERM')
+                  } catch {
+                    // Ignore ESRCH
+                  }
+                  let graceTimer: ReturnType<typeof setTimeout> | undefined
+                  try {
+                    const grace = new Promise<void>(res => {
+                      graceTimer = setTimeout(res, 1000)
+                      graceTimer.unref?.()
+                    })
+                    await Promise.race([closed.promise, grace])
+                  } finally {
+                    if (graceTimer !== undefined) clearTimeout(graceTimer)
+                  }
+                  if (!entry.ended) {
+                    try {
+                      process.kill(-child.pid, 'SIGKILL')
+                    } catch {
+                      // Ignore ESRCH
+                    }
+                    try {
+                      child.kill('SIGKILL')
+                    } catch {
+                      // Ignore ESRCH
+                    }
+                  }
+                }
+              }
+              child.stdin?.destroy()
+              for (const pipe of pipes) pipe.destroy()
+              await closed.promise
+            })()),
+        }
+
+        const setFlow = (resume: boolean) => {
+          entry.paused = !resume
+          for (const pipe of pipes) {
+            if (resume) pipe.resume()
+            else pipe.pause()
+          }
+        }
+
+        const deliverOrEnqueue = (piece: HeldPiece) => {
+          if (entry.readers.length > 0) {
+            const reader = entry.readers.shift()!
+            if ('failed' in piece) {
+              heldChildren.delete(token)
+              reader.reject(piece.failed)
+              while (entry.readers.length > 0) {
+                entry.readers.shift()?.reject(piece.failed)
+              }
+              return
+            }
+            if ('exit' in piece) {
+              heldChildren.delete(token)
+            }
+            reader.resolve(formatPiece(piece, reader.as))
+            return
+          }
+          entry.pieces.push(piece)
+          if (!('exit' in piece) && !('failed' in piece)) {
+            entry.queuedBytes += piece.bytes.byteLength
+            if (entry.queuedBytes > 1048576 && !entry.paused) setFlow(false)
+          }
+        }
+
+        for (const [index, pipe] of pipes.entries()) {
+          pipe.on('data', (chunk: Buffer | string) => {
+            const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8')
+            if (bytes.byteLength === 0) return
+            deliverOrEnqueue({
+              stream: index === 0 ? 'stdout' : 'stderr',
+              bytes,
+            })
+          })
+          pipe.once('error', () => {})
+        }
+
+        child.once('error', err => {
+          entry.ended = true
+          closed.resolve()
+          deliverOrEnqueue({ failed: err })
+        })
+        child.once('close', (code, sig) => {
+          entry.ended = true
+          closed.resolve()
+          deliverOrEnqueue({ exit: { code, signal: sig } })
+        })
+
+        heldChildren.set(token, entry)
+        return {
+          token,
+          ...(child.pid !== undefined ? { pid: child.pid } : {}),
+          subject,
+        }
+      },
+      async send(
+        args: { token: string; text?: string; base64?: string },
+        callSignal: AbortSignal = activationSignal,
+      ): Promise<void> {
+        const effSignal = AbortSignal.any([activationSignal, callSignal])
+        effSignal.throwIfAborted()
+        const entry = getHeldChild(args.token)
+        if (entry.stdinEnded || entry.ended || !entry.child.stdin || entry.child.stdin.destroyed) {
+          throw new Error(`Child process "${args.token}" stdin is closed`)
+        }
+        let bytes: Buffer
+        if (args.base64 !== undefined) {
+          bytes = decodeModFsBase64(args.base64)
+        } else if (typeof args.text === 'string') {
+          bytes = Buffer.from(args.text, 'utf8')
+        } else {
+          throw new TypeError('process.send requires text or base64')
+        }
+        if (bytes.byteLength > MAX_BYTES) {
+          throw new Error(`process.send payload (${bytes.byteLength} bytes) exceeds 4 MiB limit`)
+        }
+        if (
+          entry.pendingWrites + 1 > MAX_PENDING_SENDS ||
+          entry.pendingWriteBytes + bytes.byteLength > MAX_PENDING_SEND_BYTES
+        ) {
+          throw new Error('process.send queue limit exceeded (256 writes or 16 MiB waiting)')
+        }
+        entry.pendingWrites += 1
+        entry.pendingWriteBytes += bytes.byteLength
+        const writeTask = entry.writeChain.then(
+          () =>
+            new Promise<void>((res, rej) => {
+              if (effSignal.aborted) {
+                rej(effSignal.reason ?? new Error('Aborted'))
+                return
+              }
+              if (!entry.child.stdin || entry.child.stdin.destroyed || entry.stdinEnded) {
+                rej(new Error(`Child process "${args.token}" stdin is closed`))
+                return
+              }
+              entry.child.stdin.write(bytes, err => {
+                if (err) rej(err)
+                else res()
+              })
+            }),
+        )
+        entry.writeChain = writeTask.catch(() => {})
+        try {
+          await writeTask
+        } finally {
+          entry.pendingWrites -= 1
+          entry.pendingWriteBytes -= bytes.byteLength
+        }
+      },
+      async end(
+        args: { token: string },
+        callSignal: AbortSignal = activationSignal,
+      ): Promise<void> {
+        const effSignal = AbortSignal.any([activationSignal, callSignal])
+        effSignal.throwIfAborted()
+        const entry = getHeldChild(args.token)
+        entry.stdinEnded = true
+        await entry.writeChain
+        if (entry.child.stdin && !entry.child.stdin.destroyed) {
+          await new Promise<void>(res => {
+            entry.child.stdin!.end(() => res())
+          })
+        }
+      },
+      async read(
+        args: { token: string; as?: 'text' | 'bytes' },
+        callSignal: AbortSignal = activationSignal,
+      ): Promise<unknown> {
+        const effSignal = AbortSignal.any([activationSignal, callSignal])
+        effSignal.throwIfAborted()
+        const as = args.as ?? 'text'
+        if (as !== 'text' && as !== 'bytes') {
+          throw new TypeError('process.read as must be "text" or "bytes"')
+        }
+        const entry = getHeldChild(args.token)
+        if (entry.pieces.length > 0) {
+          const next = entry.pieces.shift()!
+          if ('failed' in next) {
+            heldChildren.delete(args.token)
+            throw next.failed
+          }
+          if ('exit' in next) {
+            heldChildren.delete(args.token)
+            return { exit: next.exit }
+          }
+          entry.queuedBytes -= next.bytes.byteLength
+          if (entry.paused && entry.queuedBytes <= 1048576) {
+            entry.paused = false
+            entry.child.stdout?.resume()
+            entry.child.stderr?.resume()
+          }
+          return formatPiece(next, as)
+        }
+
+        return new Promise((res, rej) => {
+          const waiter = {
+            as,
+            resolve: (piece: unknown) => {
+              effSignal.removeEventListener('abort', onAbort)
+              res(piece)
+            },
+            reject: (err: unknown) => {
+              effSignal.removeEventListener('abort', onAbort)
+              rej(err)
+            },
+          }
+          const onAbort = () => {
+            const idx = entry.readers.indexOf(waiter)
+            if (idx !== -1) entry.readers.splice(idx, 1)
+            rej(effSignal.reason ?? new Error('Aborted'))
+          }
+          effSignal.addEventListener('abort', onAbort, { once: true })
+          entry.readers.push(waiter)
+        })
+      },
+      async signal(
+        args: {
+          token: string
+          signal: string
+          to?: 'child' | 'group'
+        },
+        callSignal: AbortSignal = activationSignal,
+      ): Promise<void> {
+        const effSignal = AbortSignal.any([activationSignal, callSignal])
+        effSignal.throwIfAborted()
+        if (!ALLOWED_CHILD_SIGNALS.has(args.signal)) {
+          throw new TypeError(`Invalid process.signal "${String(args.signal)}"`)
+        }
+        const to = args.to ?? 'child'
+        if (to !== 'child' && to !== 'group') {
+          throw new TypeError('process.signal to must be "child" or "group"')
+        }
+        const entry = getHeldChild(args.token)
+        if (entry.ended || entry.child.exitCode !== null || entry.child.signalCode !== null || entry.child.pid === undefined) {
+          throw new Error(`Child process "${args.token}" has already exited`)
+        }
+        if (process.platform === 'win32') {
+          if (to === 'group' && args.signal !== 'SIGTERM' && args.signal !== 'SIGKILL') {
+            throw new Error(`process.signal group only supports SIGTERM or SIGKILL on Windows`)
+          }
+          if (to === 'group') {
+            await new Promise<void>((res, rej) =>
+              treeKill(entry.child.pid!, args.signal, err => (err ? rej(err) : res())),
+            )
+            return
+          }
+          entry.child.kill(args.signal as NodeJS.Signals)
+          return
+        }
+        const targetPid = to === 'group' ? -entry.child.pid : entry.child.pid
+        process.kill(targetPid, args.signal as NodeJS.Signals)
+      },
+      async close(
+        args: { token: string },
+        callSignal: AbortSignal = activationSignal,
+      ): Promise<void> {
+        const effSignal = AbortSignal.any([activationSignal, callSignal])
+        effSignal.throwIfAborted()
+        const entry = getHeldChild(args.token)
+        heldChildren.delete(args.token)
+        while (entry.readers.length > 0) {
+          entry.readers.shift()?.reject(new Error(`Child process "${args.token}" closed`))
+        }
+        await entry.stop()
+      },
       async *spawn(request: ProcessSpawnRequest, signal: AbortSignal = activationSignal): AsyncGenerator<ProcessSpawnChunk, ProcessSpawnResult> {
         signal = AbortSignal.any([activationSignal, signal])
         signal.throwIfAborted()
@@ -1241,7 +1800,8 @@ export function createModHostOperations({
           child.stdin.end(init.stdin)
         })
       },
-    },
+      }
+    })(),
     fs: {
       read,
       async ancestors(

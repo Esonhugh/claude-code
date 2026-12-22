@@ -266,7 +266,7 @@ const bootstrap = `((bridge, invokeUi, isProxy, isPromise, plugin, environment, 
       const ui = Object.freeze(Object.assign(Object.create(null), {...methods, resolve: method(input => {
         if (disposed) throw Error('Module environment unloaded');
         if (!uiAllowed) throw Error('Module capability ui.resolve was withdrawn');
-        const key = input && typeof input === 'object' ? input.surface + ':' + input.component : '';
+        const key = input && typeof input === 'object' ? input.surface + ':' + (typeof input.plugin === 'string' ? 'Pane' : input.component) : '';
         return uiTables.get(key) ?? uiRealm.resolve(input);
       })}));
       wires.set(ui, wire);
@@ -368,18 +368,21 @@ const bootstrap = `((bridge, invokeUi, isProxy, isPromise, plugin, environment, 
             if (wire.storeMethod && (typeof args[0] !== 'string' || args[0] === ''))
               throw Object.assign(Error(plugin + ': $.store.' + wire.storeMethod + ' takes a non-empty string key'), {name:'HooksError'});
             let modelAborted, modelAbortReason;
-            const signalled = wire.modelMethod === 'complete' || wire.signalOption !== undefined;
+            const signalled = wire.modelMethod === 'complete' || wire.modelMethod === 'stream' || Boolean(wire.httpStream) || wire.signalOption !== undefined;
             if (signalled) {
               const isCustomNoun = wire.signalOption !== undefined && wire.signalOption !== 'agent.call';
               if (isCustomNoun && (args.length > 2 || (args.length === 2 && args[1] !== undefined && (typeof args[1] !== 'object' || args[1] === null || Array.isArray(args[1]))))) {
                 throw Error('Custom noun methods require one object argument or no arguments');
               }
-              const signal = args[1]?.signal;
+              if (wire.httpStream && args[2] !== undefined && (!args[2] || typeof args[2] !== 'object' || isProxy(args[2]) || Array.isArray(args[2]))) {
+                throw TypeError('http.stream options must be an object');
+              }
+              const signal = wire.httpStream ? args[2]?.signal : args[1]?.signal;
               // Official 2.1.329 refuses a null signal on $.agent.call (measured); model.complete keeps passing over one.
-              const notSignal = signal === null ? wire.signalOption !== undefined
+              const notSignal = signal === null ? (wire.signalOption !== undefined || Boolean(wire.httpStream))
                 : signal !== undefined && (typeof signal !== 'object' || !('aborted' in signal) || typeof signal.addEventListener !== 'function' || typeof signal.removeEventListener !== 'function');
               if (notSignal)
-                throw Object.assign(Error(plugin + ': ' + (wire.signalOption ? '$.' + wire.signalOption + ' ' : '') + 'options.signal must be an AbortSignal'), {name:'HooksError'});
+                throw Object.assign(Error(plugin + ': ' + (wire.httpStream ? '$.http.stream ' : wire.signalOption ? '$.' + wire.signalOption + ' ' : '') + 'options.signal must be an AbortSignal'), {name:'HooksError'});
               const reason = () => {
                 const value = signal?.reason;
                 return value instanceof Error ? {name:value.name,message:value.message}
@@ -390,7 +393,12 @@ const bootstrap = `((bridge, invokeUi, isProxy, isPromise, plugin, environment, 
               cleanup = () => signal?.removeEventListener('abort',abort);
               modelAborted = Boolean(signal?.aborted);
               if (modelAborted) modelAbortReason = reason();
-              args = isCustomNoun && args.length === 0 ? [] : [args[0]];
+              if (wire.httpStream) {
+                const optAs = args[2]?.as;
+                args = [args[0], args[1], ...(optAs !== undefined ? [{ as: optAs }] : [])];
+              } else {
+                args = isCustomNoun && args.length === 0 ? [] : [args[0]];
+              }
             }
             bridge(JSON.stringify({ call, invocation, handle: wire.id, args: args.map(v => encode(v)), ...(signalled ? {modelAborted,modelAbortReason} : {}) }));
           } catch (error) { pending.delete(call); reject(error); }
@@ -409,14 +417,50 @@ const bootstrap = `((bridge, invokeUi, isProxy, isPromise, plugin, environment, 
         }
         return callHost(...args);
       };
-      const proxy = wire.stream ? (...args) => {
-        const opened = invokeHost(...args);
+      const proxy = wire.waitUntil ? (work, options) => {
+        if (!work || (typeof work !== 'object' && typeof work !== 'function') || isProxy(work) || typeof work.then !== 'function') {
+          throw TypeError(plugin + ': $.session.waitUntil takes a PromiseLike');
+        }
+        if (options !== undefined && (!options || typeof options !== 'object' || isProxy(options) || Array.isArray(options) || (options.label !== undefined && typeof options.label !== 'string'))) {
+          throw TypeError(plugin + ': $.session.waitUntil options must be { label?: string }');
+        }
+        const waitId = ++nextCall;
+        const label = options?.label;
+        invokeHost({ action: 'start', waitId, ...(label !== undefined ? { label } : {}) }).catch(() => {});
+        Promise.resolve(work).then(() => {}, () => {}).finally(() => {
+          if (!disposed) invokeHost({ action: 'end', waitId }).catch(() => {});
+        });
+      } : wire.modelMethod === 'stream' ? (request, options) => {
+        const signal = options?.signal;
+        if (signal?.aborted === true) {
+          return createProcessStream(async () => ({ done: true, value: abortedModelComplete }));
+        }
+        let normalized;
+        try { normalized = normalizeModelComplete(request); }
+        catch (error) { return createProcessStream(() => Promise.reject(error)); }
+        let opened;
+        const getOpened = () => (opened ??= invokeHost(normalized, { signal }));
+        const clearStreamSignals = () => {
+          for (const fn of streamSignalCleanups ?? []) fn();
+          streamSignalCleanups?.clear();
+        };
+        return createProcessStream((method, value) => getOpened().then(stream => stream[method](value)).then(item => {
+          if (item?.done || method === 'return') clearStreamSignals();
+          return item;
+        }, error => {
+          clearStreamSignals();
+          if (Boolean(signal?.aborted)) return { done: true, value: abortedModelComplete };
+          throw error;
+        }));
+      } : wire.stream ? (...args) => {
+        let opened;
+        const getOpened = () => (opened ??= invokeHost(...args));
         if (wire.streamLifetime === 'environment') {
           const clearStreamSignals = () => {
             for (const fn of streamSignalCleanups ?? []) fn();
             streamSignalCleanups?.clear();
           };
-          return createProcessStream((method,value) => opened.then(stream => stream[method](value)).then(item => {
+          return createProcessStream((method,value) => getOpened().then(stream => stream[method](value)).then(item => {
             if (item?.done || method === 'return') clearStreamSignals();
             return item;
           }, error => {
@@ -426,10 +470,10 @@ const bootstrap = `((bridge, invokeUi, isProxy, isPromise, plugin, environment, 
         }
         let cachedResult;
         return {
-          next: value => opened.then(stream => stream.next(value)),
-          return: value => opened.then(stream => stream.return(value)),
-          throw: error => opened.then(stream => stream.throw(error)),
-          get result() { return cachedResult ??= opened.then(stream => stream.result); },
+          next: value => getOpened().then(stream => stream.next(value)),
+          return: value => getOpened().then(stream => stream.return(value)),
+          throw: error => getOpened().then(stream => stream.throw(error)),
+          get result() { return cachedResult ??= getOpened().then(stream => stream.result); },
           [Symbol.asyncIterator]() { return this; },
         };
       } : wire.modelMethod === 'complete' ? async (request, options) => {

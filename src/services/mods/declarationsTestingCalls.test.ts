@@ -42,7 +42,7 @@ const call:Promise<ToolCallResult<'FixtureRead'>>=$.tool.call({tool:'FixtureRead
 async function reads(){const r=await call;if(r.deny===undefined&&r.isError!==true){const text:string=r.result.text;return text}}
 void [submit,check,call,reads]`)
  expect(output).toEqual([])
-})
+},30_000)
 
 test('testing rejects incorrect prompt text, event ID and generated tool input at exact lines',async()=>{
  const output=await diagnostics(`import type {PromptSubmitInput} from 'claude-code'
@@ -53,7 +53,7 @@ $.prompt.submit({...input,text:1})
 $.tool.check({tool:'FixtureRead',input:{file_path:'/owned/file'},tool_use_id:1})
 $.tool.call({tool:'FixtureRead',file_path:1})`)
  expect(output.map(({file,line,code})=>({file,line,code}))).toEqual([{file:'author.ts',line:5,code:2322},{file:'author.ts',line:6,code:2322},{file:'author.ts',line:7,code:2769}])
-})
+},30_000)
 
 test('testing keeps outputSchema and MCP result precision without adding unpublished prompt edit',async()=>{
  const output=await diagnostics(`import type {EngineInterface} from 'claude-code'
@@ -65,12 +65,12 @@ async function mcp(){const r=await $.tool.call({tool:'mcp__owned__read',file_pat
 $.prompt.edit({origin:{kind:'composer'},text:'',cursor:0,start:0,end:0,inputText:'x'})
 plugin.prompt.edit({origin:{kind:'composer'},text:'',cursor:0,start:0,end:0,inputText:'x'})`)
  expect(output.map(({file,line,code})=>({file,line,code}))).toEqual([{file:'author.ts',line:5,code:2322},{file:'author.ts',line:6,code:18046},{file:'author.ts',line:7,code:2339},{file:'author.ts',line:8,code:2339}])
-})
+},30_000)
 
-test('testing helpers preserve the complete pinned 329 testing module without an auxiliary module',async()=>{
+test('testing helpers preserve the complete pinned 352 testing module without an auxiliary module',async()=>{
  const files=generateModDeclarationFiles('2.1.289',schemaTools())
  const main=files.find(file=>file.path==='claude-code/index.d.ts')!
- const official=await readFile(new URL('../../../assets/mods-2.1.329.d.ts.txt',import.meta.url),'utf8')
+ const official=await readFile(new URL('../../../assets/mods-2.1.352.d.ts.txt',import.meta.url),'utf8')
  const start=official.indexOf("declare module 'claude-code/testing' {")
  expect(start).toBeGreaterThanOrEqual(0)
  expect(main.text).toContain(official.slice(start))

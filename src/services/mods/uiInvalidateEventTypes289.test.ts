@@ -34,8 +34,8 @@ const positive = `import type {Args,EventOf,ResultOf,InvalidatableEventName,Engi
   type Equal<A,B>=(<T>()=>T extends A?1:2) extends (<T>()=>T extends B?1:2)?true:false;
   type Assert<T extends true>=T;
   type Receipt={value:void;deny?:undefined}|{deny:string;value?:undefined};
-  type Input=Assert<Equal<EventOf['ui.invalidate'],{event:InvalidatableEventName}>>;
-  type OpInput=Assert<Equal<OpEventOf['ui.invalidate'],{event:InvalidatableEventName}>>;
+  type Input=Assert<Equal<EventOf['ui.invalidate'],{event:InvalidatableEventName;agentId?:string}>>;
+  type OpInput=Assert<Equal<OpEventOf['ui.invalidate'],{event:InvalidatableEventName;agentId?:string}>>;
   type Value=Assert<Equal<OpValueOf['ui.invalidate'],void>>;
   type OpReceipt=Assert<Equal<OpEventResult<'ui.invalidate'>,Receipt>>;
   type Result=Assert<Equal<ResultOf['ui.invalidate'],Receipt>>;

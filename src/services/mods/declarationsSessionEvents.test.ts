@@ -53,7 +53,7 @@ on('session.start',async($,e,next)=>{const cwd:string=e.cwd;const interactive:bo
 on('session.compact',async($,e,next)=>{const trigger:'manual'|'auto'|'plugin'|'precompute'=e.trigger;const r=await next(e);if(r.skip===undefined){const messages:readonly unknown[]=r.messages}else{const reason:string=r.skip}return r})
 on('session.attach',($,e,next)=>{const client:string=e.clientId;const columns:number|undefined=e.viewport?.columns;return next(e)})
 on('session.detach',($,e,next)=>{const reason:'detach'|'end'=e.reason;return next(e)})
-on('session.measure',($,e,next)=>{const window:number=e.context.window;const units:('context'|'rateLimits'|'cost')[]=e.changed;e.changed.push('cost');return next(e)})
+on('session.measure',($,e,next)=>{const window:number=e.context.window;const units:('context'|'rateLimits'|'cost'|'promptCache')[]=e.changed;e.changed.push('cost');return next(e)})
 on('session.end',($,e,next)=>{const id:string=e.resume.id;const remaining:number=next.budget.remainingMs;return next(e)})
 export const concise:Register=on=>on('session.start',($,e,next)=>next(e))
 export const asynchronous:Register=async on=>on('session.start',($,e,next)=>next(e))
