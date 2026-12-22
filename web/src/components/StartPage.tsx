@@ -846,7 +846,7 @@ export function StartPage({
               {close => (
                 <ModelMenu
                   t={t}
-                  model={options.model ?? 'default'}
+                  model={options.model ?? defaultModel ?? 'default'}
                   effort={options.effort}
                   defaultEffort="high"
                   models={models}

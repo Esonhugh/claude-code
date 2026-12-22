@@ -130,7 +130,7 @@ export async function readTranscript(
   const log = await loadTranscriptFile(found.filePath, { keepPreCompact: true })
   const leaf = findLatestMessage(log.messages.values(), m => log.leafUuids.has(m.uuid))
   if (!leaf) return undefined
-  const chain = wholeChain(log.messages, leaf)
+  const chain = wholeChain(log.messages, trailingVisibleLeaf(log.messages, leaf))
   const { messages, start, total } = toStreamJsonPage(chain, false, before, limit)
   let chainCwd: string | undefined
   for (let i = chain.length - 1; i >= 0; i--) {
@@ -162,6 +162,42 @@ function resumedRewindPoints(allMessages: Map<UUID, TranscriptMessage>, leafUuid
   const leaf = relinked.get(leafUuid)
   if (!leaf) return []
   return (buildConversationChain(relinked, leaf) as Message[]).filter(selectableUserMessagesFilter).map(m => m.uuid)
+}
+
+/**
+ * `loadTranscriptFile` anchors `leafUuids` at the nearest `user`/`assistant`
+ * message so `--resume` has an API-valid leaf. Visible `system` or `attachment`
+ * entries appended after that leaf (such as `<local-command-stdout>` from a
+ * trailing `/list-agents` or `/recap`) hang off `leaf` and would otherwise be
+ * dropped by `wholeChain(messages, leaf)`.
+ */
+function trailingVisibleLeaf(
+  messages: Map<UUID, TranscriptMessage>,
+  leaf: TranscriptMessage,
+): TranscriptMessage {
+  const descendants: TranscriptMessage[] = []
+  for (const m of messages.values()) {
+    if (m.isSidechain || m.type === 'user' || m.type === 'assistant') continue
+    if (!isVisible(m as Record<string, unknown>, false)) continue
+    const seen = new Set<UUID>([m.uuid])
+    let cur = m.parentUuid ? messages.get(m.parentUuid) : undefined
+    while (cur && !seen.has(cur.uuid)) {
+      seen.add(cur.uuid)
+      if (cur.uuid === leaf.uuid) {
+        descendants.push(m)
+        break
+      }
+      if (cur.type === 'user' || cur.type === 'assistant') break
+      cur = cur.parentUuid ? messages.get(cur.parentUuid) : undefined
+    }
+  }
+  if (!descendants.length) return leaf
+  const parents = new Set<UUID>()
+  for (const d of descendants) {
+    if (d.parentUuid) parents.add(d.parentUuid)
+  }
+  const terminals = descendants.filter(d => !parents.has(d.uuid))
+  return findLatestMessage(terminals.length ? terminals : descendants, () => true) ?? leaf
 }
 
 /**

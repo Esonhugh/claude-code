@@ -234,6 +234,44 @@ describe('web history', () => {
     expect(JSON.stringify(messages[5])).not.toContain('whole file')
   })
 
+  it('keeps a trailing system/local_command output (e.g. /list-agents) when it is the last entry in the transcript', async () => {
+    const cwd = join(root, 'project')
+    const file = join(root, 'config', 'projects', sanitizePath(cwd), `${ID}.jsonl`)
+    writeFileSync(
+      file,
+      readFileSync(file, 'utf8') +
+        [
+          line({
+            type: 'user',
+            uuid: 'a0000000-0000-4000-8000-000000000020',
+            parentUuid: 'a0000000-0000-4000-8000-000000000013',
+            cwd,
+            message: { role: 'user', content: '<command-name>/list-agents</command-name>\n<command-message>list-agents</command-message>\n<command-args></command-args>' },
+          }),
+          line({
+            type: 'system',
+            subtype: 'local_command',
+            uuid: 'a0000000-0000-4000-8000-000000000021',
+            parentUuid: 'a0000000-0000-4000-8000-000000000020',
+            cwd,
+            content: '<local-command-stdout>This session: workspace-95 [a6c35c]</local-command-stdout>',
+          }),
+        ].join('\n') +
+        '\n',
+    )
+    const messages = (await readTranscript(ID, undefined, 50))!.messages.slice(-2)
+    expect(messages[0]).toMatchObject({
+      type: 'user',
+      isReplay: true,
+      message: { content: expect.stringContaining('<command-name>/list-agents</command-name>') },
+    })
+    expect(messages[1]).toMatchObject({
+      type: 'user',
+      isReplay: true,
+      message: { content: '<local-command-stdout>This session: workspace-95 [a6c35c]</local-command-stdout>' },
+    })
+  })
+
   it('gives a thinking entry the time since the entry before it, like the live stream measures', async () => {
     const file = join(root, 'config', 'projects', sanitizePath(join(root, 'project')), `${ID}.jsonl`)
     const cwd = join(root, 'project')
