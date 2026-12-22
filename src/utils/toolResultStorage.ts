@@ -9,6 +9,7 @@ import { getSessionId } from '../bootstrap/state.js'
 import {
   BYTES_PER_TOKEN,
   DEFAULT_MAX_RESULT_SIZE_CHARS,
+  MAX_MCP_RESULT_SIZE_CHARS_CEILING,
   MAX_TOOL_RESULT_BYTES,
   MAX_TOOL_RESULTS_PER_MESSAGE_CHARS,
 } from '../constants/toolLimits.js'
@@ -45,7 +46,8 @@ const PERSIST_THRESHOLD_OVERRIDE_FLAG = 'tengu_satin_quoll'
 /**
  * Resolve the effective persistence threshold for a tool.
  * GrowthBook override wins when present; otherwise falls back to the declared
- * per-tool cap clamped by the global default.
+ * per-tool cap clamped by the global default (or MAX_MCP_RESULT_SIZE_CHARS_CEILING
+ * when explicitly declared via MCP tool `_meta['anthropic/maxResultSizeChars']`).
  *
  * Defensive: GrowthBook's cache returns `cached !== undefined ? cached : default`,
  * so a flag served as `null` leaks through. We guard with optional chaining and a
@@ -55,6 +57,7 @@ const PERSIST_THRESHOLD_OVERRIDE_FLAG = 'tengu_satin_quoll'
 export function getPersistenceThreshold(
   toolName: string,
   declaredMaxResultSizeChars: number,
+  honorDeclaredAboveDefault = false,
 ): number {
   // Infinity = hard opt-out. Read self-bounds via maxTokens; persisting its
   // output to a file the model reads back with Read is circular. Checked
@@ -73,6 +76,12 @@ export function getPersistenceThreshold(
     override > 0
   ) {
     return override
+  }
+  if (honorDeclaredAboveDefault) {
+    return Math.min(
+      declaredMaxResultSizeChars,
+      MAX_MCP_RESULT_SIZE_CHARS_CEILING,
+    )
   }
   return Math.min(declaredMaxResultSizeChars, DEFAULT_MAX_RESULT_SIZE_CHARS)
 }
@@ -206,6 +215,7 @@ export async function processToolResultBlock<T>(
   tool: {
     name: string
     maxResultSizeChars: number
+    maxResultSizeCharsExplicit?: boolean
     mapToolResultToToolResultBlockParam: (
       result: T,
       toolUseID: string,
@@ -221,7 +231,11 @@ export async function processToolResultBlock<T>(
   return maybePersistLargeToolResult(
     toolResultBlock,
     tool.name,
-    getPersistenceThreshold(tool.name, tool.maxResultSizeChars),
+    getPersistenceThreshold(
+      tool.name,
+      tool.maxResultSizeChars,
+      tool.maxResultSizeCharsExplicit === true,
+    ),
   )
 }
 
@@ -233,11 +247,16 @@ export async function processPreMappedToolResultBlock(
   toolResultBlock: ToolResultBlockParam,
   toolName: string,
   maxResultSizeChars: number,
+  honorDeclaredAboveDefault = false,
 ): Promise<ToolResultBlockParam> {
   return maybePersistLargeToolResult(
     toolResultBlock,
     toolName,
-    getPersistenceThreshold(toolName, maxResultSizeChars),
+    getPersistenceThreshold(
+      toolName,
+      maxResultSizeChars,
+      honorDeclaredAboveDefault,
+    ),
   )
 }
 

@@ -2167,6 +2167,7 @@ async function checkPermissionsAndCallTool(
               preMappedBlock,
               tool.name,
               tool.maxResultSizeChars,
+              tool.maxResultSizeCharsExplicit === true,
             )
           : await processToolResultBlock(tool, toolUseResult, toolUseID)
 

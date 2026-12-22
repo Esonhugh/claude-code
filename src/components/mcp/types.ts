@@ -73,6 +73,16 @@ export interface AgentMcpServerInfo {
   isAuthenticated?: boolean
 }
 
+export interface UnapprovedProjectServerInfo {
+  name: string
+  scope: 'project'
+  approvalStatus: 'pending' | 'rejected'
+  transport?: 'stdio' | 'sse' | 'http' | 'ws'
+  url?: string
+  command?: string
+  args?: string[]
+}
+
 export type ServerInfo =
   | StdioServerInfo
   | SSEServerInfo
