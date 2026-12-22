@@ -1,7 +1,9 @@
 import { accessSync, constants, mkdirSync } from 'fs'
 import { join, resolve } from 'path'
 import { getInlinePlugins, setCwdState, setInlinePlugins, setOriginalCwd, setProjectRoot } from '../bootstrap/state.js'
+import { getInitialSettings } from '../utils/settings/settings.js'
 import { resetSettingsCache } from '../utils/settings/settingsCache.js'
+import { getWebCodeModeRefusal } from '../tools/REPLTool/codeModeGate.js'
 import { initBuiltinPlugins } from '../plugins/bundled/index.js'
 import { initBundledSkills } from '../skills/bundled/index.js'
 import { DangerousBackend } from '../server/backends/dangerousBackend.js'
@@ -109,6 +111,10 @@ function fail(message: string): never {
 }
 
 export async function runWebCommand(opts: WebCommandOptions): Promise<void> {
+  const codeModeRefusal = getWebCodeModeRefusal(process.env)
+  if (codeModeRefusal) {
+    fail(codeModeRefusal)
+  }
   if (typeof Bun === 'undefined') {
     fail(
       'claude web requires the Bun runtime; run it from the packaged claude binary.',
@@ -181,6 +187,13 @@ export async function runWebCommand(opts: WebCommandOptions): Promise<void> {
   setProjectRoot(workspace)
   setCwdState(workspace)
   resetSettingsCache()
+  const settingsCodeModeRefusal = getWebCodeModeRefusal(
+    process.env,
+    getInitialSettings().env,
+  )
+  if (settingsCodeModeRefusal) {
+    fail(settingsCodeModeRefusal)
+  }
   if (opts.pluginDir?.length) {
     setInlinePlugins(mergePluginDirectories(getInlinePlugins(), opts.pluginDir.map(dir => resolve(dir))))
     clearPluginCache('claude web --plugin-dir')

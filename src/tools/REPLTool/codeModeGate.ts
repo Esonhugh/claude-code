@@ -31,6 +31,24 @@ export function codeModeUnavailableMessage(reason: CodeModeRefusal): string {
   return `${CODE_MODE_DISPLAY_NAME} isn't available: ${codeModeRefusalText(reason)}. Starting with the ordinary tools.`
 }
 
+/**
+ * Refusal message when a user tries to enable Code Mode in `claude web` or
+ * Electron Desktop, where Code Mode is not supported yet. Returns null when
+ * CLAUDE_CODE_EXPERIMENTAL_CODE_MODE is unset, empty, or explicitly falsy.
+ */
+export function getWebCodeModeRefusal(
+  env: NodeJS.ProcessEnv = process.env,
+  settingsEnv?: Readonly<Record<string, string | undefined>>,
+): string | null {
+  const envVal = env[CODE_MODE_ENV]
+  const raw =
+    envVal !== undefined && envVal !== ''
+      ? envVal
+      : settingsEnv?.[CODE_MODE_ENV]
+  if (raw === undefined || raw === '' || isEnvDefinedFalsy(raw)) return null
+  return `${CODE_MODE_DISPLAY_NAME} is not supported in claude web or Desktop yet. Unset ${CODE_MODE_ENV} (or set it to 0) to use claude web / Desktop, or run the interactive terminal CLI \`claude\` instead.`
+}
+
 /** How to start a session with the variable set (official iZ). */
 function withCodeModeEnv(value: 0 | 1): string {
   return getPlatform() === 'windows'

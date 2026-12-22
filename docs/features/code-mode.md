@@ -64,6 +64,7 @@ CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude
 | 设成 `1` 以外的值（如 `=2`） | `⚠ Code Mode (experimental) isn't available: CLAUDE_CODE_EXPERIMENTAL_CODE_MODE must be 1 to turn it on. Starting with the ordinary tools.` | 普通工具 |
 | 后台会话、teammate 窗格、Remote Control | `⚠ Code Mode (experimental) isn't available: for now it doesn't work in background jobs, in teammates' panes or with Remote Control. Starting with the ordinary tools.` | 普通工具 |
 | `--remote`、`CLAUDE_CODE_REMOTE` | `⚠ Code Mode (experimental) isn't available: for now it only works in the interactive terminal. Starting with the ordinary tools.` | 普通工具 |
+| `claude web` / Desktop（含 `settings.json` `env`） | `Code Mode (experimental) is not supported in claude web or Desktop yet. Unset CLAUDE_CODE_EXPERIMENTAL_CODE_MODE (or set it to 0) ...` | 直接拒绝启动 / 拒绝创建会话 |
 | `-p`、SDK、IDE 插件等非交互入口 | 不显示提示，只写 debug 日志 | 普通工具 |
 
 ## 快速上手

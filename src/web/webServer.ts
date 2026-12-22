@@ -18,7 +18,9 @@ import { MCP_APP_FRAME_CSP, MCP_APP_FRAME_HTML, MCP_APP_FRAME_PATH } from './mcp
 import { MODS_FRAME_CSP, MODS_FRAME_HTML, MODS_FRAME_PATH } from './modsFrame.js'
 import { getMainLoopModel } from '../utils/model/model.js'
 import { getModelInfos } from '../utils/model/modelInfos.js'
+import { getInitialSettings } from '../utils/settings/settings.js'
 import { resetSettingsCache } from '../utils/settings/settingsCache.js'
+import { getWebCodeModeRefusal } from '../tools/REPLTool/codeModeGate.js'
 import { ensureModelStringsInitialized } from '../utils/model/modelStrings.js'
 import type { ServerLogger } from '../server/serverLog.js'
 import type { SessionInfo } from '../server/types.js'
@@ -1856,6 +1858,11 @@ export function startWebServer(
       profile_id: profileId,
       config: overrides,
     } = parsed.data
+    const codeModeRefusal = getWebCodeModeRefusal(
+      process.env,
+      getInitialSettings().env,
+    )
+    if (codeModeRefusal) return errorResponse(400, codeModeRefusal)
     if (!resume && unknownProfile(profileId)) return errorResponse(400, 'Unknown profile')
 
     const storedSSH = resume ? readSessionSSH(db(), resume) : undefined
