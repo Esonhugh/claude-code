@@ -95,7 +95,7 @@ const WindowShell: React.FC<{ dark: boolean }> = ({ dark }) => {
             <Img src={staticFile("desktop-build/icon.svg")} style={{ width: 42, height: 42, borderRadius: 10 }} />
             <div>
               <div style={{ fontWeight: 900, fontSize: 22 }}>EsonClaw</div>
-              <div style={{ fontFamily: theme.mono, fontSize: 15, color: muted }}>v2.1.299 · desktop</div>
+              <div style={{ fontFamily: theme.mono, fontSize: 15, color: muted }}>v2.1.301 · desktop</div>
             </div>
           </div>
           <div

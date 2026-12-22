@@ -36,7 +36,7 @@ export const Cover: React.FC = () => (
             color: theme.accent2,
           }}
         >
-          BEYOND OFFICIAL · v2.1.299
+          BEYOND OFFICIAL · v2.1.301
         </div>
       </div>
 
@@ -56,7 +56,7 @@ export const Cover: React.FC = () => (
               textShadow: "0 0 60px rgba(217,119,87,0.45)",
             }}
           >
-            EsonClaw <span style={{ color: theme.accent }}>2.1.299</span>
+            EsonClaw <span style={{ color: theme.accent }}>2.1.301</span>
           </Interactive.Div>
           <div style={{ marginTop: 26, fontSize: 46, fontWeight: 700, color: theme.muted }}>
             官方没有的硬核独占特性 · 终端 / Web / 桌面三栖进化

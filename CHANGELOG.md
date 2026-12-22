@@ -46,7 +46,7 @@
 
 #### 文档与工具
 
-- **Wiki 与官网文档同步**：同步更新 `docs/features/`（自动发布至 GitHub Wiki）中的 `README.md`、`agent-sdk.md`、`auto-mode.md`、`build-and-release.md`、`client-version-numbers.md`、`desktop-app.md`、`gemini-provider.md`、`hooks.md`、`mcp.md`、`mods.md`、`permissions.md`、`plugins-marketplace.md`、`request-resilience.md`、`sandbox.md`、`ssh-remote.md`、`web-ui.md`、`web-ui-tour.md`，以及 `README.md`、`examples/agent-sdk/README.md` 与 `site/build.ts`。
+- **Wiki、官网文档与宣传视频同步**：同步更新 `docs/features/`（自动发布至 GitHub Wiki）中的 `README.md`、`agent-sdk.md`、`auto-mode.md`、`build-and-release.md`、`client-version-numbers.md`、`desktop-app.md`、`gemini-provider.md`、`hooks.md`、`mcp.md`、`mods.md`、`permissions.md`、`plugins-marketplace.md`、`request-resilience.md`、`sandbox.md`、`ssh-remote.md`、`web-ui.md`、`web-ui-tour.md`，以及 `README.md`、`docs/research/mods-parity.md`、`examples/agent-sdk/README.md`、`site/build.ts` 与 `video/`（Remotion `v2.1.301` 合成与 `Mods 2.1.352` 文案）。
 
 ### 测试覆盖
 

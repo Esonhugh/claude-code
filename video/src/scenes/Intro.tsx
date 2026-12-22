@@ -50,7 +50,7 @@ export const Intro: React.FC = () => {
           textShadow: `${split}px 0 0 rgba(111,211,230,0.8), ${-split}px 0 0 rgba(217,119,87,0.9), 0 0 40px rgba(217,119,87,0.4)`,
         }}
       >
-        EsonClaw <span style={{ color: theme.accent }}>2.1.299</span>
+        EsonClaw <span style={{ color: theme.accent }}>2.1.301</span>
       </Interactive.Div>
       <Interactive.Div
         name="Stamp"
