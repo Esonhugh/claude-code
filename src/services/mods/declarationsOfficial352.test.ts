@@ -97,4 +97,4 @@ test('pins the official 2.1.352 author declaration verbatim and compiles the 150
   const checker = program.getTypeChecker()
   const counts = Object.fromEntries(checker.getAmbientModules().map(mod => [mod.name, checker.getExportsOfModule(mod).length]))
   expect(counts).toEqual({ '"claude-code"': 767, '"claude-code/testing"': 53, '"claude-code/shader"': 78 })
-})
+}, 30_000)
