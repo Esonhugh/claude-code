@@ -256,6 +256,8 @@ claude plugin eval my-plugin@team-tools --tag fast --json   # 已安装的插件
   - `claude plugin marketplace add` 拒绝将 `policySettings` / `userSettings` 已声明的远端 marketplace 改指向不同远端源；同名换源时显示原来源及撤销方法。
   - `claude plugin marketplace update` 对 Git 来源先用 `git ls-remote` 检测变化，有更新或损坏时重新克隆到暂存目录再原子替换，失败时保留旧克隆。
 - **缓存 `.in_use` 在用保护**：会话加载版本缓存插件时会写入 `<版本目录>/.in_use/<pid>` 标记并在退出时删除，14 天过期缓存回收会跳过仍有存活进程占用的版本，避免运行中会话失效。
+- **直接 Git URL 安装、热加载与 `.trash` 保护（`2.1.337`–`2.1.348`）**：TUI `/plugin install <git-url | owner/repo | name@marketplace>` 支持一步以 user scope 安装，已打开的会话会自动热加载新安装插件（含其他终端 `claude plugin install` 或 `SessionStart` hook 安装）；Marketplace 更新时会将本地未推送改动备份至 `~/.claude/plugins/.trash`，依赖安装失败时自动回退保留原可用版本。
+- **`validate` / `list --json`、卸载清理告警与 64 KB Frontmatter 上限（`2.1.333`–`2.1.352`）**：`claude plugin validate` 新增 `Runs:` 列表展示声明执行的命令与服务，`bin/` 目录降为 note 不再使 `--strict` 失败，并对无效路径/数组格式 `hooks` 发出警告；`claude plugin list --json` 新增 `requiredByOrganization` 并对 `.mcpb`/`.dxt` 保留 `${user_config.*}` 占位符；`uninstall` / `prune` / 移除 marketplace 无法删除已保存选项或密钥时发出结构化警告；skill / command / agent frontmatter 超过 64 KB 时拒绝加载并在 `/status` 指明文件。
 
 ## 临时试用，不安装
 
@@ -291,6 +293,7 @@ claude --plugin-url https://example.com/my-plugin.zip   # 下载 zip，只对本
 | `enabledPlugins` | `{"standup@team-tools": true}` | 启用 / 停用 |
 | `favoritePlugins`（用户设置） | 插件 ID 数组 | 收藏，由界面维护 |
 | `defaultEnabled`（插件或 marketplace 清单） | `true` / `false` | 安装时默认是否启用 |
+| `pluginRedirects`（托管设置，`2.1.352`） | `{"old@src": "new@managed"}` | 仅 `policySettings` 生效；支持链式重定向与环检测，平滑迁移并继承启用状态与非敏感选项（不迁移密钥） |
 | `disableSideloadFlags`（托管设置） | `true` | 禁止 `--plugin-dir` / `--plugin-url` |
 | `disableCommandPluginSources`（托管设置） | `true` / `false` | 锁定/放行 `command` 来源插件（未设时回退 `allowManagedHooksOnly` 与 `disableAllHooks`） |
 

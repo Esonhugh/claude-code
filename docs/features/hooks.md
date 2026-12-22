@@ -206,9 +206,12 @@ OpenAI provider 的 `apply_patch` 工具在 `PreToolUse` / `PostToolUse` / `Post
 | `ConfigChange` / `InstructionsLoaded` / `CwdChanged` / `FileChanged` / `DirectoryAdded` | 配置、指令文件、目录变化 | |
 | `WorktreeCreate` / `WorktreeRemove` | 建 / 删 worktree | 自定义 worktree 流程 |
 | `MessageDisplay` | 每段回复文本显示完成时（只触发一次，`final: true`） | 朗读、转发 |
+| `Interrupt` | 回合被打断时（用户、跨会话或系统中断） | 审计中断原因、清理外部状态（`2.1.335`） |
 
-几个事件的细节（同官方 2.1.329）：
+几个事件的细节（对齐官方 2.1.352）：
 
+- **通用新增输入字段（`2.1.337`–`2.1.348`）**：`UserPromptSubmit` 输入新增 `attachments`（随提示词发送的图片与文档列表）；Tool / Permission / Stop hooks 输入新增 `model` 与 `context_window.context_window_size`；MCP 相关 hooks 新增 `built_in` 标记。
+- **边界修复（`2.1.339`–`2.1.352`）**：托管 `PreToolUse` 返回的 `updatedInput` 含内置工具不存在的额外字段时不再拒绝整个工具调用；`SessionStart` 向 `CLAUDE_ENV_FILE` 追加环境变量时避免在 resume/compact 重复写入相同行；`Stop` hook 在无文本回合不误传上一轮 `last_assistant_message`；`claude -p` 下托管 hook 异常但继续执行时向 `stderr` 输出警告。
 - **UserPromptSubmit** 阻止提交后，你输入的提示词放回输入框，不会丢。
 - **PreCompact**：会话里还没有模型回复（只跑过本地命令）时，`/compact <指令>` 也会先运行 PreCompact，`custom_instructions` 是你写的指令，然后报 `Not enough messages to compact.`；SDK 收到 `compacting` 和失败两条 status。
 - **PreModelSwitch / PostModelSwitch** 的输入带 `prompt_cache_warm`、`cache_ttl`（`5m` / `1h`）、`estimated_cache_write_usd`（在新模型上重建缓存的估算费用）和 `pricing`（本 fork 没有托管 `modelPricing`，只会是 `catalog` 或 `default`）。PreModelSwitch 阻止时，`/model` 和 `-p` 显示 `Model switch to X was blocked by a PreModelSwitch hook: <原因>`；hook 返回 `ask` 时 `-p` 下会附上 `(run /model interactively to confirm)`。原因压成一行显示：去掉末尾空白，超过 2000 字符截断并加 `…`，tab 换成空格，换行和控制字符、不可见格式字符换成 `�`。PreModelSwitch hook 的 `systemMessage` 和执行失败的提示（`PreModelSwitch hook <名称> failed: <stderr>`）逐行附在 `/model` 的结果或阻止原因后面，按同样规则压成一行。hook 返回 `allow` 时，`/model` 不再因 prompt cache 仍热而弹 `Switch model?` 确认。`-p '/model x'` 切换后也会运行 PostModelSwitch（`source` 为 `command`），它的 `additionalContext` 进入下一次请求。官方会对 plan mode 下要用的模型再运行一次 PreModelSwitch，同一条消息可能出现两次；本 fork 只运行一次。

@@ -44,9 +44,9 @@ ${bootLang}
 </head>
 <body>
 <div class="banner"><div class="wrap">
-  <span class="en">v2.1.300 is out on npm &amp; GitHub Releases (CLI + 4-platform Electron desktop installers): editable Web/Desktop sidebar tabs &amp; interactive PTY Terminal, interactive AskUserQuestion cards, official Mods &amp; Marketplace compatibility, /branch &amp; /fork, and pinned Agent SDK version matrix.</span>
-  <span class="hant">v2.1.300 已發佈到 npm 與 GitHub Releases（CLI + 四平台 Electron 桌面安裝包）：可編輯 Web/Desktop 側欄分頁與互動式 PTY 終端、互動式 AskUserQuestion 問答卡、官方 Mods 與 Marketplace 相容對齊、/branch 與 /fork，以及 Agent SDK 鎖定版本對照表。</span>
-  <span class="hans">v2.1.300 已发布到 npm 与 GitHub Releases（CLI + 四平台 Electron 桌面安装包）：可编辑 Web/Desktop 侧栏标签与交互式 PTY 终端、交互式 AskUserQuestion 问答卡、官方 Mods 与 Marketplace 兼容对齐、/branch 与 /fork，以及 Agent SDK 锁定版本对照表。</span>
+  <span class="en">v2.1.301 is out on npm &amp; GitHub Releases (CLI + 4-platform Electron desktop installers): full official 2.1.333–2.1.352 parity (MCP param rules, sandbox allowLocalPorts &amp; credentials preset, Interrupt hook, customHeadersHelper, pluginRedirects &amp; live hot-reload, MCP event subscriptions &amp; tasks, Mods 2.1.352 with 150 events &amp; multi-repo /diff), visual Context Inspector, SSH Gemini mode, and OpenAI API key Auto Mode.</span>
+  <span class="hant">v2.1.301 已發佈到 npm 與 GitHub Releases（CLI + 四平台 Electron 桌面安裝包）：完整對齊官方 2.1.333–2.1.352（MCP 參數規則、沙箱 allowLocalPorts 與憑據預設、Interrupt hook、customHeadersHelper、pluginRedirects 與熱載入、MCP 事件訂閱與 Tasks、Mods 2.1.352 150 事件與多倉 /diff）、視覺化 Context Inspector、SSH Gemini 模式與 OpenAI API Key 自動模式。</span>
+  <span class="hans">v2.1.301 已发布到 npm 与 GitHub Releases（CLI + 四平台 Electron 桌面安装包）：完整对齐官方 2.1.333–2.1.352（MCP 参数规则、沙箱 allowLocalPorts 与凭据预设、Interrupt hook、customHeadersHelper、pluginRedirects 与热加载、MCP 事件订阅与 Tasks、Mods 2.1.352 150 事件与多仓 /diff）、可视化 Context Inspector、SSH Gemini 模式与 OpenAI API Key 自动模式。</span>
   <a href="${BLOB}/CHANGELOG.md">CHANGELOG</a>
 </div></div>
 <header class="top"><div class="wrap">

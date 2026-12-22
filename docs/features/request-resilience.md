@@ -110,9 +110,14 @@ CLAUDE_CODE_RETRY_WATCHDOG=1 claude -p "..."
 | `CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS` | 毫秒 | — | 429/529 累计等待上限 |
 | `CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS` | 毫秒 | — | 额度恢复时间超过它就不等 |
 | `ANTHROPIC_DEFAULT_MODEL` | 模型名 | — | 新会话默认模型（优先级最低） |
+| `customHeadersHelper`（设置） | 外部脚本/命令 | — | 动态输出模型请求 JSON HTTP Headers（`2.1.341`），大小写不敏感覆盖 `ANTHROPIC_CUSTOM_HEADERS`；支持 `CLAUDE_CODE_CUSTOM_HEADERS_HELPER_TTL_MS`（`0` 为逐请求刷新）与 401 重试自动刷新，遵守目录信任门禁并剥离仓库级子进程凭据环境变量 |
+| `CLAUDE_CODE_WEB_SEARCH_MODEL` | 模型名 | — | 单独指定执行 `WebSearch` 与结果摘要的模型（`2.1.349`） |
+| `CLAUDE_CODE_RESTORE_CONFIG_FROM_BACKUP` | `1` | 关闭 | `claude -p` 遇到损坏的 `~/.claude.json` 时自动从最新有效备份恢复（`2.1.348`） |
 
-## 和官方 2.1.329 的差异
+## 第三方网关兼容与和官方 2.1.352 的差异
 
+- **已对齐的网关兼容（`2.1.346`–`2.1.352`）**：兼容网关一次性整包发送 `tool_use.input` 时不再丢失参数；自定义模型名 / 非 Claude 模型 `--resume` 保留历史 `thinking` 块避免 HTTP 400；自定义网关首包流式空闲超时收敛为 5 分钟并支持 `CLAUDE_STREAM_IDLE_TIMEOUT_MS`；区分防火墙/代理策略 403 与登录失效，不再误提示运行 `/login`。
+- **不静默切模型**：遵照 `docs/design/official-divergences.md`，第三方网关模型不可用或返回 `refusal` 时直接原样报错，不做静默同族降级。
 - 400 / 422 时，官方会先逐个去掉 beta header 重试，本 fork 不会。
 - 已经有完整内容块之后才断线时，官方让模型接着写（注入 `Your response above was cut off mid-stream…`），本 fork 改用非流式请求重来。
 - 413 的错误文案和 `terminal_reason` 与官方不同。
