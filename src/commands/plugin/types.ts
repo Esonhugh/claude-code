@@ -18,6 +18,7 @@ export type ViewState =
   | { type: 'marketplace-menu' }
   | { type: 'marketplace-list' }
   | { type: 'validate'; path?: string }
+  | { type: 'direct-install'; spec: string }
   | { type: 'discover-plugins'; targetPlugin?: string }
   | { type: 'browse-marketplace'; targetMarketplace?: string; targetPlugin?: string }
   | {

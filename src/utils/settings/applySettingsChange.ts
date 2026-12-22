@@ -1,4 +1,5 @@
 import { feature } from 'bun:bundle'
+import isEqual from 'lodash-es/isEqual.js'
 import type { AppState } from '../../state/AppState.js'
 import type { ToolPermissionContext } from '../../Tool.js'
 import { logForDebugging } from '../debug.js'
@@ -53,6 +54,7 @@ export function applySettingsChange(
   updateHooksConfigSnapshot()
 
   let syncedState: Pick<AppState, 'toolPermissionContext' | 'fastMode'> | undefined
+  let pluginsSettingsChanged = false
   setAppState(prev => {
     let newContext = applyRestrictivePermissionSettings(
       syncPermissionRulesFromDisk(prev.toolPermissionContext, updatedRules),
@@ -103,6 +105,20 @@ export function applySettingsChange(
     const newEffort = newSettings.effortLevel
     const effortChanged = prevEffort !== newEffort
 
+    if (
+      !isEqual(prev.settings.enabledPlugins, newSettings.enabledPlugins) ||
+      !isEqual(
+        prev.settings.extraKnownMarketplaces,
+        newSettings.extraKnownMarketplaces,
+      ) ||
+      !isEqual(
+        (prev.settings as { pluginRedirects?: unknown }).pluginRedirects,
+        (newSettings as { pluginRedirects?: unknown }).pluginRedirects,
+      )
+    ) {
+      pluginsSettingsChanged = true
+    }
+
     syncedState = { toolPermissionContext: newContext, fastMode: prev.fastMode }
     return {
       ...prev,
@@ -118,6 +134,17 @@ export function applySettingsChange(
         : {}),
     }
   })
+
+  if (pluginsSettingsChanged) {
+    void import('../plugins/refresh.js')
+      .then(({ refreshActivePlugins }) => refreshActivePlugins(setAppState))
+      .catch(err => {
+        logForDebugging(
+          `Failed to hot-reload plugins after settings change: ${err instanceof Error ? err.message : String(err)}`,
+          { level: 'warn' },
+        )
+      })
+  }
 
   // Like official 2.1.251 and 2.1.295, re-check auto mode against the new
   // settings: disableAutoMode added mid-session leaves auto, and removing it

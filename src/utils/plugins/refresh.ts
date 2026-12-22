@@ -29,7 +29,10 @@ import { errorMessage } from '../errors.js'
 import { logError } from '../log.js'
 import { refreshSettings } from '../settings/changeDetector.js'
 import { clearAllCaches, refreshPluginRuntimes } from './cacheUtils.js'
-import { clearInstalledPluginsCache } from './installedPluginsManager.js'
+import {
+  clearInstalledPluginsCache,
+  resetInMemoryState,
+} from './installedPluginsManager.js'
 import { getPluginCommands, getPluginSkills } from './loadPluginCommands.js'
 import { loadPluginHooks } from './loadPluginHooks.js'
 import { loadPluginLspServers } from './lspPluginIntegration.js'
@@ -83,17 +86,28 @@ export async function refreshActivePlugins(
   await refreshSettings()
   logForDebugging('refreshActivePlugins: clearing all plugin caches')
   clearInstalledPluginsCache()
+  resetInMemoryState()
   clearAllCaches()
   // Orphan exclusions are session-frozen by default, but /reload-plugins is
   // an explicit "disk changed, re-read it" signal — recompute them too.
   clearPluginCacheExclusions()
 
   // By default reload installed components only; marketplace materialization
-  // belongs to the install/reconcile layer, not a session refresh. The full
-  // loader also warms the cache-only memo the component loaders below read.
-  const pluginResult = await (materialize
+  // belongs to the install/reconcile layer, not a session refresh. If any
+  // newly enabled plugin reports plugin-cache-miss, fall back to the full
+  // loader so it materializes immediately in the open session.
+  let pluginResult = await (materialize
     ? loadAllPlugins()
     : loadAllPluginsCacheOnly())
+  if (
+    !materialize &&
+    pluginResult.errors.some(e => e.type === 'plugin-cache-miss')
+  ) {
+    logForDebugging(
+      'refreshActivePlugins: plugin-cache-miss detected, falling back to loadAllPlugins()',
+    )
+    pluginResult = await loadAllPlugins()
+  }
   const [pluginCommands, pluginSkills, agentDefinitions] = await Promise.all([
     getPluginCommands(),
     getPluginSkills(),

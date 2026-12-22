@@ -1,4 +1,6 @@
-import { useCallback, useEffect } from 'react'
+import { mkdirSync, statSync, watch as fsWatch, type FSWatcher } from 'node:fs'
+import { join } from 'node:path'
+import { useCallback, useEffect, useRef } from 'react'
 import type { Command } from '../commands.js'
 import { useNotifications } from '../context/notifications.js'
 import {
@@ -13,28 +15,46 @@ import { logForDebugging } from '../utils/debug.js'
 import { logForDiagnosticsNoPII } from '../utils/diagLogs.js'
 import { toError } from '../utils/errors.js'
 import { logError } from '../utils/log.js'
+import { getInstalledPluginsFilePath } from '../utils/plugins/installedPluginsManager.js'
 import { loadPluginAgents } from '../utils/plugins/loadPluginAgents.js'
 import { getPluginCommands } from '../utils/plugins/loadPluginCommands.js'
 import { loadPluginHooks } from '../utils/plugins/loadPluginHooks.js'
 import { loadPluginLspServers } from '../utils/plugins/lspPluginIntegration.js'
 import { loadPluginMcpServers } from '../utils/plugins/mcpPluginIntegration.js'
 import { detectAndUninstallDelistedPlugins } from '../utils/plugins/pluginBlocklist.js'
+import { getPluginsDirectory } from '../utils/plugins/pluginDirectories.js'
 import { getFlaggedPlugins } from '../utils/plugins/pluginFlagging.js'
 import { loadAllPlugins } from '../utils/plugins/pluginLoader.js'
+import { refreshActivePlugins } from '../utils/plugins/refresh.js'
+import { subscribeSessionStartPluginChanges } from '../utils/sessionStart.js'
 import { isAnt } from 'src/utils/userType.js'
 
+function fileStatSignature(filePath: string): string {
+  try {
+    const st = statSync(filePath)
+    return `${st.mtimeMs}:${st.size}`
+  } catch {
+    return 'missing'
+  }
+}
+
+function getPluginRegistrySignature(): string {
+  const installedSig = fileStatSignature(getInstalledPluginsFilePath())
+  const marketplacesSig = fileStatSignature(
+    join(getPluginsDirectory(), 'known_marketplaces.json'),
+  )
+  return `${installedSig}|${marketplacesSig}`
+}
 
 /**
  * Hook to manage plugin state and synchronize with AppState.
  *
  * On mount: loads all plugins, runs delisting enforcement, surfaces flagged-
- * plugin notifications, populates AppState.plugins. This is the initial
- * Layer-3 load — subsequent refresh goes through /reload-plugins.
+ * plugin notifications, populates AppState.plugins.
  *
- * On needsRefresh: shows a notification directing the user to /reload-plugins.
- * Does NOT auto-refresh. All Layer-3 swap (commands, agents, hooks, MCP)
- * goes through refreshActivePlugins() via /reload-plugins for one consistent
- * mental model. See Outline: declarative-settings-hXHBMDIf4b PR 5c.
+ * Open-session hot-reload: coalesces automatic calls to refreshActivePlugins()
+ * when needsRefresh is set, when SessionStart hooks install plugins, or when
+ * external processes modify installed_plugins.json / known_marketplaces.json.
  */
 export function useManagePlugins({
   enabled = true,
@@ -44,9 +64,44 @@ export function useManagePlugins({
   const setAppState = useSetAppState()
   const needsRefresh = useAppState(s => s.plugins.needsRefresh)
   const { addNotification, removeNotification } = useNotifications()
+  const refreshingRef = useRef(false)
+  const pendingRefreshRef = useRef(false)
+  const mountedRef = useRef(true)
+  const lastRegistrySigRef = useRef<string>('')
 
-  // Initial plugin load. Runs once on mount. NOT used for refresh — all
-  // post-mount refresh goes through /reload-plugins → refreshActivePlugins().
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  const triggerAutoRefresh = useCallback(async () => {
+    if (!mountedRef.current) return
+    if (refreshingRef.current) {
+      pendingRefreshRef.current = true
+      return
+    }
+    refreshingRef.current = true
+    removeNotification('plugin-reload-pending')
+    try {
+      do {
+        pendingRefreshRef.current = false
+        await refreshActivePlugins(setAppState)
+        lastRegistrySigRef.current = getPluginRegistrySignature()
+      } while (pendingRefreshRef.current && mountedRef.current)
+    } catch (error) {
+      const errorObj = toError(error)
+      logError(errorObj)
+      logForDebugging(`Auto-refresh plugins failed: ${errorObj.message}`, {
+        level: 'warn',
+      })
+    } finally {
+      refreshingRef.current = false
+    }
+  }, [setAppState, removeNotification])
+
+  // Initial plugin load. Runs once on mount.
   // Unlike refreshActivePlugins, this also runs delisting enforcement and
   // flagged-plugin notifications (session-start concerns), and does NOT bump
   // mcp.pluginReconnectKey (MCP effects fire on their own mount).
@@ -54,6 +109,7 @@ export function useManagePlugins({
     try {
       // Load all plugins - capture errors array
       const { enabled, disabled, errors } = await loadAllPlugins()
+      lastRegistrySigRef.current = getPluginRegistrySignature()
 
       // Detect delisted plugins, auto-uninstall them, and record as flagged.
       await detectAndUninstallDelistedPlugins()
@@ -289,25 +345,72 @@ export function useManagePlugins({
     })
   }, [initialPluginLoad, enabled])
 
-  // Plugin state changed on disk (background reconcile, /plugin menu,
-  // external settings edit). Show a notification until /reload-plugins
-  // applies it. The previous auto-refresh here had a stale-cache bug (only
-  // cleared loadAllPlugins, downstream memoized loaders returned old data)
-  // and was incomplete (no MCP, no agentDefinitions). /reload-plugins
-  // handles all of that correctly via refreshActivePlugins().
+  // (a) Auto-refresh active plugins whenever needsRefresh is flagged.
   useEffect(() => {
     if (!enabled) return
     if (!needsRefresh) {
       removeNotification('plugin-reload-pending')
       return
     }
-    addNotification({
-      key: 'plugin-reload-pending',
-      text: 'Plugins changed. Run /reload-plugins to activate.',
-      color: 'suggestion',
-      priority: 'low',
+    void triggerAutoRefresh()
+  }, [enabled, needsRefresh, triggerAutoRefresh, removeNotification])
+
+  // (b) Auto-refresh if a SessionStart hook installed or enabled plugins.
+  useEffect(() => {
+    if (!enabled) return
+    return subscribeSessionStartPluginChanges(() => {
+      void triggerAutoRefresh()
     })
-    // Do NOT auto-refresh. Do NOT reset needsRefresh — /reload-plugins
-    // consumes it via refreshActivePlugins().
-  }, [enabled, needsRefresh, addNotification, removeNotification])
+  }, [enabled, triggerAutoRefresh])
+
+  // (c) Watch ~/.claude/plugins/ for external updates to installed_plugins.json
+  // and known_marketplaces.json (debounced 200 ms).
+  useEffect(() => {
+    if (!enabled) return
+    const pluginsDir = getPluginsDirectory()
+    try {
+      mkdirSync(pluginsDir, { recursive: true })
+    } catch {
+      return
+    }
+    lastRegistrySigRef.current = getPluginRegistrySignature()
+    let debounceTimer: ReturnType<typeof setTimeout> | undefined
+    let watcher: FSWatcher | undefined
+    try {
+      watcher = fsWatch(pluginsDir, (_eventType, filename) => {
+        if (
+          filename &&
+          !filename.startsWith('installed_plugins.json') &&
+          !filename.startsWith('known_marketplaces.json')
+        ) {
+          return
+        }
+        if (debounceTimer !== undefined) {
+          clearTimeout(debounceTimer)
+        }
+        debounceTimer = setTimeout(() => {
+          debounceTimer = undefined
+          const nextSig = getPluginRegistrySignature()
+          if (nextSig !== lastRegistrySigRef.current) {
+            lastRegistrySigRef.current = nextSig
+            void triggerAutoRefresh()
+          }
+        }, 200)
+        debounceTimer.unref?.()
+      })
+      watcher.on('error', () => {
+        // Ignore transient watcher errors.
+      })
+      ;(watcher as unknown as { unref?: () => void }).unref?.()
+    } catch {
+      // fs.watch unsupported or directory inaccessible — fall back to settings/needsRefresh triggers.
+    }
+
+    return () => {
+      if (debounceTimer !== undefined) {
+        clearTimeout(debounceTimer)
+      }
+      watcher?.close()
+    }
+  }, [enabled, triggerAutoRefresh])
 }

@@ -24,7 +24,7 @@ import {
   legacyBuiltinPluginIds,
 } from '../../plugins/builtinPlugins.js'
 import type { LoadedPlugin, PluginError, PluginManifest } from '../../types/plugin.js'
-import { isENOENT, toError } from '../../utils/errors.js'
+import { errorMessage, isENOENT, toError } from '../../utils/errors.js'
 import { getFsImplementation } from '../../utils/fsOperations.js'
 import { logError } from '../../utils/log.js'
 import {
@@ -59,6 +59,7 @@ import {
   COMMAND_SOURCES_DISABLED_MESSAGE,
   isEntryHelperDisabledByPolicy,
   isMarketplaceCommandLockdown,
+  PluginRefusalError,
 } from '../../utils/plugins/archiveInstall.js'
 import { waitForRemoteManagedSettingsToLoad } from '../remoteManagedSettings/index.js'
 import { deletePluginDataDir } from '../../utils/plugins/pluginDirectories.js'
@@ -1512,17 +1513,33 @@ export async function updatePluginOp(
     }
   }
 
-  return performPluginUpdate({
-    commandSourceConsent,
-    entryHelper,
-    pluginId,
-    pluginName,
-    entry,
-    marketplaceInstallLocation,
-    installation,
-    scope,
-    projectPath,
-  })
+  try {
+    return await performPluginUpdate({
+      commandSourceConsent,
+      entryHelper,
+      pluginId,
+      pluginName,
+      entry,
+      marketplaceInstallLocation,
+      installation,
+      scope,
+      projectPath,
+    })
+  } catch (err) {
+    if (err instanceof PluginRefusalError) {
+      throw err
+    }
+    const msg = errorMessage(err)
+    logForDebugging(`Failed to update plugin ${pluginId}: ${msg}`, {
+      level: 'error',
+    })
+    return {
+      success: false,
+      message: `Failed to update ${pluginId}: ${msg}`,
+      pluginId,
+      scope,
+    }
+  }
 }
 
 /**
