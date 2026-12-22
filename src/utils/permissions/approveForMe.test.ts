@@ -143,7 +143,12 @@ test('auto mode model support follows official outside OpenAI mode and Approve f
 
   process.env.CLAUDE_CODE_USE_OPENAI = '1'
   useAuthFile({ OPENAI_API_KEY: 'sk-file' })
-  expect(modelSupportsAutoMode('gpt-5.6-sol')).toBe(false)
+  expect(modelSupportsAutoMode('gpt-5.6-sol')).toBe(true)
+  expect(modelSupportsAutoMode('DeepSeek-V4.1-Flash-1214')).toBe(true)
+  process.env.OPENAI_API_KEY = 'sk-env'
+  getOpenAIAuthInfo.cache.clear?.()
+  expect(modelSupportsAutoMode('DeepSeek-V4.1-Flash-1214')).toBe(true)
+  delete process.env.OPENAI_API_KEY
   useAuthFile({ auth_mode: 'chatgpt', tokens: { access_token: 'oauth-access' } })
   expect(modelSupportsAutoMode('gpt-5.6-sol')).toBe(true)
 })
@@ -166,23 +171,26 @@ test('a missing rollout value leaves auto mode enabled like official', () => {
   expect(getAutoModeEnabledState()).toBe('enabled')
 })
 
-test('--permission-mode auto starts in auto except in OpenAI mode without the ChatGPT login', () => {
+test('--permission-mode auto starts in auto for Claude, OpenAI API key, and ChatGPT OAuth', () => {
   const start = () => initialPermissionModeFromCLI({ permissionModeCli: 'auto', dangerouslySkipPermissions: false }).mode
   expect(start()).toBe('auto')
 
   process.env.CLAUDE_CODE_USE_OPENAI = '1'
   useAuthFile({ OPENAI_API_KEY: 'sk-file' })
-  expect(start()).toBe('default')
+  expect(start()).toBe('auto')
 
   useAuthFile({ auth_mode: 'chatgpt', tokens: { access_token: 'oauth-access' } })
   expect(start()).toBe('auto')
 })
 
-test('the footer names auto mode "auto (Approve for me)" and leaves other modes unchanged', () => {
+test('the footer names auto mode "auto (Approve for me)" only for ChatGPT OAuth and leaves API keys as "auto mode"', () => {
   expect(getPermissionModeFooterLabel('acceptEdits')).toBe('accept edits')
   expect(getPermissionModeFooterLabel('auto')).toBe('auto mode')
 
   process.env.CLAUDE_CODE_USE_OPENAI = '1'
+  useAuthFile({ OPENAI_API_KEY: 'sk-file' })
+  expect(getPermissionModeFooterLabel('auto')).toBe('auto mode')
+
   useAuthFile({ auth_mode: 'chatgpt', tokens: { access_token: 'oauth-access' } })
   expect(getPermissionModeFooterLabel('auto')).toBe('auto (Approve for me)')
   expect(getPermissionModeFooterLabel('bypassPermissions')).toBe('bypass permissions')

@@ -238,4 +238,41 @@ if (process.env[childFlag] !== '1') {
     reply = new Error('reviewer request failed')
     expect((await check('fail-closed')).behavior).toBe('deny')
   })
+
+  test('OpenAI API key / compatible gateway classifies with active model or CLAUDE_CODE_AUTO_MODE_MODEL and fails closed like Anthropic API key', async () => {
+    const growthbook = await import('../../services/analytics/growthbook.js')
+    const original = growthbook.getFeatureValue_CACHED_MAY_BE_STALE
+    const gate = spyOn(growthbook, 'getFeatureValue_CACHED_MAY_BE_STALE').mockImplementation(((key: string, fallback: unknown) =>
+      key === 'tengu_auto_mode_config'
+        ? { model: 'claude-sonnet-5' }
+        : original(key, fallback)) as typeof original)
+    process.env.CLAUDE_CODE_USE_OPENAI = '1'
+    process.env.OPENAI_API_KEY = 'sk-gateway-test'
+    process.env.ANTHROPIC_MODEL = 'DeepSeek-V4.1-Flash-1214'
+    getOpenAIAuthInfo.cache.clear?.()
+    getChatGPTOAuthInfo.cache.clear?.()
+    try {
+      reply = '<block>no</block>'
+      requests.length = 0
+      expect((await check('openai-api-key-main')).behavior).toBe('allow')
+      expect(requests.length).toBeGreaterThan(0)
+      expect(requests.every(request => request.model === 'DeepSeek-V4.1-Flash-1214')).toBe(true)
+
+      process.env.CLAUDE_CODE_AUTO_MODE_MODEL = 'DeepSeek-V4.1-Mini'
+      requests.length = 0
+      expect((await check('openai-api-key-env')).behavior).toBe('allow')
+      expect(requests.every(request => request.model === 'DeepSeek-V4.1-Mini')).toBe(true)
+
+      reply = new Error('gateway unavailable')
+      expect((await check('openai-api-key-fail-closed')).behavior).toBe('deny')
+    } finally {
+      gate.mockRestore()
+      delete process.env.CLAUDE_CODE_USE_OPENAI
+      delete process.env.OPENAI_API_KEY
+      delete process.env.ANTHROPIC_MODEL
+      delete process.env.CLAUDE_CODE_AUTO_MODE_MODEL
+      getOpenAIAuthInfo.cache.clear?.()
+      getChatGPTOAuthInfo.cache.clear?.()
+    }
+  })
 }

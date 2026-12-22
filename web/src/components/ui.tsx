@@ -123,13 +123,13 @@ export const MODES: {
 
 export const modeOf = (key: string | undefined) => MODES.find(m => m.key === key) ?? MODES[0]!
 
-/** The modes to offer: plan mode only when settings allow it (`planModeAvailable`) or it is on, like the TUI. */
-export const offeredModes = (plan: boolean | undefined, key?: string) =>
-  MODES.filter(m => m.key !== 'plan' || plan || key === 'plan')
+/** The modes to offer: plan mode only when settings allow it (`planModeAvailable`) or it is on, and auto mode only when the model supports it or it is on. */
+export const offeredModes = (plan: boolean | undefined, key?: string, auto = true) =>
+  MODES.filter(m => (m.key !== 'plan' || plan || key === 'plan') && (m.key !== 'auto' || auto || key === 'auto'))
 
 /** Next mode for Shift+Tab, as the TUI cycles. */
-export const nextMode = (key: string | undefined, plan?: boolean) => {
-  const modes = offeredModes(plan)
+export const nextMode = (key: string | undefined, plan?: boolean, auto = true) => {
+  const modes = offeredModes(plan, undefined, auto)
   return modes[(modes.indexOf(modeOf(key)) + 1) % modes.length]!.key
 }
 
