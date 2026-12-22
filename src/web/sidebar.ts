@@ -1,6 +1,7 @@
 import type { Database } from 'bun:sqlite'
 import { readdir, readFile, realpath, rm, stat } from 'fs/promises'
 import { basename, dirname, join } from 'path'
+import { getClaudeConfigHomeDir } from '../utils/envUtils.js'
 import { listCandidates, parseSessionInfoFromLite } from '../utils/listSessionsImpl.js'
 import { isPeerPrompt } from '../utils/peerProtocol.js'
 import {
@@ -11,7 +12,15 @@ import {
   readSessionLite,
   resolveSessionFilePath,
 } from '../utils/sessionStoragePortable.js'
-import { coordinatorSessionIds, readFolders, readSessionMeta, type SessionMeta, touchFolders } from './projectsDb.js'
+import {
+  coordinatorSessionIds,
+  readAllSessionSSH,
+  readFolders,
+  readSessionMeta,
+  type SessionMeta,
+  touchFolders,
+} from './projectsDb.js'
+import { readSSHMirrorSummary } from './sshSessionBridge.js'
 
 /** One session row of `GET /api/sidebar`. */
 export type SidebarSession = {
@@ -20,6 +29,7 @@ export type SidebarSession = {
   /** Where `title` came from: a title (renamed or generated), the last message, or neither (the id). */
   label: 'title' | 'message' | 'id'
   cwd?: string
+  sshHost?: string
   lastModified: number
   pinnedAt?: number
   unread?: true
@@ -182,26 +192,31 @@ async function newestMtime(paths: string[]): Promise<number> {
  * The sidebar's sessions with their marks, and each folder's last change
  * (also cached in the `folders` table, which only ever moves forward).
  */
-export async function loadSidebar(db: Database, limit: number): Promise<SidebarData> {
+export async function loadSidebar(db: Database, limit: number, configDir?: string): Promise<SidebarData> {
   const meta = readSessionMeta(db)
+  const sshMap = readAllSessionSSH(db)
   const pinned = new Set([...meta].filter(([, m]) => m.pinnedAt !== null).map(([id]) => id))
   const coordinators = coordinatorSessionIds(db)
-  const { list: all, more } = await listTranscripts(limit, pinned)
+  const { list: all, more: localMore } = await listTranscripts(limit, pinned)
   const list = all.filter(t => !coordinators.has(t.id))
   const touched = new Map<string, number>()
   const touch = (cwd: string, at: number) => touched.set(cwd, Math.max(touched.get(cwd) ?? 0, at))
   const sessions: SidebarSession[] = []
+  const listedIds = new Set<string>()
   for (let i = 0; i < list.length; i += READ_BATCH) {
     const batch = list.slice(i, i + READ_BATCH)
     const files = await Promise.all(batch.map((t, j) => (i + j < SCAN_FILES ? writtenFiles(t) : undefined)))
     const fileTimes = await Promise.all(files.map(f => newestMtime(f ?? [])))
     batch.forEach((t, j) => {
+      listedIds.add(t.id)
       const m = meta.get(t.id)
-      if (t.cwd) touch(t.cwd, Math.max(t.mtime, fileTimes[j]!))
+      const ssh = sshMap.get(t.id)
+      if (t.cwd && !ssh) touch(t.cwd, Math.max(t.mtime, fileTimes[j]!))
       sessions.push({
         id: t.id,
         ...sessionTitle(t.id, t, m),
-        ...(t.cwd && { cwd: t.cwd }),
+        ...((ssh?.remoteCwd ?? t.cwd) && { cwd: ssh?.remoteCwd ?? t.cwd }),
+        ...(ssh && { sshHost: ssh.sshHost }),
         lastModified: t.mtime,
         ...(m?.pinnedAt != null && { pinnedAt: m.pinnedAt }),
         ...(m?.unread && { unread: true as const }),
@@ -211,10 +226,35 @@ export async function loadSidebar(db: Database, limit: number): Promise<SidebarD
       })
     })
   }
+  const resolvedConfigDir = configDir ?? getClaudeConfigHomeDir()
+  const sshEntries = [...sshMap.entries()].filter(([id]) => !listedIds.has(id) && !coordinators.has(id))
+  if (sshEntries.length > 0) {
+    const summaries = await Promise.all(
+      sshEntries.map(([id, stored]) => readSSHMirrorSummary(resolvedConfigDir, id, stored)),
+    )
+    sshEntries.forEach(([id, stored], idx) => {
+      const m = meta.get(id)
+      const summary = summaries[idx]!
+      sessions.push({
+        id,
+        ...sessionTitle(id, { message: summary.lastPrompt }, m),
+        ...(stored.remoteCwd && { cwd: stored.remoteCwd }),
+        sshHost: stored.sshHost,
+        lastModified: summary.lastModified,
+        ...(m?.pinnedAt != null && { pinnedAt: m.pinnedAt }),
+        ...(m?.unread && { unread: true as const }),
+        ...(m?.archivedAt != null && { archived: true as const }),
+        ...(m?.projectId != null && { projectId: m.projectId }),
+      })
+    })
+    sessions.sort((a, b) => b.lastModified - a.lastModified)
+  }
+  const trimmed = sessions.filter((s, idx) => idx < limit || pinned.has(s.id))
+  const more = localMore || trimmed.length < sessions.length
   touchFolders(db, touched)
   const stored = readFolders(db)
   return {
-    sessions,
+    sessions: trimmed,
     folders: Object.fromEntries([...touched.keys()].map(cwd => [cwd, stored.get(cwd) ?? touched.get(cwd)!])),
     more,
   }

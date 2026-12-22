@@ -82,11 +82,22 @@ import {
   readSessionConfig,
   readSessionMeta,
   readSessionSettings,
+  readSessionSSH,
   type SessionSettings,
   type StoredSessionConfig,
   updateSessionProfile,
   writeSessionConfig,
+  writeSessionSSH,
 } from './projectsDb.js'
+import { quote } from '../utils/bash/shellQuote.js'
+import { resolveSSHConnection, SSHSessionError } from '../ssh/createSSHSession.js'
+import { checkSSHProviderSupport, discoverSSHHosts } from '../ssh/sshConfigParser.js'
+import {
+  deleteSSHMirrorTranscript,
+  readSSHMirrorSnippet,
+  readSSHMirrorTranscript,
+  recordSSHMirrorLine,
+} from './sshSessionBridge.js'
 import { type SessionConfig, sessionConfigSchema, sessionSpawnConfig, withChannelReceivers } from './sessionConfig.js'
 import { deleteTranscript, loadSidebar } from './sidebar.js'
 import { parseLine, type Task, TaskStore, transcriptTokens } from './tasks.js'
@@ -165,6 +176,8 @@ export type WebServerConfig = {
   stdio?: { input: NodeJS.ReadableStream; output: NodeJS.WritableStream }
   /** Automatically discover and await remote provider/gateway models in `/api/models`. Defaults to `!account`. */
   discoverModels?: boolean
+  /** Override path to OpenSSH client config (`~/.ssh/config`) for host discovery (tests). */
+  sshConfigPath?: string
 }
 
 type SocketData = { sessionId: string }
@@ -235,6 +248,8 @@ const MODEL = /^[^\s\p{C}-](?:[^\p{C}\p{Zl}\p{Zp}]{0,126}[^\s\p{C}])?$/u
 const createSessionBodySchema = lazySchema(() =>
   z.object({
     cwd: z.string().optional(),
+    // SSH host alias from `~/.ssh/config`, `settings.sshConfigs` id, or `user@host` (#1780).
+    ssh_host: z.string().trim().min(1).max(256).optional(),
     // A temporary chat: a fresh empty folder under `<config>/web/temp`.
     temporary: z.boolean().optional(),
     resume: z.string().regex(SESSION_ID).optional(),
@@ -834,7 +849,56 @@ export function startWebServer(
     return raw && isDirectory(raw) && treeRootTrusted(realOr(raw)) ? realOr(raw) : undefined
   }
 
+  const sshSessionTokens = new Map<string, string>()
+  const sshSeenUserUuids = new Map<string, Set<string>>()
+  const sshFileRequests = new Map<string, (files: string[]) => void>()
+  let sshFileReqSeq = 0
+
+  function sessionSSH(id: string): { sshHost: string; remoteCwd: string | null } | undefined {
+    const running = sessionManager.get(id)
+    if (running?.sshHost) {
+      return { sshHost: running.sshHost, remoteCwd: running.workDir || null }
+    }
+    const stored = readSessionSSH(db(), id)
+    return stored ? { sshHost: stored.sshHost, remoteCwd: stored.remoteCwd } : undefined
+  }
+
+  function queryRemoteSSHFiles(sessionId: string, query: string): Promise<string[]> {
+    const token = sshSessionTokens.get(sessionId)
+    const active = sessionManager.get(sessionId)
+    if (!token || !active || active.status === 'stopping') return Promise.resolve([])
+    const trimmed = query.slice(0, 200)
+    if (trimmed.includes('\0')) return Promise.resolve([])
+    const reqId = `server-ssh-files-${++sshFileReqSeq}`
+    return new Promise(resolveFiles => {
+      const timer = setTimeout(() => {
+        if (sshFileRequests.delete(reqId)) resolveFiles([])
+      }, 2_000)
+      timer.unref?.()
+      sshFileRequests.set(reqId, files => {
+        clearTimeout(timer)
+        resolveFiles(files)
+      })
+      sessionManager.write(
+        sessionId,
+        JSON.stringify({
+          type: 'control_request',
+          request_id: reqId,
+          request: {
+            subtype: 'ssh_file_suggestions',
+            version: 1,
+            query: trimmed,
+            limit: 30,
+            mode: trimmed.includes('/') ? 'path' : 'fuzzy',
+            ssh_remote_token: token,
+          },
+        }),
+      )
+    })
+  }
+
   async function sessionCwd(id: string): Promise<string | undefined> {
+    if (sessionSSH(id)) return undefined
     const running = sessionManager.get(id)
     return (
       running?.workDir ??
@@ -847,6 +911,14 @@ export function startWebServer(
   async function sessionFile(id: string, path: string): Promise<string | undefined> {
     if (!path) return undefined
     const configDir = config.configDir ?? getClaudeConfigHomeDir()
+    if (sessionSSH(id)) {
+      if (!isAbsolute(path)) return undefined
+      return resolveAllowedFile(path, {
+        roots: [join(config.uploadsDir, id)],
+        files: [],
+        configDir,
+      })
+    }
     const running = sessionManager.get(id)
     const liveTreeRoot = running ? sessionTreeRoots.get(running)?.root.path : undefined
     const projectCwd = projectCwdForSession(id)
@@ -896,6 +968,10 @@ export function startWebServer(
     const pdf = kind === '/pdf'
     if (kind === '/list') {
       if (req.method !== 'GET') return errorResponse(405, 'Method not allowed')
+      if (sessionSSH(id)) {
+        const files = await queryRemoteSSHFiles(id, url.searchParams.get('q') ?? '')
+        return Response.json({ files })
+      }
       const cwd = await sessionCwd(id)
       const files = cwd
         ? await listWorkspaceFiles(cwd, (url.searchParams.get('q') ?? '').slice(0, 200), {
@@ -1085,6 +1161,37 @@ export function startWebServer(
   }
   sessionManager.observe({
     line(sessionId, line, from) {
+      if (sessionSSH(sessionId)) {
+        let seen = sshSeenUserUuids.get(sessionId)
+        if (!seen) {
+          seen = new Set()
+          sshSeenUserUuids.set(sessionId, seen)
+        }
+        recordSSHMirrorLine(configDir, sessionId, line, from, seen)
+        if (from === 'child' && line.includes('"subtype":"init"')) {
+          const msg = parseLine(line)
+          if (msg?.type === 'system' && msg.subtype === 'init' && typeof msg.cwd === 'string' && msg.cwd) {
+            const ssh = sessionSSH(sessionId)
+            if (ssh) writeSessionSSH(db(), sessionId, ssh.sshHost, msg.cwd)
+          }
+        }
+      }
+      if (from === 'child' && sshFileRequests.size && line.includes('"type":"control_response"')) {
+        const response = parseLine(line)?.response as {
+          request_id?: unknown
+          subtype?: unknown
+          response?: { items?: { path?: unknown }[] }
+        } | undefined
+        const reqId = typeof response?.request_id === 'string' ? response.request_id : undefined
+        const resolver = reqId ? sshFileRequests.get(reqId) : undefined
+        if (reqId && resolver) {
+          sshFileRequests.delete(reqId)
+          const items = response?.subtype === 'success' && Array.isArray(response.response?.items)
+            ? response.response.items.flatMap(item => (typeof item?.path === 'string' ? [item.path] : []))
+            : []
+          resolver(items)
+        }
+      }
       watchAgentSend(sessionId, line, from)
       watchSessionSettings(sessionId, line, from)
       const projectId = coordinators.get(sessionId)
@@ -1126,6 +1233,8 @@ export function startWebServer(
     },
     exit(sessionId) {
       sessionProviders.delete(sessionId)
+      sshSessionTokens.delete(sessionId)
+      sshSeenUserUuids.delete(sessionId)
       for (const key of [...agentSends.keys(), ...agentQueued.keys(), ...sessionSettingRequests.keys(), ...settingRequests.keys()]) {
         if (!key.startsWith(`${sessionId}:`)) continue
         agentSends.delete(key)
@@ -1498,7 +1607,7 @@ export function startWebServer(
     throw err
   }
 
-  async function handleTerminals(req: Request, pathname: string): Promise<Response> {
+  async function handleTerminals(req: Request, pathname: string, local: boolean): Promise<Response> {
     if (pathname === '/api/terminals') {
       if (req.method === 'GET') {
         return Response.json({ terminals: userTerminals().list() })
@@ -1508,7 +1617,33 @@ export function startWebServer(
       if (!parsed.success) return errorResponse(400, 'Invalid request')
       const { cwd: rawCwd, session_id: sessionId, project_id: projectId, cols, rows } = parsed.data
       let targetDir: string | undefined
-      if (projectId) {
+      let sshCommand: { command: string; args: string[] } | undefined
+      const sshSession = !projectId && sessionId ? sessionSSH(sessionId) : undefined
+      if (sshSession) {
+        if (!local) return errorResponse(403, 'SSH terminals are only available from this machine')
+        let conn: ReturnType<typeof resolveSSHConnection>
+        try {
+          conn = resolveSSHConnection(sshSession.sshHost)
+        } catch (err) {
+          return errorResponse(400, err instanceof Error ? err.message : String(err))
+        }
+        const remoteDir = rawCwd?.trim() || sshSession.remoteCwd || conn.startDirectory
+        const shellExec = 'exec "${SHELL:-/bin/sh}" -l'
+        const remoteInit = remoteDir ? `cd -- ${quote([remoteDir])} 2>/dev/null; ${shellExec}` : shellExec
+        targetDir = ensureDefaultWorkspace()
+        const customSshCfg = config.sshConfigPath ?? process.env.CLAUDE_CODE_SSH_CONFIG?.trim()
+        sshCommand = {
+          command: 'ssh',
+          args: [
+            ...(customSshCfg && !customSshCfg.includes('\0') ? ['-F', customSshCfg] : []),
+            ...conn.sshArgs,
+            '-t',
+            '--',
+            conn.host,
+            remoteInit,
+          ],
+        }
+      } else if (projectId) {
         const proj = projects().get(projectId)
         if (!proj || proj.archived_at !== null) return errorResponse(404, 'Project not found')
         targetDir = normalizeProjectDir(proj.cwd)
@@ -1539,7 +1674,12 @@ export function startWebServer(
       const activeCount = mgr.list().filter(s => s.state === 'running' || s.state === 'starting').length
       if (activeCount >= MAX_USER_TERMINALS) return errorResponse(429, 'Too many open terminals')
       try {
-        const record = mgr.open({ cwd: targetDir, cols, rows })
+        const record = mgr.open({
+          cwd: targetDir,
+          cols,
+          rows,
+          ...(sshCommand && { command: sshCommand.command, args: sshCommand.args }),
+        })
         return Response.json(terminalSnapshot(mgr, record.sessionId), { status: 201 })
       } catch (err) {
         return terminalError(err)
@@ -1627,7 +1767,7 @@ export function startWebServer(
     return json(stored, { restart: restart ?? null })
   }
 
-  async function createSession(req: Request): Promise<Response> {
+  async function createSession(req: Request, local: boolean): Promise<Response> {
     let raw: unknown
     try {
       raw = await req.json()
@@ -1638,8 +1778,85 @@ export function startWebServer(
     if (!parsed.success) {
       return errorResponse(400, `Invalid request: ${parsed.error.message}`)
     }
-    const { cwd, temporary, resume, permission_mode: permissionMode, model, effort, trust, profile_id: profileId, config: overrides } = parsed.data
+    const {
+      cwd,
+      ssh_host: requestedSSHHost,
+      temporary,
+      resume,
+      permission_mode: permissionMode,
+      model,
+      effort,
+      trust,
+      profile_id: profileId,
+      config: overrides,
+    } = parsed.data
     if (!resume && unknownProfile(profileId)) return errorResponse(400, 'Unknown profile')
+
+    const storedSSH = resume ? readSessionSSH(db(), resume) : undefined
+    const effectiveSSHHost = requestedSSHHost ?? storedSSH?.sshHost
+    if (effectiveSSHHost) {
+      if (!local) return errorResponse(403, 'SSH sessions can only be started from this machine')
+      if (temporary) return errorResponse(400, 'Temporary chats are not supported with SSH hosts')
+      let resolvedConn: ReturnType<typeof resolveSSHConnection>
+      try {
+        resolvedConn = resolveSSHConnection(effectiveSSHHost)
+      } catch (err) {
+        return errorResponse(400, err instanceof SSHSessionError ? err.message : String(err))
+      }
+      const support = checkSSHProviderSupport(getAPIProvider())
+      if (!support.supported) {
+        return errorResponse(400, support.reason ?? 'Current provider is not supported with claude ssh')
+      }
+      const remoteCwd = cwd?.trim() || storedSSH?.remoteCwd || resolvedConn.startDirectory || ''
+      if (remoteCwd.includes('\0')) return errorResponse(400, 'Invalid remote directory')
+      try {
+        const spawned = !resume || !sessionManager.get(resume)
+        const stored: StoredSessionConfig | undefined = resume
+          ? readSessionConfig(db(), resume)
+          : profileId || overrides
+            ? { profile_id: profileId ?? null, overrides: overrides ?? {} }
+            : undefined
+        let createdSessionId = resume ?? ''
+        const session = sessionManager.create({
+          cwd: remoteCwd,
+          sshHost: effectiveSSHHost,
+          onSSHReady: info => {
+            if (!createdSessionId) return
+            if (info.sshRemoteToken) sshSessionTokens.set(createdSessionId, info.sshRemoteToken)
+            writeSessionSSH(db(), createdSessionId, effectiveSSHHost, info.remoteCwd || remoteCwd || null)
+          },
+          permissionMode,
+          model,
+          effort,
+          resume,
+          ...spawnConfig(effectiveSessionConfig(db(), stored)),
+        })
+        createdSessionId = session.id
+        if (spawned) {
+          writeSessionSSH(db(), session.id, effectiveSSHHost, remoteCwd || null)
+          sessionProviders.set(session.id, getAPIProvider())
+          if (!resume && stored) writeSessionConfig(db(), session.id, stored)
+          if (model || effort || permissionMode) {
+            saveSessionSettings(session.id, {
+              ...(model && { model }),
+              ...(effort && { effort }),
+              ...(permissionMode && { permission_mode: permissionMode }),
+            })
+          }
+        }
+        return Response.json({
+          session_id: session.id,
+          work_dir: session.workDir,
+          ssh_host: effectiveSSHHost,
+        })
+      } catch (err) {
+        if (err instanceof SessionManagerError) {
+          return errorResponse(err.status, err.message)
+        }
+        throw err
+      }
+    }
+
     let workDir = config.workspace
     let treeRoot: TreeRoot | undefined
     if (temporary && !cwd && !resume) {
@@ -1784,14 +2001,29 @@ export function startWebServer(
         })),
       })
     }
+    if (pathname === '/api/ssh/hosts' && req.method === 'GET') {
+      if (!local) return errorResponse(403, 'SSH hosts are only available from this machine')
+      resetSettingsCache()
+      const hosts = discoverSSHHosts({ sshConfigPath: config.sshConfigPath })
+      const support = checkSSHProviderSupport(getAPIProvider())
+      return Response.json(
+        {
+          hosts,
+          supported: support.supported,
+          ...(support.reason && { unsupported_reason: support.reason }),
+        },
+        { headers: { 'Cache-Control': 'no-store' } },
+      )
+    }
     if (pathname === '/api/sessions' && req.method === 'POST') {
-      return createSession(req)
+      return createSession(req, local)
     }
     if (pathname === '/api/sessions' && req.method === 'GET') {
       return Response.json(
         sessionManager.list().map(s => ({
           id: s.id,
           work_dir: s.workDir,
+          ...(s.sshHost && { ssh_host: s.sshHost }),
           status: s.status,
           attached: s.attached,
         })),
@@ -1812,7 +2044,7 @@ export function startWebServer(
       return Response.json({})
     }
     if (pathname === '/api/sidebar' && req.method === 'GET') {
-      return Response.json(await loadSidebar(db(), intParam(url, 'limit', 200, 2000) || 200))
+      return Response.json(await loadSidebar(db(), intParam(url, 'limit', 200, 2000) || 200, configDir))
     }
     const profileMatch = PROFILE_PATH.exec(pathname)
     if (profileMatch) return handleProfiles(req, profileMatch[1] && decodeURIComponent(profileMatch[1]))
@@ -1881,7 +2113,19 @@ export function startWebServer(
       const before = url.searchParams.has('before')
         ? intParam(url, 'before', 0, Number.MAX_SAFE_INTEGER)
         : undefined
-      const page = await readTranscript(id, before, intParam(url, 'limit', 200, 500))
+      const pageLimit = intParam(url, 'limit', 200, 500)
+      const ssh = readSessionSSH(db(), id)
+      const localPage = await readTranscript(id, before, pageLimit)
+      const page = localPage
+        ? ssh
+          ? { ...localPage, ssh_host: ssh.sshHost, ...(ssh.remoteCwd ? { cwd: ssh.remoteCwd } : {}) }
+          : localPage
+        : ssh
+          ? await readSSHMirrorTranscript(configDir, id, before, pageLimit, {
+              ...ssh,
+              title: readSessionMeta(db()).get(id)?.title,
+            })
+          : undefined
       if (!page) return errorResponse(404, 'Session not found')
       // What the session last ran with, for a page that opens it while its process is gone;
       // picks made under another provider (an account switch since) do not apply.
@@ -1913,7 +2157,13 @@ export function startWebServer(
     if (snippetMatch && req.method === 'GET') {
       const id = decodeURIComponent(snippetMatch[1]!)
       if (!SESSION_ID.test(id)) return errorResponse(400, 'Invalid session id')
-      const snippet = await readSnippet(id)
+      const localSnippet = await readSnippet(id)
+      const snippet =
+        localSnippet !== undefined
+          ? localSnippet
+          : readSessionSSH(db(), id)
+            ? ((await readSSHMirrorSnippet(configDir, id)) ?? '')
+            : undefined
       return snippet === undefined ? errorResponse(404, 'Session not found') : Response.json({ snippet })
     }
     // `{ message_id?, title?, background?, prompt? }` → `{ session_id, title?, cwd?, running? }`.
@@ -2045,9 +2295,14 @@ export function startWebServer(
       if (!SESSION_ID.test(id)) return errorResponse(400, 'Invalid session id')
       const parsed = renameBodySchema().safeParse(await readJson(req))
       if (!parsed.success) return errorResponse(400, 'Invalid title')
-      return (await renameSession(id, parsed.data.title))
-        ? new Response(null, { status: 204 })
-        : errorResponse(404, 'Session not found')
+      if (await renameSession(id, parsed.data.title)) {
+        return new Response(null, { status: 204 })
+      }
+      if (readSessionSSH(db(), id)) {
+        patchSessionMeta(db(), id, { title: parsed.data.title })
+        return new Response(null, { status: 204 })
+      }
+      return errorResponse(404, 'Session not found')
     }
     if (pathname === '/api/projects' || pathname.startsWith('/api/projects/')) {
       return handleProjects(req, url, local)
@@ -2103,7 +2358,7 @@ export function startWebServer(
       return errorResponse(400, 'Expected a WebSocket upgrade')
     }
     if (pathname === '/api/terminals' || pathname.startsWith('/api/terminals/')) {
-      return handleTerminals(req, pathname)
+      return handleTerminals(req, pathname, local)
     }
     const sessionMatch = SESSION_PATH.exec(pathname)
     if (sessionMatch && req.method === 'DELETE') {
@@ -2113,7 +2368,10 @@ export function startWebServer(
         await sessionManager.destroy(id)
         // Its uploads go too, also for a session that never wrote a transcript.
         await rm(join(config.uploadsDir, id), { recursive: true, force: true })
-        if (!(await deleteTranscript(id))) return errorResponse(404, 'Session not found')
+        const hadLocal = await deleteTranscript(id)
+        const hadSSHMirror = await deleteSSHMirrorTranscript(configDir, id)
+        const hadSSHMeta = Boolean(readSessionSSH(db(), id))
+        if (!hadLocal && !hadSSHMirror && !hadSSHMeta) return errorResponse(404, 'Session not found')
         deleteSessionMeta(db(), id)
         return new Response(null, { status: 204 })
       }

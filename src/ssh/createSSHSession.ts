@@ -67,7 +67,7 @@ export type SSHSession = {
   getStderrTail: () => string
 }
 
-type SSHSessionOptions = {
+export type SSHSessionOptions = {
   host: string
   cwd?: string
   localVersion: string
@@ -75,6 +75,7 @@ type SSHSessionOptions = {
   dangerouslySkipPermissions?: boolean
   allowDangerouslySkipPermissions?: boolean
   extraCliArgs?: string[]
+  extraEnv?: Record<string, string>
   model?: string
 }
 
@@ -82,7 +83,7 @@ type LocalSSHSessionOptions = Omit<SSHSessionOptions, 'host' | 'localVersion'> &
   target?: string
 }
 
-type SSHSessionProgress = {
+export type SSHSessionProgress = {
   onProgress?: (message: string) => void
 }
 
@@ -103,7 +104,7 @@ type LocalSSHSessionDeps = {
   scriptArgs?: string[]
 }
 
-type RemoteSSHSessionDeps = {
+export type RemoteSSHSessionDeps = {
   probeRemote?: typeof probeRemote
   ensureRemoteBinary?: typeof ensureRemoteBinary
   startProxy?: () => Promise<SSHAuthProxy>
@@ -143,6 +144,7 @@ const REMOTE_OPTIONS_WITH_REQUIRED_VALUES = new Set([
   '--permission-mode',
   '--plugin-dir',
   '--plugin-url',
+  '--resume',
   '--resume-session-at',
   '--rewind-files',
   '--session-id',
@@ -308,6 +310,7 @@ export function buildRemoteLaunchCommand(options: {
   dangerouslySkipPermissions?: boolean
   allowDangerouslySkipPermissions?: boolean
   extraCliArgs?: string[]
+  extraEnv?: Record<string, string>
   model?: string
   provider?: SSHAuthProxy['provider']
   oauth: boolean
@@ -327,10 +330,15 @@ export function buildRemoteLaunchCommand(options: {
     true,
     options.sshRemoteToken,
   )
+  const unsetSet = new Set(AUTH_ENV_VARS_TO_UNSET)
+  const extraEnvArgs = Object.entries(options.extraEnv ?? {})
+    .filter(([k]) => /^[A-Z_][A-Z0-9_]*$/.test(k) && !unsetSet.has(k) && !k.startsWith('ANTHROPIC_'))
+    .map(([k, v]) => `${k}=${v}`)
   const command = [
     'env',
     ...AUTH_ENV_VARS_TO_UNSET.flatMap(key => ['-u', key]),
     ...envArgs,
+    ...extraEnvArgs,
     options.remoteBinaryPath,
     ...childArgs({
       ...options,
@@ -501,7 +509,9 @@ export async function createLocalSSHSession(
 }
 
 function baseSSHArgs(connection: SSHConnection): string[] {
+  const customConfig = process.env.CLAUDE_CODE_SSH_CONFIG?.trim()
   return [
+    ...(customConfig && !customConfig.includes('\0') ? ['-F', customConfig] : []),
     '-o',
     'BatchMode=yes',
     '-o',
@@ -677,19 +687,45 @@ async function ensureLocalRemoteBinary(
   const base = join(tmpdir(), 'claude-ssh-binaries', version, target)
   const binary = join(base, 'claude')
   const assetName = releaseAssetName(version, target)
-  const packagedAsset = join(
-    dirname(process.execPath),
-    'dist',
-    'release',
-    assetName,
-  )
-  try {
-    if ((await stat(packagedAsset)).isFile()) return packagedAsset
-  } catch {
-    // Use the verified release asset below when no local build exists.
+  const execDir = dirname(process.execPath)
+  for (const packagedAsset of [
+    join(execDir, 'dist', 'release', assetName),
+    join(execDir, assetName),
+  ]) {
+    try {
+      if ((await stat(packagedAsset)).isFile()) return packagedAsset
+    } catch {
+      // Check next local packaged candidate.
+    }
   }
 
-  const checksum = await getReleaseChecksum(version, assetName)
+  let checksum: string
+  try {
+    checksum = await getReleaseChecksum(version, assetName)
+  } catch (err) {
+    // For local/unreleased builds where no GitHub Release exists yet, allow deploying a matching
+    // locally-built Linux standalone binary (`linux-x64` or `process.execPath`).
+    const sameLinuxArch =
+      process.platform === 'linux' &&
+      ((process.arch === 'x64' && (target === 'linux-x64-baseline' || target === 'linux-x64')) ||
+        (process.arch === 'arm64' && target === 'linux-arm64'))
+    if (sameLinuxArch) {
+      const nativeAsset = releaseAssetName(version, process.arch === 'arm64' ? 'linux-arm64' : 'linux-x64')
+      const localFallbacks = [
+        join(execDir, 'dist', 'release', nativeAsset),
+        join(execDir, nativeAsset),
+        ...(!/(?:^|[\\/])(?:bun|node)(?:\.exe)?$/i.test(process.execPath) ? [process.execPath] : []),
+      ]
+      for (const candidate of localFallbacks) {
+        try {
+          if ((await stat(candidate)).isFile()) return candidate
+        } catch {
+          // Try next fallback.
+        }
+      }
+    }
+    throw err
+  }
   try {
     if ((await stat(binary)).isFile() && (await sha256File(binary)) === checksum) {
       return binary
@@ -1013,6 +1049,7 @@ export async function createSSHSession(
       dangerouslySkipPermissions: options.dangerouslySkipPermissions,
       allowDangerouslySkipPermissions: options.allowDangerouslySkipPermissions,
       extraCliArgs: options.extraCliArgs,
+      extraEnv: options.extraEnv,
       model: options.model,
       provider: proxy.provider,
       oauth: proxy.authKind === 'oauth',

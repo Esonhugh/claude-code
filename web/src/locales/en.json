@@ -852,5 +852,17 @@
   "cmdOutputStyleCurrent": "Current",
   "cmdColDescription": "Description",
   "cmdReloadedTitle": "Reloaded extensions",
-  "cmdReloadedSkillsTitle": "Reloaded skills"
+  "cmdReloadedSkillsTitle": "Reloaded skills",
+  "envThisComputer": "This Computer",
+  "envThisComputerHint": "Runs on this machine",
+  "envSshHost": "SSH Host",
+  "envSshConfigSection": "SSH Config",
+  "envSearchHosts": "Search Hosts...",
+  "envConnectSshHost": "Connect to SSH Host...",
+  "envNoSshHosts": "No hosts found in ~/.ssh/config",
+  "envCustomHostPh": "user@hostname or alias",
+  "envRemoteDir": "Remote directory",
+  "envRemoteDirPh": "Remote path (e.g. ~/projects or /srv/app)",
+  "envRemoteHomeHint": "Default (~ home directory)",
+  "tipSshHost": "SSH Host"
 }

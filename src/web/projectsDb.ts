@@ -80,6 +80,15 @@ const MIGRATIONS: string[][] = [
     )`,
     'ALTER TABLE projects ADD COLUMN coordinator_profile_id TEXT REFERENCES session_profiles(id) ON DELETE SET NULL',
   ],
+  // Remote SSH host and resolved remote working directory for `claude ssh` web/desktop sessions (#1780).
+  [
+    `CREATE TABLE IF NOT EXISTS session_ssh (
+      session_id TEXT PRIMARY KEY,
+      ssh_host TEXT NOT NULL,
+      remote_cwd TEXT,
+      updated_at INTEGER NOT NULL
+    )`,
+  ],
 ]
 
 export type Project = {
@@ -258,6 +267,7 @@ export function deleteSessionMeta(db: Database, id: string): void {
   db.run('DELETE FROM session_meta WHERE session_id = ?', [id])
   db.run('DELETE FROM session_settings WHERE session_id = ?', [id])
   db.run('DELETE FROM session_config WHERE session_id = ?', [id])
+  db.run('DELETE FROM session_ssh WHERE session_id = ?', [id])
 }
 
 /** Session ids of project coordinators; their transcripts belong to the project, not a folder. */
@@ -400,4 +410,39 @@ export function effectiveSessionConfig(db: Database, stored: StoredSessionConfig
   if (!stored) return {}
   const profile = stored.profile_id ? getSessionProfile(db, stored.profile_id) : undefined
   return overlayConfig(profile?.config, stored.overrides)
+}
+
+export type StoredSessionSSH = {
+  sshHost: string
+  remoteCwd: string | null
+  updatedAt: number
+}
+
+export function readSessionSSH(db: Database, sessionId: string): StoredSessionSSH | undefined {
+  const row = db
+    .query('SELECT ssh_host, remote_cwd, updated_at FROM session_ssh WHERE session_id = ?')
+    .get(sessionId) as { ssh_host: string; remote_cwd: string | null; updated_at: number } | null
+  return row ? { sshHost: row.ssh_host, remoteCwd: row.remote_cwd, updatedAt: row.updated_at } : undefined
+}
+
+export function readAllSessionSSH(db: Database): Map<string, StoredSessionSSH> {
+  const rows = db
+    .query('SELECT session_id, ssh_host, remote_cwd, updated_at FROM session_ssh')
+    .all() as { session_id: string; ssh_host: string; remote_cwd: string | null; updated_at: number }[]
+  return new Map(
+    rows.map(r => [r.session_id, { sshHost: r.ssh_host, remoteCwd: r.remote_cwd, updatedAt: r.updated_at }]),
+  )
+}
+
+export function writeSessionSSH(
+  db: Database,
+  sessionId: string,
+  sshHost: string,
+  remoteCwd?: string | null,
+  now = Date.now(),
+): void {
+  db.run(
+    'INSERT OR REPLACE INTO session_ssh (session_id, ssh_host, remote_cwd, updated_at) VALUES (?, ?, ?, ?)',
+    [sessionId, sshHost, remoteCwd ?? null, now],
+  )
 }

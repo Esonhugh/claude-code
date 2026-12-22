@@ -1,7 +1,25 @@
 import type { Screen } from './background'
 import { type ModelOption, parseModels } from './protocol'
 
-export type CreatedSession = { session_id: string; work_dir: string }
+export type CreatedSession = { session_id: string; work_dir: string; ssh_host?: string }
+
+export type SSHHostOption = {
+  id: string
+  name: string
+  sshHost: string
+  source: 'settings' | 'ssh_config'
+  hostName?: string
+  user?: string
+  port?: number
+  identityFile?: string
+  startDirectory?: string
+}
+
+export type SSHHostsResponse = {
+  hosts: SSHHostOption[]
+  supported: boolean
+  unsupported_reason?: string
+}
 
 async function errorText(res: Response): Promise<string> {
   try {
@@ -31,6 +49,7 @@ export class NeedsTrustError extends Error {
 
 export async function createSession(body: {
   cwd?: string
+  ssh_host?: string
   resume?: string
   permission_mode?: string
   model?: string
@@ -60,6 +79,8 @@ async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
   return (await res.json()) as T
 }
 
+export const listSSHHosts = (signal?: AbortSignal) => getJson<SSHHostsResponse>('/api/ssh/hosts', signal)
+
 /** A session row of `GET /api/sidebar` (src/web/sidebar.ts). */
 export type HistoryItem = {
   id: string
@@ -67,6 +88,7 @@ export type HistoryItem = {
   /** Where `title` came from: a title, the last message, or neither (the session id). */
   label?: 'title' | 'message' | 'id'
   cwd?: string
+  sshHost?: string
   lastModified: number
   pinnedAt?: number
   unread?: boolean
@@ -152,6 +174,7 @@ export type TranscriptPage = {
   start: number
   total: number
   cwd?: string
+  ssh_host?: string
   title?: string
   rewindPoints?: string[]
   /** What the session last ran with (first page only), for a page that opens it while its process is gone. */
@@ -186,7 +209,7 @@ export const loadAgentIssuers = (sessionId: string, toolUseIds: string[]) =>
   )
 
 export const listRunning = () =>
-  getJson<{ id: string; work_dir: string; attached: boolean }[]>('/api/sessions')
+  getJson<{ id: string; work_dir: string; ssh_host?: string; attached: boolean }[]>('/api/sessions')
 
 export const getInfo = () =>
   getJson<{

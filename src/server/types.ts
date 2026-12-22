@@ -35,6 +35,7 @@ export type SessionInfo = {
   status: SessionState
   createdAt: number
   workDir: string
+  sshHost?: string
   process: ChildProcess | null
   sessionKey?: string
 }

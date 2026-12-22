@@ -1159,4 +1159,26 @@ describe('fork remote binary', () => {
     assert.match(source, /\[SSH\] session ready/)
     assert.match(source, /\[SSH\] control master stop/)
   })
+
+  it('forwards --resume and validated extraEnv variables in buildRemoteLaunchCommand (#1780)', () => {
+    const cmd = buildRemoteLaunchCommand({
+      remoteBinaryPath: '/home/ubuntu/.claude/remote/bin/claude-2.1.0-linux-x64',
+      remoteSocketPath: '/tmp/cc-ssh.sock',
+      sshRemoteToken: 'tok-abc',
+      cwd: '/home/ubuntu/app',
+      extraCliArgs: ['--resume', '11111111-1111-4111-8111-111111111111'],
+      extraEnv: {
+        CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1',
+        CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: '1',
+        ANTHROPIC_API_KEY: 'must-not-override-proxy',
+        'bad-key': 'ignored',
+      },
+      oauth: true,
+    })
+    assert.match(cmd, /--resume 11111111-1111-4111-8111-111111111111/)
+    assert.match(cmd, /CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS\\?=1/)
+    assert.match(cmd, /CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING\\?=1/)
+    assert.doesNotMatch(cmd, /must-not-override-proxy/)
+    assert.doesNotMatch(cmd, /bad-key/)
+  })
 })
