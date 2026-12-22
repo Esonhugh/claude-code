@@ -280,6 +280,33 @@ export function getApiKeyHelperSources(): string[] {
 }
 
 /**
+ * Check if settings have customHeadersHelper configured
+ */
+function hasCustomHeadersHelper(settings: SettingsJson | null): boolean {
+  return !!settings?.customHeadersHelper
+}
+
+/**
+ * Get which setting sources have customHeadersHelper configured.
+ * Returns an array of file paths that have customHeadersHelper.
+ */
+export function getCustomHeadersHelperSources(): string[] {
+  const sources: string[] = []
+
+  const projectSettings = getSettingsForSource('projectSettings')
+  if (hasCustomHeadersHelper(projectSettings)) {
+    sources.push('.claude/settings.json')
+  }
+
+  const localSettings = getSettingsForSource('localSettings')
+  if (hasCustomHeadersHelper(localSettings)) {
+    sources.push('.claude/settings.local.json')
+  }
+
+  return sources
+}
+
+/**
  * Check if settings have AWS commands configured
  */
 function hasAwsCommands(settings: SettingsJson | null): boolean {

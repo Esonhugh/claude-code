@@ -5,6 +5,7 @@ import {
 import {
   clearApiKeyHelperCache,
   clearAwsCredentialsCache,
+  clearCustomHeadersHelperCache,
   clearGcpCredentialsCache,
 } from '../utils/auth.js'
 import { getGlobalConfig, saveGlobalConfig } from '../utils/config.js'
@@ -211,6 +212,7 @@ export function onChangeAppState({
   if (newState.settings !== oldState.settings) {
     try {
       clearApiKeyHelperCache()
+      clearCustomHeadersHelperCache()
       clearAwsCredentialsCache()
       clearGcpCredentialsCache()
 

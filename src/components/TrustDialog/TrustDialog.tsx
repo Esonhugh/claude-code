@@ -23,6 +23,7 @@ import {
   getApiKeyHelperSources,
   getAwsCommandsSources,
   getBashPermissionSources,
+  getCustomHeadersHelperSources,
   getDangerousEnvVarsSources,
   formatListWithAnd,
   getGcpCommandsSources,
@@ -54,6 +55,9 @@ export function TrustDialog({ onDone, commands }: Props): React.ReactNode {
   // Check for apiKeyHelper which executes arbitrary commands
   const apiKeyHelperSources = getApiKeyHelperSources()
   const hasApiKeyHelper = apiKeyHelperSources.length > 0
+  // Check for customHeadersHelper which executes arbitrary commands
+  const customHeadersHelperSources = getCustomHeadersHelperSources()
+  const hasCustomHeadersHelper = customHeadersHelperSources.length > 0
   // Check for AWS commands which execute arbitrary commands
   const awsCommandsSources = getAwsCommandsSources()
   const hasAwsCommands = awsCommandsSources.length > 0
@@ -109,6 +113,7 @@ export function TrustDialog({ onDone, commands }: Props): React.ReactNode {
       hasHooks,
       hasBashExecution: hasAnyBashExecution,
       hasApiKeyHelper,
+      hasCustomHeadersHelper,
       hasAwsCommands,
       hasGcpCommands,
       hasOtelHeadersHelper,
@@ -119,6 +124,7 @@ export function TrustDialog({ onDone, commands }: Props): React.ReactNode {
     hasHooks,
     hasAnyBashExecution,
     hasApiKeyHelper,
+    hasCustomHeadersHelper,
     hasAwsCommands,
     hasGcpCommands,
     hasOtelHeadersHelper,
@@ -147,6 +153,7 @@ export function TrustDialog({ onDone, commands }: Props): React.ReactNode {
       hasHooks,
       hasBashExecution: hasAnyBashExecution,
       hasApiKeyHelper,
+      hasCustomHeadersHelper,
       hasAwsCommands,
       hasGcpCommands,
       hasOtelHeadersHelper,

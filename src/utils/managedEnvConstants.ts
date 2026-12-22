@@ -267,6 +267,7 @@ export const DANGEROUS_SHELL_SETTINGS = [
   'apiKeyHelper',
   'awsAuthRefresh',
   'awsCredentialExport',
+  'customHeadersHelper',
   'gcpAuthRefresh',
   'otelHeadersHelper',
   'statusLine',

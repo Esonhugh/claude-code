@@ -7,6 +7,9 @@ import {
   getAnthropicApiKey,
   getApiKeyFromApiKeyHelper,
   getClaudeAIOAuthTokens,
+  getConfiguredCustomHeadersHelper,
+  getCustomHeadersFromHelper,
+  getCustomHeadersFromHelperCached,
   getGeminiAuthInfo,
   getOpenAIApiKey,
   isClaudeAISubscriber,
@@ -117,38 +120,51 @@ export async function getAnthropicClient({
   const containerId = process.env.CLAUDE_CODE_CONTAINER_ID
   const remoteSessionId = process.env.CLAUDE_CODE_REMOTE_SESSION_ID
   const clientApp = process.env.CLAUDE_AGENT_SDK_CLIENT_APP
-  const customHeaders = getCustomHeaders()
+  const customHeaders = await resolveCustomHeaders(getIsNonInteractiveSession())
   const isClaudeAIOAuth =
     getAPIProvider() === 'firstParty' && isClaudeAISubscriber()
   const versions = getClientVersions()
-  const defaultHeaders: { [key: string]: string } = {
-    'x-app': 'cli',
-    'User-Agent': getUserAgent(isClaudeAIOAuth ? versions.ClaudeOAuthClientVersion : versions.ClaudeApiClientVersion),
-    // Anthropic SDK identity; third-party compat clients are not that SDK.
-    ...(getAPIProvider() !== 'openai' &&
-      getAPIProvider() !== 'gemini' && {
-        'X-Stainless-Package-Version': versions.ClaudeSDKVersion,
+  const defaultHeaders: { [key: string]: string } = mergeHeadersCaseInsensitive(
+    {
+      'x-app': 'cli',
+      'User-Agent': getUserAgent(
+        isClaudeAIOAuth
+          ? versions.ClaudeOAuthClientVersion
+          : versions.ClaudeApiClientVersion,
+      ),
+      // Anthropic SDK identity; third-party compat clients are not that SDK.
+      ...(getAPIProvider() !== 'openai' &&
+        getAPIProvider() !== 'gemini' && {
+          'X-Stainless-Package-Version': versions.ClaudeSDKVersion,
+        }),
+      'X-Claude-Code-Session-Id': getSessionId(),
+      ...(isClaudeAIOAuth && {
+        'X-Stainless-Lang': 'js',
+        'X-Stainless-Runtime': 'node',
+        'X-Stainless-Runtime-Version': 'v26.12.1',
+        'X-Stainless-Retry-Count': '0',
+        'X-Stainless-Timeout': '600',
       }),
-    'X-Claude-Code-Session-Id': getSessionId(),
-    ...(isClaudeAIOAuth && {
-      'X-Stainless-Lang': 'js',
-      'X-Stainless-Runtime': 'node',
-      'X-Stainless-Runtime-Version': 'v26.12.1',
-      'X-Stainless-Retry-Count': '0',
-      'X-Stainless-Timeout': '600',
-    }),
-    ...customHeaders,
-    ...(containerId ? { 'x-claude-remote-container-id': containerId } : {}),
-    ...(remoteSessionId
-      ? { 'x-claude-remote-session-id': remoteSessionId }
-      : {}),
-    // SDK consumers can identify their app/library for backend analytics
-    ...(clientApp ? { 'x-client-app': clientApp } : {}),
+    },
+    customHeaders,
+  )
+  if (containerId) {
+    defaultHeaders['x-claude-remote-container-id'] = containerId
+  }
+  if (remoteSessionId) {
+    defaultHeaders['x-claude-remote-session-id'] = remoteSessionId
+  }
+  // SDK consumers can identify their app/library for backend analytics
+  if (clientApp) {
+    defaultHeaders['x-client-app'] = clientApp
   }
 
+  const hasCustomAuthorization = Object.keys(customHeaders).some(
+    k => k.toLowerCase() === 'authorization',
+  )
   // Log API client configuration for HFI debugging
   logForDebugging(
-    `[API:request] Creating client, ANTHROPIC_CUSTOM_HEADERS present: ${!!process.env.ANTHROPIC_CUSTOM_HEADERS}, has Authorization header: ${!!customHeaders['Authorization']}`,
+    `[API:request] Creating client, ANTHROPIC_CUSTOM_HEADERS present: ${!!process.env.ANTHROPIC_CUSTOM_HEADERS}, customHeadersHelper present: ${!!getConfiguredCustomHeadersHelper()}, has Authorization header: ${hasCustomAuthorization}`,
   )
 
   // Add additional protection header if enabled via env var
@@ -417,7 +433,23 @@ async function configureApiKeyHeaders(
   }
 }
 
-export function getCustomHeaders(): Record<string, string> {
+function mergeHeadersCaseInsensitive(
+  base: Record<string, string>,
+  override: Record<string, string>,
+): Record<string, string> {
+  const merged: Record<string, string> = { ...base }
+  for (const [name, value] of Object.entries(override)) {
+    for (const existing of Object.keys(merged)) {
+      if (existing.toLowerCase() === name.toLowerCase()) {
+        delete merged[existing]
+      }
+    }
+    merged[name] = value
+  }
+  return merged
+}
+
+function parseStaticCustomHeaders(): Record<string, string> {
   const customHeaders: Record<string, string> = {}
   const customHeadersEnv = process.env.ANTHROPIC_CUSTOM_HEADERS
 
@@ -436,11 +468,36 @@ export function getCustomHeaders(): Record<string, string> {
     const name = headerString.slice(0, colonIdx).trim()
     const value = headerString.slice(colonIdx + 1).trim()
     if (name) {
+      for (const existing of Object.keys(customHeaders)) {
+        if (existing.toLowerCase() === name.toLowerCase()) {
+          delete customHeaders[existing]
+        }
+      }
       customHeaders[name] = value
     }
   }
 
   return customHeaders
+}
+
+export function getCustomHeaders(): Record<string, string> {
+  const staticHeaders = parseStaticCustomHeaders()
+  const cachedDynamic = getCustomHeadersFromHelperCached()
+  if (!cachedDynamic) return staticHeaders
+  return mergeHeadersCaseInsensitive(staticHeaders, cachedDynamic)
+}
+
+async function resolveCustomHeaders(
+  isNonInteractiveSession = getIsNonInteractiveSession(),
+): Promise<Record<string, string>> {
+  const staticHeaders = parseStaticCustomHeaders()
+  const dynamicHeaders = await getCustomHeadersFromHelper(
+    isNonInteractiveSession,
+  )
+  if (Object.keys(dynamicHeaders).length === 0) {
+    return staticHeaders
+  }
+  return mergeHeadersCaseInsensitive(staticHeaders, dynamicHeaders)
 }
 
 export const CLIENT_REQUEST_ID_HEADER = 'x-client-request-id'

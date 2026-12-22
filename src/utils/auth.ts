@@ -57,7 +57,10 @@ import {
   isRunningOnHomespace,
 } from './envUtils.js'
 import { errorMessage } from './errors.js'
-import { execSyncWithDefaults_DEPRECATED } from './execFileNoThrow.js'
+import {
+  execFileNoThrowWithCwd,
+  execSyncWithDefaults_DEPRECATED,
+} from './execFileNoThrow.js'
 import * as lockfile from './lockfile.js'
 import { logError } from './log.js'
 import { memoizeWithTTLAsync } from './memoize.js'
@@ -72,11 +75,17 @@ import {
   getUsername,
 } from './secureStorage/macOsKeychainHelpers.js'
 import {
+  isSettingSourceEnabled,
+  SETTING_SOURCES,
+  type SettingSource,
+} from './settings/constants.js'
+import {
   getSettings_DEPRECATED,
   getSettingsForSource,
 } from './settings/settings.js'
 import { sleep } from './sleep.js'
 import { jsonParse } from './slowOperations.js'
+import { subprocessEnv, withoutCredentialEnv } from './subprocessEnv.js'
 import { clearToolSchemaCache } from './toolSchemaCache.js'
 
 /** Default TTL for API key helper cache in milliseconds (5 minutes) */
@@ -368,6 +377,7 @@ export type SettingsAuthHelperName =
   | 'apiKeyHelper'
   | 'awsAuthRefresh'
   | 'awsCredentialExport'
+  | 'customHeadersHelper'
   | 'gcpAuthRefresh'
 
 export function getConfiguredSettingsAuthHelper(
@@ -375,6 +385,9 @@ export function getConfiguredSettingsAuthHelper(
 ): string | undefined {
   if (isEnvTruthy(process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST)) {
     return undefined
+  }
+  if (name === 'customHeadersHelper') {
+    return getConfiguredCustomHeadersHelper()
   }
   if (name === 'apiKeyHelper' && isBareMode()) {
     return getSettingsForSource('flagSettings')?.apiKeyHelper
@@ -620,6 +633,313 @@ export function prefetchApiKeyFromApiKeyHelperIfSafe(
     return
   }
   void getApiKeyFromApiKeyHelper(isNonInteractiveSession)
+}
+
+export type ResolvedCustomHeadersHelper = {
+  command: string
+  source: SettingSource
+}
+
+function isProjectOrLocalSettingSource(source: SettingSource): boolean {
+  return source === 'projectSettings' || source === 'localSettings'
+}
+
+/**
+ * Resolve the highest-precedence trusted customHeadersHelper command and its source.
+ *
+ * Security invariants:
+ * - In bare mode, only policySettings and flagSettings are consulted.
+ * - When policySettings sets allowManagedSettingsOnly, only policySettings is consulted.
+ * - Project/local settings (.claude/settings.json, .claude/settings.local.json)
+ *   are skipped until workspace trust has been accepted — including in -p / headless
+ *   runs — so an untrusted repository can neither execute a command nor shadow a
+ *   trusted userSettings helper.
+ */
+export function resolveConfiguredCustomHeadersHelper(options?: {
+  includeUntrustedProjectSources?: boolean
+}): ResolvedCustomHeadersHelper | null {
+  if (isEnvTruthy(process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST)) {
+    return null
+  }
+  const policy = getSettingsForSource('policySettings')
+  if (policy?.allowManagedSettingsOnly) {
+    const cmd = policy.customHeadersHelper?.trim()
+    return cmd ? { command: cmd, source: 'policySettings' } : null
+  }
+
+  const candidateSources: readonly SettingSource[] = isBareMode()
+    ? (['policySettings', 'flagSettings'] as const)
+    : ([...SETTING_SOURCES].reverse() as SettingSource[])
+  const hasTrust = checkHasTrustDialogAccepted()
+
+  for (const source of candidateSources) {
+    if (!isSettingSourceEnabled(source)) continue
+    const raw = getSettingsForSource(source)?.customHeadersHelper
+    const cmd = typeof raw === 'string' ? raw.trim() : ''
+    if (!cmd) continue
+    if (
+      !options?.includeUntrustedProjectSources &&
+      isProjectOrLocalSettingSource(source) &&
+      !hasTrust
+    ) {
+      continue
+    }
+    return { command: cmd, source }
+  }
+  return null
+}
+
+export function getConfiguredCustomHeadersHelper(): string | undefined {
+  return resolveConfiguredCustomHeadersHelper()?.command
+}
+
+export function isCustomHeadersHelperFromProjectOrLocalSettings(): boolean {
+  const raw = resolveConfiguredCustomHeadersHelper({
+    includeUntrustedProjectSources: true,
+  })
+  return raw !== null && isProjectOrLocalSettingSource(raw.source)
+}
+
+export function calculateCustomHeadersHelperTTL(): number {
+  const envTtl =
+    process.env.CLAUDE_CODE_CUSTOM_HEADERS_HELPER_TTL_MS ??
+    process.env.CLAUDE_CODE_API_KEY_HELPER_TTL_MS
+
+  if (envTtl !== undefined && envTtl !== '') {
+    const parsed = parseInt(envTtl, 10)
+    if (!Number.isNaN(parsed) && parsed >= 0) {
+      return parsed
+    }
+    logForDebugging(
+      `Invalid customHeadersHelper TTL env var value: ${envTtl}`,
+      { level: 'error' },
+    )
+  }
+
+  return DEFAULT_API_KEY_HELPER_TTL
+}
+
+let _customHeadersHelperCache: {
+  command: string
+  source: SettingSource
+  value: Record<string, string>
+  timestamp: number
+} | null = null
+let _customHeadersHelperInflight: Promise<Record<string, string>> | null = null
+let _customHeadersHelperEpoch = 0
+
+export async function getCustomHeadersFromHelper(
+  _isNonInteractiveSession = getIsNonInteractiveSession(),
+): Promise<Record<string, string>> {
+  const resolved = resolveConfiguredCustomHeadersHelper({
+    includeUntrustedProjectSources: true,
+  })
+  if (!resolved) {
+    return {}
+  }
+
+  if (
+    isProjectOrLocalSettingSource(resolved.source) &&
+    !checkHasTrustDialogAccepted()
+  ) {
+    const fallback = resolveConfiguredCustomHeadersHelper({
+      includeUntrustedProjectSources: false,
+    })
+    if (!fallback) {
+      logForDebugging(
+        'customHeadersHelper skipped: workspace trust is not accepted for this folder',
+        { level: 'warn' },
+      )
+      return {}
+    }
+    return _getOrRunCustomHeadersHelper(fallback)
+  }
+
+  return _getOrRunCustomHeadersHelper(resolved)
+}
+
+async function _getOrRunCustomHeadersHelper(
+  resolved: ResolvedCustomHeadersHelper,
+): Promise<Record<string, string>> {
+  const ttl = calculateCustomHeadersHelperTTL()
+  if (
+    _customHeadersHelperCache &&
+    (_customHeadersHelperCache.command !== resolved.command ||
+      _customHeadersHelperCache.source !== resolved.source)
+  ) {
+    _customHeadersHelperCache = null
+  }
+
+  if (ttl > 0 && _customHeadersHelperCache) {
+    if (Date.now() - _customHeadersHelperCache.timestamp < ttl) {
+      return { ..._customHeadersHelperCache.value }
+    }
+    // SWR background refresh for short-lived headers
+    if (!_customHeadersHelperInflight) {
+      _customHeadersHelperInflight = _runAndCacheCustomHeadersHelper(
+        resolved,
+        false,
+        _customHeadersHelperEpoch,
+      )
+    }
+    return { ..._customHeadersHelperCache.value }
+  }
+
+  if (_customHeadersHelperInflight) {
+    return { ...(await _customHeadersHelperInflight) }
+  }
+  _customHeadersHelperInflight = _runAndCacheCustomHeadersHelper(
+    resolved,
+    true,
+    _customHeadersHelperEpoch,
+  )
+  return { ...(await _customHeadersHelperInflight) }
+}
+
+async function _runAndCacheCustomHeadersHelper(
+  resolved: ResolvedCustomHeadersHelper,
+  isCold: boolean,
+  epoch: number,
+): Promise<Record<string, string>> {
+  try {
+    const headers = await _executeCustomHeadersHelper(resolved)
+    if (epoch !== _customHeadersHelperEpoch) return headers
+    _customHeadersHelperCache = {
+      command: resolved.command,
+      source: resolved.source,
+      value: headers,
+      timestamp: Date.now(),
+    }
+    return headers
+  } catch (e) {
+    if (epoch !== _customHeadersHelperEpoch) return {}
+    const detail = errorMessage(e)
+    // biome-ignore lint/suspicious/noConsole: user-configured script failed; must be visible without --debug
+    console.error(chalk.red(`customHeadersHelper failed: ${detail}`))
+    logForDebugging(
+      `Error getting HTTP headers from customHeadersHelper: ${detail}`,
+      { level: 'error' },
+    )
+    if (!isCold && _customHeadersHelperCache) {
+      _customHeadersHelperCache = {
+        ..._customHeadersHelperCache,
+        timestamp: Date.now(),
+      }
+      return _customHeadersHelperCache.value
+    }
+    return {}
+  } finally {
+    if (epoch === _customHeadersHelperEpoch) {
+      _customHeadersHelperInflight = null
+    }
+  }
+}
+
+async function _executeCustomHeadersHelper(
+  resolved: ResolvedCustomHeadersHelper,
+): Promise<Record<string, string>> {
+  const repoSupplied = isProjectOrLocalSettingSource(resolved.source)
+  if (repoSupplied && !checkHasTrustDialogAccepted()) {
+    const error = new Error(
+      `Security: customHeadersHelper executed before workspace trust is confirmed. If you see this message, post in ${MACRO.FEEDBACK_CHANNEL}.`,
+    )
+    logAntError('customHeadersHelper invoked before trust check', error)
+    logEvent('tengu_customHeadersHelper_missing_trust', {})
+    return {}
+  }
+
+  // Isolate repository/folder-supplied helpers from inherited credential env vars.
+  const baseEnv = subprocessEnv()
+  const helperEnv = repoSupplied ? withoutCredentialEnv(baseEnv) : baseEnv
+
+  const execResult = await execFileNoThrowWithCwd(resolved.command, [], {
+    shell: true,
+    timeout: 30_000,
+    env: helperEnv,
+    extendEnv: false,
+  })
+  if (execResult.code !== 0) {
+    const stderr = execResult.stderr?.trim()
+    const why = `exited ${execResult.code}`
+    throw new Error(stderr ? `${why}: ${stderr}` : why)
+  }
+  const stdout = execResult.stdout?.trim()
+  if (!stdout) {
+    throw new Error('did not return a valid value')
+  }
+
+  let parsed: unknown
+  try {
+    parsed = jsonParse(stdout)
+  } catch {
+    throw new Error(
+      'customHeadersHelper must return a JSON object with string key-value pairs',
+    )
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error(
+      'customHeadersHelper must return a JSON object with string key-value pairs',
+    )
+  }
+
+  const normalized: Record<string, string> = {}
+  for (const [rawKey, rawValue] of Object.entries(parsed)) {
+    if (typeof rawValue !== 'string') {
+      throw new Error(
+        `customHeadersHelper returned non-string value for key "${rawKey}": ${typeof rawValue}`,
+      )
+    }
+    const key = rawKey.trim()
+    if (!key || /[\r\n\0:\s]/.test(key) || /[\r\n\0]/.test(rawValue)) {
+      throw new Error(
+        `customHeadersHelper returned invalid HTTP header "${rawKey}"`,
+      )
+    }
+    for (const existing of Object.keys(normalized)) {
+      if (existing.toLowerCase() === key.toLowerCase()) {
+        delete normalized[existing]
+      }
+    }
+    normalized[key] = rawValue
+  }
+  return normalized
+}
+
+export function getCustomHeadersFromHelperCached(): Record<
+  string,
+  string
+> | null {
+  const resolved = resolveConfiguredCustomHeadersHelper({
+    includeUntrustedProjectSources: false,
+  })
+  if (!resolved || !_customHeadersHelperCache) {
+    return null
+  }
+  if (
+    _customHeadersHelperCache.command !== resolved.command ||
+    _customHeadersHelperCache.source !== resolved.source
+  ) {
+    return null
+  }
+  return { ..._customHeadersHelperCache.value }
+}
+
+export function clearCustomHeadersHelperCache(): void {
+  _customHeadersHelperEpoch++
+  _customHeadersHelperCache = null
+  _customHeadersHelperInflight = null
+}
+
+export function prefetchCustomHeadersFromHelperIfSafe(
+  isNonInteractiveSession = getIsNonInteractiveSession(),
+): void {
+  const resolved = resolveConfiguredCustomHeadersHelper({
+    includeUntrustedProjectSources: false,
+  })
+  if (!resolved) {
+    return
+  }
+  void getCustomHeadersFromHelper(isNonInteractiveSession)
 }
 
 /** Default STS credentials are one hour. We manually manage invalidation, so not too worried about this being accurate. */
