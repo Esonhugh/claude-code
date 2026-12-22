@@ -114,22 +114,28 @@ process.stdin.on('data', chunk => {
         (parsed.config?.mcpServers?.noargs as { args?: string[] })?.args,
       ).toEqual([])
 
-      // 4. connectToServer succeeds even if an unvalidated stdio config omits args at runtime
-      const unvalidatedConfig = {
-        type: 'stdio',
-        command: serverScript,
-        env: { MCP_PROTOCOL_NEGOTIATION: 'legacy' },
+      // 4. connectToServer succeeds end-to-end on the .mcpb config normalized by loadMcpbFile + resolvePluginMcpEnvironment
+      const normalizedMcpb = resolvePluginMcpEnvironment(
+        loaded.mcpConfig,
+        fakePlugin,
+      )
+      const mcpbRuntimeConfig: ScopedMcpServerConfig = {
+        ...normalizedMcpb,
+        env: {
+          ...('env' in normalizedMcpb ? normalizedMcpb.env : undefined),
+          MCP_PROTOCOL_NEGOTIATION: 'legacy',
+        },
         scope: 'dynamic',
-      } as unknown as ScopedMcpServerConfig
+      }
 
       const connection = await connectToServer(
-        'noargs-runtime-1760',
-        unvalidatedConfig,
+        'noargs-mcpb-1760',
+        mcpbRuntimeConfig,
       )
       try {
         expect(connection.type).toBe('connected')
       } finally {
-        await clearServerCache('noargs-runtime-1760', unvalidatedConfig)
+        await clearServerCache('noargs-mcpb-1760', mcpbRuntimeConfig)
       }
     } finally {
       await rm(root, { recursive: true, force: true })

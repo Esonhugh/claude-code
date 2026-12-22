@@ -1360,10 +1360,9 @@ export const connectToServer = memoize(
       } else if (serverRef.type === 'stdio' || !serverRef.type) {
         const finalCommand =
           process.env.CLAUDE_CODE_SHELL_PREFIX || serverRef.command
-        const rawArgs = Array.isArray(serverRef.args) ? serverRef.args : []
         const finalArgs = process.env.CLAUDE_CODE_SHELL_PREFIX
-          ? [[serverRef.command, ...rawArgs].join(' ')]
-          : [...rawArgs]
+          ? [[serverRef.command, ...serverRef.args].join(' ')]
+          : [...serverRef.args]
         transport = new InBandProbeStdioTransport({
           command: finalCommand,
           args: finalArgs,
