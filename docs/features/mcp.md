@@ -154,7 +154,10 @@ Location: /tmp/claude-0/mcpw/.mcp.json
 
 ## 调用工具时的结果与报错
 
-- **结果太大。** MCP 工具结果超过 token 上限（环境变量 `MAX_MCP_OUTPUT_TOKENS`，不设时默认 25000）时存到文件，模型拿到的是文件路径和读取方式。用 `count_tokens` 计数失败或返回空时，改按字符数估算，不再直接放行整段结果。结果只有一个 text 块时存成纯文本 `.txt`（`Format: Plain text`），提示里写字符数和行数，例如 `Error: result (5,000 characters across 1 line) exceeds maximum allowed tokens. Output has been saved to …`，行太长不能用 Read 的 offset / limit 分段时会说明改用按字符范围读取。
+- **结果太大与后台大结果落盘（`2.1.346`）。** MCP 工具结果超过 token 上限（环境变量 `MAX_MCP_OUTPUT_TOKENS`，不设时默认 25000）时存到文件，模型拿到的是文件路径和读取方式；后台 MCP 工具结果超过 50,000 字符时同样自动落盘（工具可通过 `anthropic/maxResultSizeChars` 提高阈值）。用 `count_tokens` 计数失败或返回空时，改按字符数估算，不再直接放行整段结果。结果只有一个 text 块时存成纯文本 `.txt`（`Format: Plain text`），提示里写字符数和行数，例如 `Error: result (5,000 characters across 1 line) exceeds maximum allowed tokens. Output has been saved to …`，行太长不能用 Read 的 offset / limit 分段时会说明改用按字符范围读取。
+- **单畸形工具隔离（`2.1.349`）。** 当 MCP server 中单个工具的 schema 畸形时，在第三方网关 / Bedrock / Vertex / Foundry / API Key 及新版 MCP 协议下仅忽略该坏工具，保留该 server 其余正常工具。
+- **MCP Server 事件订阅与 forks/subagents 中的 MCP Tasks（`2.1.347`–`2.1.352`）。** `Monitor` 工具支持订阅 MCP server 事件（兼容 `2025-11-25` `subscribeResource` 与 `2026-07-28` `subscriptions/listen`），桌面端会话（`CLAUDE_CODE_DESKTOP=1` / `claude web --stdio`）免除 30 分钟超时中断；主会话、子代理与 `fork` 可并发执行任务化 `tools/call`（支持 `AbortSignal` 取消），设置 `CLAUDE_CODE_DISABLE_MCP_TASKS=1` 可关闭长耗时 MCP Tasks。
+- **脱敏、待审批展示、token 吊销与清理（`2.1.346`–`2.1.352`）。** `claude mcp get` 将 `Authorization` 等敏感 header 与环境变量隐藏为 `[REDACTED]`；`/mcp` 列出项目 `.mcp.json` 中待审批或已拒绝的 server 及处理指引；`/logout` 与 `claude auth logout` 尝试吊销近期 MCP OAuth token 并警告无法吊销项；`.mcpb`/`.dxt` 清单省略 `args` 时允许正常启动；已彻底移除废弃的实验性 MCP XAA 登录。
 - **读不存在的资源。** `ReadMcpResourceTool` 读到不存在的 URI（server 返回 -32002 或 invalid params）时不再算工具错误，而是返回 `Resource not found: <uri> — it may have been deleted or the URI is stale. Re-run ListMcpResourcesTool to refresh.`。
 - **模型没见过 schema 的工具报错。** 工具按需加载（tool search）且这个工具的 input schema 还没发给模型时，工具返回错误后会在结果末尾附上它的 input schema；schema 超过 10,000 字符时只说明用 `ToolSearch` 的 `select:<工具名>` 加载后再调用。每个工具只附一次。
 - **刚出现的工具。** server 发出 `tools/list_changed` 后模型立刻调用新工具，会等这次工具列表刷新完成再找工具，不再报 `No such tool available`。这项修复针对 `-p` 模式，交互模式下工具列表的批量刷新没有改，也没有验证过。

@@ -86,9 +86,9 @@
 |  | [MCP 配置与认证](mcp.md) | 接入外部工具服务器（数据库、浏览器、内部 API 等）；配置错一条只跳过那一条，`/mcp` 查看状态、重连、登录；`claude web` 能显示 MCP Apps 界面 |
 |  | [Skills](skills.md) | 把一套做事步骤写进 SKILL.md，用 `/名字` 调用，或让 Claude 在合适时自动使用；`/skill-doctor` 找出从没用过却占提示的 skill |
 |  | [Channels](channels.md) | 让 Telegram、Discord 或你自己写的 MCP server 把消息推进正在运行的会话，还能在手机上远程批准工具调用 |
-|  | [Mods / Function Hooks](mods.md) | 用一个 JS/TS 文件改造 Claude 本身：加命令、拦截或改写工具调用、编译沙箱 Wasm、在界面上加状态条、侧边面板与被动 Backdrop SVG（作者声明与运行时核心契约均已对齐官方 2.1.329） |
+|  | [Mods / Function Hooks](mods.md) | 用一个 JS/TS 文件改造 Claude 本身：加命令、拦截或改写工具调用、编译沙箱 Wasm、在界面上加状态条、侧边面板与被动 Backdrop SVG（作者声明与运行时核心契约均已对齐官方 2.1.352，150 事件、CAS、`vcs.*` 多仓 `/diff`、`process.*` 与 `http.stream`/`model.stream`） |
 |  | [Mods 远程客户端（stream-json）](mods-sdk-client.md) | 给桌面 / IDE 等外部界面用的协议：通过 stream-json 让 Mod 把界面画到你自己的前端上，并把点击、输入传回来 |
-|  | [Agent SDK 与 stream-json 控制协议](agent-sdk.md) | 在自己的程序里调用 Claude：官方 Agent SDK（TS / Python）可直接驱动本 fork 的 CLI（`v2.1.300` 推荐锁定 TS `0.3.332` / Python `0.2.189`，内附版本对照表），用 `env` / `settings` / `plugins` 打开 fork 功能 |
+|  | [Agent SDK 与 stream-json 控制协议](agent-sdk.md) | 在自己的程序里调用 Claude：官方 Agent SDK（TS / Python）可直接驱动本 fork 的 CLI（`v2.1.301` 推荐锁定 TS `0.3.352` / Python `0.2.189`，内附版本对照表），用 `env` / `settings` / `plugins` 打开 fork 功能 |
 |  | [VS Code 插件](vscode-extension.md) | 让官方 VS Code 插件改用本 fork 运行：面板里的 `/status`、`/usage`、`/memory` 等对话框都能正常打开 |
 | 开发与发布 | [构建、发布与终端验收工具](build-and-release.md) | 给贡献者：怎么从源码构建出可运行的 binary、怎么和官方版本对照、发布流程做了什么 |
 
@@ -178,9 +178,9 @@ An [interactive scatter plot](https://claude.ai/artifact/5c7HFWBN11ZAVcFHConfbm)
 |  | [MCP configuration and auth](mcp.md) | Connect external tool servers (databases, browsers, internal APIs and more); one bad entry only skips that entry; `/mcp` shows status, reconnects and signs in; `claude web` shows MCP Apps UIs |
 |  | [Skills](skills.md) | Write a procedure into SKILL.md and call it with `/name`, or let Claude use it when it fits; `/skill-doctor` finds skills that take prompt space but are never used |
 |  | [Channels](channels.md) | Telegram, Discord or your own MCP server push messages into a running session, and you can approve tool calls remotely from your phone |
-|  | [Mods / Function Hooks](mods.md) | Reshape Claude itself with one JS/TS file: add commands, intercept or rewrite tool calls, compile sandboxed Wasm, and draw status bands, side panels and passive Backdrop SVGs (both author declarations and core runtime match official 2.1.329) |
+|  | [Mods / Function Hooks](mods.md) | Reshape Claude itself with one JS/TS file: add commands, intercept or rewrite tool calls, compile sandboxed Wasm, and draw status bands, side panels and passive Backdrop SVGs (both author declarations and core runtime match official 2.1.352 with 150 events, CAS, `vcs.*` multi-repo `/diff`, `process.*`, and `http.stream`/`model.stream`) |
 |  | [Mods remote client (stream-json)](mods-sdk-client.md) | A protocol for desktop, IDE and other outside front ends: over stream-json, Mods draw their UI in your own front end and get clicks and input back |
-|  | [Agent SDK and the stream-json control protocol](agent-sdk.md) | Call Claude from your own program: the official Agent SDK (TS / Python) drives this fork's CLI directly (for `v2.1.300`, pin TS `0.3.332` / Python `0.2.189`; version matrix inside), using `env` / `settings` / `plugins` to enable fork features |
+|  | [Agent SDK and the stream-json control protocol](agent-sdk.md) | Call Claude from your own program: the official Agent SDK (TS / Python) drives this fork's CLI directly (for `v2.1.301`, pin TS `0.3.352` / Python `0.2.189`; version matrix inside), using `env` / `settings` / `plugins` to enable fork features |
 |  | [VS Code extension](vscode-extension.md) | Run the official VS Code extension on this fork: `/status`, `/usage`, `/memory` and other dialogs in its panel open normally |
 | Development and release | [Build, release and terminal acceptance tools](build-and-release.md) | For contributors: how to build a working binary from source, compare it with the official build, and what the release pipeline does |
 
@@ -271,9 +271,9 @@ An [interactive scatter plot](https://claude.ai/artifact/5c7HFWBN11ZAVcFHConfbm)
 |  | [MCP 配置與認證](mcp.md) | 接入外部工具伺服器（資料庫、瀏覽器、內部 API 等）；配置錯一條只跳過那一條，`/mcp` 檢視狀態、重連、登入；`claude web` 能顯示 MCP Apps 介面 |
 |  | [Skills](skills.md) | 把一套做事步驟寫進 SKILL.md，用 `/名字` 呼叫，或讓 Claude 在合適時自動使用；`/skill-doctor` 找出從沒用過卻佔提示的 skill |
 |  | [Channels](channels.md) | 讓 Telegram、Discord 或你自己寫的 MCP server 把訊息推進正在執行的會話，還能在手機上遠端批准工具呼叫 |
-|  | [Mods / Function Hooks](mods.md) | 用一個 JS/TS 檔案改造 Claude 本身：加命令、攔截或改寫工具呼叫、編譯沙箱 Wasm、在介面上加狀態條、側邊面板與被動 Backdrop SVG（作者宣告與執行期核心契約均已對齊官方 2.1.329） |
+|  | [Mods / Function Hooks](mods.md) | 用一個 JS/TS 檔案改造 Claude 本身：加命令、攔截或改寫工具呼叫、編譯沙箱 Wasm、在介面上加狀態條、側邊面板與被動 Backdrop SVG（作者宣告與執行期核心契約均已對齊官方 2.1.352，150 事件、CAS、`vcs.*` 多倉 `/diff`、`process.*` 與 `http.stream`/`model.stream`） |
 |  | [Mods 遠端客戶端（stream-json）](mods-sdk-client.md) | 給桌面 / IDE 等外部介面用的協議：通過 stream-json 讓 Mod 把介面畫到你自己的前端上，並把點選、輸入傳回來 |
-|  | [Agent SDK 與 stream-json 控制協議](agent-sdk.md) | 在自己的程式裡呼叫 Claude：官方 Agent SDK（TS / Python）可直接驅動本 fork 的 CLI（`v2.1.300` 推薦鎖定 TS `0.3.332` / Python `0.2.189`，內附版本對照表），用 `env` / `settings` / `plugins` 開啟 fork 功能 |
+|  | [Agent SDK 與 stream-json 控制協議](agent-sdk.md) | 在自己的程式裡呼叫 Claude：官方 Agent SDK（TS / Python）可直接驅動本 fork 的 CLI（`v2.1.301` 推薦鎖定 TS `0.3.352` / Python `0.2.189`，內附版本對照表），用 `env` / `settings` / `plugins` 開啟 fork 功能 |
 |  | [VS Code 插件](vscode-extension.md) | 讓官方 VS Code 插件改用本 fork 執行：面板裡的 `/status`、`/usage`、`/memory` 等對話方塊都能正常開啟 |
 | 開發與釋出 | [構建、釋出與終端驗收工具](build-and-release.md) | 給貢獻者：怎麼從原始碼構建出可執行的 binary、怎麼和官方版本對照、釋出流程做了什麼 |
 

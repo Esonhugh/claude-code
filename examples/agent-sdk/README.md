@@ -1,9 +1,9 @@
 # Agent SDK examples
 
-Drive this fork with the official Claude Agent SDK and turn on fork-only features. Because `@esonhugh/claude-code` uses its own `2.1.2xx`/`2.1.300` release numbers (aligned with official CLI `2.1.329`–`2.1.332`), **pin the matching official SDK version** rather than installing unpinned `@latest` or `0.3.300` — see the version matrix in [docs/features/agent-sdk.md](../../docs/features/agent-sdk.md).
+Drive this fork with the official Claude Agent SDK and turn on fork-only features. Because `@esonhugh/claude-code` uses its own `2.1.2xx`/`2.1.30x` release numbers (`v2.1.301` aligns with official CLI `2.1.352`; `v2.1.300` aligns with `2.1.329`–`2.1.332`), **pin the matching official SDK version** rather than installing unpinned `@latest` or `0.3.301` — see the version matrix in [docs/features/agent-sdk.md](../../docs/features/agent-sdk.md).
 
 ```sh
-bun add --exact @anthropic-ai/claude-agent-sdk@0.3.332   # Python: pip install claude-agent-sdk==0.2.189
+bun add --exact @anthropic-ai/claude-agent-sdk@0.3.352   # Python: pip install claude-agent-sdk==0.2.189
 CLAUDE_FORK_BIN=/path/to/built-claude bun basic.mjs
 ```
 

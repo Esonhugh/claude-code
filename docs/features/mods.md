@@ -172,15 +172,18 @@ Claude 要跑 `rm -r`、`git reset --hard`、`git clean`、`git push --force` �
 | 能力 | 作用 |
 | --- | --- |
 | `$.command.register` | 注册斜杠命令 |
-| `$.state.get` / `set` | 存取本会话内的小数据（只在内存中：重载插件后保留，`/clear` 或重启后清空） |
-| `$.store.get` / `set` | 存取保存在磁盘上的数据（重启后保留） |
-| `$.ui.resolve` / `open` / `invalidate` | 拿界面组件、打开面板、请求重绘 |
-| `$.session.usage` / `cwd` | 会话用量、工作目录 |
-| `$.process.run` | 执行本地命令 |
-| `$.agent.spawn` | 启动子代理（受并发上限约束，额度不足返回 `{ deny }`） |
+| `$.state.get` / `set` | 存取本会话内的小数据（支持 `engine` 作用域与 `lasts: 'transcript'`；重载插件后保留，`/clear` 或重启后清空） |
+| `$.store.get` / `set` | 存取保存在磁盘上的数据（支持 `ifVersion` CAS 原子更新，重启后保留） |
+| `$.fs.copy` / `remove` / `rename` | 文件复制/删除/重命名与 `ifVersion` CAS 校验（`2.1.352`） |
+| `$.vcs.detect` / `diff` / `list` / `status` / `isolate` / `release` | 仓库检测、diff、工作树隔离与 `$.session.repo()` 联动，支撑 `/diff` 多仓 Tab 切换（`2.1.352`） |
+| `$.process.run` / `open` / `send` / `read` / `end` / `signal` / `close` | 执行本地命令或持有交互式子进程句柄（令牌租约、UTF-8/base64 读写、进程组信号与卸载自动清理，`2.1.352`） |
+| `$.http.stream` / `$.model.stream` | 流式 HTTP 与模型分片流（支持 `AbortSignal` 取消与 hook 单块回退，`2.1.352`） |
+| `$.ui.resolve` / `open` / `invalidate` / `render` | 拿界面组件、打开面板、请求重绘、跨插件组合渲染及 `ui.key` / `ui.offer` / `ui.tip`（全 30 个 `RenderComponent` 面板，`2.1.352`） |
+| `$.session.usage` / `cwd` / `repo` / `redact` / `waitUntil` | 会话用量、目录/仓库信息、凭据脱敏与后台 Promise 租约等待（含 `session.load` / `session.state`，`2.1.352`） |
+| `$.agent.spawn` | 启动子代理（受并发上限约束，默认 64 / 内存 ≤4 GB 为 32，额度不足返回 `{ deny }`） |
 | `$.tool.call` | 主动调用工具 |
 
-完整接口见官方 [Mods reference](https://code.claude.com/docs/en/plugins/mods/reference)；生成的 `.claude-plugin/types/` 是本构建实际支持的声明。
+完整接口见官方 [Mods reference](https://code.claude.com/docs/en/plugins/mods/reference)；生成的 `.claude-plugin/types/` 对齐官方 **`2.1.352`**（150 事件）并反映本构建实际支持的声明。
 
 ## 给 Mod 写测试
 

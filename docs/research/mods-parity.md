@@ -1,6 +1,15 @@
 # Mods 完整兼容清单
 
-本清单用于持续完成官方 Mods 对齐，当前尚未完成。它与 [mods-test.md](../../mods-test.md) 的逐轮证据一起维护；旧 [claude-mods.md](claude-mods.md) 保留当时的研究结论。
+本清单用于持续完成官方 Mods 对齐。它与 [mods-test.md](../../mods-test.md) 的逐轮证据一起维护；旧 [claude-mods.md](claude-mods.md) 保留当时的研究结论。
+
+## 2026-12-22 Mods 2.1.352 契约升级与运行时扩展（#1763 / PR #1785、PR #1794）
+
+- **声明基线升级**：`src/services/mods/declarations.ts` 活跃作者声明已从 `assets/mods-2.1.329.d.ts.txt`（128 事件）升级至 `assets/mods-2.1.352.d.ts.txt`（150 事件、767 导出、全 30 个 `RenderComponent` 面板），并同步更新全套声明契约单测（含 `declarationsResults.test.ts`、`declarationsSessionEvents.test.ts`、`uiVoid289.types.test.ts`、`uiInvalidate289.types.test.ts`、`uiInvalidateEventTypes289.test.ts`、`uiNotifications.types.test.ts`）。
+- **新增运行时能力**：
+  - `fs.copy` / `fs.remove` / `fs.rename` + `ifVersion` CAS、`store` CAS 与 `state` `engine` / `lasts: 'transcript'`（PR #1785）；
+  - `vcs.detect` / `vcs.diff` / `vcs.list` / `vcs.status` / `vcs.isolate` / `vcs.release`（`src/services/mods/vcs.ts`）、`$.session.repo()` 与多仓 `/diff` Tab 切换（`DiffController` / `DiffView`）（PR #1794）；
+  - 交互式子进程句柄 `process.open` / `send` / `read` / `end` / `signal` / `close`、`http.stream` / `model.stream`、`session.redact` / `waitUntil` / `load` / `state`、`ui.key`（含 `{ plugin: '*' }`）/ `ui.offer` / `ui.tip` 与跨插件 `$.ui.render`（PR #1794）。
+- **继续保持的设计红线（`docs/design/official-divergences.md`）**：不引入运行时内嵌 `tsc`、不引入桌面端专有 GPU `Shader`（保持 `<Svg>` 回退）、不引入回合中 `role: "system"`（保持 `role: "user"` `<system-reminder>`）、不引入默认 1P 遥测与 `anthropic-plugin-directory`。
 
 ## 2026-12-14 Web/Desktop 显示对齐与官方插件市场兼容性核验
 

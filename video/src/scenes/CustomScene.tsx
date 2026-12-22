@@ -247,7 +247,7 @@ const ModsCustomShot: React.FC = () => {
           <div>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
               <span style={{ fontSize: 32, fontWeight: 900, color: theme.purple }}>Mods 进程内改造</span>
-              <span style={{ fontFamily: theme.mono, fontSize: 18, color: theme.purple }}>2.1.329 · 94 APIs</span>
+              <span style={{ fontFamily: theme.mono, fontSize: 18, color: theme.purple }}>2.1.352 · 150 Events</span>
             </div>
             <div style={{ marginTop: 10, fontSize: 23, color: theme.text }}>
               单文件 TS/JS 挂入运行时，CLI 与 Web 同步渲染
@@ -370,7 +370,7 @@ const ModsCustomShot: React.FC = () => {
           </Interactive.Div>
         </div>
       </div>
-      <Caption label="一个 TS 文件挂入运行时：加命令、画侧栏、挂起危险调用" badge="Mods 2.1.329 · 94 APIs" at={18} />
+      <Caption label="一个 TS 文件挂入运行时：加命令、画侧栏、挂起危险调用" badge="Mods 2.1.352 · 150 Events" at={18} />
     </AbsoluteFill>
   );
 };

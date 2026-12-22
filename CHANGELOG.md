@@ -9,11 +9,54 @@
 - `变更内容` 按 `#### 新功能` / `#### 变更与对齐` / `#### 修复` / `#### 文档与工具` 分组，每条 release note 独立成行并以 `- ` 开头。
 - `## 2.1.88 base` 固定放在文件末尾作为基线；`bun run check:changelog` 为格式与版本一致性的可执行门禁。
 
+## 2026-12-22 - v2.1.301 - 官方 2.1.333–2.1.352 全面对齐（权限/沙箱/Hooks/插件/MCP/网关/Mods 150 事件）、Web/桌面端 Context Inspector 与 SSH/Auto Mode 升级
+
+### 版本状态
+
+- 发布候选：`dev` 合并到 `master` 后打 tag `v2.1.301`。完整闭环官方 Claude Code `2.1.333`–`2.1.352` 增量特性与修复对齐追踪（Issue #1747 及其全部子单 #1755–#1763），同时汇总 `v2.1.300` 之后合入的 Web/桌面端可视化 Context Inspector、内置浏览器、长会话性能优化、SSH Host 与 Gemini SSH 隧道、OpenAI API Key Auto Mode 及 Effort 同步修复（PR #1750、#1753–#1754、#1764–#1767、#1769、#1774–#1775、#1777–#1779、#1781–#1787、#1789–#1791、#1793–#1794）；`Makefile`、`README.md`、`site/build.ts` 与 Wiki（`docs/features/`）同步至 `2.1.301`，`package.json` 保持 `0.0.0-dev`。
+
+### 关联提交
+
+- 核心 PR / Issue（`v2.1.300..dev`）：#1750 Gemini 并行 fork 子代理保留完整回合内容与 `thoughtSignature`；#1752/#1753 `web/dist/assets.json` Brotli 预压缩（13.75 MiB → 4.08 MiB）；#1749/#1754 Web/桌面端可视化 Context Inspector 与宽屏看板；#1755/#1764 整包 `tool_use.input` 网关流式兼容、`2.1.352` 客户端版本与定价、`CLAUDE_CODE_WEB_SEARCH_MODEL`、配置备份恢复与并发上限提升；#1756/#1765 MCP 单参数级 `deny`/`ask` 规则、Bash `xargs`/超长 heredoc 修复与 `webFetchAllowRulesSkipAsk`；#1757/#1766 沙箱 `allowLocalPorts`、`allowNewRepositories`、`credentials.preset` 与 Monitor/Node 代理；#1758/#1767 顶层 `Interrupt` Hook、输入字段扩充与边界修复；#1768/#1769 Web 结构化表格渲染 `/list-agents` 与本地斜杠命令；#1770–#1773/#1774 Web/桌面端媒体预览、图片缩放拖拽、终端输入修复与内置浏览器；#1775 Windows Desktop E2E 8.3 短路径与 ConPTY 修复；#1777 Web 工作区缓存失效与实时性修复；#1776/#1778 Web/桌面端长会话卡顿、流式重复解析与 DOM/内存优化；#1762/#1779 多次 Compaction Transcript 膨胀、Workflow 断点续跑/单 Agent 停止与 `-p` thinking 结尾修复；#1780/#1781 Web/桌面端支持选择 `~/.ssh/config` Host 启动 `claude ssh` 会话；#1761/#1782/#1786 自定义网关 `--resume` 保留 `thinking`、首包空闲超时、403 区分、OTEL 费用/休眠准确性与 `customHeadersHelper` 动态请求头；#1760/#1783/#1791 MCP 后台大结果落盘、单畸形工具隔离、敏感脱敏、移除废弃 XAA、MCP Server 事件订阅与 forks/subagents MCP Tasks；#1759/#1784/#1787 `/plugin install` 直接 Git URL 安装与会话热加载、`.trash` 保护、`pluginRedirects`、`validate`/`list --json`/清理告警与 64KB frontmatter 上限；#1763/#1785/#1794 Mods `2.1.329 → 2.1.352` 完整契约升级（128 → 150 事件、CAS、`vcs.*` 多仓 `/diff`、`process.*` 交互句柄、`http.stream`/`model.stream`）；#1788/#1789 Web/桌面端 Effort 传播、`none` 档位、切模型同步与 StartPage 对齐；#1790 SSH Auth Proxy 支持 Gemini Provider 模式；#1792/#1793 OpenAI API Key / 兼容网关启用 Auto Mode 与 Web/桌面端不支持模型门禁。
+
+### 变更内容
+
+#### 新功能
+
+- **Web 与桌面端可视化 Context Inspector、内置浏览器与 SSH Host 选择（#1754、#1769、#1774、#1781）**：新增可视化上下文用量拆解与宽屏看板面板（按类别/记忆/工具可视化占用）；新增桌面/Web 内置浏览器与图片缩放平移预览；`/list-agents` 及本地斜杠命令输出改为结构化表格；开始页支持直接选择 `~/.ssh/config` 主机启动 `claude ssh` 远端会话。
+- **SSH Auth Proxy 支持 Google Gemini Provider 模式（#1790）**：`claude ssh`、Web 与 Electron 桌面端 SSH 会话支持 `CLAUDE_CODE_USE_GEMINI=1`，通过 `CLAUDE_CODE_GEMINI_UNIX_SOCKET` 本地隧道转发 `generateContent` / `streamGenerateContent` / `countTokens` / `cachedContents` 并剥离/注入 `x-goog-api-key`，本地凭据不离开本机。
+- **OpenAI API Key / 兼容网关启用 Auto Mode 与 Web/桌面端模型门禁（#1793）**：放开 `CLAUDE_CODE_USE_OPENAI=1` 下 API Key 与兼容网关使用标准 Auto Mode（支持 `--permission-mode auto` / `defaultMode: 'auto'`，优先解析 `CLAUDE_CODE_AUTO_MODE_MODEL` 或当前主模型并保持 fail-closed，与 ChatGPT OAuth 的「Approve for me」区分）；`getModelInfos()` 显式输出 `supportsAutoMode`，Web/桌面端自动隐藏不支持 Auto Mode 模型的 `auto` 选项与 `Shift+Tab` 轮换。
+- **网关动态请求头 `customHeadersHelper` 与配置自愈（#1764、#1786）**：新增 `customHeadersHelper` 设置（支持外部脚本动态签发短效 HTTP Headers、TTL/SWR 与 401 重试自动刷新、严格 Workspace Trust 门禁与仓库级子进程凭据环境剥离及 CRLF 防护）；支持 `CLAUDE_CODE_WEB_SEARCH_MODEL` 独立搜索模型与 `CLAUDE_CODE_RESTORE_CONFIG_FROM_BACKUP` 损坏配置自动从备份恢复。
+- **权限、沙箱与 Hooks 对齐官方 `2.1.335`–`2.1.352`（#1765、#1766、#1767）**：新增 MCP 工具单参数级 `deny`/`ask` 通配规则（如 `mcp__github__create_pull_request(repo:acme*)`）与托管 `permissions.webFetchAllowRulesSkipAsk`；新增 macOS `sandbox.network.allowLocalPorts`、`sandbox.allowNewRepositories`、凭据保护预设 `sandbox.credentials.preset`、托管 `sandbox.allowManagedExcludedCommandsOnly` 及沙箱内 `Monitor` 复用 Bash 自动放行与 `NODE_USE_ENV_PROXY=1` 重试提示；新增顶层 `Interrupt` Hook 事件、`UserPromptSubmit` `attachments`、Tool/Permission/Stop `model` 与 `context_window.context_window_size` 及 MCP `built_in` 字段。
+- **插件与 MCP 全链路升级至 `2.1.352`（#1783、#1784、#1787、#1791）**：TUI `/plugin install <git-url | owner/repo>` 支持一步安装并在已打开会话自动热加载；Marketplace 更新自动备份本地未推送改动至 `~/.claude/plugins/.trash` 并在依赖安装失败时回退；新增托管 `pluginRedirects` 平滑迁移、`plugin validate` `Runs:` 列表与 `bin/` 降为 note、`plugin list --json` `requiredByOrganization` 与 `.mcpb` `${user_config.*}` 占位符、卸载/清理告警与 64KB frontmatter 上限；MCP 新增后台超大结果（>50,000 字符 / `anthropic/maxResultSizeChars`）自动落盘、单畸形工具隔离、MCP Server 事件订阅（桌面端免 30 分钟超时）以及 forks/subagents 中的并发 MCP Tasks 与 `CLAUDE_CODE_DISABLE_MCP_TASKS=1`。
+- **Mods `2.1.329 → 2.1.352` 声明与运行时契约升级（#1785、#1794）**：活跃声明基线升级至 `assets/mods-2.1.352.d.ts.txt`（128 → 150 事件、全 30 个 `RenderComponent` 面板），补齐 `fs.copy/remove/rename` + `ifVersion` CAS、`store` CAS、`state` `engine`/`lasts: 'transcript'`、`vcs.*`（支撑 `/diff` 多仓 Tab 切换与 `$.session.repo()`）、交互式子进程句柄 `process.open/send/read/end/signal/close`、`http.stream`/`model.stream`、`session.redact/waitUntil/load/state`、`ui.key/offer/tip` 及跨插件 `$.ui.render`。
+
+#### 变更与对齐
+
+- **默认客户端版本、定价字段与并发上限对齐 `2.1.352`（#1764）**：`src/constants/clientVersions.ts` 默认客户端版本升级至 `2.1.352`；`modelPricing` 与网关 `pricing.overrides` 支持 `cacheWrite5m`、`cacheWrite1h` 与 Haiku 5.5 `longPrompt`；默认并发 Subagent 上限由 `20` 提升至 `64`（内存 ≤4 GB 时为 `32`）；数值型环境变量支持 `64k` 单位并忽略误填时长后缀，`--settings=~/...` 正确展开 `~`。
+- **清理已废弃的实验性 MCP XAA 登录与脱敏增强（#1783）**：移除 `CLAUDE_CODE_ENABLE_XAA`、`claude mcp xaa`、`--xaa`、`oauth.xaa`、`xaaIdp` 及 `src/services/mcp/xaa.ts`；`claude mcp get` 对敏感 header/环境变量脱敏为 `[REDACTED]`，`/mcp` 列出项目 `.mcp.json` 待审批/已拒绝 server，`/logout` 与 `claude auth logout` 尝试吊销近期 MCP OAuth token，`.mcpb`/`.dxt` 清单省略 `args` 时允许正常启动。
+- **Web 静态资源 Brotli 预压缩与长会话性能优化（#1753、#1778）**：`web/dist/assets.json` 改用 Brotli 预压缩，体积从 `13.75 MiB`（仅剩 181 bytes 余量）降至 `4.08 MiB`（预算 `6.00 MiB`）；优化 Web/桌面端单对话长时运行卡顿、流式 Markdown 重复解析、DOM 膨胀与关闭会话后的内存/存储回收。
+
+#### 修复
+
+- **网关流式兼容、非 Claude `thinking` 恢复与 OTEL 准确性修复（#1764、#1782）**：修复兼容网关一次性整包发送 `tool_use.input` 时工具参数丢失报错；修复非 Claude 自定义模型网关 `--resume` 丢失历史 `thinking` 块导致 HTTP 400 及 `CLAUDE_CODE_EXTRA_BODY` 关闭 thinking 的兼容问题；自定义网关首包流式空闲超时收敛为 5 分钟并支持 `CLAUDE_STREAM_IDLE_TIMEOUT_MS`，区分代理/防火墙 403 与登录失效；修复 OTEL `api_request` 重试重复累加费用与系统休眠时长计入 active time。
+- **Compaction 膨胀、Workflow 断点续跑与 `-p` 输出修复（#1779）**：修复超长会话多次压缩导致的 Transcript 膨胀；支持 `/workflows` 按 `p` 断点续跑且跳过已完成节点、停止 workflow 中单个运行中 agent；修复 `claude -p` 回复以 `thinking` 块结尾时结果为空或残缺。
+- **Web/桌面端 Effort 传播与同步修复（#1789）**：`SettingsSchema` 顶层 `effortLevel` 补充 `'none'` 防止 `apply_flag_settings` 静默丢弃；修复 `set_model` 后 UI 漂移与 `flagSettings` 优先级低于启动 `cliEffort` 的问题；修复磁盘设置已一致时 `effortValue` 未同步、`/effort` 未刷新 UI/SQLite、StartPage 默认值与 `supportsEffort: false` 模型仍显示 effort 选项组的问题。
+- **权限、沙箱、Hooks 与多端交互修复（#1750、#1765–#1767、#1774–#1775、#1777）**：修复 Gemini 并行 fork 子代理丢失完整回合内容与 `thoughtSignature`；修复 `Bash(rm *)` 等规则经 `xargs` 间接放行及 >10,000 字符 heredoc/引号误拦截；修复 Linux 沙箱写入被遮蔽目录静默成功；修复托管 `PreToolUse` `updatedInput` 额外字段拒调、`SessionStart` `CLAUDE_ENV_FILE` 重复追加、`Stop` hook 无文本回合误传旧消息；修复 Web/桌面端媒体预览、终端输入、工作区缓存失效及 Windows Desktop E2E 8.3 短路径断言。
+
+#### 文档与工具
+
+- **Wiki、官网文档与宣传视频同步**：同步更新 `docs/features/`（自动发布至 GitHub Wiki）中的 `README.md`、`agent-sdk.md`、`auto-mode.md`、`build-and-release.md`、`client-version-numbers.md`、`desktop-app.md`、`gemini-provider.md`、`hooks.md`、`mcp.md`、`mods.md`、`permissions.md`、`plugins-marketplace.md`、`request-resilience.md`、`sandbox.md`、`ssh-remote.md`、`web-ui.md`、`web-ui-tour.md`，以及 `README.md`、`docs/research/mods-parity.md`、`examples/agent-sdk/README.md`、`site/build.ts` 与 `video/`（Remotion `v2.1.301` 合成与 `Mods 2.1.352` 文案）。
+
+### 测试覆盖
+
+- 全部 25 个合入 PR（#1750–#1794）均在合入前通过完整 GitHub Actions CI（`lint`、`linux-sandbox-tests`、`unit-tests (1/5..5/5)`、`web-e2e`、`windows-e2e`、`macos-e2e`、`official`）；`v2.1.301` 发布准备分支实测 `make release-check`（含 `check:changelog 2.1.301`、`test:changelog`、`check-readme-test-paths`、`build:web`、`tsc --noEmit`、`check-mods-control-types`、`lint`、`audit:missing`、`cli.js --version`/`--help` 与 `check-web-size`）、Wiki 构建（`scripts/build-wiki.mjs`）及官网构建（`site/build.ts`）均全部通过。
+
 ## 2026-12-18 - v2.1.300 - Web 与桌面端可编辑侧栏标签、交互式 PTY 终端、交互式问答卡片与官方 Mods / Marketplace 兼容对齐
 
 ### 版本状态
 
-- 发布候选：`dev` 合并到 `master` 后打 tag `v2.1.300`。汇总 `v2.1.299` 发布后合入的四平台 Electron 桌面安装包发布流水线、Web 与桌面端侧栏及终端重构、Mods 官方运行时与市场插件兼容对齐、交互修复及 Agent SDK 版本锁定文档（PR #1734–#1736、#1738–#1743、#1746，Issue #1733、#1737、#1744、#1745、#1747）；`Makefile`、`README.md`、`site/build.ts` 与构建文档同步至 `2.1.300`，`package.json` 保持 `0.0.0-dev`。
+- 已发布版本：`v2.1.300`。汇总 `v2.1.299` 发布后合入的四平台 Electron 桌面安装包发布流水线、Web 与桌面端侧栏及终端重构、Mods 官方运行时与市场插件兼容对齐、交互修复及 Agent SDK 版本锁定文档（PR #1734–#1736、#1738–#1743、#1746，Issue #1733、#1737、#1744、#1745、#1747）；`Makefile`、`README.md`、`site/build.ts` 与构建文档同步至 `2.1.300`，`package.json` 保持 `0.0.0-dev`。
 
 ### 关联提交
 
