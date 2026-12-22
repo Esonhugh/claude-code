@@ -381,6 +381,7 @@ export function ModeItems({
   t,
   mode,
   plan,
+  auto,
   onMode,
   close,
 }: {
@@ -388,12 +389,14 @@ export function ModeItems({
   mode: string
   /** Settings allow plan mode. */
   plan?: boolean
+  /** Selected model supports auto mode. */
+  auto?: boolean
   onMode: (mode: string) => void
   close: () => void
 }) {
   return (
     <>
-      {offeredModes(plan, mode).map(m => (
+      {offeredModes(plan, mode, auto).map(m => (
         <button
           type="button"
           role="menuitemradio"
@@ -1313,6 +1316,7 @@ export function ChatComposer({
   extra?: ReactNode
 }) {
   const { mode, model } = tools
+  const auto = (modelOption(model.model, model.models) ?? model.models.find(m => m.value === 'default'))?.supportsAutoMode !== false
   return (
     <InputBox
       {...box}
@@ -1323,10 +1327,10 @@ export function ChatComposer({
       apps={tools.apps}
       prompts={tools.prompts}
       history={tools.history}
-      onShiftTab={() => mode.onMode(nextMode(mode.mode, mode.plan))}
+      onShiftTab={() => mode.onMode(nextMode(mode.mode, mode.plan, auto))}
       crow={
         <>
-          <ModeButton t={box.t} mode={mode.mode} plan={mode.plan} onMode={mode.onMode} />
+          <ModeButton t={box.t} mode={mode.mode} plan={mode.plan} auto={auto} onMode={mode.onMode} />
           {extra}
           <FootMenu right label={box.t('model')} button={<span className="ml">{modelButtonLabel(model.model, model.effort, model.models, box.t)}</span>}>
             {close => <ModelMenu t={box.t} {...model} close={close} />}
@@ -1341,11 +1345,13 @@ export function ModeButton({
   t,
   mode,
   plan,
+  auto,
   onMode,
 }: {
   t: T
   mode: string
   plan?: boolean
+  auto?: boolean
   onMode: (mode: string) => void
 }) {
   const current = modeOf(mode)
@@ -1366,7 +1372,7 @@ export function ModeButton({
         </>
       }
     >
-      {close => <ModeItems t={t} mode={current.key} plan={plan} onMode={onMode} close={close} />}
+      {close => <ModeItems t={t} mode={current.key} plan={plan} auto={auto} onMode={onMode} close={close} />}
     </FootMenu>
   )
 }

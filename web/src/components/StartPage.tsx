@@ -6,6 +6,7 @@ import { tilde } from '../files'
 import type { ModelOption, SessionEnv } from '../protocol'
 import type { HistoryEntry, StartOptions } from '../store'
 import { InputBox, ModeItems, ModelMenu, modelButtonLabel } from './Composer'
+import { modelOption } from './Message'
 import { configSummary, ProfilesDialog, useProfiles } from './SessionConfig'
 import { canPickDirectory, Clawd, FootMenu, modeOf, nextMode, pickDirectory, type T } from './ui'
 
@@ -556,7 +557,10 @@ export function StartPage({
           commands={palette}
           skills={skills.map(x => x.name)}
           listFiles={options.temporary || options.sshHost ? undefined : listFiles}
-          onShiftTab={() => setOptions({ mode: nextMode(options.mode, env.planMode) })}
+          onShiftTab={() => {
+            const auto = (modelOption(options.model ?? 'default', models) ?? models.find(m => m.value === 'default'))?.supportsAutoMode !== false
+            setOptions({ mode: nextMode(options.mode, env.planMode, auto) })
+          }}
           history={options.temporary || options.sshHost || !cwd ? undefined : { cwd }}
         />
         {error && (
@@ -802,6 +806,7 @@ export function StartPage({
             {(() => {
               const currentMode = modeOf(options.mode)
               const modeTitle = t(currentMode.labelKey)
+              const auto = (modelOption(options.model ?? 'default', models) ?? models.find(m => m.value === 'default'))?.supportsAutoMode !== false
               return (
                 <FootMenu
                   menuClass="pop wl-pick wl-modes"
@@ -823,6 +828,7 @@ export function StartPage({
                       t={t}
                       mode={options.mode}
                       plan={env.planMode}
+                      auto={auto}
                       onMode={mode => setOptions({ mode })}
                       close={close}
                     />

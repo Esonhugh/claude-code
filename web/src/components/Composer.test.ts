@@ -29,6 +29,13 @@ describe('permission modes', () => {
     expect(nextMode('acceptEdits', true)).toBe('plan')
     expect(nextMode('bypassPermissions')).toBe('default')
   })
+
+  it('hides auto mode when the selected model does not support it unless already active', () => {
+    expect(offeredModes(false, undefined, false).map(m => m.key)).toEqual(['default', 'acceptEdits', 'bypassPermissions'])
+    expect(offeredModes(false, 'auto', false).map(m => m.key)).toContain('auto')
+    expect(nextMode('acceptEdits', false, false)).toBe('bypassPermissions')
+    expect(nextMode('plan', true, false)).toBe('bypassPermissions')
+  })
 })
 
 describe('modelButtonLabel', () => {

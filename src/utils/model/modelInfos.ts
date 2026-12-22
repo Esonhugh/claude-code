@@ -44,7 +44,7 @@ export function getModelInfos(): ModelInfo[] {
       }),
       ...(hasAdaptiveThinking && { supportsAdaptiveThinking: true }),
       ...(hasFastMode && { supportsFastMode: true }),
-      ...(hasAutoMode && { supportsAutoMode: true }),
+      supportsAutoMode: hasAutoMode,
       // Off maps to adaptive thinking on these models.
       supportsThinkingOff:
         !requiresAlwaysOnAdaptiveThinking(resolvedModel) &&

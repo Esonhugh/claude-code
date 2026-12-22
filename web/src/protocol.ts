@@ -184,6 +184,8 @@ export type ModelOption = {
   effortLevels?: string[]
   /** Context windows the picker offers, smallest first; the last is the model maximum. */
   contextWindowTiers?: number[]
+  /** False when the backend explicitly reports the model does not support auto mode. */
+  supportsAutoMode?: boolean
 }
 
 /** The SDK `ModelInfo` list (initialize `models`, `/api/models`) as the picker's options. */
@@ -202,6 +204,7 @@ export function parseModels(raw: unknown): ModelOption[] {
           contextWindowTiers: Array.isArray(m.contextWindowTiers)
             ? m.contextWindowTiers.filter(n => typeof n === 'number' && Number.isFinite(n))
             : undefined,
+          supportsAutoMode: m.supportsAutoMode === false ? false : undefined,
         }),
       }))
     : []
