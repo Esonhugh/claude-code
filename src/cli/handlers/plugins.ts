@@ -615,6 +615,9 @@ export async function pluginValidateHandler(
       const lines = listing ? formatPluginProvides(listing.provides) : []
       if (lines.length) log(['Provides:', '', ...lines.map(line => `  ${figures.pointer} ${line}`), ''].join('\n'))
       else if (!listing) log('Provides: not listed, as a file could not be read\n')
+      if (listing?.runsLines?.length) {
+        log(['Runs:', '', ...listing.runsLines.map(line => `  ${figures.pointer} ${line}`), ''].join('\n'))
+      }
       const hostLines = listing ? formatPluginHosts(listing.hosts) : []
       if (hostLines.length) log([...hostLines, ''].join('\n'))
     }
@@ -692,7 +695,20 @@ export async function pluginValidateHandler(
         manifest: components ? null : toJson(result),
         contents: [...(pluginResult && pluginResult !== result ? [pluginResult] : []), ...contentResults].map(toJson),
         provides: provides
-          ? { modules: provides.modules, hooks: provides.hooks, mcpServers: provides.mcpServers, lspServers: provides.lspServers, monitors: [], skills: provides.skills, commands: provides.commands, agents: provides.agents, outputStyles: provides.outputStyles, themes: [], workflows: [], bin: [] }
+          ? {
+              modules: provides.modules,
+              hooks: provides.hooks,
+              mcpServers: provides.mcpServers,
+              lspServers: provides.lspServers,
+              monitors: provides.monitors ?? [],
+              skills: provides.skills,
+              commands: provides.commands,
+              agents: provides.agents,
+              outputStyles: provides.outputStyles,
+              themes: [],
+              workflows: [],
+              bin: provides.bin ?? [],
+            }
           : null,
         hosts: listing?.hosts ?? null,
         advice: adviceItems,
@@ -896,6 +912,17 @@ export async function pluginListHandler(options: {
       : loadedPluginMap.get(pluginId)?.manifest.version
 
   if (options.json) {
+    const policyEnabledPlugins =
+      getSettingsForSource('policySettings')?.enabledPlugins
+    const isPluginRequiredByOrganization = (
+      pluginId: string,
+      scope?: string,
+    ): boolean => {
+      const policyVal = policyEnabledPlugins?.[pluginId]
+      if (policyVal === true || Array.isArray(policyVal)) return true
+      if (scope === 'managed' && policyVal !== false) return true
+      return false
+    }
     const plugins: Array<{
       id: string
       version: string
@@ -913,6 +940,7 @@ export async function pluginListHandler(options: {
       notes?: string[]
       noteDetails?: Array<{ type: string }>
       projectEnabled?: boolean
+      requiredByOrganization?: boolean
       hasUserConfig?: true
     }> = []
 
@@ -933,10 +961,11 @@ export async function pluginListHandler(options: {
         let mcpServers: Record<string, unknown> | undefined
 
         if (loadedPlugin) {
-          // Load MCP servers if not already cached
+          // Load MCP servers preserving ${user_config.*} placeholders on .mcpb/.dxt (2.1.352)
           const servers =
-            loadedPlugin.mcpServers ||
-            (await loadPluginMcpServers(loadedPlugin))
+            (await loadPluginMcpServers(loadedPlugin, [], {
+              preserveUserConfigPlaceholders: true,
+            })) || loadedPlugin.mcpServers
           if (servers && Object.keys(servers).length > 0) {
             mcpServers = servers
           }
@@ -961,6 +990,10 @@ export async function pluginListHandler(options: {
             getSettingsForSource('projectSettings')?.enabledPlugins?.[
               pluginId
             ] === true,
+          requiredByOrganization: isPluginRequiredByOrganization(
+            pluginId,
+            installation.scope,
+          ),
         })
       }
     }
@@ -971,6 +1004,9 @@ export async function pluginListHandler(options: {
         version: 'unknown',
         scope: 'user',
         enabled: p.enabled !== false,
+        ...(isPluginRequiredByOrganization(p.source)
+          ? { requiredByOrganization: true as const }
+          : {}),
         ...(Object.keys(p.manifest.userConfig ?? {}).length > 0 ? { hasUserConfig: true as const } : {}),
       })
     }
@@ -984,7 +1020,10 @@ export async function pluginListHandler(options: {
     // (pluginLoader.ts loadInlinePlugins), so e.source !== p.source when
     // a dev checkout dir like ~/code/my-fork/ has manifest name 'cool-plugin'.
     for (const p of inlinePlugins) {
-      const servers = p.mcpServers || (await loadPluginMcpServers(p))
+      const servers =
+        (await loadPluginMcpServers(p, [], {
+          preserveUserConfigPlaceholders: true,
+        })) || p.mcpServers
       const pLoadErrors = inlineLoadErrors.filter(
         e => e.source === p.source || ('plugin' in e && e.plugin === p.name),
       )
@@ -1413,7 +1452,7 @@ export async function marketplaceRemoveHandler(
 ): Promise<void> {
   if (options.cowork) setUseCoworkPlugins(true)
   try {
-    const { removedPluginIds } = await removeMarketplaceSource(name)
+    const { removedPluginIds, cleanupWarnings } = await removeMarketplaceSource(name)
     clearAllCaches()
 
     logEvent('tengu_marketplace_removed', {
@@ -1431,8 +1470,13 @@ export async function marketplaceRemoveHandler(
             'To use a plugin again, add the marketplace back and reinstall the plugin.',
           ]
         : []
+    const warnings = cleanupWarnings?.length ? cleanupWarnings : []
     cliOk(
-      [cliSuccess(`Successfully removed marketplace: ${name}`), ...uninstalled].join('\n'),
+      [
+        cliSuccess(`Successfully removed marketplace: ${name}`),
+        ...uninstalled,
+        ...warnings,
+      ].join('\n'),
     )
   } catch (error) {
     handleMarketplaceError(error, 'remove marketplace')

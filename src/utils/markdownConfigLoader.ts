@@ -13,8 +13,16 @@ import { logForDebugging } from './debug.js'
 import { getClaudeConfigHomeDir, isEnvTruthy } from './envUtils.js'
 import { isFsInaccessible } from './errors.js'
 import { normalizePathForComparison } from './file.js'
-import type { FrontmatterData } from './frontmatterParser.js'
-import { parseFrontmatter } from './frontmatterParser.js'
+import type {
+  FrontmatterData,
+  OversizedFrontmatterBucket,
+  OversizedFrontmatterKind,
+} from './frontmatterParser.js'
+import {
+  clearOversizedFrontmatterBucket,
+  parseFrontmatter,
+  recordOversizedFrontmatter,
+} from './frontmatterParser.js'
 import { findCanonicalGitRoot, findGitRoot } from './git.js'
 import { parseToolListFromCLI } from './permissions/permissionSetup.js'
 import { ripGrep } from './ripgrep.js'
@@ -296,11 +304,26 @@ export function getProjectDirsUpToHome(
  * @param cwd Current working directory for project directory traversal
  * @returns Array of parsed markdown files with metadata
  */
+const SUBDIR_OVERSIZED_TARGET: Partial<
+  Record<
+    ClaudeConfigDirectory,
+    { bucket: OversizedFrontmatterBucket; kind: OversizedFrontmatterKind }
+  >
+> = {
+  commands: { bucket: 'commands-dir', kind: 'command' },
+  agents: { bucket: 'agents-dir', kind: 'agent' },
+  skills: { bucket: 'skills-dir', kind: 'skill' },
+}
+
 export const loadMarkdownFilesForSubdir = memoize(
   async function (
     subdir: ClaudeConfigDirectory,
     cwd: string,
   ): Promise<MarkdownFile[]> {
+    const oversizedTarget = SUBDIR_OVERSIZED_TARGET[subdir]
+    if (oversizedTarget && subdir !== 'skills') {
+      clearOversizedFrontmatterBucket(oversizedTarget.bucket)
+    }
     const searchStartTime = Date.now()
     const userDir = join(getClaudeConfigHomeDir(), subdir)
     const managedDir = join(getManagedFilePath(), '.claude', subdir)
@@ -338,7 +361,7 @@ export const loadMarkdownFilesForSubdir = memoize(
 
     const [managedFiles, userFiles, projectFilesNested] = await Promise.all([
       // Always load managed (policy settings)
-      loadMarkdownFiles(managedDir).then(_ =>
+      loadMarkdownFiles(managedDir, oversizedTarget).then(_ =>
         _.map(file => ({
           ...file,
           baseDir: managedDir,
@@ -348,7 +371,7 @@ export const loadMarkdownFilesForSubdir = memoize(
       // Conditionally load user files
       isSettingSourceEnabled('userSettings') &&
       !(subdir === 'agents' && isRestrictedToPluginOnly('agents'))
-        ? loadMarkdownFiles(userDir).then(_ =>
+        ? loadMarkdownFiles(userDir, oversizedTarget).then(_ =>
             _.map(file => ({
               ...file,
               baseDir: userDir,
@@ -361,7 +384,7 @@ export const loadMarkdownFilesForSubdir = memoize(
       !(subdir === 'agents' && isRestrictedToPluginOnly('agents'))
         ? Promise.all(
             projectDirs.map(projectDir =>
-              loadMarkdownFiles(projectDir).then(_ =>
+              loadMarkdownFiles(projectDir, oversizedTarget).then(_ =>
                 _.map(file => ({
                   ...file,
                   baseDir: projectDir,
@@ -545,7 +568,13 @@ async function findMarkdownFilesNative(
  * @param dir Directory (eg. "~/.claude/commands")
  * @returns Array of parsed markdown files with metadata
  */
-async function loadMarkdownFiles(dir: string): Promise<
+async function loadMarkdownFiles(
+  dir: string,
+  oversizedTarget?: {
+    bucket: OversizedFrontmatterBucket
+    kind: OversizedFrontmatterKind
+  },
+): Promise<
   {
     filePath: string
     frontmatter: FrontmatterData
@@ -580,7 +609,21 @@ async function loadMarkdownFiles(dir: string): Promise<
     files.map(async filePath => {
       try {
         const rawContent = await readFile(filePath, { encoding: 'utf-8' })
-        const { frontmatter, content } = parseFrontmatter(rawContent, filePath)
+        const {
+          frontmatter,
+          content,
+          frontmatterTooLarge,
+          frontmatterBytes,
+        } = parseFrontmatter(rawContent, filePath)
+        if (frontmatterTooLarge && oversizedTarget) {
+          recordOversizedFrontmatter(
+            oversizedTarget.bucket,
+            filePath,
+            oversizedTarget.kind,
+            frontmatterBytes ?? 0,
+          )
+          return null
+        }
 
         return {
           filePath,

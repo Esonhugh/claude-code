@@ -59,9 +59,69 @@ export type FrontmatterData = {
   [key: string]: unknown
 }
 
+export const MAX_FRONTMATTER_BYTES = 64 * 1024
+
 export type ParsedMarkdown = {
   frontmatter: FrontmatterData
   content: string
+  frontmatterTooLarge?: boolean
+  frontmatterBytes?: number
+}
+
+export type OversizedFrontmatterKind = 'skill' | 'command' | 'agent'
+export type OversizedFrontmatterBucket =
+  | 'skills-dir'
+  | 'commands-dir'
+  | 'agents-dir'
+  | 'plugin-commands'
+  | 'plugin-skills'
+  | 'plugin-agents'
+
+export type OversizedFrontmatterEntry = {
+  filePath: string
+  kind: OversizedFrontmatterKind
+  bytes: number
+}
+
+const oversizedFrontmatterByBucket = new Map<
+  OversizedFrontmatterBucket,
+  Map<string, OversizedFrontmatterEntry>
+>()
+
+export function recordOversizedFrontmatter(
+  bucket: OversizedFrontmatterBucket,
+  filePath: string,
+  kind: OversizedFrontmatterKind,
+  bytes: number,
+): void {
+  let map = oversizedFrontmatterByBucket.get(bucket)
+  if (!map) {
+    map = new Map()
+    oversizedFrontmatterByBucket.set(bucket, map)
+  }
+  map.set(filePath, { filePath, kind, bytes })
+}
+
+export function clearOversizedFrontmatterBucket(
+  bucket?: OversizedFrontmatterBucket,
+): void {
+  if (bucket === undefined) {
+    oversizedFrontmatterByBucket.clear()
+    return
+  }
+  oversizedFrontmatterByBucket.delete(bucket)
+}
+
+export function getOversizedFrontmatterEntries(): OversizedFrontmatterEntry[] {
+  const deduped = new Map<string, OversizedFrontmatterEntry>()
+  for (const map of oversizedFrontmatterByBucket.values()) {
+    for (const [filePath, entry] of map.entries()) {
+      deduped.set(filePath, entry)
+    }
+  }
+  return [...deduped.values()].sort((a, b) =>
+    a.filePath.localeCompare(b.filePath),
+  )
 }
 
 // Characters that require quoting in YAML values (when unquoted)
@@ -144,6 +204,20 @@ export function parseFrontmatter(
 
   const frontmatterText = match[1] || ''
   const content = markdown.slice(match[0].length)
+  const frontmatterBytes = Buffer.byteLength(frontmatterText, 'utf8')
+  if (frontmatterBytes > MAX_FRONTMATTER_BYTES) {
+    const location = sourcePath ? ` in ${sourcePath}` : ''
+    logForDebugging(
+      `Refusing YAML frontmatter${location}: ${frontmatterBytes} bytes exceeds ${MAX_FRONTMATTER_BYTES} bytes`,
+      { level: 'warn' },
+    )
+    return {
+      frontmatter: {},
+      content,
+      frontmatterTooLarge: true,
+      frontmatterBytes,
+    }
+  }
 
   let frontmatter: FrontmatterData = {}
   try {

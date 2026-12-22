@@ -16,10 +16,12 @@ import { EFFORT_LEVELS, parseEffortValue } from '../effort.js'
 import {
   AUTO_COMPACT_WINDOW_MAX,
   AUTO_COMPACT_WINDOW_MIN,
+  clearOversizedFrontmatterBucket,
   coerceDescriptionToString,
   parseAutoCompactWindowFromFrontmatter,
   parseFrontmatter,
   parsePositiveIntFromFrontmatter,
+  recordOversizedFrontmatter,
 } from '../frontmatterParser.js'
 import { getFsImplementation, isDuplicatePath } from '../fsOperations.js'
 import {
@@ -80,10 +82,21 @@ async function loadAgentFromFile(
   }
   try {
     const content = await fs.readFile(filePath, { encoding: 'utf-8' })
-    const { frontmatter, content: markdownContent } = parseFrontmatter(
-      content,
-      filePath,
-    )
+    const {
+      frontmatter,
+      content: markdownContent,
+      frontmatterTooLarge,
+      frontmatterBytes,
+    } = parseFrontmatter(content, filePath)
+    if (frontmatterTooLarge) {
+      recordOversizedFrontmatter(
+        'plugin-agents',
+        filePath,
+        'agent',
+        frontmatterBytes ?? 0,
+      )
+      return null
+    }
 
     const baseAgentName =
       (frontmatter.name as string) || basename(filePath).replace(/\.md$/, '')
@@ -248,6 +261,7 @@ async function loadAgentFromFile(
 
 export const loadPluginAgents = memoize(
   async (): Promise<AgentDefinition[]> => {
+    clearOversizedFrontmatterBucket('plugin-agents')
     // Only load agents from enabled plugins
     const { enabled, errors } = await loadAllPluginsCacheOnly()
 
@@ -363,4 +377,5 @@ export const loadPluginAgents = memoize(
 
 export function clearPluginAgentCache(): void {
   loadPluginAgents.cache?.clear?.()
+  clearOversizedFrontmatterBucket('plugin-agents')
 }

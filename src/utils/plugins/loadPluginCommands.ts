@@ -18,12 +18,14 @@ import { EFFORT_LEVELS, parseEffortValue } from '../effort.js'
 import { isBareMode } from '../envUtils.js'
 import { isENOENT } from '../errors.js'
 import {
+  clearOversizedFrontmatterBucket,
   coerceDescriptionToString,
   type FrontmatterData,
   parseBooleanFrontmatter,
   parseOptionalBooleanFrontmatter,
   parseFrontmatter,
   parseShellFrontmatter,
+  recordOversizedFrontmatter,
 } from '../frontmatterParser.js'
 import { getFsImplementation, isDuplicatePath } from '../fsOperations.js'
 import {
@@ -121,10 +123,21 @@ async function collectMarkdownFiles(
     async fullPath => {
       if (isDuplicatePath(fs, fullPath, loadedPaths)) return
       const content = await fs.readFile(fullPath, { encoding: 'utf-8' })
-      const { frontmatter, content: markdownContent } = parseFrontmatter(
-        content,
-        fullPath,
-      )
+      const {
+        frontmatter,
+        content: markdownContent,
+        frontmatterTooLarge,
+        frontmatterBytes,
+      } = parseFrontmatter(content, fullPath)
+      if (frontmatterTooLarge) {
+        recordOversizedFrontmatter(
+          'plugin-commands',
+          fullPath,
+          'command',
+          frontmatterBytes ?? 0,
+        )
+        return
+      }
       files.push({
         filePath: fullPath,
         baseDir,
@@ -445,6 +458,7 @@ function hasSessionPlugins(): boolean {
 }
 
 export const getPluginCommands = memoize(async (): Promise<Command[]> => {
+  clearOversizedFrontmatterBucket('plugin-commands')
   // --bare: skip marketplace plugin auto-load. Explicit --plugin-dir,
   // --plugin-dir-no-mcp and --plugin-url still work (set by main.tsx).
   if (isBareMode() && !hasSessionPlugins()) {
@@ -541,8 +555,21 @@ export const getPluginCommands = memoize(async (): Promise<Command[]> => {
                 const content = await fs.readFile(commandPath, {
                   encoding: 'utf-8',
                 })
-                const { frontmatter, content: markdownContent } =
-                  parseFrontmatter(content, commandPath)
+                const {
+                  frontmatter,
+                  content: markdownContent,
+                  frontmatterTooLarge,
+                  frontmatterBytes,
+                } = parseFrontmatter(content, commandPath)
+                if (frontmatterTooLarge) {
+                  recordOversizedFrontmatter(
+                    'plugin-commands',
+                    commandPath,
+                    'command',
+                    frontmatterBytes ?? 0,
+                  )
+                  return []
+                }
 
                 // Check if there's metadata for this command (object-mapping format)
                 let commandName: string | undefined
@@ -645,13 +672,27 @@ export const getPluginCommands = memoize(async (): Promise<Command[]> => {
           // @ts-ignore - recovered code
           if (metadata.content && !metadata.source) {
             try {
+              const inlineSource = `<inline:${plugin.name}:${name}>`
               // Parse inline content for frontmatter
-              const { frontmatter, content: markdownContent } =
-                parseFrontmatter(
-                  // @ts-ignore - recovered code
-                  metadata.content,
-                  `<inline:${plugin.name}:${name}>`,
+              const {
+                frontmatter,
+                content: markdownContent,
+                frontmatterTooLarge,
+                frontmatterBytes,
+              } = parseFrontmatter(
+                // @ts-ignore - recovered code
+                metadata.content,
+                inlineSource,
+              )
+              if (frontmatterTooLarge) {
+                recordOversizedFrontmatter(
+                  'plugin-commands',
+                  inlineSource,
+                  'command',
+                  frontmatterBytes ?? 0,
                 )
+                continue
+              }
 
               // Apply metadata overrides to frontmatter
               const finalFrontmatter: FrontmatterData = {
@@ -721,6 +762,7 @@ export const getPluginCommands = memoize(async (): Promise<Command[]> => {
 
 export function clearPluginCommandCache(): void {
   getPluginCommands.cache?.clear?.()
+  clearOversizedFrontmatterBucket('plugin-commands')
 }
 
 /**
@@ -765,10 +807,21 @@ async function loadSkillsFromDirectory(
       return skills
     }
     try {
-      const { frontmatter, content: markdownContent } = parseFrontmatter(
-        directSkillContent,
-        directSkillPath,
-      )
+      const {
+        frontmatter,
+        content: markdownContent,
+        frontmatterTooLarge,
+        frontmatterBytes,
+      } = parseFrontmatter(directSkillContent, directSkillPath)
+      if (frontmatterTooLarge) {
+        recordOversizedFrontmatter(
+          'plugin-skills',
+          directSkillPath,
+          'skill',
+          frontmatterBytes ?? 0,
+        )
+        return skills
+      }
 
       const skillName = `${pluginName}:${basename(skillsPath)}`
 
@@ -848,10 +901,21 @@ async function loadSkillsFromDirectory(
       }
 
       try {
-        const { frontmatter, content: markdownContent } = parseFrontmatter(
-          content,
-          skillFilePath,
-        )
+        const {
+          frontmatter,
+          content: markdownContent,
+          frontmatterTooLarge,
+          frontmatterBytes,
+        } = parseFrontmatter(content, skillFilePath)
+        if (frontmatterTooLarge) {
+          recordOversizedFrontmatter(
+            'plugin-skills',
+            skillFilePath,
+            'skill',
+            frontmatterBytes ?? 0,
+          )
+          return
+        }
 
         const skillName = `${pluginName}:${entry.name}`
 
@@ -888,6 +952,7 @@ async function loadSkillsFromDirectory(
 }
 
 export const getPluginSkills = memoize(async (): Promise<Command[]> => {
+  clearOversizedFrontmatterBucket('plugin-skills')
   // --bare: same gate as getPluginCommands above — honor explicit
   // session plugins, skip marketplace auto-load.
   if (isBareMode() && !hasSessionPlugins()) {
@@ -995,4 +1060,5 @@ export const getPluginSkills = memoize(async (): Promise<Command[]> => {
 
 export function clearPluginSkillsCache(): void {
   getPluginSkills.cache?.clear?.()
+  clearOversizedFrontmatterBucket('plugin-skills')
 }

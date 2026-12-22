@@ -37,6 +37,7 @@ import {
 } from '../utils/envUtils.js'
 import { isENOENT, isFsInaccessible } from '../utils/errors.js'
 import {
+  clearOversizedFrontmatterBucket,
   coerceDescriptionToString,
   type FrontmatterData,
   type FrontmatterShell,
@@ -44,6 +45,7 @@ import {
   parseOptionalBooleanFrontmatter,
   parseFrontmatter,
   parseShellFrontmatter,
+  recordOversizedFrontmatter,
   splitPathInFrontmatter,
 } from '../utils/frontmatterParser.js'
 import { getFsImplementation } from '../utils/fsOperations.js'
@@ -487,10 +489,21 @@ async function loadSkillsFromSkillsDir(
           return null
         }
 
-        const { frontmatter, content: markdownContent } = parseFrontmatter(
-          content,
-          skillFilePath,
-        )
+        const {
+          frontmatter,
+          content: markdownContent,
+          frontmatterTooLarge,
+          frontmatterBytes,
+        } = parseFrontmatter(content, skillFilePath)
+        if (frontmatterTooLarge) {
+          recordOversizedFrontmatter(
+            'skills-dir',
+            skillFilePath,
+            'skill',
+            frontmatterBytes ?? 0,
+          )
+          return null
+        }
 
         const skillName = entry.name
         const parsed = parseSkillFrontmatterFields(
@@ -682,6 +695,7 @@ async function loadSkillsFromCommandsDir(
  */
 export const getSkillDirCommands = memoize(
   async (cwd: string): Promise<Command[]> => {
+    clearOversizedFrontmatterBucket('skills-dir')
     const userSkillsDir = join(getClaudeConfigHomeDir(), 'skills')
     const managedSkillsDir = join(getManagedFilePath(), '.claude', 'skills')
     const projectSkillsDirs = getProjectDirsUpToHome('skills', cwd)
@@ -858,6 +872,8 @@ export const getSkillDirCommands = memoize(
 export function clearSkillCaches() {
   getSkillDirCommands.cache?.clear?.()
   loadMarkdownFilesForSubdir.cache?.clear?.()
+  clearOversizedFrontmatterBucket('skills-dir')
+  clearOversizedFrontmatterBucket('commands-dir')
   conditionalSkills.clear()
   activatedConditionalSkillNames.clear()
 }
