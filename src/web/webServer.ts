@@ -1123,26 +1123,89 @@ export function startWebServer(
   // Each session's model, effort, context window and permission mode, kept once the session accepts them,
   // for a page that opens it again after its process is gone. Keyed by `<session id>:<request id>`.
   const sessionSettingRequests = new Map<string, Partial<Omit<SessionSettings, 'provider'>>>()
+  // Sessions that just ran `/effort ...` or `/model ...` so the next `get_settings` syncs applied values to SQLite.
+  const pendingCommandSync = new Map<string, { effort: boolean; model: boolean }>()
+  const getSettingsSyncRequests = new Map<string, { effort: boolean; model: boolean }>()
   // The provider each session's process started under (an account switch since does not change it).
   const sessionProviders = new Map<string, string>()
   const saveSessionSettings = (sessionId: string, patch: Partial<Omit<SessionSettings, 'provider'>>) =>
     patchSessionSettings(db(), sessionId, sessionProviders.get(sessionId) ?? getAPIProvider(), patch)
+  const extractUserText = (msg: Record<string, unknown> | undefined): string => {
+    const content = (msg?.message as { content?: unknown } | undefined)?.content
+    if (typeof content === 'string') return content
+    if (!Array.isArray(content)) return ''
+    return (content as { type?: unknown; text?: unknown }[])
+      .flatMap(block => (block?.type === 'text' && typeof block.text === 'string' ? [block.text] : []))
+      .join('\n')
+  }
   const watchSessionSettings = (sessionId: string, line: string, from: 'child' | 'client') => {
+    if (from === 'client' && line.includes('"type":"user"') && (line.includes('/effort') || line.includes('/model'))) {
+      const text = extractUserText(parseLine(line)).trim()
+      if (/^\/effort(?:\s+\S|$)/.test(text)) {
+        const cur = pendingCommandSync.get(sessionId)
+        pendingCommandSync.set(sessionId, { effort: true, model: cur?.model ?? false })
+      } else if (/^\/model\s+\S/.test(text)) {
+        pendingCommandSync.set(sessionId, { effort: true, model: true })
+      }
+      return
+    }
     if (!line.includes('"control_')) return
     if (from === 'child') {
-      if (!sessionSettingRequests.size || !line.includes('"type":"control_response"')) return
-      const response = parseLine(line)?.response as { request_id?: unknown; subtype?: unknown } | undefined
+      if ((!sessionSettingRequests.size && !getSettingsSyncRequests.size) || !line.includes('"type":"control_response"')) return
+      const response = parseLine(line)?.response as {
+        request_id?: unknown
+        subtype?: unknown
+        response?: { applied?: { model?: unknown; effort?: unknown } }
+      } | undefined
       const key = `${sessionId}:${String(response?.request_id)}`
       const patch = sessionSettingRequests.get(key)
-      if (!patch) return
-      sessionSettingRequests.delete(key)
-      if (response!.subtype === 'success') saveSessionSettings(sessionId, patch)
+      if (patch) {
+        sessionSettingRequests.delete(key)
+        if (response!.subtype === 'success') saveSessionSettings(sessionId, patch)
+        return
+      }
+      const sync = getSettingsSyncRequests.get(key)
+      if (sync) {
+        getSettingsSyncRequests.delete(key)
+        if (response?.subtype !== 'success') return
+        const applied = response.response?.applied
+        if (!applied) return
+        const effortPatch =
+          sync.effort && applied.effort === null
+            ? { effort: null }
+            : sync.effort && typeof applied.effort === 'string' && EFFORT.test(applied.effort)
+              ? { effort: applied.effort }
+              : {}
+        const modelPatch =
+          sync.model && typeof applied.model === 'string' && MODEL.test(applied.model)
+            ? { model: applied.model }
+            : {}
+        const combined = { ...modelPatch, ...effortPatch }
+        if (Object.keys(combined).length) {
+          saveSessionSettings(sessionId, combined)
+          const projectId = coordinators.get(sessionId)
+          if (projectId) {
+            projects().update(projectId, {
+              ...('model' in modelPatch && { coordinator_model: modelPatch.model }),
+              ...('effort' in effortPatch && { coordinator_effort: effortPatch.effort }),
+            })
+          }
+        }
+      }
       return
     }
     if (!line.includes('"type":"control_request"')) return
     const msg = parseLine(line)
     const request = (msg?.request ?? {}) as Record<string, unknown>
     if (typeof msg?.request_id !== 'string') return
+    if (request.subtype === 'get_settings') {
+      const sync = pendingCommandSync.get(sessionId)
+      if (sync) {
+        pendingCommandSync.delete(sessionId)
+        getSettingsSyncRequests.set(`${sessionId}:${msg.request_id}`, sync)
+      }
+      return
+    }
     let patch: Partial<Omit<SessionSettings, 'provider'>> | undefined
     if (request.subtype === 'set_model' && typeof request.model === 'string') {
       // A model switch also resets the effort to the new model's own.
@@ -1153,6 +1216,7 @@ export function startWebServer(
       const settings = (request.settings ?? {}) as { effortLevel?: unknown; autoCompactWindow?: unknown }
       patch = {
         ...(typeof settings.effortLevel === 'string' && EFFORT.test(settings.effortLevel) && { effort: settings.effortLevel }),
+        ...(settings.effortLevel === null && { effort: null }),
         ...(typeof settings.autoCompactWindow === 'number' && { context_window: settings.autoCompactWindow }),
         ...(settings.autoCompactWindow === 'auto' && { context_window: null }),
       }
@@ -1225,6 +1289,7 @@ export function startWebServer(
         const { effortLevel: effort, autoCompactWindow: window } = (request.settings ?? {}) as { effortLevel?: unknown; autoCompactWindow?: unknown }
         const patch = {
           ...(typeof effort === 'string' && EFFORT.test(effort) && { coordinator_effort: effort }),
+          ...(effort === null && { coordinator_effort: null }),
           ...(typeof window === 'number' && { coordinator_context_window: window }),
           ...(window === 'auto' && { coordinator_context_window: null }),
         }
@@ -1232,6 +1297,7 @@ export function startWebServer(
       }
     },
     exit(sessionId) {
+      pendingCommandSync.delete(sessionId)
       sessionProviders.delete(sessionId)
       sshSessionTokens.delete(sessionId)
       sshSeenUserUuids.delete(sessionId)

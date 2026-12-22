@@ -266,8 +266,8 @@ export function getStartupEffort(flag: unknown): EffortValue | undefined {
  */
 export function getEffortForModel(model: string | null): EffortValue | undefined {
   return (
-    cliEffort ??
     parseEffortValue(getSettingsForSource('flagSettings')?.effortLevel) ??
+    cliEffort ??
     getInitialEffortSetting(
       model === null ? getDefaultMainLoopModel() : parseUserSpecifiedModel(model),
     )

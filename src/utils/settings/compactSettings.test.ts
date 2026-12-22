@@ -51,12 +51,14 @@ describe('settings schema', () => {
     expect(description).toContain('Managed/policy files cannot be excluded')
   })
 
-  test('accepts minimal effort level', () => {
-    const result = SettingsSchema().safeParse({ effortLevel: 'minimal' })
+  test('accepts none and minimal effort levels', () => {
+    const minimal = SettingsSchema().safeParse({ effortLevel: 'minimal' })
+    expect(minimal.success).toBe(true)
+    if (minimal.success) expect(minimal.data.effortLevel).toBe('minimal')
 
-    expect(result.success).toBe(true)
-    if (!result.success) return
-    expect(result.data.effortLevel).toBe('minimal')
+    const none = SettingsSchema().safeParse({ effortLevel: 'none' })
+    expect(none.success).toBe(true)
+    if (none.success) expect(none.data.effortLevel).toBe('none')
   })
 
   test('accepts only supported Daybreak programs', () => {

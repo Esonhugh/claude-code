@@ -52,15 +52,30 @@ describe('modelButtonLabel', () => {
 
 describe('effortChoices', () => {
   const models = [
-    { value: 'default', displayName: 'Default', effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'] },
-    { value: 'glm-5.3', displayName: 'GLM-5.3', effortLevels: ['minimal', 'low', 'medium', 'high'] },
+    { value: 'default', displayName: 'Default', supportsEffort: true, effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'] },
+    { value: 'glm-5.3', displayName: 'GLM-5.3', supportsEffort: true, effortLevels: ['minimal', 'low', 'medium', 'high'] },
     { value: 'gw-plain', displayName: 'Plain' },
+    { value: 'legacy-haiku', displayName: 'Legacy Haiku', supportsEffort: false },
   ]
   it("lists the model's levels and keeps a current level it lacks, so the menu matches the chip", () => {
     expect(effortChoices('glm-5.3', models, 'medium')).toEqual(['minimal', 'low', 'medium', 'high'])
     expect(effortChoices('glm-5.3', models, 'xhigh')).toEqual(['minimal', 'low', 'medium', 'high', 'xhigh'])
     expect(effortChoices(undefined, models, undefined)).toEqual(['low', 'medium', 'high', 'xhigh', 'max'])
     expect(effortChoices('gw-plain', models, undefined)).toEqual(['low', 'medium', 'high', 'xhigh', 'max'])
+    expect(effortChoices('legacy-haiku', models, undefined)).toEqual([])
+    expect(effortChoices('legacy-haiku', models, 'low')).toEqual(['low'])
+    const html = renderToStaticMarkup(
+      react.createElement(ModelMenu, {
+        t,
+        model: 'legacy-haiku',
+        effort: undefined,
+        models,
+        onModel: () => {},
+        onEffort: () => {},
+        close: () => {},
+      }),
+    )
+    expect(html).not.toContain('role="radiogroup"')
   })
 })
 
