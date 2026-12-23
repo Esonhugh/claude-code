@@ -4,8 +4,7 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { CODE_MODE_ENV, getWebCodeModeRefusal } from '../tools/REPLTool/codeModeGate.js'
 import { createServerLogger } from '../server/serverLog.js'
-import { SessionManager } from '../server/sessionManager.js'
-import type { ServerBackend } from '../server/types.js'
+import { SessionManager, type SessionBackend } from '../server/sessionManager.js'
 import { COOKIE_NAME, signCookie } from './auth.js'
 import { startWebServer } from './webServer.js'
 
@@ -50,7 +49,7 @@ describe('Web / Desktop Code Mode refusal', () => {
     const dir = mkdtempSync(join(tmpdir(), 'web-codemode-refusal-'))
     tempDirs.push(dir)
     let created = 0
-    const backend: ServerBackend = {
+    const backend: SessionBackend = {
       spawn: () => {
         created++
         throw new Error('should not spawn when Code Mode is refused')

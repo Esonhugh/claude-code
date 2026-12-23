@@ -43,6 +43,7 @@
 - **Compaction 膨胀、Workflow 断点续跑与 `-p` 输出修复（#1779）**：修复超长会话多次压缩导致的 Transcript 膨胀；支持 `/workflows` 按 `p` 断点续跑且跳过已完成节点、停止 workflow 中单个运行中 agent；修复 `claude -p` 回复以 `thinking` 块结尾时结果为空或残缺。
 - **Web/桌面端 Effort 传播与同步修复（#1789）**：`SettingsSchema` 顶层 `effortLevel` 补充 `'none'` 防止 `apply_flag_settings` 静默丢弃；修复 `set_model` 后 UI 漂移与 `flagSettings` 优先级低于启动 `cliEffort` 的问题；修复磁盘设置已一致时 `effortValue` 未同步、`/effort` 未刷新 UI/SQLite、StartPage 默认值与 `supportsEffort: false` 模型仍显示 effort 选项组的问题。
 - **权限、沙箱、Hooks 与多端交互修复（#1750、#1765–#1767、#1774–#1775、#1777）**：修复 Gemini 并行 fork 子代理丢失完整回合内容与 `thoughtSignature`；修复 `Bash(rm *)` 等规则经 `xargs` 间接放行及 >10,000 字符 heredoc/引号误拦截；修复 Linux 沙箱写入被遮蔽目录静默成功；修复托管 `PreToolUse` `updatedInput` 额外字段拒调、`SessionStart` `CLAUDE_ENV_FILE` 重复追加、`Stop` hook 无文本回合误传旧消息；修复 Web/桌面端媒体预览、终端输入、工作区缓存失效及 Windows Desktop E2E 8.3 短路径断言。
+- **Web/桌面端发布前 QA 修复与 Code Mode 明确拒绝**：`claude web` 与 Electron 桌面端检测到 `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1` 时在启动入口、Session 创建与 Resume 链路显式拒绝并提示改用 CLI/TUI（并同步 `docs/features/code-mode.md`）；修复 Web 页面刷新后会话末尾 `system/local_command`（如 `/list-agents` 结构化卡片）因 `leafUuids` 回退至 `user`/`assistant` 而丢失的问题；同步 StartPage `ModelMenu` 勾选态与环境变量 `ANTHROPIC_MODEL`；修复 `desktop/e2e.mjs` 多行 stderr 分片断言。
 
 #### 文档与工具
 
