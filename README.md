@@ -1,7 +1,7 @@
 # Unofficial Claude Code
 
 
-https://github.com/user-attachments/assets/40b73be2-3828-4f96-a7bf-918c85d29ab5
+https://github.com/user-attachments/assets/e3faf147-ac93-445d-a297-8ae1bc8e7941
 
 
 基于 Claude Code 分发产物恢复的非官方 TypeScript/TSX 源码工作区，并持续维护本地 CLI、Agent、Workflow、OpenAI/Codex 与 Google Gemini 兼容、Claude Web、Electron 桌面应用和调试能力。
