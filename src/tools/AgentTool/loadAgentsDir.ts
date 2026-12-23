@@ -24,6 +24,7 @@ import { isEnvTruthy, isSafeMode } from '../../utils/envUtils.js'
 import {
   AUTO_COMPACT_WINDOW_MAX,
   AUTO_COMPACT_WINDOW_MIN,
+  clearOversizedFrontmatterBucket,
   parseAutoCompactWindowFromFrontmatter,
   parsePositiveIntFromFrontmatter,
 } from '../../utils/frontmatterParser.js'
@@ -413,6 +414,7 @@ export const getAgentDefinitionsWithOverrides = memoize(
 
 export function clearAgentDefinitionsCache(): void {
   getAgentDefinitionsWithOverrides.cache.clear?.()
+  clearOversizedFrontmatterBucket('agents-dir')
   clearPluginAgentCache()
 }
 

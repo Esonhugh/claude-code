@@ -26,7 +26,7 @@ test('50ms real next budget settles only the aborted dispatch before heartbeat i
     const registration=bad.registrations[0]!,entered=Promise.withResolvers<number>()
     const bodySettled=Promise.withResolvers<{error:unknown;at:number}>()
     const start=performance.now()
-    const output=dispatchModEvent({event:'tool.call',input:{},budgetMs:50,hooks:[{
+    const output=dispatchModEvent({event:'tool.call',input:{},budgetMs:50,catchGraceMs:1000,hooks:[{
       plugin:'culprit',tier:'user',registration,invoke:(input,next,catching)=>{
         const call=bad.invoke(catching?registration.catchId!:registration.id,[{entered:(ms:number)=>entered.resolve(ms)},input],next)
         if (!catching) void call.catch(error=>bodySettled.resolve({error,at:performance.now()}))

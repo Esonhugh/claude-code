@@ -739,7 +739,19 @@ export async function buildBackgroundTasksResponse(appState: AppState, now = Dat
             : { tail: await lastOutputLine(task.id) }),
         }
       }
-      return task.type === 'monitor_mcp' || task.type === 'dream' ? base : undefined
+      if (task.type === 'monitor_mcp') {
+        return {
+          ...base,
+          kind: 'monitor_mcp' as const,
+          ...(task.serverName && { server_name: task.serverName }),
+          ...(task.resourceUris && { resource_uris: task.resourceUris }),
+          ...(task.events && { subscribed_events: task.events }),
+          ...(task.timeoutMs !== undefined && { timeout_ms: task.timeoutMs }),
+          ...(task.agentId && { agent_id: task.agentId }),
+          events: getMonitorEvents(task.id),
+        }
+      }
+      return task.type === 'dream' ? base : undefined
     }),
   )
   return { tasks: tasks.filter(task => task !== undefined) }

@@ -537,6 +537,14 @@ export type Tool<
   outputSchema?: z.ZodType<unknown>
   inputsEquivalent?(a: z.infer<Input>, b: z.infer<Input>): boolean
   isConcurrencySafe(input: z.infer<Input>): boolean
+  /**
+   * When true, StreamingToolExecutor waits until all content blocks of the
+   * current assistant turn finish streaming before launching the tool, and
+   * passes the merged full-turn AssistantMessage (e.g. `Agent` `subagent_type:
+   * "fork"`, which needs every sibling block and thoughtSignature for cache
+   * sharing and provider validation).
+   */
+  deferUntilStreamComplete?(input: z.infer<Input>): boolean
   isEnabled(): boolean
   isReadOnly(input: z.infer<Input>): boolean
   /** Defaults to false. Only set when the tool performs irreversible operations (delete, overwrite, send). */
@@ -620,6 +628,12 @@ export type Tool<
    * already self-bounds via its own limits).
    */
   maxResultSizeChars: number
+  /**
+   * True when `maxResultSizeChars` was explicitly declared via MCP tool
+   * metadata (`_meta['anthropic/maxResultSizeChars']`), allowing thresholds
+   * above `DEFAULT_MAX_RESULT_SIZE_CHARS` up to `MAX_MCP_RESULT_SIZE_CHARS_CEILING`.
+   */
+  maxResultSizeCharsExplicit?: boolean
   /**
    * When true, enables strict mode for this tool, which causes the API to
    * more strictly adhere to tool instructions and parameter schemas.

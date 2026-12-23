@@ -485,6 +485,9 @@ export async function uninstallPlugin(
         scope: result.scope ?? scope,
         keptData: Boolean(keepData),
         message: result.message,
+        ...(result.cleanupWarnings?.length
+          ? { warnings: result.cleanupWarnings }
+          : {}),
       })
     } else {
       // The plugin is gone either way; a failed scan only loses the follow-up.

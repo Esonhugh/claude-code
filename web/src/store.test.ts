@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { appReducer, groupSidebar, initialAppState } from './store'
+import { appReducer, groupSidebar, initialAppState, MAX_IDLE_CACHED_CHATS } from './store'
 
 const replay = (uuid: string, text: string) => ({
   type: 'user',
@@ -57,6 +57,22 @@ describe('groupSidebar', () => {
     expect(groupSidebar(entries, { filter: 'alp' }).folders[0]!.entries.map(e => e.id)).toEqual(['a'])
     // A moved session belongs to its project; search still finds it.
     expect(groupSidebar(entries, { filter: 'bet' }).folders[0]!.entries.map(e => e.id)).toEqual(['b'])
+  })
+
+  it('isolates SSH sessions under SSH · <host> groups without colliding with local folders or tempRoot', () => {
+    const entries = [
+      { id: 'loc', title: 'Local App', cwd: '/srv/app', lastModified: 2 },
+      { id: 'rem-1', title: 'Remote App', cwd: '/srv/app', sshHost: 'orb', lastModified: 8 },
+      { id: 'rem-tmp', title: 'Remote Temp Path', cwd: '/tmp/web-temp/chat-1', sshHost: 'orb', lastModified: 6 },
+    ]
+    const groups = groupSidebar(entries, { tempRoot: '/tmp/web-temp', folders: { '/srv/app': 100 } })
+    expect(groups.temporary).toEqual([])
+    // Local /srv/app uses folders['/srv/app'] = 100; SSH · orb uses only its own sessions' timestamps (8).
+    expect(groups.folders.map(g => ({ cwd: g.cwd, name: g.name, sshHost: g.sshHost, ids: g.entries.map(e => e.id) }))).toEqual([
+      { cwd: '/srv/app', name: 'app', sshHost: undefined, ids: ['loc'] },
+      { cwd: 'ssh:orb', name: 'SSH · orb', sshHost: 'orb', ids: ['rem-1', 'rem-tmp'] },
+    ])
+    expect(groupSidebar(entries, { filter: 'orb' }).folders.map(g => g.name)).toEqual(['SSH · orb'])
   })
 })
 
@@ -265,5 +281,55 @@ describe('session exit and coordinator mode', () => {
       sessionMode: 'coordinator',
     })
     expect(state.chats.s2!.coordinatorMode).toBe(true)
+  })
+
+  it('releases chat and running entries on removed and LRU-evicts old persisted readonly chats (#1776)', () => {
+    let state = appReducer(initialAppState, {
+      type: 'created',
+      id: 'gone',
+      workDir: '/w',
+      title: 'Gone',
+      start: { mode: 'default' },
+    })
+    expect(state.chats.gone).toBeDefined()
+    expect(state.running.gone).toBe(true)
+    state = appReducer(state, { type: 'removed', id: 'gone' })
+    expect(state.chats.gone).toBeUndefined()
+    expect(state.running.gone).toBeUndefined()
+
+    const total = MAX_IDLE_CACHED_CHATS + 3
+    const entries = Array.from({ length: total }, (_, i) => ({
+      id: `h${i}`,
+      title: `Session ${i}`,
+      cwd: '/w',
+      lastModified: i + 1,
+    }))
+    state = appReducer(state, { type: 'history', entries, folders: {}, more: false })
+    // Load a live session and a coordinator session: neither may be evicted.
+    state = appReducer(state, {
+      type: 'created',
+      id: 'live-1',
+      workDir: '/w',
+      title: 'Live',
+      start: { mode: 'default' },
+    })
+    state = appReducer(state, {
+      type: 'loaded',
+      id: 'coord-1',
+      messages: [replay('c1', 'coord')],
+      start: 0,
+      sessionMode: 'coordinator',
+    })
+    for (let i = 0; i < total; i++) {
+      const id = `h${i}`
+      state = appReducer(state, { type: 'view', id })
+      state = appReducer(state, { type: 'loaded', id, messages: [replay(`u${i}`, `msg ${i}`)], start: 0 })
+    }
+    // Active view (h{total-1}) + MAX_IDLE_CACHED_CHATS most recent idle chats stay; oldest h0, h1 are evicted.
+    expect(state.chats.h0).toBeUndefined()
+    expect(state.chats.h1).toBeUndefined()
+    expect(state.chats[`h${total - 1}`]).toBeDefined()
+    expect(state.chats['live-1']).toBeDefined()
+    expect(state.chats['coord-1']).toBeDefined()
   })
 })

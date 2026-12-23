@@ -322,6 +322,8 @@ export function parseModTypeContract(text: string): ModTypeContract {
   return { nouns, state }
 }
 
+const ENGINE_STATE_KEYS = ['mode', 'rules', 'servers', 'plugins', 'focus', 'cellPixels'] as const
+
 export function validateModStateReferences(input: {
   owner: string
   references: { reads: ModStateReference[]; writes: ModStateReference[] }
@@ -329,32 +331,37 @@ export function validateModStateReferences(input: {
   /** Undefined outside a session: no other plugin's contract was read, so foreign keys stay unchecked. */
   others?: ModStateDeclaration[]
 }): { problems: string[]; unchecked: string[] } {
-  const known = new Map<string, Set<string>>()
+  const known = new Map<string, Set<string>>([
+    ['engine', new Set<string>(ENGINE_STATE_KEYS)],
+  ])
   for (const declaration of [...input.declared, ...(input.others ?? [])]) {
+    if (declaration.plugin === 'engine') continue
     const keys = known.get(declaration.plugin) ?? new Set<string>()
     declaration.keys.forEach(key => keys.add(key))
     known.set(declaration.plugin, keys)
   }
   const problems: string[] = []
   const unchecked = new Set<string>()
-  // Wording of official 2.1.329: a name is quoted unless it is plain.
+  // Wording of official 2.1.329+: a name is quoted unless it is plain.
   const spell = (name: string) => /^[\w$@-]+$/.test(name) ? name : JSON.stringify(name)
   for (const reference of input.references.writes) {
-    if (reference.plugin !== input.owner) {
+    if (reference.plugin === 'engine' || reference.plugin !== input.owner) {
       problems.push(`$.state.set refers to ${spell(reference.plugin)}.${spell(reference.key)}, which ${reference.plugin} owns: only a value's owner writes it (to change what is written, hook ${reference.plugin}'s state.set and rewrite e.value)`)
     }
   }
   for (const reference of [...input.references.reads, ...input.references.writes]) {
     const display = `${spell(reference.plugin)}.${spell(reference.key)}`
     const found = known.get(reference.plugin)?.has(reference.key)
-    if (reference.plugin !== input.owner && input.others === undefined) {
+    if (reference.plugin !== input.owner && reference.plugin !== 'engine' && input.others === undefined) {
       unchecked.add(display)
       continue
     }
     if (!found) {
       problems.push(reference.plugin === input.owner
         ? `${display} is not declared: the manifest's types contract must name it in interface PluginState { ${reference.plugin}: { ${reference.key}: ... } }`
-        : `${display} is not declared: no enabled plugin's contract names it in PluginState`)
+        : reference.plugin === 'engine'
+          ? `${display} is not declared: EngineState defines only ${ENGINE_STATE_KEYS.join(', ')}`
+          : `${display} is not declared: no enabled plugin's contract names it in PluginState`)
     }
   }
   return { problems: [...new Set(problems)], unchecked: [...unchecked] }

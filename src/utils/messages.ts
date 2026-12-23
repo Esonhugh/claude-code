@@ -2591,20 +2591,38 @@ export function normalizeMessagesForAPI(
           // Walk backwards, skipping tool results and different-ID assistants,
           // since concurrent agents (teammates) can interleave streaming content
           // blocks from multiple API responses with different message IDs.
+          // When a compatible/non-Claude gateway omits message.id ("") on every
+          // response, only merge contiguous assistant chunks in the same turn —
+          // never jump backward across a tool_result boundary into an earlier turn.
+          const targetId = normalizedMessage.message.id
+          let sawToolResult = false
           for (let i = result.length - 1; i >= 0; i--) {
             const msg = result[i]!
 
-            if (msg.type !== 'assistant' && !isToolResultMessage(msg)) {
+            if (msg.type !== 'assistant') {
+              if (isToolResultMessage(msg)) {
+                if (!targetId) {
+                  break
+                }
+                sawToolResult = true
+                continue
+              }
               break
             }
 
-            if (msg.type === 'assistant') {
-              if (msg.message.id === normalizedMessage.message.id) {
+            if (targetId) {
+              if (msg.message.id === targetId) {
                 result[i] = mergeAssistantMessages(msg, normalizedMessage)
                 return
               }
               continue
             }
+
+            if (!sawToolResult && !msg.message.id) {
+              result[i] = mergeAssistantMessages(msg, normalizedMessage)
+              return
+            }
+            break
           }
 
           result.push(normalizedMessage)
@@ -5658,25 +5676,57 @@ export function filterOrphanedThinkingOnlyMessages(
 export function filterOrphanedThinkingOnlyMessages(
   messages: Message[],
 ): Message[] {
-  // First pass: collect message.ids that have non-thinking content
-  // These will be merged later in normalizeMessagesForAPI()
-  const messageIdsWithNonThinkingContent = new Set<string>()
-  for (const msg of messages) {
-    if (msg.type !== 'assistant') continue
-
+  const hasNonThinkingContent = (msg: AssistantMessage): boolean => {
     const content = msg.message.content
-    if (!Array.isArray(content)) continue
-
-    const hasNonThinking = content.some(
+    if (!Array.isArray(content)) return false
+    return content.some(
       block =>
         (block.type !== 'thinking' && block.type !== 'redacted_thinking') ||
         'openAIReasoning' in block ||
         'geminiThought' in block,
     )
-    if (hasNonThinking && msg.message.id) {
-      messageIdsWithNonThinkingContent.add(msg.message.id)
+  }
+
+  // First pass: collect non-empty message.ids that have non-thinking content,
+  // AND collect contiguous assistant turn groups for responses whose gateway
+  // omitted `message.id` ("") so `--resume` does not strip their thinking blocks.
+  const messageIdsWithNonThinkingContent = new Set<string>()
+  const emptyIdTurnKeepUuids = new Set<string>()
+  let emptyIdGroup: AssistantMessage[] = []
+  let emptyIdGroupHasNonThinking = false
+  const flushEmptyIdGroup = () => {
+    if (emptyIdGroupHasNonThinking) {
+      for (const item of emptyIdGroup) {
+        emptyIdTurnKeepUuids.add(item.uuid)
+      }
+    }
+    emptyIdGroup = []
+    emptyIdGroupHasNonThinking = false
+  }
+
+  for (const msg of messages) {
+    if (msg.type === 'progress') {
+      continue
+    }
+    if (msg.type !== 'assistant') {
+      flushEmptyIdGroup()
+      continue
+    }
+
+    const hasNonThinking = hasNonThinkingContent(msg)
+    if (msg.message.id) {
+      flushEmptyIdGroup()
+      if (hasNonThinking) {
+        messageIdsWithNonThinkingContent.add(msg.message.id)
+      }
+    } else {
+      emptyIdGroup.push(msg)
+      if (hasNonThinking) {
+        emptyIdGroupHasNonThinking = true
+      }
     }
   }
+  flushEmptyIdGroup()
 
   // Second pass: filter out thinking-only messages that are truly orphaned
   const filtered = messages.filter(msg => {
@@ -5699,10 +5749,11 @@ export function filterOrphanedThinkingOnlyMessages(
     }
 
     // It's thinking-only. Keep it if there's another message with same id
-    // that has non-thinking content (they'll be merged later)
+    // (or in the same contiguous empty-id gateway turn) that has non-thinking content.
     if (
-      msg.message.id &&
-      messageIdsWithNonThinkingContent.has(msg.message.id)
+      (msg.message.id &&
+        messageIdsWithNonThinkingContent.has(msg.message.id)) ||
+      (!msg.message.id && emptyIdTurnKeepUuids.has(msg.uuid))
     ) {
       return true
     }
@@ -5711,8 +5762,8 @@ export function filterOrphanedThinkingOnlyMessages(
     logEvent('tengu_filtered_orphaned_thinking_message', {
       messageUUID:
         msg.uuid as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-      messageId: msg.message
-        .id as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
+      messageId: (msg.message.id ??
+        '') as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
       blockCount: content.length,
     })
     return false

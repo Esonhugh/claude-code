@@ -182,6 +182,10 @@ export const syncHookResponseSchema = lazySchema(() =>
           displayContent: z.string().optional(),
         }),
         z.object({
+          hookEventName: z.literal('Interrupt'),
+          additionalContext: z.string().optional(),
+        }),
+        z.object({
           hookEventName: z.literal('Elicitation'),
           action: z.enum(['accept', 'decline', 'cancel']).optional(),
           content: z.record(z.string(), z.unknown()).optional(),

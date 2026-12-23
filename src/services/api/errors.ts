@@ -956,6 +956,36 @@ function formatAssistantMessageFromError(
     })
   }
 
+  // Bedrock errors like "403 You don't have access to the model with the specified model ID."
+  // don't contain the actual model ID. Must run before generic 401/403 handling so
+  // APIError(403) is classified as model_not_found rather than shadowed.
+  if (
+    isEnvTruthy(process.env.CLAUDE_CODE_USE_BEDROCK) &&
+    error instanceof Error &&
+    error.message.toLowerCase().includes('model id')
+  ) {
+    const switchCmd = getIsNonInteractiveSession() ? '--model' : '/model'
+    const fallbackSuggestion = get3PModelFallbackSuggestion(model)
+    return createAssistantAPIErrorMessage({
+      content: fallbackSuggestion
+        ? `${API_ERROR_MESSAGE_PREFIX} (${model}): ${error.message}. Try ${switchCmd} to switch to ${fallbackSuggestion}.`
+        : `${API_ERROR_MESSAGE_PREFIX} (${model}): ${error.message}. Run ${switchCmd} to pick a different model.`,
+      error: 'model_not_found',
+    })
+  }
+
+  // Distinguish firewall/proxy/WAF/IP/policy 403 blocks from authentication expiry
+  // so policy or proxy rejections do not mislead users into running /login (2.1.346, 2.1.347).
+  if (error instanceof APIError && error.status === 403) {
+    const proxyOrPolicyBlock = extractProxyOrPolicy403Detail(error)
+    if (proxyOrPolicyBlock !== null) {
+      return createAssistantAPIErrorMessage({
+        error: 'invalid_request',
+        content: `${API_ERROR_MESSAGE_PREFIX}: 403 ${proxyOrPolicyBlock}`,
+      })
+    }
+  }
+
   // Generic handler for other 401/403 authentication errors
   if (
     error instanceof APIError &&
@@ -969,28 +999,25 @@ function formatAssistantMessageFromError(
       })
     }
 
-    return createAssistantAPIErrorMessage({
-      error: 'authentication_failed',
-      content: getIsNonInteractiveSession()
-        ? `Failed to authenticate. ${API_ERROR_MESSAGE_PREFIX}: ${formatAPIError(error)}`
-        : `Please run /login · ${API_ERROR_MESSAGE_PREFIX}: ${formatAPIError(error)}`,
-    })
-  }
+    if (getIsNonInteractiveSession()) {
+      return createAssistantAPIErrorMessage({
+        error: 'authentication_failed',
+        content: `Failed to authenticate. ${API_ERROR_MESSAGE_PREFIX}: ${formatAPIError(error)}`,
+      })
+    }
 
-  // Bedrock errors like "403 You don't have access to the model with the specified model ID."
-  // don't contain the actual model ID
-  if (
-    isEnvTruthy(process.env.CLAUDE_CODE_USE_BEDROCK) &&
-    error instanceof Error &&
-    error.message.toLowerCase().includes('model id')
-  ) {
-    const switchCmd = getIsNonInteractiveSession() ? '--model' : '/model'
-    const fallbackSuggestion = get3PModelFallbackSuggestion(model)
+    // In interactive mode, only suggest `/login` when re-authenticating can fix the error:
+    // 401 on a login-capable provider, or an explicit token/session-expiry 403.
+    if (shouldSuggestLoginForInteractiveAuthError(error)) {
+      return createAssistantAPIErrorMessage({
+        error: 'authentication_failed',
+        content: `Please run /login · ${API_ERROR_MESSAGE_PREFIX}: ${formatAPIError(error)}`,
+      })
+    }
+
     return createAssistantAPIErrorMessage({
-      content: fallbackSuggestion
-        ? `${API_ERROR_MESSAGE_PREFIX} (${model}): ${error.message}. Try ${switchCmd} to switch to ${fallbackSuggestion}.`
-        : `${API_ERROR_MESSAGE_PREFIX} (${model}): ${error.message}. Run ${switchCmd} to pick a different model.`,
-      error: 'model_not_found',
+      error: error.status === 401 ? 'authentication_failed' : 'invalid_request',
+      content: `${API_ERROR_MESSAGE_PREFIX}: ${formatAPIError(error)}`,
     })
   }
 
@@ -1079,6 +1106,100 @@ function getServerErrorHint(): string {
   }
   const baseUrl = process.env.ANTHROPIC_BASE_URL ?? ''
   return ` If it persists, check your inference gateway (${URL.parse(baseUrl)?.host || baseUrl}).`
+}
+
+/**
+ * Detect HTTP 403 responses caused by a firewall, proxy, WAF, IP/geo restriction,
+ * beta-header policy, or non-auth gateway policy so Claude Code returns a sanitized
+ * single-line 403 summary (`invalid_request`) without prompting `/login` (2.1.346, 2.1.347).
+ */
+function extractProxyOrPolicy403Detail(error: APIError): string | null {
+  const rawMessage = error.message ?? ''
+  const headers = error.headers as Headers | undefined
+  const contentType = headers?.get?.('content-type')?.toLowerCase() ?? ''
+  const serverHeader = headers?.get?.('server')?.toLowerCase() ?? ''
+  const hasStructuredApiError =
+    typeof error.error === 'object' &&
+    error.error !== null &&
+    ('error' in error.error || 'message' in error.error)
+
+  const sanitizeSingleLine = (text: string): string => {
+    const collapsed = text
+      .replace(/<style[\s\S]*?<\/style>|<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/^403\s*[:\-–—·]?\s*/i, '')
+    return collapsed.length > 240 ? `${collapsed.slice(0, 237)}...` : collapsed
+  }
+
+  // HTML / plain-text proxy or WAF block page (Cloudflare, Akamai, Nginx, Envoy, Squid, Zscaler, AWS WAF).
+  if (
+    !hasStructuredApiError &&
+    (contentType.includes('text/html') ||
+      /<\s*(?:!doctype\s+html|html|head|body|title)\b/i.test(rawMessage) ||
+      Boolean(headers?.get?.('cf-mitigated')) ||
+      (/\b(?:cloudflare|akamai|squid|zscaler|envoy|nginx|awselb|cloudfront)\b/i.test(
+        serverHeader,
+      ) &&
+        !/oauth|token|api[-_ ]?key|unauthenticated/i.test(rawMessage)))
+  ) {
+    const titleMatch = rawMessage.match(/<title[^>]*>([\s\S]*?)<\/title>/i)
+    const strippedHtml = sanitizeSingleLine(titleMatch?.[1] ?? rawMessage)
+    return strippedHtml || 'Forbidden (blocked by proxy or firewall)'
+  }
+
+  const formatted = sanitizeSingleLine(formatAPIError(error))
+  const lower = formatted.toLowerCase()
+
+  // Keep true auth/token/credential failures on the authentication path.
+  if (
+    /\b(?:oauth|token|api[-_ ]?key|credential|credentials|expired|revoked|unauthenticated|sign[- ]?in|login)\b/.test(
+      lower,
+    ) &&
+    !/\b(?:anthropic-beta|beta header|ip address|firewall|waf|cloudflare)\b/.test(
+      lower,
+    )
+  ) {
+    return null
+  }
+
+  if (
+    /\b(?:ip address|blocked ip|client ip|your ip|geo|country|region|territory|vpn|firewall|waf|cloudflare|proxy|zscaler|akamai|envoy|squid|nginx|anthropic-beta|beta header|dlp|policy|not assigned to any group|forbidden by administrative|access denied by)\b/.test(
+      lower,
+    )
+  ) {
+    return formatted || 'Forbidden'
+  }
+
+  return null
+}
+
+function shouldSuggestLoginForInteractiveAuthError(error: APIError): boolean {
+  const provider = getAPIProvider()
+  if (provider !== 'firstParty' && provider !== 'openai') {
+    return false
+  }
+  // `/login` only manages first-party / Claude OAuth or Console login — never
+  // external static gateway credentials (`ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY`) on a custom base URL.
+  if (
+    provider === 'firstParty' &&
+    !isFirstPartyAnthropicBaseUrl() &&
+    !isClaudeAISubscriber() &&
+    Boolean(
+      process.env.ANTHROPIC_AUTH_TOKEN || process.env.ANTHROPIC_API_KEY,
+    )
+  ) {
+    return false
+  }
+  if (error.status === 401) {
+    return true
+  }
+  // For 403, only suggest `/login` when the message indicates an explicit auth/token/session expiry.
+  const lower = (error.message ?? '').toLowerCase()
+  return /\b(?:oauth|token|credential|credentials|expired|revoked|unauthenticated|authentication|sign[- ]?in|login|session)\b/.test(
+    lower,
+  )
 }
 
 /**

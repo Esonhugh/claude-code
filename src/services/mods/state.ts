@@ -1,12 +1,22 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { isDeepStrictEqual } from 'node:util'
 import type { ModStateReference } from './types.js'
 
 export type ModStateGetResult = { value: unknown; version: number }
 export type ModStateSetInput = ModStateReference & {
   value: unknown
   ifVersion?: number
+  previous?: unknown
+  lasts?: 'transcript'
 }
 export type ModStateSetResult = { isSet: boolean; version: number }
+export type ModKeptStateEntry = Readonly<{
+  plugin: string
+  key: string
+  id?: string
+  value: unknown
+}>
+export type ModEngineStateKey = 'mode' | 'rules' | 'servers' | 'plugins' | 'focus' | 'cellPixels'
 
 type Entry = { value: unknown; version: number }
 type Scope = {
@@ -16,8 +26,11 @@ type Scope = {
 }
 
 const maxJsonCharacters = 4_194_304
+const maxTranscriptValueCharacters = 100_000
+const maxTranscriptPluginValues = 256
+const maxTranscriptPluginCharacters = 400_000
 const referenceKeys = new Set(['plugin', 'key', 'id'])
-const setKeys = new Set(['plugin', 'key', 'id', 'value', 'ifVersion', 'previous'])
+const setKeys = new Set(['plugin', 'key', 'id', 'value', 'ifVersion', 'previous', 'lasts'])
 
 function referenceProblem(value: unknown, allowed: ReadonlySet<string>): string | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value))
@@ -43,7 +56,7 @@ function keyOf(ref: ModStateReference): string {
     : `${ref.plugin}\0${ref.key}\0${ref.id}`
 }
 
-export function normalizeModStateValue(value: unknown): unknown {
+function serializeModStateValue(value: unknown): { normalized: unknown; length: number } {
   let text: string | undefined
   try { text = JSON.stringify(value) }
   catch (error) {
@@ -52,7 +65,11 @@ export function normalizeModStateValue(value: unknown): unknown {
   if (text === undefined) throw new TypeError('state.set value is not JSON data')
   if (text.length > maxJsonCharacters)
     throw new RangeError(`state.set value is ${text.length} characters, over the ${maxJsonCharacters} limit`)
-  return deepFreeze(JSON.parse(text))
+  return { normalized: deepFreeze(JSON.parse(text)), length: text.length }
+}
+
+export function normalizeModStateValue(value: unknown): unknown {
+  return serializeModStateValue(value).normalized
 }
 
 function deepFreeze(value: unknown, seen = new WeakSet<object>()): unknown {
@@ -68,6 +85,8 @@ export function createModState({
   onStale?: (instances: readonly string[]) => void
 } = {}) {
   let values = new Map<string, Entry>()
+  const kept = new Map<string, { entry: ModKeptStateEntry; chars: number }>()
+  let keptDirty = false
   let versionFloor = 0
   let generation = 0
   const scopes = new AsyncLocalStorage<Scope>()
@@ -107,6 +126,35 @@ export function createModState({
     if (stale) onStale(Object.freeze([instance]))
   }
 
+  function updateKept(input: ModStateReference, storageKey: string, normalized: unknown, length: number, lasts: 'transcript' | undefined): void {
+    if (lasts === 'transcript') {
+      if (length > maxTranscriptValueCharacters)
+        throw new RangeError(`state.set transcript value is ${length} characters, over the ${maxTranscriptValueCharacters} limit`)
+      let pluginCount = 0
+      let pluginChars = 0
+      for (const [k, item] of kept) {
+        if (item.entry.plugin !== input.plugin || k === storageKey) continue
+        pluginCount += 1
+        pluginChars += item.chars
+      }
+      if (pluginCount + 1 > maxTranscriptPluginValues)
+        throw new RangeError(`state.set transcript values for ${input.plugin} exceed the ${maxTranscriptPluginValues} limit`)
+      if (pluginChars + length > maxTranscriptPluginCharacters)
+        throw new RangeError(`state.set transcript size for ${input.plugin} would be ${pluginChars + length} characters, over the ${maxTranscriptPluginCharacters} limit`)
+      const nextEntry: ModKeptStateEntry = Object.freeze({
+        plugin: input.plugin,
+        key: input.key,
+        ...(input.id === undefined ? {} : { id: input.id }),
+        value: normalized,
+      })
+      const existing = kept.get(storageKey)
+      if (!existing || !isDeepStrictEqual(existing.entry.value, normalized)) keptDirty = true
+      kept.set(storageKey, { entry: nextEntry, chars: length })
+    } else if (kept.delete(storageKey)) {
+      keptDirty = true
+    }
+  }
+
   return {
     async get(ref: ModStateReference): Promise<ModStateGetResult> {
       validateReference(ref)
@@ -124,12 +172,14 @@ export function createModState({
         throw new Error(`state.set denied: ${input.plugin} owns that value and only its owner writes it`)
       if (input.ifVersion !== undefined && (!Number.isSafeInteger(input.ifVersion) || input.ifVersion < 0))
         throw new TypeError('state.set ifVersion must be a non-negative safe integer')
+      if (input.lasts !== undefined && input.lasts !== 'transcript')
+        throw new TypeError('state.set lasts must be "transcript"')
       const scope = scopes.getStore()
       if (scope?.render)
         throw new Error('state.set denied: ui.render is pure and cannot write state')
       if (scope && scope.generation !== generation)
         throw new Error('state.set denied: session state was reset during this dispatch')
-      const normalized = normalizeModStateValue(input.value)
+      const { normalized, length } = serializeModStateValue(input.value)
       const key = keyOf(input)
       const entry = values.get(key)
       const current = entry?.version ?? 0
@@ -141,11 +191,78 @@ export function createModState({
         }
         return Object.freeze({ isSet: false, version: current })
       }
+      updateKept(input, key, normalized, length, input.lasts)
       const version = Math.max(current, versionFloor) + 1
       values = new Map(values).set(key, { value: normalized, version })
       if (scope) scope.values = new Map(scope.values).set(key, { value: normalized, version })
       notifyWrite(key)
       return Object.freeze({ isSet: true, version })
+    },
+
+    /** Engine-owned write for `EngineState` (`plugin: "engine"`), where `undefined` is allowed and oversized values coerce to `undefined`. */
+    setEngine(
+      keyName: ModEngineStateKey,
+      value: unknown,
+    ): { changed: boolean; version: number; value: unknown; previous: unknown } {
+      const ref: ModStateReference = { plugin: 'engine', key: keyName }
+      const key = keyOf(ref)
+      const entry = values.get(key)
+      const previousValue = entry?.value
+      let normalized: unknown = undefined
+      if (value !== undefined) {
+        try {
+          normalized = serializeModStateValue(value).normalized
+        } catch (error) {
+          if (error instanceof RangeError && ['rules', 'servers', 'plugins'].includes(keyName)) normalized = undefined
+          else throw error
+        }
+      }
+      if (entry && isDeepStrictEqual(entry.value, normalized))
+        return { changed: false, version: entry.version, value: normalized, previous: previousValue }
+      if (!entry && normalized === undefined)
+        return { changed: false, version: 0, value: undefined, previous: undefined }
+      const version = Math.max(entry?.version ?? 0, versionFloor) + 1
+      values = new Map(values).set(key, { value: normalized, version })
+      const scope = scopes.getStore()
+      if (scope) scope.values = new Map(scope.values).set(key, { value: normalized, version })
+      notifyWrite(key)
+      return { changed: true, version, value: normalized, previous: previousValue }
+    },
+
+    /** Engine-raised rehydration of a transcript-kept value; skipped if the plugin wrote meanwhile. */
+    restoreKeptEntry(
+      input: ModStateSetInput,
+      baselineVersion: number,
+    ): ModStateSetResult {
+      validateReference(input, setKeys)
+      const key = keyOf(input)
+      const entry = values.get(key)
+      const current = entry?.version ?? 0
+      if (current !== baselineVersion) return Object.freeze({ isSet: false, version: current })
+      const { normalized, length } = serializeModStateValue(input.value)
+      if (input.lasts === 'transcript') {
+        const wasDirty = keptDirty
+        updateKept(input, key, normalized, length, 'transcript')
+        keptDirty = wasDirty
+      } else {
+        kept.delete(key)
+      }
+      const version = Math.max(current, versionFloor) + 1
+      values = new Map(values).set(key, { value: normalized, version })
+      const scope = scopes.getStore()
+      if (scope) scope.values = new Map(scope.values).set(key, { value: normalized, version })
+      notifyWrite(key)
+      return Object.freeze({ isSet: true, version })
+    },
+
+    keptEntries(): ModKeptStateEntry[] {
+      return [...kept.values()].map(item => structuredClone(item.entry))
+    },
+
+    flushKept(): ModKeptStateEntry[] | undefined {
+      if (!keptDirty) return undefined
+      keptDirty = false
+      return [...kept.values()].map(item => structuredClone(item.entry))
     },
 
     dispatch<T>(callback: () => T): T {
@@ -173,10 +290,17 @@ export function createModState({
       return values.get(keyOf(input))?.value
     },
 
+    currentVersion(input: ModStateReference): number {
+      validateReference(input)
+      return values.get(keyOf(input))?.version ?? 0
+    },
+
     reset(): void {
       generation++
       for (const entry of values.values()) versionFloor = Math.max(versionFloor, entry.version)
       values = new Map()
+      kept.clear()
+      keptDirty = false
       const stale = [...readsByInstance.keys()]
       renderGenerations.clear()
       readsByInstance.clear()

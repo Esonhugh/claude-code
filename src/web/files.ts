@@ -1,5 +1,5 @@
 import { createHash } from 'crypto'
-import { mkdir, readdir, readFile, realpath, stat, writeFile } from 'fs/promises'
+import { mkdir, readdir, readFile, realpath, rm, stat, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { basename, extname, isAbsolute, join, resolve, sep } from 'path'
 import { execFileNoThrowWithCwd } from '../utils/execFileNoThrow.js'
@@ -97,6 +97,7 @@ async function readTranscriptCwds(filePath: string): Promise<string[]> {
   const cwds: string[] = []
   const seen = new Set<string>()
   for (const line of raw.split('\n')) {
+    if (!line.includes('"cwd"')) continue
     const trimmed = line.trim()
     if (!trimmed) continue
     try {
@@ -112,12 +113,37 @@ async function readTranscriptCwds(filePath: string): Promise<string[]> {
   return cwds
 }
 
-/** Working directory and the files its tools read or wrote, from the transcript. */
+type TranscriptScope = { cwd?: string; cwds?: string[]; files: string[] }
+const MAX_SCOPE_CACHE = 128
+const scopeCache = new Map<string, { key: string; scope: TranscriptScope }>()
+
+/** Working directory and the files its tools read or wrote, from the transcript (cached by mtime + size). */
 export async function transcriptFileScope(
   sessionId: string,
-): Promise<{ cwd?: string; cwds?: string[]; files: string[] }> {
+): Promise<TranscriptScope> {
   const found = await resolveSessionFilePath(sessionId)
   if (!found) return { files: [] }
+  const info = await stat(found.filePath).catch(() => undefined)
+  const cacheKey = info ? `${info.mtimeMs}:${info.size}:${found.projectPath ?? ''}` : undefined
+  if (cacheKey) {
+    const hit = scopeCache.get(found.filePath)
+    if (hit?.key === cacheKey) {
+      scopeCache.delete(found.filePath)
+      scopeCache.set(found.filePath, hit)
+      return hit.scope
+    }
+  }
+  const storeScope = (scope: TranscriptScope): TranscriptScope => {
+    if (cacheKey) {
+      scopeCache.delete(found.filePath)
+      if (scopeCache.size >= MAX_SCOPE_CACHE) {
+        const oldest = scopeCache.keys().next().value
+        if (oldest !== undefined) scopeCache.delete(oldest)
+      }
+      scopeCache.set(found.filePath, { key: cacheKey, scope })
+    }
+    return scope
+  }
   const rawCwds = await readTranscriptCwds(found.filePath)
   const log = await loadTranscriptFromFile(found.filePath).catch((err: unknown) => {
     // A new session's transcript can hold metadata before its first message is flushed.
@@ -127,7 +153,7 @@ export async function transcriptFileScope(
   if (!log) {
     const cwds = [...new Set([...(found.projectPath ? [found.projectPath] : []), ...rawCwds])]
     const fallbackCwd = found.projectPath ?? rawCwds.at(-1) ?? rawCwds[0]
-    return { cwd: fallbackCwd, cwds, files: [] }
+    return storeScope({ cwd: fallbackCwd, cwds, files: [] })
   }
   const files = new Set<string>()
   let cwd: string | undefined
@@ -167,7 +193,7 @@ export async function transcriptFileScope(
   const resolvedFiles = [...files].map(file =>
     isAbsolute(file) || !sessionCwd ? file : resolve(sessionCwd, file),
   )
-  return { cwd: sessionCwd, cwds, files: resolvedFiles }
+  return storeScope({ cwd: sessionCwd, cwds, files: resolvedFiles })
 }
 
 /**
@@ -184,7 +210,7 @@ export async function resolveAllowedFile(
   const configDir = await real(scope.configDir)
   // Not the rest of `web/`: server.json there holds the key that signs the sign-in cookie.
   const shared = configDir
-    ? await Promise.all(['uploads', 'temp'].map(name => real(join(configDir, 'web', name))))
+    ? await Promise.all(['uploads', 'temp', 'workspace'].map(name => real(join(configDir, 'web', name))))
     : []
   if (configDir && within(target, configDir) && !shared.some(dir => dir && within(target, dir))) {
     return undefined
@@ -218,6 +244,7 @@ export async function listWorkspaceFiles(
   const base = await real(root)
   if (!base) return []
   const configDir = await real(options.configDir)
+  const defaultWorkspace = configDir ? await real(join(configDir, 'web', 'workspace')) : undefined
   const needle = query.toLowerCase()
   const limit = options.limit ?? 30
   let budget = options.scanLimit ?? 20_000
@@ -226,7 +253,7 @@ export async function listWorkspaceFiles(
   while (queue.length && budget > 0) {
     const rel = queue.shift()!
     const dir = join(base, rel)
-    if (configDir && within(dir, configDir)) continue
+    if (configDir && within(dir, configDir) && (!defaultWorkspace || !within(dir, defaultWorkspace))) continue
     const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
     for (const e of entries.sort((a, b) => a.name.localeCompare(b.name))) {
       if (--budget <= 0) break
@@ -246,6 +273,14 @@ export async function listWorkspaceFiles(
 }
 
 const CONVERTIBLE = new Set(['.ppt', '.pptx', '.odp', '.doc', '.rtf', '.odt', '.xls', '.ods'])
+const convertedPdfDirs = new Set<string>()
+
+/** Remove temporary PDF conversion directories created during this web server process. */
+export async function cleanupConvertedPdfs(): Promise<void> {
+  const dirs = [...convertedPdfDirs]
+  convertedPdfDirs.clear()
+  await Promise.all(dirs.map(dir => rm(dir, { recursive: true, force: true }).catch(() => {})))
+}
 
 /**
  * Converts an Office document to PDF with a local LibreOffice, cached by
@@ -264,6 +299,7 @@ export async function convertToPdf(path: string): Promise<string | undefined> {
   const out = join(outDir, basename(path, extname(path)) + '.pdf')
   if (await real(out)) return out
   await mkdir(outDir, { recursive: true })
+  convertedPdfDirs.add(outDir)
   const { code } = await execFileNoThrowWithCwd(
     soffice,
     ['--headless', '--convert-to', 'pdf', '--outdir', outDir, path],

@@ -11,7 +11,11 @@ import { buildTool, type ToolDef } from '../../Tool.js'
 import { lazySchema } from '../../utils/lazySchema.js'
 import { logError } from '../../utils/log.js'
 import { createUserMessage } from '../../utils/messages.js'
-import { getMainLoopModel, getSmallFastModel } from '../../utils/model/model.js'
+import {
+  getMainLoopModel,
+  getSmallFastModel,
+  parseUserSpecifiedModel,
+} from '../../utils/model/model.js'
 import { jsonParse, jsonStringify } from '../../utils/slowOperations.js'
 import { asSystemPrompt } from '../../utils/systemPromptType.js'
 import { getWebSearchPrompt, WEB_SEARCH_TOOL_NAME } from './prompt.js'
@@ -263,10 +267,16 @@ export const WebSearchTool = buildTool({
     })
     const toolSchema = makeToolSchema(input)
 
-    const useHaiku = getFeatureValue_CACHED_MAY_BE_STALE(
-      'tengu_plum_vx3',
-      false,
-    )
+    const webSearchModelOverride =
+      process.env.CLAUDE_CODE_WEB_SEARCH_MODEL?.trim()
+    const useHaiku =
+      !webSearchModelOverride &&
+      getFeatureValue_CACHED_MAY_BE_STALE('tengu_plum_vx3', false)
+    const searchModel = webSearchModelOverride
+      ? parseUserSpecifiedModel(webSearchModelOverride)
+      : useHaiku
+        ? getSmallFastModel()
+        : context.options.mainLoopModel
 
     const appState = context.getAppState()
     const queryStream = queryModelWithStreaming({
@@ -281,7 +291,7 @@ export const WebSearchTool = buildTool({
       signal: context.abortController.signal,
       options: {
         getToolPermissionContext: async () => appState.toolPermissionContext,
-        model: useHaiku ? getSmallFastModel() : context.options.mainLoopModel,
+        model: searchModel,
         toolChoice: useHaiku ? { type: 'tool', name: 'web_search' } : undefined,
         isNonInteractiveSession: context.options.isNonInteractiveSession,
         hasAppendSystemPrompt: !!context.options.appendSystemPrompt,

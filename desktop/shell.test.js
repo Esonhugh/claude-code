@@ -171,3 +171,37 @@ describe('sidecar failure reporting', () => {
     expect(crash).not.toContain('Recent output:')
   })
 })
+
+describe('attachBuiltinBrowserGuards (#1772)', () => {
+  const isHttp = url => url.startsWith('http://') || url.startsWith('https://')
+
+  it('allows http(s) navigations inside the isolated browser view, blocks unsafe schemes, and routes http(s) popups in-place', async () => {
+    const { attachBuiltinBrowserGuards } = await import('./shell.js')
+    const loaded = []
+    const contents = Object.assign(fakeContents('about:blank'), {
+      isDestroyed: () => false,
+      loadURL: async url => {
+        loaded.push(url)
+      },
+    })
+    attachBuiltinBrowserGuards(contents, { isHttp })
+
+    let httpPrevented = false
+    contents.emit('will-navigate', { preventDefault: () => (httpPrevented = true) }, 'https://example.com/docs')
+    expect(httpPrevented).toBe(false)
+
+    for (const unsafe of ['claude-app://app/api/account', 'file:///etc/passwd', 'javascript:alert(1)']) {
+      let prevented = false
+      contents.emit('will-navigate', { preventDefault: () => (prevented = true) }, unsafe)
+      expect(prevented).toBe(true)
+      let redirectPrevented = false
+      contents.emit('will-redirect', { preventDefault: () => (redirectPrevented = true) }, unsafe)
+      expect(redirectPrevented).toBe(true)
+    }
+
+    expect(contents.openWindow({ url: 'https://example.com/next' })).toEqual({ action: 'deny' })
+    expect(contents.openWindow({ url: 'claude-app://app/' })).toEqual({ action: 'deny' })
+    await Promise.resolve()
+    expect(loaded).toEqual(['https://example.com/next'])
+  })
+})

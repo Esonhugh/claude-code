@@ -62,6 +62,7 @@ import {
   getPluginCachePath,
   getVersionedCachePath,
   getVersionedZipCachePath,
+  installPluginNpmDependencies,
   loadAllPluginsCacheOnly,
   stageLinkModeCommandPluginForZip,
 } from './pluginLoader.js'
@@ -216,6 +217,7 @@ export async function cacheAndRegisterPlugin(
               cached.sourceProducerPath,
             )
             await rm(join(staging, '.git'), { recursive: true, force: true })
+            await installPluginNpmDependencies(staging)
             const stagedEntries = await readdir(staging)
             if (stagedEntries.length === 0) {
               throw new Error(
@@ -226,6 +228,9 @@ export async function cacheAndRegisterPlugin(
             await rename(cached.path, staging)
             // The commit SHA is already read; drop .git like copyPluginToVersionedCache.
             await rm(join(staging, '.git'), { recursive: true, force: true })
+            if (!(isCommandPluginSource(source) && source.mode === 'link')) {
+              await installPluginNpmDependencies(staging)
+            }
           }
         },
         zipPath,

@@ -101,3 +101,58 @@ it('renders clickable file buttons when cwd and onOpenFile are provided, and pla
   expect(plain).toMatch(/<li class="workspace-file"><svg[^>]*data-icon="markdown"[^>]*>.*<\/svg><bdi>README\.md<\/bdi><\/li>/)
   expect(plain).not.toContain('workspace-file-btn')
 })
+
+it('expires cached directory stamps by TTL or revision and prunes removed subdirectories without touching sibling prefixes', async () => {
+  const {
+    WORKSPACE_CACHE_TTL_MS,
+    isWorkspaceCacheFresh,
+    pruneStaleWorkspaceCache,
+    sameProjectTree,
+    workspaceActivityKey,
+  } = await import('./WorkspaceFiles')
+
+  expect(isWorkspaceCacheFresh(undefined, 0, 1_000)).toBe(false)
+  expect(isWorkspaceCacheFresh({ at: 1_000, revision: 0 }, 0, 1_000 + WORKSPACE_CACHE_TTL_MS - 1)).toBe(true)
+  expect(isWorkspaceCacheFresh({ at: 1_000, revision: 0 }, 0, 1_000 + WORKSPACE_CACHE_TTL_MS)).toBe(false)
+  expect(isWorkspaceCacheFresh({ at: 1_000, revision: 0 }, 1, 1_100)).toBe(false)
+
+  const empty = { entries: [], truncated: false }
+  const cache = new Map([
+    ['', { entries: [{ name: 'src', type: 'directory' as const }, { name: 'src-other', type: 'directory' as const }], truncated: false }],
+    ['src', { entries: [{ name: 'components', type: 'directory' as const }, { name: 'old', type: 'directory' as const }], truncated: false }],
+    ['src/components', empty],
+    ['src/old', empty],
+    ['src/old/nested', empty],
+    ['src-other', empty],
+  ])
+  const stamps = new Map([...cache.keys()].map(k => [k, { at: 1_000, revision: 1 }]))
+
+  // `src/old` was deleted while `src/components` and sibling `src-other` remain.
+  pruneStaleWorkspaceCache(cache, stamps, 'src', {
+    entries: [
+      { name: 'components', type: 'directory' },
+      { name: 'old', type: 'file' }, // converted from directory to file: old subdir cache must still be evicted
+    ],
+    truncated: false,
+  })
+  expect([...cache.keys()].sort()).toEqual(['', 'src', 'src-other', 'src/components'])
+  expect([...stamps.keys()].sort()).toEqual(['', 'src', 'src-other', 'src/components'])
+
+  // Root refresh removing `src` evicts `src` and `src/components` while keeping `src-other`.
+  pruneStaleWorkspaceCache(cache, stamps, '', {
+    entries: [{ name: 'src-other', type: 'directory' }],
+    truncated: false,
+  })
+  expect([...cache.keys()].sort()).toEqual(['', 'src-other'])
+
+  const treeA = { entries: [{ name: 'a.ts', type: 'file' as const }], truncated: false }
+  expect(sameProjectTree(treeA, { entries: [{ name: 'a.ts', type: 'file' }], truncated: false })).toBe(true)
+  expect(sameProjectTree(treeA, { entries: [{ name: 'a.ts', type: 'directory' }], truncated: false })).toBe(false)
+  expect(sameProjectTree(treeA, { entries: [{ name: 'a.ts', type: 'file' }], truncated: true })).toBe(false)
+
+  const k0 = workspaceActivityKey({ busy: true, items: [{ kind: 'assistant', id: 'm1', streamed: true, blocks: [{ kind: 'tool', id: 't1', name: 'Write', input: '{}' }] }], taskNotes: [] })
+  const k1 = workspaceActivityKey({ busy: true, items: [{ kind: 'assistant', id: 'm1', streamed: true, blocks: [{ kind: 'tool', id: 't1', name: 'Write', input: '{}', result: 'ok' }] }], taskNotes: [] })
+  const k2 = workspaceActivityKey({ busy: false, items: [{ kind: 'assistant', id: 'm1', streamed: true, blocks: [{ kind: 'tool', id: 't1', name: 'Write', input: '{}', result: 'ok' }] }], taskNotes: [] })
+  expect(k1).not.toBe(k0)
+  expect(k2).not.toBe(k1)
+})

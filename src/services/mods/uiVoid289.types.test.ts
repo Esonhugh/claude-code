@@ -11,21 +11,21 @@ function diagnostics(author:string):readonly string[]{
  return ts.getPreEmitDiagnostics(ts.createProgram(Object.keys(files),options,host)).map(d=>ts.flattenDiagnosticMessageText(d.messageText,'\n'))
 }
 
-test('public notification calls and canonical operations match official 289 exactly',()=>{
+test('public notification calls and canonical operations match official 352 exactly',()=>{
  expect(diagnostics(`import type{EngineInterface,UiLogSink,UiLogOptions,ToastOptions,OpEventOf,OpValueOf,OpEventResult,EventOf,ResultOf,On}from 'claude-code';import type{EngineCall}from 'claude-code/testing';
  type Equal<A,B>=(<T>()=>T extends A?1:2)extends(<T>()=>T extends B?1:2)?true:false;type Assert<T extends true>=T;
  type Sink=Assert<Equal<UiLogSink,'transcript'|'debug'>>;
- type LogOptions=Assert<Equal<UiLogOptions,{to?:UiLogSink}>>;type Toast=Assert<Equal<ToastOptions,{timeoutMs?:number}>>;
+ type LogOptions=Assert<Equal<UiLogOptions,{to?:UiLogSink}>>;type Toast=Assert<Equal<ToastOptions,{timeoutMs?:number;place?:'bar';key?:string;priority?:'low'|'medium'}>>;
  type Log=Assert<Equal<EngineInterface['ui']['log'],(text:string,options?:UiLogOptions)=>void>>;
  type Status=Assert<Equal<EngineInterface['ui']['status'],(text:string|undefined)=>void>>;
- type Show=Assert<Equal<EngineInterface['ui']['toast'],(text:string,options?:ToastOptions)=>void>>;
+ type Show=Assert<Equal<EngineInterface['ui']['toast'],(text:string|undefined,options?:ToastOptions)=>void>>;
  type LogInput=Assert<Equal<OpEventOf['ui.log'],{text:string;to:UiLogSink}>>;
  type StatusInput=Assert<Equal<OpEventOf['ui.status'],{text:string|undefined}>>;
- type ToastInput=Assert<Equal<OpEventOf['ui.toast'],{text:string;timeoutMs?:number}>>;
+ type ToastInput=Assert<Equal<OpEventOf['ui.toast'],{text:string;timeoutMs?:number;place?:ToastOptions['place'];key?:string;priority?:ToastOptions['priority'];isRemoval?:true}>>;
  type Value=Assert<Equal<OpValueOf['ui.log']|OpValueOf['ui.status']|OpValueOf['ui.toast'],void>>;
  type Envelope={value:void;deny?:undefined}|{deny:string;value?:undefined};
  type Result=Assert<Equal<ResultOf['ui.log'],Envelope>>;type Operation=Assert<Equal<OpEventResult<'ui.status'>,Envelope>>;
- type Event=Assert<Equal<EventOf['ui.toast'],{text:string;timeoutMs?:number}>>;
+ type Event=Assert<Equal<EventOf['ui.toast'],{text:string;timeoutMs?:number;place?:ToastOptions['place'];key?:string;priority?:ToastOptions['priority'];isRemoval?:true}>>;
  declare const $:EngineInterface,on:On,call:EngineCall<'ui.log'>;
  const log: void=$.ui.log('line');const status:void=$.ui.status(undefined);const toast:void=$.ui.toast('notice');
  const canonical:Promise<Envelope>=call({text:'line',to:'debug'});

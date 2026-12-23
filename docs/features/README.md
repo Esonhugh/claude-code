@@ -47,7 +47,7 @@
 |  | [Effort 档位](effort.md) | 控制 Claude 每次「想多深」：低档快而省，高档慢而仔细；可全局设、按会话切，也可给子代理单独指定 |
 |  | [Advisor 顾问模型（实验性）](advisor.md) | 让主模型在关键节点向更强的模型请教（例如 Sonnet 干活、Opus 把关）：设置 `CLAUDE_CODE_ENABLE_EXPERIMENTAL_ADVISOR_TOOL=1` 后用 `/advisor` 选顾问；Claude 模式下先用服务端顾问，其他接入方式由本地 advisor 回答；走自定义网关前请先看文档里的注意事项 |
 |  | [Codex Apps](codex-apps.md) | 用 ChatGPT 账号登录 OpenAI provider 时，直接使用 ChatGPT 里连好的 App（GitHub、Gmail 等）：输入 `@codex-app:` 点名即可 |
-|  | [客户端版本号（versionNumber）](client-version-numbers.md) | 请求里带的客户端版本号默认跟官方 Claude Code 2.1.327、Codex CLI 0.170.0 一致；官方发新版时在设置里写 `versionNumber` 就能跟上，不用等新构建 |
+|  | [客户端版本号（versionNumber）](client-version-numbers.md) | 请求里带的客户端版本号默认跟官方 Claude Code 2.1.352、Codex CLI 0.170.0 一致；官方发新版时在设置里写 `versionNumber` 就能跟上，不用等新构建 |
 | Agent 与编排 | [Agent 与后台任务](agents.md) | Claude 把一部分工作交给「子代理」在后台做，你继续聊；可以查看、停止、续跑，也可以自己定义专用子代理 |
 |  | [Agent Teams](agent-teams.md) | 让 Claude 组一个小团队：一个负责人带几个队友并行干活，互相发消息、共享任务清单 |
 |  | [Dynamic Workflow](workflows.md) | 让 Claude 写一段编排脚本，一次调度多个子 Agent 分阶段、并行地干活；`/workflows` 看进度、保存成可复用的流程 |
@@ -73,7 +73,7 @@
 |  | [快捷键与 Vim 模式](keybindings-vim.md) | 自己改快捷键、回合中途排队或立即插话、在输入框里用 Vim 的选择和括号跳转 |
 |  | [自定义 UI / Branding 与 Status line](branding.md) | 改界面上显示的产品名、换掉 Logo 的 ASCII 图，用自己的脚本定制底部状态栏 |
 |  | [/diff 视图](diff-view.md) | 全屏右侧 diff 面板：会话 / 未提交 / 分支三种基准、按轮次回看、把单个文件 diff 附到下一条提示 |
-|  | [Claude Web](web-ui.md) | `claude web` 在浏览器里用 Claude Code：公式、Mermaid、代码和 diff 按网页渲染，上传并预览 PDF / Office 文档、在图片和代码上直接评论，回合中途插话或立刻打断，右侧面板看状态、agent、终端抽屉、workflow 看板和后台任务，网页里切换 OAuth / API key；默认只监听本机，局域网访问需显式开启 |
+|  | [Claude Web](web-ui.md) | `claude web` 在浏览器里用 Claude Code：公式、Mermaid、代码和 diff 按网页渲染，上传并预览 PDF / Office 文档、在图片和代码上直接评论，回合中途插话或立刻打断，右侧面板看状态、可视化上下文分析（`/context` 环形构成、逐轮轨迹与浏览器下钻）、agent、交互式终端、workflow 看板和后台任务，网页里切换 OAuth / API key；默认只监听本机，局域网访问需显式开启 |
 |  | [Claude Web 界面导览](web-ui-tour.md) | 按一次真实操作的顺序一步一张截图：改代码、确认命令、Status、后台 agent、`@` 发消息、排队插话、终端、workflow、文件评论、项目与任务看板、深色外观 |
 |  | [Claude Web 项目](web-projects.md) | 在 `claude web` 里建项目：协调者把活拆成任务派给多个 worker 并行做，右侧看每个任务的过程、批准、发消息、停止和审阅；项目和任务存在本机 SQLite，重启后能接着聊 |
 |  | [Claude Web 会话配置](web-session-config.md) | 每个 `claude web` 会话单独选插件（含 Mod）、MCP 服务器、channel 和是否运行 hooks，不改全局设置；常用组合存成配置方案，起始页新建会话时选用，项目协调者也可指定；Channels 弹窗显示哪个会话在接收消息 |
@@ -86,9 +86,9 @@
 |  | [MCP 配置与认证](mcp.md) | 接入外部工具服务器（数据库、浏览器、内部 API 等）；配置错一条只跳过那一条，`/mcp` 查看状态、重连、登录；`claude web` 能显示 MCP Apps 界面 |
 |  | [Skills](skills.md) | 把一套做事步骤写进 SKILL.md，用 `/名字` 调用，或让 Claude 在合适时自动使用；`/skill-doctor` 找出从没用过却占提示的 skill |
 |  | [Channels](channels.md) | 让 Telegram、Discord 或你自己写的 MCP server 把消息推进正在运行的会话，还能在手机上远程批准工具调用 |
-|  | [Mods / Function Hooks](mods.md) | 用一个 JS/TS 文件改造 Claude 本身：加命令、拦截或改写工具调用、编译沙箱 Wasm、在界面上加状态条、侧边面板与被动 Backdrop SVG（作者声明与运行时核心契约均已对齐官方 2.1.329） |
+|  | [Mods / Function Hooks](mods.md) | 用一个 JS/TS 文件改造 Claude 本身：加命令、拦截或改写工具调用、编译沙箱 Wasm、在界面上加状态条、侧边面板与被动 Backdrop SVG（作者声明与运行时核心契约均已对齐官方 2.1.352，150 事件、CAS、`vcs.*` 多仓 `/diff`、`process.*` 与 `http.stream`/`model.stream`） |
 |  | [Mods 远程客户端（stream-json）](mods-sdk-client.md) | 给桌面 / IDE 等外部界面用的协议：通过 stream-json 让 Mod 把界面画到你自己的前端上，并把点击、输入传回来 |
-|  | [Agent SDK 与 stream-json 控制协议](agent-sdk.md) | 在自己的程序里调用 Claude：官方 Agent SDK（TS / Python）可直接驱动本 fork 的 CLI（`v2.1.300` 推荐锁定 TS `0.3.332` / Python `0.2.189`，内附版本对照表），用 `env` / `settings` / `plugins` 打开 fork 功能 |
+|  | [Agent SDK 与 stream-json 控制协议](agent-sdk.md) | 在自己的程序里调用 Claude：官方 Agent SDK（TS / Python）可直接驱动本 fork 的 CLI（`v2.1.301` 推荐锁定 TS `0.3.352` / Python `0.2.189`，内附版本对照表），用 `env` / `settings` / `plugins` 打开 fork 功能 |
 |  | [VS Code 插件](vscode-extension.md) | 让官方 VS Code 插件改用本 fork 运行：面板里的 `/status`、`/usage`、`/memory` 等对话框都能正常打开 |
 | 开发与发布 | [构建、发布与终端验收工具](build-and-release.md) | 给贡献者：怎么从源码构建出可运行的 binary、怎么和官方版本对照、发布流程做了什么 |
 
@@ -139,7 +139,7 @@ An [interactive scatter plot](https://claude.ai/artifact/5c7HFWBN11ZAVcFHConfbm)
 |  | [Effort levels](effort.md) | How hard Claude thinks each time: low is fast and cheap, high is slow and careful; set it globally, per session, or per subagent |
 |  | [Advisor (experimental)](advisor.md) | The main model consults a stronger model at key moments (for example Sonnet doing the work and Opus advising): set `CLAUDE_CODE_ENABLE_EXPERIMENTAL_ADVISOR_TOOL=1`, then pick one with `/advisor`; Claude mode uses the server-side advisor first, other providers get the local advisor; read the gateway note in the doc before using a custom gateway |
 |  | [Codex Apps](codex-apps.md) | With the OpenAI provider on a ChatGPT account, use the apps you connected in ChatGPT (GitHub, Gmail and more) directly: mention them with `@codex-app:` |
-|  | [Client version numbers (versionNumber)](client-version-numbers.md) | Requests carry the same client versions as official Claude Code 2.1.327 and Codex CLI 0.170.0 by default; set `versionNumber` to follow a new official release without waiting for a new build |
+|  | [Client version numbers (versionNumber)](client-version-numbers.md) | Requests carry the same client versions as official Claude Code 2.1.352 and Codex CLI 0.170.0 by default; set `versionNumber` to follow a new official release without waiting for a new build |
 | Agents and orchestration | [Agents and background tasks](agents.md) | Claude hands part of the work to subagents in the background while you keep talking; inspect, stop or resume them, or define your own |
 |  | [Agent Teams](agent-teams.md) | Claude forms a small team: a lead with several teammates working in parallel, messaging each other and sharing a task list |
 |  | [Dynamic Workflow](workflows.md) | Claude writes an orchestration script that dispatches many sub-agents in phases and in parallel; `/workflows` shows progress, and good runs can be saved for reuse |
@@ -165,7 +165,7 @@ An [interactive scatter plot](https://claude.ai/artifact/5c7HFWBN11ZAVcFHConfbm)
 |  | [Keybindings and Vim mode](keybindings-vim.md) | Change keybindings, queue or interject mid-turn, and use Vim selection and bracket jumps in the input box |
 |  | [Custom UI / branding and status line](branding.md) | Change the product name shown in the UI, replace the ASCII logo, and customise the bottom status line with your own script |
 |  | [/diff view](diff-view.md) | A fullscreen diff panel on the right: session, uncommitted or branch baselines, review by turn, attach one file's diff to the next prompt |
-|  | [Claude Web](web-ui.md) | `claude web` puts Claude Code in the browser: math, Mermaid, code and diffs rendered as web content, PDF / Office upload and preview, comments on images and code, interject or stop mid-turn, a right panel for status, agents, the terminal drawer, the workflow board and background tasks, OAuth / API key switching in the page; listens only on localhost unless LAN access is turned on explicitly |
+|  | [Claude Web](web-ui.md) | `claude web` puts Claude Code in the browser: math, Mermaid, code and diffs rendered as web content, PDF / Office upload and preview, comments on images and code, interject or stop mid-turn, a right panel for status, visual context inspector (`/context` token breakdown, turn trajectory & drill-down browser), agents, interactive terminal, workflow board and background tasks, OAuth / API key switching in the page; listens only on localhost unless LAN access is turned on explicitly |
 |  | [Claude Web tour](web-ui-tour.md) | One screenshot per step, in the order of a real session: change code, approve a command, Status, a background agent, `@` messages, queued interjections, the terminal, workflows, file comments, the project and task board, dark theme |
 |  | [Claude Web projects](web-projects.md) | Create a project in `claude web`: a coordinator splits the work into tasks for several workers in parallel; on the right, follow, approve, message, stop and review each task; projects and tasks live in local SQLite and survive a restart |
 |  | [Claude Web session config](web-session-config.md) | Each `claude web` session picks its own plugins (mods included), MCP servers, channels and whether hooks run, without changing global settings; save combinations as profiles, pick one on the start page or for a project coordinator; the Channels dialog shows which session receives |
@@ -178,9 +178,9 @@ An [interactive scatter plot](https://claude.ai/artifact/5c7HFWBN11ZAVcFHConfbm)
 |  | [MCP configuration and auth](mcp.md) | Connect external tool servers (databases, browsers, internal APIs and more); one bad entry only skips that entry; `/mcp` shows status, reconnects and signs in; `claude web` shows MCP Apps UIs |
 |  | [Skills](skills.md) | Write a procedure into SKILL.md and call it with `/name`, or let Claude use it when it fits; `/skill-doctor` finds skills that take prompt space but are never used |
 |  | [Channels](channels.md) | Telegram, Discord or your own MCP server push messages into a running session, and you can approve tool calls remotely from your phone |
-|  | [Mods / Function Hooks](mods.md) | Reshape Claude itself with one JS/TS file: add commands, intercept or rewrite tool calls, compile sandboxed Wasm, and draw status bands, side panels and passive Backdrop SVGs (both author declarations and core runtime match official 2.1.329) |
+|  | [Mods / Function Hooks](mods.md) | Reshape Claude itself with one JS/TS file: add commands, intercept or rewrite tool calls, compile sandboxed Wasm, and draw status bands, side panels and passive Backdrop SVGs (both author declarations and core runtime match official 2.1.352 with 150 events, CAS, `vcs.*` multi-repo `/diff`, `process.*`, and `http.stream`/`model.stream`) |
 |  | [Mods remote client (stream-json)](mods-sdk-client.md) | A protocol for desktop, IDE and other outside front ends: over stream-json, Mods draw their UI in your own front end and get clicks and input back |
-|  | [Agent SDK and the stream-json control protocol](agent-sdk.md) | Call Claude from your own program: the official Agent SDK (TS / Python) drives this fork's CLI directly (for `v2.1.300`, pin TS `0.3.332` / Python `0.2.189`; version matrix inside), using `env` / `settings` / `plugins` to enable fork features |
+|  | [Agent SDK and the stream-json control protocol](agent-sdk.md) | Call Claude from your own program: the official Agent SDK (TS / Python) drives this fork's CLI directly (for `v2.1.301`, pin TS `0.3.352` / Python `0.2.189`; version matrix inside), using `env` / `settings` / `plugins` to enable fork features |
 |  | [VS Code extension](vscode-extension.md) | Run the official VS Code extension on this fork: `/status`, `/usage`, `/memory` and other dialogs in its panel open normally |
 | Development and release | [Build, release and terminal acceptance tools](build-and-release.md) | For contributors: how to build a working binary from source, compare it with the official build, and what the release pipeline does |
 
@@ -232,7 +232,7 @@ An [interactive scatter plot](https://claude.ai/artifact/5c7HFWBN11ZAVcFHConfbm)
 |  | [Effort 檔位](effort.md) | 控制 Claude 每次「想多深」：低檔快而省，高檔慢而仔細；可全域設、按會話切，也可給子代理單獨指定 |
 |  | [Advisor 顧問模型（實驗性）](advisor.md) | 讓主模型在關鍵節點向更強的模型請教（例如 Sonnet 做事、Opus 把關）：設定 `CLAUDE_CODE_ENABLE_EXPERIMENTAL_ADVISOR_TOOL=1` 後用 `/advisor` 選顧問；Claude 模式下先用伺服端顧問，其他接入方式由本地 advisor 回答；走自訂閘道前請先看文件裡的注意事項 |
 |  | [Codex Apps](codex-apps.md) | 用 ChatGPT 帳號登入 OpenAI provider 時，直接使用 ChatGPT 裡連好的 App（GitHub、Gmail 等）：輸入 `@codex-app:` 點名即可 |
-|  | [客戶端版本號（versionNumber）](client-version-numbers.md) | 請求裡帶的客戶端版本號預設跟官方 Claude Code 2.1.327、Codex CLI 0.170.0 一致；官方發新版時在設定裡寫 `versionNumber` 就能跟上，不用等新構建 |
+|  | [客戶端版本號（versionNumber）](client-version-numbers.md) | 請求裡帶的客戶端版本號預設跟官方 Claude Code 2.1.352、Codex CLI 0.170.0 一致；官方發新版時在設定裡寫 `versionNumber` 就能跟上，不用等新構建 |
 | Agent 與編排 | [Agent 與後台任務](agents.md) | Claude 把一部分工作交給「子代理」在後台做，你繼續聊；可以檢視、停止、續跑，也可以自己定義專用子代理 |
 |  | [Agent Teams](agent-teams.md) | 讓 Claude 組一個小團隊：一個負責人帶幾個隊友並行幹活，互相發訊息、共享任務清單 |
 |  | [Dynamic Workflow](workflows.md) | 讓 Claude 寫一段編排腳本，一次排程多個子 Agent 分階段、並行地幹活；`/workflows` 看進度、儲存成可複用的流程 |
@@ -258,7 +258,7 @@ An [interactive scatter plot](https://claude.ai/artifact/5c7HFWBN11ZAVcFHConfbm)
 |  | [快捷鍵與 Vim 模式](keybindings-vim.md) | 自己改快捷鍵、回合中途排隊或立即插話、在輸入框裡用 Vim 的選擇和括號跳轉 |
 |  | [自定義 UI / Branding 與 Status line](branding.md) | 改介面上顯示的產品名、換掉 Logo 的 ASCII 圖，用自己的腳本定製底部狀態列 |
 |  | [/diff 檢視](diff-view.md) | 全屏右側 diff 面板：會話 / 未提交 / 分支三種基準、按輪次回看、把單個檔案 diff 附到下一條提示 |
-|  | [Claude Web](web-ui.md) | `claude web` 在瀏覽器裡用 Claude Code：公式、Mermaid、程式碼和 diff 按網頁渲染，上傳並預覽 PDF / Office 文件、在圖片和程式碼上直接評論，回合中途插話或立刻打斷，右側面板看狀態、agent、終端抽屜、workflow 看板和後台任務，網頁裡切換 OAuth / API key；預設只監聽本機，區域網訪問需顯式開啟 |
+|  | [Claude Web](web-ui.md) | `claude web` 在瀏覽器裡用 Claude Code：公式、Mermaid、程式碼和 diff 按網頁渲染，上傳並預覽 PDF / Office 文件、在圖片和程式碼上直接評論，回合中途插話或立刻打斷，右側面板看狀態、視覺化上下文分析（`/context` 環形構成、逐輪軌跡與瀏覽器下鑽）、agent、互動式終端、workflow 看板和後台任務，網頁裡切換 OAuth / API key；預設只監聽本機，區域網訪問需顯式開啟 |
 |  | [Claude Web 介面導覽](web-ui-tour.md) | 按一次真實操作的順序一步一張截圖：改程式碼、確認命令、Status、後台 agent、`@` 發訊息、排隊插話、終端、workflow、檔案評論、專案與任務看板、深色外觀 |
 |  | [Claude Web 專案](web-projects.md) | 在 `claude web` 裡建專案：協調者把活拆成任務派給多個 worker 並行做，右側看每個任務的過程、批准、發訊息、停止和審閱；專案和任務存在本機 SQLite，重啟後能接著聊 |
 |  | [Claude Web 會話配置](web-session-config.md) | 每個 `claude web` 會話單獨選外掛（含 Mod）、MCP 伺服器、channel 和是否執行 hooks，不改全域設定；常用組合存成配置方案，起始頁新建會話時選用，專案協調者也可指定；Channels 彈窗顯示哪個會話在接收訊息 |
@@ -271,9 +271,9 @@ An [interactive scatter plot](https://claude.ai/artifact/5c7HFWBN11ZAVcFHConfbm)
 |  | [MCP 配置與認證](mcp.md) | 接入外部工具伺服器（資料庫、瀏覽器、內部 API 等）；配置錯一條只跳過那一條，`/mcp` 檢視狀態、重連、登入；`claude web` 能顯示 MCP Apps 介面 |
 |  | [Skills](skills.md) | 把一套做事步驟寫進 SKILL.md，用 `/名字` 呼叫，或讓 Claude 在合適時自動使用；`/skill-doctor` 找出從沒用過卻佔提示的 skill |
 |  | [Channels](channels.md) | 讓 Telegram、Discord 或你自己寫的 MCP server 把訊息推進正在執行的會話，還能在手機上遠端批准工具呼叫 |
-|  | [Mods / Function Hooks](mods.md) | 用一個 JS/TS 檔案改造 Claude 本身：加命令、攔截或改寫工具呼叫、編譯沙箱 Wasm、在介面上加狀態條、側邊面板與被動 Backdrop SVG（作者宣告與執行期核心契約均已對齊官方 2.1.329） |
+|  | [Mods / Function Hooks](mods.md) | 用一個 JS/TS 檔案改造 Claude 本身：加命令、攔截或改寫工具呼叫、編譯沙箱 Wasm、在介面上加狀態條、側邊面板與被動 Backdrop SVG（作者宣告與執行期核心契約均已對齊官方 2.1.352，150 事件、CAS、`vcs.*` 多倉 `/diff`、`process.*` 與 `http.stream`/`model.stream`） |
 |  | [Mods 遠端客戶端（stream-json）](mods-sdk-client.md) | 給桌面 / IDE 等外部介面用的協議：通過 stream-json 讓 Mod 把介面畫到你自己的前端上，並把點選、輸入傳回來 |
-|  | [Agent SDK 與 stream-json 控制協議](agent-sdk.md) | 在自己的程式裡呼叫 Claude：官方 Agent SDK（TS / Python）可直接驅動本 fork 的 CLI（`v2.1.300` 推薦鎖定 TS `0.3.332` / Python `0.2.189`，內附版本對照表），用 `env` / `settings` / `plugins` 開啟 fork 功能 |
+|  | [Agent SDK 與 stream-json 控制協議](agent-sdk.md) | 在自己的程式裡呼叫 Claude：官方 Agent SDK（TS / Python）可直接驅動本 fork 的 CLI（`v2.1.301` 推薦鎖定 TS `0.3.352` / Python `0.2.189`，內附版本對照表），用 `env` / `settings` / `plugins` 開啟 fork 功能 |
 |  | [VS Code 插件](vscode-extension.md) | 讓官方 VS Code 插件改用本 fork 執行：面板裡的 `/status`、`/usage`、`/memory` 等對話方塊都能正常開啟 |
 | 開發與釋出 | [構建、釋出與終端驗收工具](build-and-release.md) | 給貢獻者：怎麼從原始碼構建出可執行的 binary、怎麼和官方版本對照、釋出流程做了什麼 |
 

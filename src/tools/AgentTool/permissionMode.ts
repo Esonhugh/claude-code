@@ -1,11 +1,13 @@
 import type { ToolPermissionContext } from '../../Tool.js'
 import type { PermissionMode } from '../../types/permissions.js'
 import { logForDebugging } from '../../utils/debug.js'
+import { permissionRuleValueFromString } from '../../utils/permissions/permissionRuleParser.js'
 import {
   getAutoModeUnavailableReason,
   stripDangerousPermissionsForAutoMode,
 } from '../../utils/permissions/permissionSetup.js'
 import { isPlanModeAvailable, PLAN_MODE_DISABLED_MESSAGE } from '../../utils/planModeV2.js'
+import { WEB_FETCH_TOOL_NAME } from '../WebFetchTool/prompt.js'
 
 const AGENT_PERMISSION_MODE_RANK: Record<PermissionMode, number> = {
   plan: 0,
@@ -92,4 +94,52 @@ export function withAgentPermissionMode(
   if (parent.mode === mode) return parent
   const context = { ...parent, mode }
   return mode === 'auto' ? stripDangerousPermissionsForAutoMode(context) : context
+}
+
+/**
+ * Builds `alwaysAllowRules` for a subagent with an explicit `allowedTools` list.
+ * Official 2.1.347 preserves configured `WebFetch(...)` domain allow rules across
+ * settings and session sources whenever the subagent's allowed tools include
+ * WebFetch, so helper subagents (`claude-code-guide`, web-fetch workers, custom
+ * agents with `tools: [..., 'WebFetch']`) inherit domain allow rules instead of
+ * losing them when `alwaysAllowRules` is scoped.
+ */
+export function buildSubagentAlwaysAllowRules(
+  parentRules: ToolPermissionContext['alwaysAllowRules'],
+  allowedTools: readonly string[],
+  commandRules?: readonly string[],
+): ToolPermissionContext['alwaysAllowRules'] {
+  const hasWebFetch = allowedTools.some(
+    spec => permissionRuleValueFromString(spec).toolName === WEB_FETCH_TOOL_NAME,
+  )
+  type RuleKey = keyof ToolPermissionContext['alwaysAllowRules']
+  const preservedBySource: Partial<Record<RuleKey, string[]>> = {
+    ...(parentRules.cliArg !== undefined
+      ? { cliArg: [...parentRules.cliArg] }
+      : {}),
+    session: [...allowedTools],
+    ...(commandRules && commandRules.length > 0
+      ? { command: [...new Set(commandRules)] }
+      : {}),
+  }
+  if (!hasWebFetch) {
+    return preservedBySource
+  }
+  for (const [source, rules] of Object.entries(parentRules) as Array<
+    [RuleKey, readonly string[] | undefined]
+  >) {
+    if (!rules || source === 'cliArg') continue
+    const webFetchRules = rules.filter(rule => {
+      const parsed = permissionRuleValueFromString(rule)
+      return (
+        parsed.toolName === WEB_FETCH_TOOL_NAME &&
+        (source !== 'session' || parsed.ruleContent !== undefined)
+      )
+    })
+    if (webFetchRules.length === 0) continue
+    preservedBySource[source] = [
+      ...new Set([...(preservedBySource[source] ?? []), ...webFetchRules]),
+    ]
+  }
+  return preservedBySource
 }

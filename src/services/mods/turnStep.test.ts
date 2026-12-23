@@ -353,7 +353,7 @@ test('Worker observes live budget and trace across generator pulls', async () =>
       const after = next.budget.remainingMs;
       const r = yield* next(e);
       const trace = next.trace;
-      if (!(before > after && next.budget.ms === 10000 && trace.length === 1 && trace[0].chunks === 1)) throw Error('bad live meter');
+      if (!(before > after && next.budget.ms === 40000 && trace.length === 1 && trace[0].chunks === 1)) throw Error('bad live meter');
       return r;
     });
   }`)

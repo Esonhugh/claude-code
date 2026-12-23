@@ -24,7 +24,7 @@ import {
   legacyBuiltinPluginIds,
 } from '../../plugins/builtinPlugins.js'
 import type { LoadedPlugin, PluginError, PluginManifest } from '../../types/plugin.js'
-import { isENOENT, toError } from '../../utils/errors.js'
+import { errorMessage, isENOENT, toError } from '../../utils/errors.js'
 import { getFsImplementation } from '../../utils/fsOperations.js'
 import { logError } from '../../utils/log.js'
 import {
@@ -59,6 +59,7 @@ import {
   COMMAND_SOURCES_DISABLED_MESSAGE,
   isEntryHelperDisabledByPolicy,
   isMarketplaceCommandLockdown,
+  PluginRefusalError,
 } from '../../utils/plugins/archiveInstall.js'
 import { waitForRemoteManagedSettingsToLoad } from '../remoteManagedSettings/index.js'
 import { deletePluginDataDir } from '../../utils/plugins/pluginDirectories.js'
@@ -68,6 +69,7 @@ import {
   pluginCliCommand,
   scopeToSettingSource,
 } from '../../utils/plugins/pluginIdentifier.js'
+import { resolvePluginRedirectId } from '../../utils/plugins/pluginPolicy.js'
 import {
   formatResolutionError,
   installMissingDependencies,
@@ -195,6 +197,8 @@ export type PluginOperationResult = {
   aborted?: boolean
   // Official 2.1.332's code for a failure, reported by `--json`.
   failureCode?: string
+  /** Non-fatal warnings emitted when saved options or secrets could not be deleted (2.1.346 / 2.1.347) */
+  cleanupWarnings?: string[]
 }
 
 /**
@@ -525,6 +529,7 @@ async function findMarketplacePlugin(plugin: string): Promise<
   | { entry: PluginMarketplaceEntry; marketplace: string; installLocation?: string }
   | undefined
 > {
+  plugin = resolvePluginRedirectId(plugin)
   const { name: pluginName, marketplace: marketplaceName } =
     parsePluginIdentifier(plugin)
   let foundPlugin: PluginMarketplaceEntry | undefined
@@ -547,6 +552,11 @@ async function findMarketplacePlugin(plugin: string): Promise<
         const marketplace = await getMarketplace(mktName)
         const pluginEntry = marketplace.plugins.find(p => p.name === pluginName)
         if (pluginEntry) {
+          const candidateId = `${pluginEntry.name}@${mktName}`
+          const redirectedId = resolvePluginRedirectId(candidateId)
+          if (redirectedId !== candidateId) {
+            return findMarketplacePlugin(redirectedId)
+          }
           foundPlugin = pluginEntry
           foundMarketplace = mktName
           marketplaceInstallLocation = mktConfig.installLocation
@@ -607,6 +617,7 @@ export async function installPluginOp(
 ): Promise<PluginOperationResult> {
   assertInstallableScope(scope)
 
+  plugin = resolvePluginRedirectId(plugin)
   const { name: pluginName, marketplace: marketplaceName } =
     parsePluginIdentifier(plugin)
 
@@ -862,6 +873,7 @@ export async function uninstallPluginOp(
   // feature gate: deletePluginOptions no-ops when nothing is stored, and
   // pluginConfigs.mcpServers is written ungated so its cleanup must run
   // ungated too.
+  const cleanupWarnings: string[] = []
   if (isLastScope) {
     // Enabled state is kept per app (CLI, web, desktop): a key left in any of
     // them would install the plugin again on that app's next start.
@@ -873,7 +885,10 @@ export async function uninstallPluginOp(
       )
     }
     removeFromOtherAppUserSettings({ enabledPlugins: key => key === pluginId })
-    deletePluginOptions(pluginId)
+    const cleanup = deletePluginOptions(pluginId)
+    if (cleanup?.warning) {
+      cleanupWarnings.push(cleanup.warning)
+    }
     if (deleteDataDir) {
       await deletePluginDataDir(pluginId, getPluginIdsForDataCleanup())
     }
@@ -884,15 +899,18 @@ export async function uninstallPluginOp(
   // plugin. Load-time verifyAndDemote catches the fallout.
   const reverseDependents = findReverseDependents(pluginId, allPlugins)
   const depWarn = formatReverseDependentsSuffix(reverseDependents)
+  const cleanupWarnSuffix =
+    cleanupWarnings.length > 0 ? `\n${cleanupWarnings.join('\n')}` : ''
 
   return {
     success: true,
-    message: `Successfully uninstalled plugin: ${pluginName} (scope: ${scope})${depWarn}`,
+    message: `Successfully uninstalled plugin: ${pluginName} (scope: ${scope})${depWarn}${cleanupWarnSuffix}`,
     pluginId,
     pluginName,
     scope,
     reverseDependents:
       reverseDependents.length > 0 ? reverseDependents : undefined,
+    ...(cleanupWarnings.length > 0 ? { cleanupWarnings } : {}),
   }
 }
 
@@ -956,12 +974,20 @@ export async function prunePluginsOp(
     if (!(await confirm(listing))) return 'Aborted.'
   }
   const removed: string[] = []
+  const pruneWarnings: string[] = []
   for (const id of orphans) {
     const result = await uninstallPluginOp(id, scope, deleteDataDir)
-    if (result.success) removed.push(id)
-    else logForDebugging(`plugin prune: ${id} was kept: ${result.message}`)
+    if (result.success) {
+      removed.push(id)
+      if (result.cleanupWarnings?.length) {
+        pruneWarnings.push(...result.cleanupWarnings)
+      }
+    } else logForDebugging(`plugin prune: ${id} was kept: ${result.message}`)
   }
-  return `Removed ${removed.length} auto-installed ${plural(removed.length, 'plugin')}: ${removed.map(id => parsePluginIdentifier(id).name).join(', ')}`
+  const summary = `Removed ${removed.length} auto-installed ${plural(removed.length, 'plugin')}: ${removed.map(id => parsePluginIdentifier(id).name).join(', ')}`
+  return pruneWarnings.length > 0
+    ? `${summary}\n${pruneWarnings.join('\n')}`
+    : summary
 }
 
 /**
@@ -1512,17 +1538,33 @@ export async function updatePluginOp(
     }
   }
 
-  return performPluginUpdate({
-    commandSourceConsent,
-    entryHelper,
-    pluginId,
-    pluginName,
-    entry,
-    marketplaceInstallLocation,
-    installation,
-    scope,
-    projectPath,
-  })
+  try {
+    return await performPluginUpdate({
+      commandSourceConsent,
+      entryHelper,
+      pluginId,
+      pluginName,
+      entry,
+      marketplaceInstallLocation,
+      installation,
+      scope,
+      projectPath,
+    })
+  } catch (err) {
+    if (err instanceof PluginRefusalError) {
+      throw err
+    }
+    const msg = errorMessage(err)
+    logForDebugging(`Failed to update plugin ${pluginId}: ${msg}`, {
+      level: 'error',
+    })
+    return {
+      success: false,
+      message: `Failed to update ${pluginId}: ${msg}`,
+      pluginId,
+      scope,
+    }
+  }
 }
 
 /**

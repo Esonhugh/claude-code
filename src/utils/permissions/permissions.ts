@@ -12,11 +12,16 @@ import type { Tool, ToolPermissionContext, ToolUseContext } from '../../Tool.js'
 import { AGENT_TOOL_NAME } from '../../tools/AgentTool/constants.js'
 import { shouldUseSandbox } from '../../tools/BashTool/shouldUseSandbox.js'
 import { BASH_TOOL_NAME } from '../../tools/BashTool/toolName.js'
+import { MONITOR_TOOL_NAME } from '../../tools/MonitorTool/prompt.js'
 import { POWERSHELL_TOOL_NAME } from '../../tools/PowerShellTool/toolName.js'
 import { REPL_TOOL_NAME } from '../../tools/REPLTool/constants.js'
 import { SUBAGENT_HANDBACK_TOOL_NAME } from '../../tools/SubagentHandbackTool/constants.js'
+import { WEB_FETCH_TOOL_NAME } from '../../tools/WebFetchTool/prompt.js'
 import type { AssistantMessage } from '../../types/message.js'
-import { extractOutputRedirections } from '../bash/commands.js'
+import {
+  extractOutputRedirections,
+  splitCommand_DEPRECATED,
+} from '../bash/commands.js'
 import { requestClassifierOverflowCompaction } from '../../services/compact/classifierOverflow.js'
 import { logForDebugging } from '../debug.js'
 import { AbortError, toError } from '../errors.js'
@@ -31,6 +36,7 @@ import {
   getSettingSourceDisplayNameLowercase,
   SETTING_SOURCES,
 } from '../settings/constants.js'
+import { isWebFetchAllowRulesSkipAskEnabled } from '../settings/settings.js'
 import { plural } from '../stringUtils.js'
 import { permissionModeTitle } from './PermissionMode.js'
 import {
@@ -73,6 +79,10 @@ import {
   type PermissionRuleFromEditableSettings,
   shouldAllowManagedPermissionRulesOnly,
 } from './permissionsLoader.js'
+import {
+  matchWildcardPattern as sharedMatchWildcardPattern,
+  parsePermissionRule,
+} from './shellRuleMatching.js'
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const classifierDecisionModule = feature('TRANSCRIPT_CLASSIFIER')
@@ -386,7 +396,8 @@ function matchesWildcard(pattern: string, value: string): boolean {
 /**
  * Find a deny or ask rule written as Tool(param:value) whose param is a
  * primitive input field matching value (`*` wildcards allowed), e.g.
- * Agent(model:opus). Official 2.1.178 syntax.
+ * Agent(model:opus) or mcp__github__create_pull_request(repo:acme*).
+ * Official 2.1.178 / 2.1.352 syntax.
  */
 function getParamRuleForTool(
   context: ToolPermissionContext,
@@ -395,8 +406,19 @@ function getParamRuleForTool(
   behavior: 'deny' | 'ask',
 ): PermissionRule | null {
   const toolName = getToolNameForPermissionCheck(tool)
-  const rules = getRuleByContentsForToolName(context, toolName, behavior)
-  for (const [content, rule] of rules) {
+  const rules =
+    behavior === 'deny' ? getDenyRules(context) : getAskRules(context)
+  for (const rule of rules) {
+    const content = rule.ruleValue.ruleContent
+    if (content === undefined || rule.ruleBehavior !== behavior) continue
+    if (
+      !toolMatchesRule(tool, {
+        ...rule,
+        ruleValue: { toolName: rule.ruleValue.toolName, ruleContent: undefined },
+      })
+    ) {
+      continue
+    }
     const colon = content.indexOf(':')
     if (colon <= 0) continue
     const key = content.slice(0, colon).trim()
@@ -781,6 +803,103 @@ export async function applyPermissionModeToResult(
   return denyAskWithoutApprovalSurface(decision, tool, input, context, toolUseID)
 }
 
+const XARGS_FLAG_WITH_ARG_RE = /^-(?:n|L|P|s|E|I|d|a)$/
+const XARGS_NO_ARG_FLAG_RE =
+  /^(?:-[0ortpx]+|--(?:null|no-run-if-empty|verbose|interactive|exit|max-args=\S+|max-lines=\S+|max-procs=\S+|max-chars=\S+|eof(?:=\S+)?|replace(?:=\S+)?|delimiter=\S+|arg-file=\S+))$/
+
+/**
+ * Official 2.1.348: when a Bash command in `-p` or `dontAsk` mode is rejected
+ * because it pipes into `xargs <target>` while `<target>` itself is covered by
+ * a Bash allow rule, tell the model to invoke `<target>` directly without xargs.
+ */
+function buildXargsDirectExecutionHint(
+  tool: Pick<Tool, 'name'>,
+  input: { [key: string]: unknown },
+  permissionContext: ToolPermissionContext,
+): string {
+  if (tool.name !== BASH_TOOL_NAME || typeof input.command !== 'string') {
+    return ''
+  }
+  const allowRules = getAllowRules(permissionContext).filter(
+    r =>
+      r.ruleValue.toolName === BASH_TOOL_NAME &&
+      r.ruleValue.ruleContent !== undefined,
+  )
+  if (allowRules.length === 0) return ''
+
+  const segments = splitCommand_DEPRECATED(input.command)
+  for (const rawSeg of segments) {
+    const tokens = rawSeg.trim().split(/\s+/).filter(Boolean)
+    let idx = 0
+    while (idx < tokens.length && /^[A-Za-z_]\w*=/.test(tokens[idx]!)) idx++
+    const prog = tokens[idx]
+    if (!prog || !(prog === 'xargs' || prog.endsWith('/xargs'))) continue
+    idx++
+    while (idx < tokens.length) {
+      const tok = tokens[idx]!
+      if (tok === '--') {
+        idx++
+        break
+      }
+      if (XARGS_FLAG_WITH_ARG_RE.test(tok)) {
+        idx += 2
+        continue
+      }
+      if (/^-[nLPsEIda]\S+$/.test(tok) || XARGS_NO_ARG_FLAG_RE.test(tok)) {
+        idx++
+        continue
+      }
+      if (tok.startsWith('-')) {
+        idx++
+        continue
+      }
+      break
+    }
+    const targetTokens = tokens.slice(idx)
+    const targetProg = targetTokens[0]
+    if (!targetProg) continue
+    const targetCmd = targetTokens.join(' ')
+    const probeCmd = `${targetCmd} __xargs_arg__`
+    const directlyAllowed = allowRules.some(r => {
+      const parsed = parsePermissionRule(r.ruleValue.ruleContent!)
+      switch (parsed.type) {
+        case 'exact':
+          return parsed.command === targetCmd || parsed.command === targetProg
+        case 'prefix':
+          return (
+            targetCmd === parsed.prefix ||
+            targetCmd.startsWith(parsed.prefix + ' ') ||
+            probeCmd.startsWith(parsed.prefix + ' ')
+          )
+        case 'wildcard':
+          return (
+            sharedMatchWildcardPattern(parsed.pattern, targetCmd) ||
+            sharedMatchWildcardPattern(parsed.pattern, probeCmd)
+          )
+      }
+    })
+    if (directlyAllowed) {
+      return ` Note: "${targetProg}" is allowed directly, not via xargs — pass explicit arguments directly to "${targetProg}" without xargs.`
+    }
+  }
+  return ''
+}
+
+export function withXargsDirectExecutionHint(
+  decision: PermissionDecision,
+  tool: Pick<Tool, 'name'>,
+  input: { [key: string]: unknown },
+  permissionContext: ToolPermissionContext,
+): PermissionDecision {
+  if (decision.behavior === 'allow') return decision
+  const hint = buildXargsDirectExecutionHint(tool, input, permissionContext)
+  if (!hint || decision.message.includes(hint.trim())) return decision
+  return {
+    ...decision,
+    message: decision.message + hint,
+  }
+}
+
 /**
  * permissions.denyInsteadOfPrompting / --permission-prompts none (official
  * 2.1.329): whatever would still prompt is denied. PermissionRequest hooks
@@ -810,6 +929,7 @@ export async function denyAskWithoutApprovalSurface(
       return hookDecision
     }
   }
+  const xargsHint = buildXargsDirectExecutionHint(tool, input, permission)
   return {
     behavior: 'deny',
     decisionReason: {
@@ -817,7 +937,7 @@ export async function denyAskWithoutApprovalSurface(
       reason:
         'no approval surface in this session; permission request denied automatically',
     },
-    message: NO_APPROVAL_SURFACE_REJECT_MESSAGE(decision.message),
+    message: NO_APPROVAL_SURFACE_REJECT_MESSAGE(decision.message) + xargsHint,
   }
 }
 
@@ -862,13 +982,18 @@ async function applyModeToResult(
     const appState = context.getAppState()
 
     if (appState.toolPermissionContext.mode === 'dontAsk') {
+      const xargsHint = buildXargsDirectExecutionHint(
+        tool,
+        input,
+        appState.toolPermissionContext,
+      )
       return {
         behavior: 'deny',
         decisionReason: {
           type: 'mode',
           mode: 'dontAsk',
         },
-        message: DONT_ASK_REJECT_MESSAGE(tool.name),
+        message: DONT_ASK_REJECT_MESSAGE(tool.name) + xargsHint,
       }
     }
     if (requiresExplicitUserApproval(result.decisionReason)) {
@@ -1379,6 +1504,11 @@ async function applyModeToResult(
         return hookDecision
       }
       const agentType = context.agentId ? context.agentType : undefined
+      const xargsHint = buildXargsDirectExecutionHint(
+        tool,
+        input,
+        appState.toolPermissionContext,
+      )
       return {
         behavior: 'deny',
         decisionReason: {
@@ -1387,9 +1517,10 @@ async function applyModeToResult(
             ? `The ${agentType} agent cannot show permission prompts in this session`
             : 'Permission prompts are not available in this context',
         },
-        message: agentType
-          ? SUBAGENT_NO_PROMPT_REJECT_MESSAGE(tool.name, agentType)
-          : AUTO_REJECT_MESSAGE(tool.name),
+        message:
+          (agentType
+            ? SUBAGENT_NO_PROMPT_REJECT_MESSAGE(tool.name, agentType)
+            : AUTO_REJECT_MESSAGE(tool.name)) + xargsHint,
       }
     }
   }
@@ -1603,7 +1734,7 @@ export async function checkRuleBasedPermissions(
   const askRule = getAskRuleForTool(appState.toolPermissionContext, tool)
   if (askRule) {
     const canSandboxAutoAllow =
-      tool.name === BASH_TOOL_NAME &&
+      (tool.name === BASH_TOOL_NAME || tool.name === MONITOR_TOOL_NAME) &&
       SandboxManager.isSandboxingEnabled() &&
       SandboxManager.isAutoAllowBashIfSandboxedEnabled() &&
       shouldUseSandbox(input)
@@ -1649,7 +1780,12 @@ export async function checkRuleBasedPermissions(
   ) {
     return toolPermissionResult
   }
-  if (wholeToolAsk) return wholeToolAsk
+  const webFetchAllowRuleSkipsAsk =
+    tool.name === WEB_FETCH_TOOL_NAME &&
+    isWebFetchAllowRulesSkipAskEnabled() &&
+    toolPermissionResult?.behavior === 'allow' &&
+    toolPermissionResult.decisionReason?.type === 'rule'
+  if (wholeToolAsk && !webFetchAllowRuleSkipsAsk) return wholeToolAsk
   // Tool(param:value) ask rules prompt even in bypass mode, like the
   // content-specific ask rules at 1f.
   const paramAskRule = getParamRuleForTool(
@@ -1792,7 +1928,7 @@ async function hasPermissionsToUseToolInner(
     // auto-allow via Bash's checkPermissions. Commands that won't be sandboxed (excluded
     // commands, dangerouslyDisableSandbox) still need to respect the ask rule.
     const canSandboxAutoAllow =
-      tool.name === BASH_TOOL_NAME &&
+      (tool.name === BASH_TOOL_NAME || tool.name === MONITOR_TOOL_NAME) &&
       SandboxManager.isSandboxingEnabled() &&
       SandboxManager.isAutoAllowBashIfSandboxedEnabled() &&
       shouldUseSandbox(input)
@@ -1841,7 +1977,12 @@ async function hasPermissionsToUseToolInner(
   ) {
     return toolPermissionResult
   }
-  if (wholeToolAsk) return wholeToolAsk
+  const webFetchAllowRuleSkipsAsk =
+    tool.name === WEB_FETCH_TOOL_NAME &&
+    isWebFetchAllowRulesSkipAskEnabled() &&
+    toolPermissionResult?.behavior === 'allow' &&
+    toolPermissionResult.decisionReason?.type === 'rule'
+  if (wholeToolAsk && !webFetchAllowRuleSkipsAsk) return wholeToolAsk
   // Tool(param:value) ask rules prompt even in bypass mode, like the
   // content-specific ask rules at 1f.
   const paramAskRule = getParamRuleForTool(

@@ -92,7 +92,7 @@ export function createModHookStream<C, R>(iterator: AsyncGenerator<C, R>, close?
 }
 
 export function dispatchModStream(options: {
-  event: 'turn.step' | 'process.spawn'
+  event: string
   settleAfterAbort?: boolean
   input: ModInput
   hooks: readonly ModDispatchHook[]
@@ -265,7 +265,7 @@ export function dispatchModStream(options: {
             try {
               // Closing a hook's view must not destroy the branch needed by failure recovery.
               const item = await view[method](value as never)
-              if (options.event === 'process.spawn' && !catching && !item.done) {remaining = allowance; publish()}
+              if (options.event !== 'turn.step' && !catching && !item.done) {remaining = allowance; publish()}
               return item
             } finally { unpause() }
           }
@@ -287,7 +287,7 @@ export function dispatchModStream(options: {
       async function* invoke(catching: boolean, failure?: ModNext['error']) {
         controller = createAbortController()
         operationController = createAbortController()
-        allowance = catching ? options.catchGraceMs ?? 1000 : options.budgetMs ?? 10_000
+        allowance = catching ? options.catchGraceMs ?? 15_000 : options.budgetMs ?? 40_000
         remaining = allowance; pauses = 0; stalled = false
         clock = new BigInt64Array(new SharedArrayBuffer(4 * BigInt64Array.BYTES_PER_ELEMENT)); publish()
         const next = nextFor(catching, failure)
@@ -298,7 +298,7 @@ export function dispatchModStream(options: {
           current = hook!.invokeStream(input, next, catching)
           let thrown: { error: unknown } | undefined
           for (;;) {
-            if (options.event === 'process.spawn' && !catching) remaining = allowance
+            if (options.event !== 'turn.step' && !catching) remaining = allowance
             working = true; resume()
             let item: IteratorResult<unknown, unknown>
             try {
@@ -359,7 +359,7 @@ export function dispatchModStream(options: {
           if (!nextErrors.has(error)) options.onFailure?.(hook.plugin, error)
           if (hook.registration.hasCatch) {
             try {
-              const result = yield* invoke(true, Object.freeze({ kind: timedOut ? 'timeout' : 'throw', ...(timedOut ? {} : { message: error instanceof Error ? error.message : String(error) }), budget: options.catchGraceMs ?? 1000 }))
+              const result = yield* invoke(true, Object.freeze({ kind: timedOut ? 'timeout' : 'throw', ...(timedOut ? {} : { message: error instanceof Error ? error.message : String(error) }), budget: options.catchGraceMs ?? 15_000 }))
               if (result !== undefined) { record('caught', result); return result }
             } catch (error) {
               if (isModStreamCancellation(error, lifetime.signal)) throw error
@@ -420,8 +420,8 @@ export async function dispatchModEvent(options: {
   onHooks?: (hooks: readonly ModOrigin[]) => void
   onFailure?: (plugin: string, error: unknown) => void
 }): Promise<unknown> {
-  const budgetMs = options.budgetMs ?? 10_000
-  const catchGraceMs = options.catchGraceMs ?? 1000
+  const budgetMs = options.budgetMs ?? 40_000
+  const catchGraceMs = options.catchGraceMs ?? 15_000
   const origin: ModOrigin = Object.freeze({
     ...(options.origin ?? { plugin: 'engine', tier: 'core' }),
   })
@@ -434,6 +434,9 @@ export async function dispatchModEvent(options: {
   const hooks = [...options.hooks].sort(
     (a, b) => tiers.indexOf(a.tier) - tiers.indexOf(b.tier),
   )
+  const deepPinnedKeys = new Set([
+    'uses', 'origin', 'presentation', 'resume', 'viewport', 'props', 'input', 'messages', 'token', 'subject',
+  ])
   const pinned = (
     options.event === 'tool.call'
       ? ['tool', 'tool_use_id', 'agentId']
@@ -453,6 +456,10 @@ export async function dispatchModEvent(options: {
             ? ['name']
           : options.event === 'wasm.compile'
             ? ['path']
+            : options.event === 'session.load'
+              ? [...new Set(['id', 'messages', ...Object.keys(options.input)])]
+            : ['process.send', 'process.end', 'process.read', 'process.signal', 'process.close'].includes(options.event)
+              ? ['token', 'subject']
             : options.event === 'session.stop'
               ? ['isTurnRunning']
             : options.event === 'session.end'
@@ -471,7 +478,7 @@ export async function dispatchModEvent(options: {
   ).map(
     (key) => [
       key,
-      ['uses', 'origin', 'presentation', 'resume', 'viewport', 'props', 'input'].includes(key) ? structuredClone(options.input[key]) : options.input[key],
+      deepPinnedKeys.has(key) ? structuredClone(options.input[key]) : options.input[key],
     ] as const,
   )
 
@@ -716,9 +723,13 @@ export async function dispatchModEvent(options: {
         }
       }
       rewritten = options.restoreInput?.(rewritten, input) ?? rewritten
+      if (options.event === 'session.load' && Object.keys(rewritten).some(key => !Object.hasOwn(options.input, key))) {
+        const extra = Object.keys(rewritten).find(key => !Object.hasOwn(options.input, key))!
+        return Promise.reject(new Error(`Mod ${hook.plugin} cannot rewrite ${extra} for session.load`))
+      }
       for (const [key, value] of pinned) {
         const unchanged =
-          ['uses', 'origin', 'presentation', 'resume', 'viewport', 'props', 'input'].includes(key)
+          deepPinnedKeys.has(key)
             ? isDeepStrictEqual(rewritten[key], value)
             : rewritten[key] === value
         if (!unchanged)

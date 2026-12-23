@@ -8,6 +8,10 @@ import { isLocalShellTask } from './LocalShellTask/guards.js'
 import { findTeammateTaskByAgentId } from './InProcessTeammateTask/InProcessTeammateTask.js'
 import { isInProcessTeammateTask } from './InProcessTeammateTask/types.js'
 import { isLiveLocalAgentTask, isLocalAgentTask, killAsyncAgent } from './LocalAgentTask/LocalAgentTask.js'
+import {
+  findRunningWorkflowChildAgent,
+  skipWorkflowAgent,
+} from './LocalWorkflowTask/LocalWorkflowTask.js'
 import { readAgentMetadata } from '../utils/sessionStorage.js'
 import { asAgentId } from '../types/ids.js'
 
@@ -67,6 +71,15 @@ export async function stopTask(
 ): Promise<StopTaskResult> {
   const { getAppState, setAppState } = context
   const appState = getAppState()
+  const workflowChild = findRunningWorkflowChildAgent(taskId, appState.tasks)
+  if (workflowChild) {
+    skipWorkflowAgent(workflowChild.workflowTask.id, workflowChild.agentId, setAppState)
+    return {
+      taskId,
+      taskType: 'local_workflow_agent',
+      command: `${workflowChild.workflowTask.description} (${workflowChild.agentId})`,
+    }
+  }
   taskId = resolveStopTaskId(taskId, appState.tasks)
   const task = appState.tasks?.[taskId] as TaskStateBase | undefined
 

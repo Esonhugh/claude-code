@@ -50,7 +50,7 @@ import {
   ModToasts,
   ModView,
 } from './components/Mods'
-import { Preview } from './components/Preview'
+import { ImageViewer, Preview } from './components/Preview'
 import { ProjectDialog } from './components/ProjectDialog'
 import { SessionConfigDialog } from './components/SessionConfig'
 import { ProjectView } from './components/ProjectView'
@@ -188,16 +188,10 @@ type ModRow = { text: string; label?: string; description?: string }
 /** The page draws no session mode labels of its own (the TUI's `focus`, `memory paused`). */
 const NO_MODES = { modes: [] }
 
-/** Seconds since the current turn started; ticks while busy. */
+/** Timestamp when the current turn started; StatusLine ticks elapsed internally. */
 function useTurnStart(busy: boolean | undefined, view: string | null): number | undefined {
   const [since, setSince] = useState<number>()
-  const [, setTick] = useState(0)
   useEffect(() => setSince(busy ? Date.now() : undefined), [busy, view])
-  useEffect(() => {
-    if (!busy) return
-    const id = setInterval(() => setTick(n => n + 1), 1000)
-    return () => clearInterval(id)
-  }, [busy])
   return since
 }
 
@@ -286,6 +280,10 @@ export function App() {
   }, [])
   const [sheetOpen, setSheetOpen] = useState(false)
   const [sideOpen, setSideOpen] = useState(() => !isNarrow(1080))
+  const contextTabOpenRef = useRef(false)
+  contextTabOpenRef.current = sideTab === 'context' && (sheetOpen || sideOpen)
+  const refreshHistoryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => () => clearTimeout(refreshHistoryTimer.current), [])
   const sideManual = useRef(false)
   useEffect(() => {
     const mq = window.matchMedia('(max-width: 1080px)')
@@ -465,9 +463,14 @@ export function App() {
     () => (info.version && !shownEnv.version ? { ...shownEnv, version: info.version } : shownEnv),
     [shownEnv, info.version],
   )
-  const sameProviderKnown =
-    !knownModels.provider || knownModels.provider === account.account?.provider ? knownModels.models : []
-  const models = chat?.models.length ? mergeModelLists(chat.models, sameProviderKnown) : sameProviderKnown
+  const sameProviderKnown = useMemo(
+    () => (!knownModels.provider || knownModels.provider === account.account?.provider ? knownModels.models : []),
+    [knownModels, account.account?.provider],
+  )
+  const models = useMemo(
+    () => (chat?.models.length ? mergeModelLists(chat.models, sameProviderKnown) : sameProviderKnown),
+    [chat?.models, sameProviderKnown],
+  )
   const uiName = (webSettings ? webSettings.uiName : env.uiName) || DEFAULT_UI_NAME
   // /daybreak's access program applies to the ChatGPT (Codex) sign-in only, not an OpenAI API key.
   const daybreak =
@@ -480,7 +483,10 @@ export function App() {
   const previewing = !!preview && preview.sessionId === view
   const since = useTurnStart(chat?.busy, view)
 
-  const chatCwd = chat?.cwd ?? chat?.workDir
+  const historyEntry = view ? state.history.find(h => h.id === view) : undefined
+  const historyCwd = historyEntry?.cwd
+  const chatSshHost = chat?.sshHost ?? historyEntry?.sshHost
+  const chatCwd = chat?.cwd ?? chat?.workDir ?? project?.cwd ?? historyCwd
   const openFile = useCallback(
     (path: string) => {
       if (!view) return
@@ -1001,14 +1007,24 @@ export function App() {
           socket.send(JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: ask.request_id, response } }) + '\n'),
         )
       }
-      if (typeof requestId === 'string' && requestId.startsWith(REQUEST_PREFIX.effort)) getSettings(id)
+      if (
+        typeof requestId === 'string' &&
+        (requestId.startsWith(REQUEST_PREFIX.effort) ||
+          (requestId.startsWith(REQUEST_PREFIX.model) && msg.response?.subtype === 'success'))
+      ) {
+        getSettings(id)
+      }
       if ((raw as { type?: string }).type === 'result') {
-        request(id, REQUEST_PREFIX.context, { subtype: 'get_context_usage' })
+        getSettings(id)
+        request(id, REQUEST_PREFIX.context, {
+          subtype: 'get_context_usage',
+          ...(contextTabOpenRef.current ? {} : { include_details: false }),
+        })
         request(id, REQUEST_PREFIX.rewindPoints, { subtype: 'rewind_points' })
         request(id, REQUEST_PREFIX.apps, { subtype: 'codex_apps' })
-        void refreshHistory()
-        // The CLI writes the turn to the transcript up to 100 ms after its result; read the title and folder again.
-        setTimeout(() => void refreshHistory(), 500)
+        // The CLI flushes the turn to the transcript up to ~100 ms after its result; coalesce into one scan.
+        clearTimeout(refreshHistoryTimer.current)
+        refreshHistoryTimer.current = setTimeout(() => void refreshHistory(), 250)
       }
     })
     if (!current()) {
@@ -1092,6 +1108,7 @@ export function App() {
       messages: page.messages,
       start: page.start,
       workDir: page.cwd,
+      sshHost: page.ssh_host,
       prepend: before !== undefined,
       rewindPoints: page.rewindPoints,
       settings: page.settings,
@@ -1127,7 +1144,7 @@ export function App() {
   }
   const loadSession = async (entry: HistoryEntry) => {
     if (stateRef.current.chats[entry.id]) return reclaim(entry.id)
-    dispatch({ type: 'mode', id: entry.id, mode: 'readonly' })
+    dispatch({ type: 'mode', id: entry.id, mode: 'readonly', workDir: entry.cwd, sshHost: entry.sshHost })
     const findLive = async () => (await listRunning().catch(() => [])).find(r => r.id === entry.id)
     for (let wait = 200; ; wait *= 2) {
       try {
@@ -1138,14 +1155,22 @@ export function App() {
         // reload right after one can find nothing yet; read again before giving up. Any other
         // error (a failed read, the server gone) is shown at once.
         const notWrittenYet = err instanceof ApiError && err.status === 404
-        if (notWrittenYet && (await findLive())) {
+        const live = notWrittenYet ? await findLive() : undefined
+        if (live) {
           if (wait <= 1600) {
             await new Promise(resolve => setTimeout(resolve, wait))
             continue
           }
           // Still running with nothing to read (a worker fed only peer prompts never writes a
           // visible turn): open it empty and attach below rather than report it missing.
-          dispatch({ type: 'loaded', id: entry.id, messages: [], start: 0 })
+          dispatch({
+            type: 'loaded',
+            id: entry.id,
+            messages: [],
+            start: 0,
+            workDir: live.work_dir,
+            sshHost: live.ssh_host ?? entry.sshHost,
+          })
           break
         }
         dispatch({
@@ -1158,8 +1183,24 @@ export function App() {
     }
     // A session still running with no tab attached is picked up directly.
     const live = await findLive()
-    if (live?.attached) dispatch({ type: 'mode', id: entry.id, mode: 'elsewhere' })
-    else if (live) await attach(entry.id).catch(() => {})
+    if (live?.attached) {
+      dispatch({
+        type: 'mode',
+        id: entry.id,
+        mode: 'elsewhere',
+        workDir: live.work_dir,
+        sshHost: live.ssh_host ?? entry.sshHost,
+      })
+    } else if (live) {
+      dispatch({
+        type: 'mode',
+        id: entry.id,
+        mode: 'connecting',
+        workDir: live.work_dir,
+        sshHost: live.ssh_host ?? entry.sshHost,
+      })
+      await attach(entry.id).catch(() => {})
+    }
   }
 
   /** A chat open in another tab: once that tab lets go, this one takes the session (or its transcript). */
@@ -1167,8 +1208,10 @@ export function App() {
     if (stateRef.current.chats[id]?.mode !== 'elsewhere') return
     const live = (await listRunning().catch(() => undefined))?.find(r => r.id === id)
     if (live?.attached || stateRef.current.chats[id]?.mode !== 'elsewhere') return
-    if (live) await attach(id).catch(() => {})
-    else dispatch({ type: 'mode', id, mode: 'readonly' })
+    if (live) {
+      dispatch({ type: 'mode', id, mode: 'connecting', workDir: live.work_dir, sshHost: live.ssh_host })
+      await attach(id).catch(() => {})
+    } else dispatch({ type: 'mode', id, mode: 'readonly' })
   }
   // Back from the other tab (where it was closed): try again.
   useEffect(() => {
@@ -1331,9 +1374,11 @@ export function App() {
       const spawned = !running && !owner
       if (owner) await openCoordinator(owner.id)
       else {
+        const resumeSshHost = current.sshHost ?? entry?.sshHost
         await createSession({
           resume: id,
-          cwd: current.workDir ?? entry?.cwd,
+          cwd: current.cwd ?? current.workDir ?? entry?.cwd,
+          ...(resumeSshHost && { ssh_host: resumeSshHost }),
           ...(current.permissionMode && { permission_mode: current.permissionMode }),
           // The picker's own value (`sonnet`, not its id), so the new process lists no extra row for it.
           ...(spawned && carry && current.model && { model: modelOption(current.model, current.models)?.value ?? current.model }),
@@ -1393,12 +1438,24 @@ export function App() {
       dispatch({ type: 'chat', id, action: { type: 'pageCommand', text, output, isError } })
     try {
       const body = await requestAsync(id, REQUEST_PREFIX.ext, { subtype: 'reload_plugins' })
-      const names = (Array.isArray(body.plugins) ? body.plugins : []).map(p => String((p as { name?: unknown }).name ?? ''))
+      const plugins = Array.isArray(body.plugins) ? body.plugins : []
+      const names = plugins.map(p => String((p as { name?: unknown }).name ?? '').trim()).filter(Boolean)
       const errors = typeof body.error_count === 'number' ? body.error_count : 0
+      const counts = [
+        `${plugins.length} ${plugins.length === 1 ? 'plugin' : 'plugins'}`,
+        ...(Array.isArray(body.commands) ? [`${body.commands.length} ${body.commands.length === 1 ? 'command' : 'commands'}`] : []),
+        ...(Array.isArray(body.agents) ? [`${body.agents.length} ${body.agents.length === 1 ? 'agent' : 'agents'}`] : []),
+        ...(Array.isArray(body.mcpServers)
+          ? [`${body.mcpServers.length} ${body.mcpServers.length === 1 ? 'MCP server' : 'MCP servers'}`]
+          : []),
+      ]
       const lines = [
-        names.length
-          ? t('reloadedPlugins', { n: String(names.length), names: names.join(', ') })
-          : t('reloadedNoPlugins'),
+        counts.length > 1
+          ? `Reloaded: ${counts.join(' · ')}`
+          : names.length
+            ? t('reloadedPlugins', { n: String(names.length), names: names.join(', ') })
+            : t('reloadedNoPlugins'),
+        ...(counts.length > 1 && names.length > 0 ? [`Plugins: ${names.join(', ')}`] : []),
         ...(errors > 0 ? [t('reloadErrors', { n: String(errors) })] : []),
       ]
       done(lines.join('\n'))
@@ -1442,6 +1499,9 @@ export function App() {
       return true
     }
     if ('panel' in native) {
+      if (native.panel === 'context' && sockets.current.has(key)) {
+        request(key, REQUEST_PREFIX.context, { subtype: 'get_context_usage' })
+      }
       selectSideTab(native.panel)
       openPanel()
       return true
@@ -1470,12 +1530,17 @@ export function App() {
           ...(current.effort && { effort: current.effort }),
         },
       })
-      newChat({ cwd: current.workDir })
+      newChat(
+        current.sshHost
+          ? { sshHost: current.sshHost, remoteCwd: current.cwd ?? current.workDir }
+          : { cwd: current.workDir },
+      )
       return true
     }
     if ('menu' in native) {
       // The model menu under the input box (it holds the effort levels too).
-      const button = document.querySelector<HTMLElement>(`.main .footbtn[aria-label="${t('model')}"]`)
+      const scope = projectId ? '.pv-chat' : view ? '.main' : '.welcome'
+      const button = document.querySelector<HTMLElement>(`${scope} .footbtn[aria-label="${t('model')}"]`)
       if (!button) return false
       setTimeout(() => button.click())
       return true
@@ -1581,14 +1646,19 @@ export function App() {
     if (!pending.length && openNative(text, '')) return
     const target = beginNavigation()
     const current = () => navigation.current === target
-    const { cwd, mode, model, temporary, effort, contextWindow, profileId } = state.start
+    const { cwd, sshHost, remoteCwd, mode, model, temporary, effort, contextWindow, profileId } = state.start
     setTrustDir(undefined)
     let createdId: string | undefined
     try {
       const created = await createSession({
-        ...(temporary ? { temporary: true } : cwd && { cwd, ...(trust && { trust }) }),
+        ...(sshHost
+          ? { ssh_host: sshHost, ...(remoteCwd?.trim() && { cwd: remoteCwd.trim() }) }
+          : temporary
+            ? { temporary: true }
+            : cwd && { cwd, ...(trust && { trust }) }),
         ...(mode !== 'default' && { permission_mode: mode }),
         ...(model && { model }),
+        ...(effort && { effort }),
         ...(profileId && { profile_id: profileId }),
       })
       const id = created.session_id
@@ -1611,6 +1681,7 @@ export function App() {
         type: 'created',
         id,
         workDir: created.work_dir,
+        sshHost: created.ssh_host ?? sshHost,
         title: (text || pending[0]!.name).split('\n')[0]!.slice(0, 80),
         start: state.start,
         runs: startModel,
@@ -1618,7 +1689,6 @@ export function App() {
       })
       if (info.coordinatorMode) setSideTab('agents')
       await attach(id)
-      if (effort) changeEffort(id, effort)
       if (contextWindow !== undefined) changeContextWindow(id, contextWindow)
       const uuid = newUuid()
       dispatch({ type: 'chat', id, action: { type: 'user', ...content, uuid } })
@@ -1953,12 +2023,22 @@ export function App() {
     )
   }
 
-  function newChat({ cwd, temporary = false }: { cwd?: string; temporary?: boolean } = {}) {
+  function newChat({
+    cwd,
+    sshHost,
+    remoteCwd,
+    temporary = false,
+  }: {
+    cwd?: string
+    sshHost?: string
+    remoteCwd?: string
+    temporary?: boolean
+  } = {}) {
     beginNavigation()
     setProjectId(undefined)
     setStartError(undefined)
     setSidebarOpen(false)
-    dispatch({ type: 'startOptions', patch: { cwd, temporary } })
+    dispatch({ type: 'startOptions', patch: { cwd, sshHost, remoteCwd, temporary } })
     dispatch({ type: 'view', id: null })
   }
 
@@ -1971,15 +2051,20 @@ export function App() {
   // Settings > Usage: the open session's /usage, or this machine's plan limits.
   const live = !!view && chat?.mode === 'live'
   const chatAgents = Object.values(agentTasks(chat?.tasks ?? {}))
+  const toolUsageCounts = useMemo(
+    () =>
+      (chatItems ?? []).reduce<Record<string, number>>((acc, item) => {
+        if (item.kind === 'assistant') for (const b of item.blocks) if (b.kind === 'tool') acc[b.name] = (acc[b.name] ?? 0) + 1
+        return acc
+      }, {}),
+    [chatItems],
+  )
   const usageSource = {
     usage: () => (live ? (requestAsync(view, REQUEST_PREFIX.usage, { subtype: 'get_usage' }) as Promise<Usage>) : getUsage()),
     context: live
       ? () => requestAsync(view, REQUEST_PREFIX.context, { subtype: 'get_context_usage' }) as Promise<ContextUsage>
       : undefined,
-    tools: (chat?.items ?? []).reduce<Record<string, number>>((acc, item) => {
-      if (item.kind === 'assistant') for (const b of item.blocks) if (b.kind === 'tool') acc[b.name] = (acc[b.name] ?? 0) + 1
-      return acc
-    }, {}),
+    tools: toolUsageCounts,
     subagents: { total: chatAgents.length, running: chatAgents.filter(task => !isFinished(task)).length },
     live,
   }
@@ -2208,13 +2293,18 @@ export function App() {
   }, [view, planned, live, itemCount, chat?.busy, statusRequest])
   const derivedTodos = useMemo(() => currentTodos(chatItems ?? []), [chatItems])
   const todos = taskList?.view === view ? taskList.todos : derivedTodos
-  // The session's folder for the shared ↑ history; a temporary chat has none.
+  // The session's folder for the shared ↑ history; a temporary or remote SSH chat has none on this host.
   const historyDir = chat?.workDir ?? chat?.cwd
   const historyScope = useMemo(
-    () => (view && historyDir && !(info.tempRoot && historyDir.startsWith(info.tempRoot)) ? { cwd: historyDir, sessionId: view } : undefined),
-    [view, historyDir, info.tempRoot],
+    () =>
+      view && historyDir && !chatSshHost && !(info.tempRoot && historyDir.startsWith(info.tempRoot))
+        ? { cwd: historyDir, sessionId: view }
+        : undefined,
+    [view, historyDir, chatSshHost, info.tempRoot],
   )
-  const team = useMemo(() => (chat ? buildTeam(chat.tasks, chat.items) : undefined), [chat])
+  const chatTasks = chat?.tasks
+  const team = useMemo(() => (chatTasks && chatItems ? buildTeam(chatTasks, chatItems) : undefined), [chatTasks, chatItems])
+  const currentTeamName = useMemo(() => (team && chatItems ? teamName(chatItems) : undefined), [team, chatItems])
   const agentMentions: MentionTarget[] = chatAgents.filter(canChat).map(task => ({
     id: task.id,
     name: team?.members.find(m => m.task.id === task.id)?.name ?? (task.description || taskName(task)),
@@ -2301,10 +2391,20 @@ export function App() {
     </button>
   )
 
+  const modPlaced = chat?.mods.placed
+  const feedLayout = useMemo(() => {
+    if (!chatItems) return { turns: [] as ReturnType<typeof joinTurns>, placedByAnchor: undefined }
+    const helper = buildPlacedGroups(chatItems, modPlaced ?? [], id => agentNotes.has(id))
+    const turns = joinTurns(chatItems, helper.splitAfter)
+    const placedByAnchor = live && view && modPlaced?.length ? helper.group(turns) : undefined
+    return { turns, placedByAnchor }
+  }, [chatItems, modPlaced, agentNotes, live, view])
+
   const main = inProject ? null : !chat ? (
     <StartPage
       t={t}
       env={env}
+      local={info.local}
       options={state.start}
       setOptions={patch => dispatch({ type: 'startOptions', patch })}
       workspace={info.workspace}
@@ -2338,7 +2438,14 @@ export function App() {
               <span className={`dot ${chat.busy ? 'running' : chat.mode === 'live' ? 'completed' : 'idle'}`} />
               {statusText}
             </span>
-            {info.local ? (
+            {chatSshHost ? (
+              <span
+                className="chip mono ssh-chip"
+                title={`${t('tipSshHost')}: ${chatSshHost}${chatCwd ? ` (${chatCwd})` : ''}`}
+              >
+                {`SSH · ${chatSshHost}${chatCwd ? `:${chatCwd}` : ''}`}
+              </span>
+            ) : info.local ? (
               <button
                 type="button"
                 className="chip mono cwd"
@@ -2360,6 +2467,13 @@ export function App() {
                 onOpen={() => view && sockets.current.has(view) && request(view, REQUEST_PREFIX.context, { subtype: 'get_context_usage' })}
                 onCompact={chat.mode === 'elsewhere' ? undefined : () => view && void sendPrompt(view, '/compact')}
                 compactDisabled={isCompactPending(chat)}
+                onInspect={() => {
+                  if (view && sockets.current.has(view)) {
+                    request(view, REQUEST_PREFIX.context, { subtype: 'get_context_usage' })
+                  }
+                  selectSideTab('context')
+                  openPanel()
+                }}
               />
             )}
             <span className="sp" />
@@ -2410,7 +2524,7 @@ export function App() {
             )}
             {panelButton}
           </div>
-          {team && <TeamBar t={t} team={team} name={teamName(chat.items)} onOpen={agentsValue.open} />}
+          {team && <TeamBar t={t} team={team} name={currentTeamName} onOpen={agentsValue.open} />}
           <QuoteOnSelect t={t} feed={feedRef} onQuote={quoteInChat} />
           <QuoteContext.Provider value={quoteInChat}>
           <div
@@ -2468,9 +2582,7 @@ export function App() {
               </div>
             )}
             {(() => {
-              const helper = buildPlacedGroups(chat.items, chat.mods.placed, id => agentNotes.has(id))
-              const turns = joinTurns(chat.items, helper.splitAfter)
-              const placedByAnchor = live && view && chat.mods.placed.length ? helper.group(turns) : undefined
+              const { turns, placedByAnchor } = feedLayout
               const renderPlaced = (anchor: string) =>
                 placedByAnchor?.get(anchor)?.map(row => (
                   <div key={`placed:${row.requestId}`} className="mod-placed">
@@ -2486,7 +2598,7 @@ export function App() {
                 ))
               return (
                 <>
-                  {turns.map(({ item, ids }) => {
+                  {turns.map(({ item, ids }, turnIdx) => {
                     const tail = ids.at(-1)!
                     return (
                       <Fragment key={item.id}>
@@ -2498,6 +2610,7 @@ export function App() {
                           models={models}
                           streaming={chat.busy && ids.includes(chat.streamingId ?? '')}
                           sources={ids.map(id => sourcesById.get(id)).find(Boolean)}
+                          autoOpenDiffs={turnIdx >= turns.length - 6}
                         />
                         {renderPlaced(tail)}
                         {agentNotes.get(tail)?.map(agentNote)}
@@ -2830,7 +2943,11 @@ export function App() {
                 onClose={() => closeCanvas(preview.sessionId, 'file')}
                 files={chatFiles}
                 onOpen={openFile}
-                onOpenLocal={info.local ? reveal => openOnMachine(preview.sessionId, preview.path, reveal) : undefined}
+                onOpenLocal={
+                  info.local && !chatSshHost
+                    ? reveal => openOnMachine(preview.sessionId, preview.path, reveal)
+                    : undefined
+                }
                 image={preview.image}
                 onComment={signedOut ? undefined : text => void sendComment(preview.sessionId, text)}
               />
@@ -2847,6 +2964,7 @@ export function App() {
             project={project}
             chat={chat}
             workspaceTreeSupported={info.workspaceTree}
+            previewOrigins={info.previewOrigins}
             models={models}
             menuButton={menuButton}
             signedOut={signedOut}
@@ -2884,6 +3002,11 @@ export function App() {
             onModsRequest={modsRequest}
             onModCanvas={openModCanvas}
             canvasMod={previewing && preview && 'mod' in preview ? preview.mod : undefined}
+            contextTabRequest={sideTab === 'context' ? sideTabReq : 0}
+            onRefreshContext={() => {
+              if (sockets.current.has(view)) request(view, REQUEST_PREFIX.context, { subtype: 'get_context_usage' })
+            }}
+            onCompact={chat.mode === 'elsewhere' ? undefined : () => void sendPrompt(view, '/compact')}
           />,
         )}
       <main
@@ -2913,7 +3036,9 @@ export function App() {
           tab={sideTab}
           tabRequest={sideTabReq}
           setTab={selectSideTab}
-          workspaceTreeSupported={info.workspaceTree}
+          workspaceTreeSupported={info.workspaceTree && !chatSshHost}
+          previewOrigins={info.previewOrigins}
+          fallbackCwd={historyCwd}
           sessionId={view}
           chat={chat}
           title={chatTitle}
@@ -2931,6 +3056,9 @@ export function App() {
           onStopTask={taskId => stopTask(view, taskId)}
           onStatusRequest={statusRequest}
           onCompact={chat.mode === 'elsewhere' ? undefined : () => void sendPrompt(view, '/compact')}
+          onRefreshContext={() => {
+            if (sockets.current.has(view)) request(view, REQUEST_PREFIX.context, { subtype: 'get_context_usage' })
+          }}
           todos={todos}
           onSendTask={(taskId, text, pick) => sendToTask(view, taskId, text, pick)}
           agentInput={{
@@ -2942,6 +3070,7 @@ export function App() {
           }}
           onRequest={body => requestAsync(view, REQUEST_PREFIX.background, body)}
           tmuxSelection={tmuxSelection}
+          sessionFileList={chatFiles}
           onCloseTmux={() => setTmuxSelection(undefined)}
           onClose={closePanel}
         />
@@ -2978,7 +3107,7 @@ export function App() {
         )
       ) : (
         <Dialog t={t} xl title={t('enlargeImage')} onClose={() => setChatImage(undefined)}>
-          <img className="chat-image-preview" src={chatImage.src} alt={chatImage.alt} />
+          <ImageViewer className="dialog-img-viewer" src={chatImage.src} alt={chatImage.alt} t={t} />
         </Dialog>
       ))}
       {dialog && (

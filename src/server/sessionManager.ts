@@ -345,6 +345,8 @@ export class SessionManager {
 
   create({
     cwd,
+    sshHost,
+    onSSHReady,
     permissionMode,
     model,
     effort,
@@ -358,6 +360,8 @@ export class SessionManager {
     onCreated,
   }: {
     cwd: string
+    sshHost?: string
+    onSSHReady?: SpawnSessionOptions['onSSHReady']
     permissionMode?: string
     model?: string
     effort?: string
@@ -393,9 +397,18 @@ export class SessionManager {
     }
 
     const id = resume ?? sessionId ?? randomUUID()
+    const sshBox: { session?: Session; remoteCwd?: string } = {}
+    const handleSSHReady: SpawnSessionOptions['onSSHReady'] = info => {
+      if (info.remoteCwd) {
+        if (sshBox.session) sshBox.session.workDir = info.remoteCwd
+        else sshBox.remoteCwd = info.remoteCwd
+      }
+      onSSHReady?.(info)
+    }
     const spawnOptions: SpawnSessionOptions = {
       sessionId: id,
       cwd,
+      ...(sshHost && { sshHost, onSSHReady: handleSSHReady }),
       permissionMode,
       ...(model && { model }),
       ...(effort && { effort }),
@@ -410,7 +423,8 @@ export class SessionManager {
       id,
       status: 'detached',
       createdAt: Date.now(),
-      workDir: cwd,
+      workDir: sshBox.remoteCwd ?? cwd,
+      ...(sshHost && { sshHost }),
       process: child,
       sessionKey,
       socket: null,
@@ -423,11 +437,12 @@ export class SessionManager {
       ...(channels?.length && { channelSince: Date.now() }),
       ...(channels?.length && { channelHolds: spawnHolds(channels) }),
     }
+    sshBox.session = session
     this.sessions.set(id, session)
     this.wire(session, child)
 
     this.logger?.info(
-      `session ${id} created in ${cwd}${permissionMode ? ` (permission mode ${permissionMode})` : ''}`,
+      `session ${id} created in ${sshHost ? `ssh:${sshHost}:${cwd || '~'}` : cwd}${permissionMode ? ` (permission mode ${permissionMode})` : ''}`,
     )
     this.startIdleTimer(session)
     onCreated?.(session)
@@ -450,12 +465,13 @@ export class SessionManager {
   ): 'restarted' | 'pending' | undefined {
     const session = this.sessions.get(id)
     if (!session || session.status === 'stopping') return undefined
-    const { sessionId, cwd, systemPrompt, appendSystemPrompt, env } = session.spawnOptions
+    const { sessionId, cwd, sshHost, onSSHReady, systemPrompt, appendSystemPrompt, env } = session.spawnOptions
     const { channels, settings } = options.config ?? session.spawnOptions
     const coordinator = options.coordinator ?? { systemPrompt, appendSystemPrompt, env }
     session.restartWith = {
       sessionId,
-      cwd,
+      cwd: sshHost ? session.workDir || cwd : cwd,
+      ...(sshHost && { sshHost, onSSHReady }),
       ...(channels?.length && { channels }),
       ...(settings && { settings }),
       ...(options.permissionMode && { permissionMode: options.permissionMode }),

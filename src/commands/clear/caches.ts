@@ -32,6 +32,7 @@ import { clearRepositoryCaches } from '../../utils/detectRepository.js'
 import { clearResolveGitDirCache } from '../../utils/git/gitFilesystem.js'
 import { clearStoredImagePaths } from '../../utils/imageStore.js'
 import { clearSessionEnvVars } from '../../utils/sessionEnvVars.js'
+import { clearSessionMessagesCache } from '../../utils/sessionStorage.js'
 import { isAnt } from 'src/utils/userType.js'
 
 
@@ -93,8 +94,9 @@ export function clearSessionCaches(
   // Clear stored image paths cache
   clearStoredImagePaths()
 
-  // Clear all session ingress caches (lastUuidMap, sequentialAppendBySession)
+  // Clear all session ingress and recorded-UUID caches on session reset (/clear, --resume)
   clearAllSessions()
+  clearSessionMessagesCache()
   // Clear swarm permission pending callbacks
   if (!hasPreserved) clearAllPendingCallbacks()
 

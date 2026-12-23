@@ -1269,7 +1269,7 @@ test('Worker next.budget stays live, pauses non-clock calls and gives catch fres
   expect(diagnostics).toEqual([])
   const {result} = await value.dispatch('tool.call',{},async () => ({result:'unexpected'})) as any
   expect(result.built).toEqual({ms:0,unmetered:true})
-  expect(result.ms).toBe(10000)
+  expect(result.ms).toBe(40000)
   expect(result.frozen).toBe(true)
   expect(result.before-result.afterProcess).toBeLessThan(100)
   expect(result.afterProcess-result.afterClock).toBeGreaterThanOrEqual(50)
@@ -1283,8 +1283,8 @@ test('Worker next.budget stays live, pauses non-clock calls and gives catch fres
   }`)
   await value.reconcile([catcher])
   const caught=await value.dispatch('tool.call',{},async () => ({result:'unexpected'})) as any
-  expect(caught.result.ms).toBe(1000)
-  expect(caught.result.grace).toBe(1000)
+  expect(caught.result.ms).toBe(15000)
+  expect(caught.result.grace).toBe(15000)
   expect(caught.result.before-caught.result.after).toBeLessThan(100)
 })
 

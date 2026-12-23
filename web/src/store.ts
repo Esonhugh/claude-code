@@ -26,6 +26,7 @@ export type SessionChat = ChatState & {
   /** Index of the first loaded transcript message; > 0 means more above. */
   start: number
   workDir?: string
+  sshHost?: string
   coordinatorMode?: boolean
 }
 
@@ -33,6 +34,10 @@ export type HistoryEntry = HistoryItem
 
 export type StartOptions = {
   cwd?: string
+  /** SSH host alias (`~/.ssh/config`), `sshConfigs` id, or `user@host` (#1780). */
+  sshHost?: string
+  /** Optional starting directory on the remote SSH host (defaults to `startDirectory` or `~`). */
+  remoteCwd?: string
   mode: string
   model?: string
   temporary?: boolean
@@ -81,16 +86,18 @@ export type AppAction =
       messages: unknown[]
       start: number
       workDir?: string
+      sshHost?: string
       prepend?: boolean
       rewindPoints?: string[]
       settings?: SessionSettings
       sessionMode?: 'coordinator'
     }
-  | { type: 'mode'; id: string; mode: ChatMode }
+  | { type: 'mode'; id: string; mode: ChatMode; workDir?: string; sshHost?: string }
   | {
       type: 'created'
       id: string
       workDir: string
+      sshHost?: string
       title: string
       start: StartOptions
       /** The model the server runs when `start` picks none (`/api/models` `model`), shown until the session's init. */
@@ -156,6 +163,41 @@ function fold(messages: unknown[]): ChatState {
   return messages.reduce<ChatState>(reduce, initialState)
 }
 
+/** Maximum detached, idle, persisted readonly transcripts kept resident in renderer RAM. */
+export const MAX_IDLE_CACHED_CHATS = 6
+
+function touchAndEvictChats(
+  chats: Record<string, SessionChat>,
+  touchId: string | null,
+  view: string | null,
+  running: Record<string, boolean>,
+  history: HistoryEntry[],
+): Record<string, SessionChat> {
+  let ordered = chats
+  if (touchId && chats[touchId]) {
+    const { [touchId]: touched, ...rest } = chats
+    ordered = { ...rest, [touchId]: touched }
+  }
+  const onDisk = new Set(history.map(h => h.id))
+  const evictable: string[] = []
+  for (const [id, chat] of Object.entries(ordered)) {
+    if (
+      id !== view &&
+      chat.mode === 'readonly' &&
+      !chat.busy &&
+      !running[id] &&
+      chat.queued.length === 0 &&
+      !chat.coordinatorMode &&
+      onDisk.has(id)
+    ) {
+      evictable.push(id)
+    }
+  }
+  if (evictable.length <= MAX_IDLE_CACHED_CHATS) return ordered
+  const drop = new Set(evictable.slice(0, evictable.length - MAX_IDLE_CACHED_CHATS))
+  return Object.fromEntries(Object.entries(ordered).filter(([id]) => !drop.has(id)))
+}
+
 export function appReducer(state: AppState, action: AppAction): AppState {
   switch (action.type) {
     case 'chat': {
@@ -165,7 +207,11 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       return { ...state, chats: { ...state.chats, [action.id]: { ...chat, ...next } } }
     }
     case 'view':
-      return { ...state, view: action.id }
+      return {
+        ...state,
+        view: action.id,
+        chats: touchAndEvictChats(state.chats, action.id, action.id, state.running, state.history),
+      }
     case 'loaded': {
       const chat = state.chats[action.id] ?? emptyChat('readonly')
       const folded = fold(action.messages)
@@ -175,29 +221,31 @@ export function appReducer(state: AppState, action: AppAction): AppState {
             ...chat.items,
           ]
         : folded.items
+      const nextChats: Record<string, SessionChat> = {
+        ...state.chats,
+        [action.id]: {
+          ...chat,
+          items,
+          // Picks this page made win; then what the server kept for the session (a reload, a new tab).
+          model: chat.model ?? action.settings?.model ?? folded.model,
+          effort: chat.effort ?? action.settings?.effort ?? undefined,
+          contextWindow: chat.contextWindow !== undefined ? chat.contextWindow : action.settings?.context_window ?? undefined,
+          permissionMode: chat.permissionMode ?? action.settings?.permission_mode ?? undefined,
+          goal: chat.goal ?? folded.goal,
+          startedAt: action.prepend ? (folded.startedAt ?? chat.startedAt) : (chat.startedAt ?? folded.startedAt),
+          start: action.start,
+          workDir: action.workDir ?? chat.workDir,
+          sshHost: action.sshHost ?? chat.sshHost,
+          // A live session's own answer wins over what the transcript says a resume would list.
+          rewindPoints: chat.mode === 'live' ? chat.rewindPoints : (action.rewindPoints ?? chat.rewindPoints),
+          // Task endings the coordinator read, where it read them; an older page keeps the ones shown.
+          ...(!action.prepend && { taskNotes: folded.taskNotes, noteKeys: folded.noteKeys }),
+          ...(action.sessionMode === 'coordinator' && { coordinatorMode: true }),
+        },
+      }
       return {
         ...state,
-        chats: {
-          ...state.chats,
-          [action.id]: {
-            ...chat,
-            items,
-            // Picks this page made win; then what the server kept for the session (a reload, a new tab).
-            model: chat.model ?? action.settings?.model ?? folded.model,
-            effort: chat.effort ?? action.settings?.effort ?? undefined,
-            contextWindow: chat.contextWindow !== undefined ? chat.contextWindow : action.settings?.context_window ?? undefined,
-            permissionMode: chat.permissionMode ?? action.settings?.permission_mode ?? undefined,
-            goal: chat.goal ?? folded.goal,
-            startedAt: action.prepend ? (folded.startedAt ?? chat.startedAt) : (chat.startedAt ?? folded.startedAt),
-            start: action.start,
-            workDir: action.workDir ?? chat.workDir,
-            // A live session's own answer wins over what the transcript says a resume would list.
-            rewindPoints: chat.mode === 'live' ? chat.rewindPoints : (action.rewindPoints ?? chat.rewindPoints),
-            // Task endings the coordinator read, where it read them; an older page keeps the ones shown.
-            ...(!action.prepend && { taskNotes: folded.taskNotes, noteKeys: folded.noteKeys }),
-            ...(action.sessionMode === 'coordinator' && { coordinatorMode: true }),
-          },
-        },
+        chats: touchAndEvictChats(nextChats, action.id, state.view, state.running, state.history),
       }
     }
     case 'mode': {
@@ -207,7 +255,13 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         chats: {
           ...state.chats,
           // Without its socket nothing answers an approval; the server asks again on the next attach.
-          [action.id]: { ...chat, mode: action.mode, ...(action.mode !== 'live' && { approvals: [] }) },
+          [action.id]: {
+            ...chat,
+            mode: action.mode,
+            workDir: action.workDir ?? chat.workDir,
+            sshHost: action.sshHost ?? chat.sshHost,
+            ...(action.mode !== 'live' && { approvals: [] }),
+          },
         },
         running:
           action.mode === 'live'
@@ -215,7 +269,8 @@ export function appReducer(state: AppState, action: AppAction): AppState {
             : state.running,
       }
     }
-    case 'created':
+    case 'created': {
+      const sshHost = action.sshHost ?? action.start.sshHost
       return {
         ...state,
         view: action.id,
@@ -224,6 +279,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
           [action.id]: {
             ...emptyChat('connecting'),
             workDir: action.workDir,
+            ...(sshHost && { sshHost }),
             permissionMode: action.start.mode,
             model: action.start.model ?? action.runs,
             ...(action.coordinatorMode && { coordinatorMode: true }),
@@ -235,11 +291,13 @@ export function appReducer(state: AppState, action: AppAction): AppState {
             id: action.id,
             title: action.title,
             cwd: action.workDir,
+            ...(sshHost && { sshHost }),
             lastModified: Date.now(),
           },
           ...state.history.filter(h => h.id !== action.id),
         ],
       }
+    }
     case 'history': {
       const mine = new Map(state.history.filter(h => state.chats[h.id]).map(h => [h.id, h]))
       return {
@@ -251,10 +309,12 @@ export function appReducer(state: AppState, action: AppAction): AppState {
           // until then the row keeps the folder and title this tab gave it.
           ...action.entries.map(e => {
             const known = mine.get(e.id)
-            if (!known || e.cwd) return e
-            return e.label === 'id'
-              ? { ...e, label: undefined, title: known.title, cwd: known.cwd }
-              : { ...e, cwd: known.cwd }
+            if (!known) return e
+            const next = e.sshHost || !known.sshHost ? e : { ...e, sshHost: known.sshHost }
+            if (next.cwd) return next
+            return next.label === 'id'
+              ? { ...next, label: undefined, title: known.title, cwd: known.cwd }
+              : { ...next, cwd: known.cwd }
           }),
         ],
         folders: action.folders,
@@ -285,14 +345,30 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         ...state,
         history: state.history.map(h => (h.id === action.id ? { ...h, ...action.patch } : h)),
       }
-    case 'removed':
-      return { ...state, history: state.history.filter(h => h.id !== action.id) }
+    case 'removed': {
+      const { [action.id]: _chat, ...chats } = state.chats
+      const { [action.id]: _run, ...running } = state.running
+      return {
+        ...state,
+        chats,
+        running,
+        history: state.history.filter(h => h.id !== action.id),
+      }
+    }
     case 'startOptions':
       return { ...state, start: { ...state.start, ...action.patch } }
   }
 }
 
-export type FolderGroup = { cwd: string; name: string; lastChange: number; count: number; entries: HistoryEntry[] }
+export type FolderGroup = {
+  cwd: string
+  name: string
+  sshHost?: string
+  remoteCwd?: string
+  lastChange: number
+  count: number
+  entries: HistoryEntry[]
+}
 
 export type SidebarGroups = { pinned: HistoryEntry[]; temporary: HistoryEntry[]; folders: FolderGroup[] }
 
@@ -300,41 +376,48 @@ const newestFirst = (a: HistoryEntry, b: HistoryEntry) => b.lastModified - a.las
 
 /**
  * The sidebar's sections: pinned sessions, temporary chats (folders under
- * `tempRoot`) and the rest by folder, folders ordered by their last change.
- * Archived sessions show only while searching; sessions moved into a
- * project show under the project.
+ * `tempRoot`) and the rest by folder (or `ssh:<host>` for remote SSH sessions),
+ * ordered by their last change. Archived sessions show only while searching;
+ * sessions moved into a project show under the project.
  */
 export function groupSidebar(
   entries: HistoryEntry[],
   { filter = '', tempRoot, folders = {} }: { filter?: string; tempRoot?: string; folders?: Record<string, number> } = {},
 ): SidebarGroups {
   const needle = filter.trim().toLowerCase()
-  const isTemp = (cwd: string) =>
-    !!tempRoot && (cwd === tempRoot || cwd.startsWith(`${tempRoot}/`) || cwd.startsWith(`${tempRoot}\\`))
+  const isTemp = (entry: HistoryEntry) => {
+    if (entry.sshHost) return false
+    const cwd = entry.cwd ?? ''
+    return !!tempRoot && (cwd === tempRoot || cwd.startsWith(`${tempRoot}/`) || cwd.startsWith(`${tempRoot}\\`))
+  }
   // Archived sessions and sessions moved into a project show only in a search.
   const listed = entries.filter(e => needle || (!e.projectId && !e.archived)).sort(newestFirst)
-  const match = (e: HistoryEntry) => !needle || `${e.title}${e.cwd ?? ''}`.toLowerCase().includes(needle)
+  const match = (e: HistoryEntry) => !needle || `${e.title}${e.cwd ?? ''}${e.sshHost ?? ''}`.toLowerCase().includes(needle)
   const groups = new Map<string, HistoryEntry[]>()
   const temporary: HistoryEntry[] = []
   for (const entry of listed) {
-    const cwd = entry.cwd ?? ''
-    if (isTemp(cwd)) {
+    if (isTemp(entry)) {
       if (!entry.pinnedAt && match(entry)) temporary.push(entry)
     } else {
-      groups.set(cwd, [...(groups.get(cwd) ?? []), entry])
+      const key = entry.sshHost ? `ssh:${entry.sshHost}` : (entry.cwd ?? '')
+      groups.set(key, [...(groups.get(key) ?? []), entry])
     }
   }
   const sorted = [...groups.entries()]
-    .map(([cwd, list]) => ({
-      cwd,
-      name: cwd.split(/[\\/]/).filter(Boolean).at(-1) ?? cwd,
-      lastChange: Math.max(folders[cwd] ?? 0, ...list.map(e => e.lastModified)),
-      count: list.filter(e => !e.archived && !e.projectId).length,
-      entries: list.filter(e => !e.pinnedAt && match(e)),
-    }))
+    .map(([key, list]) => {
+      const sshHost = list[0]?.sshHost
+      return {
+        cwd: key,
+        name: sshHost ? `SSH · ${sshHost}` : (key.split(/[\\/]/).filter(Boolean).at(-1) ?? key),
+        ...(sshHost && { sshHost, remoteCwd: list[0]?.cwd }),
+        lastChange: Math.max(sshHost ? 0 : (folders[key] ?? 0), ...list.map(e => e.lastModified)),
+        count: list.filter(e => !e.archived && !e.projectId).length,
+        entries: list.filter(e => !e.pinnedAt && match(e)),
+      }
+    })
     .sort((a, b) => b.lastChange - a.lastChange)
   // Pinned sessions keep the order they have below: temporary chats, then folder by folder.
-  const pinned = [...listed.filter(e => isTemp(e.cwd ?? '')), ...sorted.flatMap(g => groups.get(g.cwd)!)]
+  const pinned = [...listed.filter(isTemp), ...sorted.flatMap(g => groups.get(g.cwd)!)]
   return {
     pinned: pinned.filter(e => e.pinnedAt && match(e)),
     temporary,

@@ -175,7 +175,31 @@ describe('remote launch command', () => {
     assert.equal(command.includes('OPENAI_AUTH_TOKEN='), false)
     assert.match(command, /-u GEMINI_API_KEY/)
     assert.match(command, /-u GEMINI_BASE_URL/)
+    assert.match(command, /-u CLAUDE_CODE_GEMINI_UNIX_SOCKET/)
     assert.match(command, /CLAUDE_CODE_USE_GEMINI\\=0/)
+  })
+
+  it('configures a Gemini socket tunnel without embedding credentials', () => {
+    const command = buildRemoteLaunchCommand({
+      remoteBinaryPath: '/tmp/claude',
+      remoteSocketPath: '/tmp/api.sock',
+      sshRemoteToken: 'test-ssh-token',
+      cwd: '/tmp/project',
+      provider: 'gemini',
+      oauth: false,
+    })
+
+    assert.match(command, /CLAUDE_CODE_USE_GEMINI\\=1/)
+    assert.match(command, /CLAUDE_CODE_USE_OPENAI\\=0/)
+    assert.match(command, /CLAUDE_CODE_GEMINI_UNIX_SOCKET\\=\/tmp\/api\.sock/)
+    assert.match(command, /CLAUDE_CODE_OAUTH_TOKEN\\=ssh-anthropic-placeholder/)
+    assert.match(command, /CLAUDE_CODE_SSH_REMOTE\\=1/)
+    assert.match(command, /-u GEMINI_API_KEY/)
+    assert.match(command, /-u GEMINI_BASE_URL/)
+    assert.equal(command.includes('GEMINI_API_KEY='), false)
+    assert.equal(command.includes('GEMINI_BASE_URL='), false)
+    assert.equal(command.includes('ANTHROPIC_UNIX_SOCKET='), false)
+    assert.equal(command.includes('CLAUDE_CODE_OPENAI_UNIX_SOCKET='), false)
   })
 
   it('keeps the managed remote child available for explicit mode changes', () => {
@@ -493,6 +517,56 @@ describe('local SSH session', () => {
         process.env.CLAUDE_CODE_CLIENT_KEY_PASSPHRASE =
           previousClientKeyPassphrase
       }
+    }
+  })
+
+  it('configures a local Gemini SSH session without exposing local Gemini credentials', async () => {
+    const proc = createFakeProcess()
+    let spawnEnv: NodeJS.ProcessEnv | undefined
+    const previousGeminiApiKey = process.env.GEMINI_API_KEY
+    const previousGeminiBaseURL = process.env.GEMINI_BASE_URL
+    process.env.GEMINI_API_KEY = 'local-gemini-key'
+    process.env.GEMINI_BASE_URL = 'https://gemini-gateway.example.test'
+
+    try {
+      await createLocalSSHSession(
+        { cwd: '/tmp/project' },
+        {
+          startProxy: async () => ({
+            socketPath: '/tmp/gemini.sock',
+            provider: 'gemini',
+            authKind: 'api-key',
+            stop() {},
+          }),
+          spawnProcess: (_command, _args, options) => {
+            spawnEnv = options.env
+            return proc as never
+          },
+          execPath: '/tmp/claude',
+        },
+      )
+
+      assert.equal(spawnEnv?.CLAUDE_CODE_USE_GEMINI, '1')
+      assert.equal(spawnEnv?.CLAUDE_CODE_USE_OPENAI, '0')
+      assert.equal(
+        spawnEnv?.CLAUDE_CODE_GEMINI_UNIX_SOCKET,
+        '/tmp/gemini.sock',
+      )
+      assert.equal(
+        spawnEnv?.CLAUDE_CODE_OAUTH_TOKEN,
+        'ssh-anthropic-placeholder',
+      )
+      assert.equal(spawnEnv?.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST, '1')
+      assert.equal(spawnEnv?.CLAUDE_CODE_SSH_REMOTE, '1')
+      assert.equal(spawnEnv?.GEMINI_API_KEY, undefined)
+      assert.equal(spawnEnv?.GEMINI_BASE_URL, undefined)
+      assert.equal(spawnEnv?.ANTHROPIC_UNIX_SOCKET, undefined)
+      assert.equal(spawnEnv?.CLAUDE_CODE_OPENAI_UNIX_SOCKET, undefined)
+    } finally {
+      if (previousGeminiApiKey === undefined) delete process.env.GEMINI_API_KEY
+      else process.env.GEMINI_API_KEY = previousGeminiApiKey
+      if (previousGeminiBaseURL === undefined) delete process.env.GEMINI_BASE_URL
+      else process.env.GEMINI_BASE_URL = previousGeminiBaseURL
     }
   })
 })
@@ -1158,5 +1232,27 @@ describe('fork remote binary', () => {
     assert.match(source, /sshRemote=true bypass=/)
     assert.match(source, /\[SSH\] session ready/)
     assert.match(source, /\[SSH\] control master stop/)
+  })
+
+  it('forwards --resume and validated extraEnv variables in buildRemoteLaunchCommand (#1780)', () => {
+    const cmd = buildRemoteLaunchCommand({
+      remoteBinaryPath: '/home/ubuntu/.claude/remote/bin/claude-2.1.0-linux-x64',
+      remoteSocketPath: '/tmp/cc-ssh.sock',
+      sshRemoteToken: 'tok-abc',
+      cwd: '/home/ubuntu/app',
+      extraCliArgs: ['--resume', '11111111-1111-4111-8111-111111111111'],
+      extraEnv: {
+        CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1',
+        CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: '1',
+        ANTHROPIC_API_KEY: 'must-not-override-proxy',
+        'bad-key': 'ignored',
+      },
+      oauth: true,
+    })
+    assert.match(cmd, /--resume 11111111-1111-4111-8111-111111111111/)
+    assert.match(cmd, /CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS\\?=1/)
+    assert.match(cmd, /CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING\\?=1/)
+    assert.doesNotMatch(cmd, /must-not-override-proxy/)
+    assert.doesNotMatch(cmd, /bad-key/)
   })
 })

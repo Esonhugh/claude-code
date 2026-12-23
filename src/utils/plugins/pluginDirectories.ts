@@ -139,9 +139,10 @@ export function settlePluginDirsEnvironment(): string[] {
 
 export function mergePluginDirectories(...groups: ReadonlyArray<ReadonlyArray<string>>): string[] {
   const paths = new Map<string, string>()
-  for (const path of groups.flat()) {
-    const key = resolve(path)
-    if (!paths.has(key)) paths.set(key, path)
+  for (const rawPath of groups.flat()) {
+    const expanded = expandTilde(rawPath)
+    const key = resolve(expanded)
+    if (!paths.has(key)) paths.set(key, expanded)
   }
   return [...paths.values()]
 }

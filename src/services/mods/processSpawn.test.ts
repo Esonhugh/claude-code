@@ -38,9 +38,12 @@ async function plugin(name: string, source: string) {
   return {name, storageId:name + '@test', pluginRoot, entrypoints:[entry]}
 }
 
-async function begin(inputs: Awaited<ReturnType<typeof plugin>>[]) {
+async function begin(
+  inputs: Awaited<ReturnType<typeof plugin>>[],
+  budgets?: { hookBudgetMs?: number; catchGraceMs?: number },
+) {
   const diagnostics: unknown[] = []
-  runtime = createModsRuntime({onDiagnostic:event => diagnostics.push(event)})
+  runtime = createModsRuntime({onDiagnostic:event => diagnostics.push(event), ...budgets})
   await runtime.bind({cwd:root,sessionId:'spawn-session',surface:'terminal',isInteractive:true})
   await runtime.reconcile(inputs)
   expect(diagnostics).toEqual([])
@@ -86,7 +89,7 @@ test.each([false,true])('a streaming hook timeout stops its opened real child an
       return {...e,answer:'catch:'+receipt.code+':'+text,toolUses:[],stopReason:'end_turn',usage:null};
     })` : ''};
   }`)
-  const diagnostics=await begin([author])
+  const diagnostics=await begin([author], { hookBudgetMs: 10_000, catchGraceMs: 1_000 })
   let coreCalls=0
   // eslint-disable-next-line require-yield -- This fallback returns a terminal receipt without chunks.
   const turn=runtime!.stream('turn.step',{turnId:'timeout-turn',index:0,messageCount:1,model:'fake'},async function*(){coreCalls++;return {turnId:'timeout-turn',index:0,answer:'fallback',toolUses:[],stopReason:'end_turn',usage:null}})
@@ -271,7 +274,7 @@ test('process.spawn catch has one total grace budget across its pieces and then 
     .catch(async function*($,e,next){for(let index=0;index<4;index++){const end=Date.now()+(index<2?300:900);while(Date.now()<end){};yield {stream:'stdout',text:'catch-'+index}};return {value:{code:9,signal:null}}});
   }`)
   const author=await plugin('catch-author',`export function register(on){on('tool.call',async $=>{const flow=$.process.spawn({argv:${JSON.stringify([process.execPath,child])}});let text='';for await(const c of flow)text+=c.text;return {result:{text,exit:await flow.result}}})}`)
-  const diagnostics=await begin([observer,author])
+  const diagnostics=await begin([observer,author], { catchGraceMs: 1_000 })
   expect(await trigger()).toEqual({result:{text:'catch-0catch-1fallback-child',exit:{code:0,signal:null}}})
   const pids=(await readFile(join(root,'child.pid'),'utf8')).trim().split('\n').map(Number)
   expect(pids.length).toBe(1)
@@ -321,7 +324,7 @@ for(let index=0;index<3;index++) {process.stdout.write(String(index));while(!exi
   const diagnostics=await begin([observer,author])
   const {result}=await trigger() as {result:{budgets:number[];total:number;exit:unknown}}
   expect(result.budgets.length).toBe(3)
-  expect(result.total).toBe(10000)
+  expect(result.total).toBe(40000)
   for(const remaining of result.budgets) expect(remaining).toBeGreaterThan(result.total-100)
   expect(result.exit).toEqual({code:0,signal:null})
   expect(diagnostics).toEqual([])

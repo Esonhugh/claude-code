@@ -4,7 +4,7 @@ import { createModMcpConnections } from './services/mods/mcpConnect.js'
 import { copyModCallerChain, type ModCallerChain } from './services/mods/callerChain.js'
 import { feature } from 'bun:bundle'
 import type { ContentBlockParam } from '@anthropic-ai/sdk/resources/messages.mjs'
-import { randomUUID } from 'crypto'
+import { randomUUID, type UUID } from 'crypto'
 import { logForDebugging } from './utils/debug.js'
 import last from 'lodash-es/last.js'
 import {
@@ -390,19 +390,49 @@ export function resultMessageOf(messages: readonly Message[]): Message | undefin
 }
 
 /**
- * The text of the reply the result is read from. A ChatGPT response can end
- * with reasoning items after its text, each a message of its own with the
- * same message id; the text before them is the reply.
+ * The text of the reply the result is read from. A response can end with
+ * thinking/redacted_thinking or reasoning items after its text (either inside
+ * the same message or as trailing messages sharing the same message id), and
+ * may span multiple text blocks around interleaved thinking or server tools.
  */
 export function resultTextOf(messages: readonly Message[], result: AssistantMessage): string {
-  const reply = messages
-    .filter(m => m.type === 'assistant' && m.message.id === result.message.id)
-    .flatMap(m => (m as AssistantMessage).message.content)
+  let replyMessages: AssistantMessage[]
+  if (result.message.id) {
+    replyMessages = messages.filter(
+      (m): m is AssistantMessage =>
+        m.type === 'assistant' && m.message.id === result.message.id,
+    )
+  } else {
+    replyMessages = []
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i]!
+      if (m.type !== 'assistant' || m.message.id) break
+      replyMessages.unshift(m)
+    }
+  }
+  const blocks = (replyMessages.length > 0 ? replyMessages : [result])
+    .flatMap(m => m.message.content)
     .filter(b => b.type !== 'thinking' && b.type !== 'redacted_thinking')
-  const lastContent = last(reply.length > 0 ? reply : result.message.content)
-  return lastContent?.type === 'text' && !SYNTHETIC_MESSAGES.has(lastContent.text as string)
-    ? (lastContent.text as string)
-    : ''
+  const lastToolUseIdx = blocks.findLastIndex(b => b.type === 'tool_use')
+  const tailBlocks = lastToolUseIdx >= 0 ? blocks.slice(lastToolUseIdx + 1) : blocks
+  const texts: string[] = []
+  for (const b of tailBlocks) {
+    if (
+      b.type === 'text' &&
+      typeof b.text === 'string' &&
+      b.text.length > 0 &&
+      !SYNTHETIC_MESSAGES.has(b.text)
+    ) {
+      texts.push(b.text)
+    }
+  }
+  if (texts.length === 0) return ''
+  let out = texts[0]!
+  for (let i = 1; i < texts.length; i++) {
+    const next = texts[i]!
+    out += out.endsWith('\n') || next.startsWith('\n') ? next : `\n${next}`
+  }
+  return out
 }
 
 export type QueryEngineConfig = {
@@ -1444,20 +1474,32 @@ export class QueryEngine {
         // between turns), tailUuid points to a never-written message →
         // applyPreservedSegmentRelinks fails its tail→head walk → returns
         // without pruning → resume loads full pre-compact history.
+        let preCompactParentUuid: UUID | undefined
         if (
-          persistSession &&
           message.type === 'system' &&
           message.subtype === 'compact_boundary'
         ) {
-          // @ts-ignore - recovered code
-          const tailUuid = message.compactMetadata?.preservedSegment?.tailUuid
-          if (tailUuid) {
-            const tailIdx = this.mutableMessages.findLastIndex(
-              m => m.uuid === tailUuid,
-            )
-            if (tailIdx !== -1) {
-              await recordTranscript(this.mutableMessages.slice(0, tailIdx + 1))
+          if (persistSession) {
+            // @ts-ignore - recovered code
+            const tailUuid = message.compactMetadata?.preservedSegment?.tailUuid
+            if (tailUuid) {
+              const tailIdx = this.mutableMessages.findLastIndex(
+                m => m.uuid === tailUuid,
+              )
+              if (tailIdx !== -1) {
+                await recordTranscript(this.mutableMessages.slice(0, tailIdx + 1))
+              }
             }
+          }
+          if (message.compactMetadata) {
+            preCompactParentUuid = messages.findLast(
+              m =>
+                m.type === 'user' ||
+                m.type === 'assistant' ||
+                m.type === 'attachment' ||
+                m.type === 'system',
+            )?.uuid as UUID | undefined
+            messages.length = 0
           }
         }
         messages.push(message)
@@ -1474,7 +1516,7 @@ export class QueryEngine {
           if (message.type === 'assistant') {
             void recordTranscript(messages)
           } else {
-            await recordTranscript(messages)
+            await recordTranscript(messages, undefined, preCompactParentUuid)
           }
         }
 

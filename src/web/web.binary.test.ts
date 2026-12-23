@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'fs'
-import { tmpdir } from 'os'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'fs'
+import { createServer as createNetServer } from 'net'
+import { homedir, tmpdir, userInfo } from 'os'
 import { delimiter, dirname, join, parse, sep } from 'path'
 
 // End-to-end check of a built binary: `claude web` serving the embedded page,
@@ -1203,16 +1204,18 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await page.frameLocator('iframe.preview-frame').getByText('HTML_BODY').waitFor()
       await open('chart.svg')
       await preview.locator('img[src^="blob:"]').waitFor()
-      // A click on the image pins a comment; Enter sends it as its own message (#709).
+      // Right-clicking the image pins a comment (left-click is reserved for pan/resize); Enter sends it as its own message (#709, #1771).
       const commentsBefore = promptsSeen.length
       const shape = (await preview.locator('.pinnable').boundingBox())!
       const spot = { position: { x: shape.width / 4, y: (shape.height * 3) / 4 } }
       await preview.locator('.pinnable').click(spot)
+      expect(await preview.locator('.cpin-box').count()).toBe(0)
+      await preview.locator('.pinnable').click({ ...spot, button: 'right' })
       await preview.getByLabel('Comment', { exact: true }).fill('PIN_NOTE')
       await page.keyboard.press('Escape')
       expect(await preview.locator('.cpin-box').count()).toBe(0)
       await preview.locator('.preview-name', { hasText: 'chart.svg' }).waitFor()
-      await preview.locator('.pinnable').click(spot)
+      await preview.locator('.pinnable').click({ ...spot, button: 'right' })
       // The mark is centred on the spot clicked.
       const mark = (await preview.locator('.cpin').boundingBox())!
       expect(Math.abs(mark.x + mark.width / 2 - (shape.x + spot.position.x))).toBeLessThan(1.5)
@@ -1306,7 +1309,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await preview.locator('.sheet td.cell-sent', { hasText: 'x, y' }).waitFor()
       await page.locator('.bubble-image-open').first().click()
       await preview.locator('.preview-name', { hasText: 'Image 1' }).waitFor()
-      await preview.locator('.pinnable').click({ position: { x: 1, y: 1 } })
+      await preview.locator('.pinnable').click({ button: 'right', position: { x: 1, y: 1 } })
       expect(await comment('IMAGE_NOTE')).toContain('Comment on image 1 of my message \\"FILES readme.md table.csv')
       await open('book.xlsx')
       await preview.getByRole('tab', { name: 'Second' }).click()
@@ -2563,12 +2566,12 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await box.fill('')
 
       // A menu closed with Esc gives focus back to its button.
-      const folder = page.locator('.wl-bar .footbtn').first()
+      const folder = page.locator('.wl-bar .footbtn', { hasText: '⌂' })
       await folder.click()
       await page.getByLabel('Search folders', { exact: true }).waitFor()
       await page.keyboard.press('Escape')
       expect(await page.locator('.wl-pick').count()).toBe(0)
-      expect(await page.evaluate(() => document.activeElement?.closest('.wl-bar .footbtn') !== null)).toBe(true)
+      expect(await page.evaluate(() => document.activeElement?.textContent?.includes('⌂') ?? false)).toBe(true)
 
       // Shortcuts: ? opens the list, Ctrl+K focuses search, Ctrl+Shift+O starts over.
       await page.locator('.welcome').click({ position: { x: 5, y: 5 } })
@@ -4496,3 +4499,257 @@ export function register(on) {
   }, 120_000)
 })
 
+describe.skipIf(!binary || process.platform !== 'linux' || !existsSync('/usr/sbin/sshd'))(
+  'claude web SSH host e2e (built binary)',
+  () => {
+    it(
+      'selects ~/.ssh/config Host on StartPage, deploys and chats over real sshd, completes remote @ files, and resumes (#1780)',
+      async () => {
+        const realHome = homedir()
+        const osUser = userInfo().username
+        const home = realpathSync(mkdtempSync(join(tmpdir(), 'web-ssh-e2e-')))
+        const localWorkspace = join(home, 'local-ws')
+        const remoteProject = join(home, 'remote-proj')
+        const sshdDir = join(home, 'sshd')
+        mkdirSync(localWorkspace, { recursive: true })
+        mkdirSync(join(remoteProject, 'src'), { recursive: true })
+        mkdirSync(sshdDir, { recursive: true })
+
+        writeFileSync(join(localWorkspace, 'local-only.txt'), 'LOCAL_ONLY_DATA\n')
+        writeFileSync(join(remoteProject, 'remote-secret.txt'), 'REMOTE_SSH_CONTENT_1780')
+        writeFileSync(join(remoteProject, 'src', 'remoteOnlyWidget.ts'), 'export const remote = true\n')
+
+        // Allocate an ephemeral local port for unprivileged sshd
+        const sshPort = await new Promise<number>((resolve, reject) => {
+          const srv = createNetServer()
+          srv.once('error', reject)
+          srv.listen(0, '127.0.0.1', () => {
+            const addr = srv.address()
+            const port = typeof addr === 'object' && addr ? addr.port : 0
+            srv.close(err => (err ? reject(err) : resolve(port)))
+          })
+        })
+
+        const hostKey = join(sshdDir, 'host_ed25519')
+        const clientKey = join(sshdDir, 'client_ed25519')
+        const authKeys = join(sshdDir, 'authorized_keys')
+        const sshdConfig = join(sshdDir, 'sshd_config')
+        const clientSshConfig = join(sshdDir, 'ssh_client_config')
+
+        expect(Bun.spawnSync(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', hostKey]).exitCode).toBe(0)
+        expect(Bun.spawnSync(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', clientKey]).exitCode).toBe(0)
+        writeFileSync(authKeys, readFileSync(`${clientKey}.pub`, 'utf8'))
+        chmodSync(authKeys, 0o600)
+        chmodSync(clientKey, 0o600)
+
+        writeFileSync(
+          sshdConfig,
+          [
+            `Port ${sshPort}`,
+            'ListenAddress 127.0.0.1',
+            `HostKey ${hostKey}`,
+            `AuthorizedKeysFile ${authKeys}`,
+            `PidFile ${join(sshdDir, 'sshd.pid')}`,
+            'UsePAM no',
+            'PasswordAuthentication no',
+            'PubkeyAuthentication yes',
+            'StrictModes no',
+            'AllowTcpForwarding yes',
+            'AllowStreamLocalForwarding yes',
+            'Subsystem sftp internal-sftp',
+          ].join('\n') + '\n',
+        )
+
+        writeFileSync(
+          clientSshConfig,
+          [
+            'Host orb-e2e',
+            '  HostName 127.0.0.1',
+            `  Port ${sshPort}`,
+            `  User ${osUser}`,
+            `  IdentityFile "${clientKey}"`,
+            '  IdentitiesOnly yes',
+            '  StrictHostKeyChecking no',
+            '  UserKnownHostsFile /dev/null',
+          ].join('\n') + '\n',
+        )
+        chmodSync(clientSshConfig, 0o600)
+
+        const verOut = Bun.spawnSync([binary!, '--version']).stdout.toString().trim()
+        const verMatch = /^(\S+)/.exec(verOut)?.[1] ?? ''
+        const cacheVersionDir = verMatch ? join(realHome, '.cache', 'claude-ssh', verMatch) : ''
+        const hadCacheBefore = cacheVersionDir ? existsSync(cacheVersionDir) : true
+
+        const sshd = Bun.spawn(['/usr/sbin/sshd', '-D', '-e', '-f', sshdConfig], {
+          stdout: 'ignore',
+          stderr: 'pipe',
+        })
+        void drainStream(sshd.stderr as ReadableStream<Uint8Array> | undefined)
+
+        // Wait until sshd accepts key auth
+        for (let attempt = 0; attempt < 25; attempt++) {
+          const check = Bun.spawnSync(['ssh', '-F', clientSshConfig, '-o', 'BatchMode=yes', 'orb-e2e', 'true'])
+          if (check.exitCode === 0) break
+          if (attempt === 24) throw new Error(`sshd failed to accept connections: ${check.stderr.toString()}`)
+          await Bun.sleep(100)
+        }
+
+        const api = Bun.serve({
+          hostname: '127.0.0.1',
+          port: 0,
+          async fetch(req) {
+            if (!new URL(req.url).pathname.endsWith('/messages')) return Response.json({})
+            const body = (await req.json()) as {
+              messages: { role: string; content: string | { type: string; content?: unknown }[] }[]
+            }
+            const last = body.messages.at(-1)!
+            const lastBlocks = typeof last.content === 'string' ? [] : last.content
+            const toolResult = lastBlocks.find(b => b.type === 'tool_result')
+            const lastText = JSON.stringify(last.content)
+            if (!toolResult && lastText.includes('READ_REMOTE_SSH')) {
+              return new Response(
+                sse(
+                  [
+                    {
+                      type: 'tool_use',
+                      id: 'toolu_ssh_read_1',
+                      name: 'Read',
+                      input: { file_path: join(remoteProject, 'remote-secret.txt') },
+                    },
+                  ],
+                  'tool_use',
+                ),
+                { headers: { 'content-type': 'text/event-stream' } },
+              )
+            }
+            if (toolResult) {
+              const payload = JSON.stringify(toolResult.content)
+              const verified = payload.includes('REMOTE_SSH_CONTENT_1780') ? 'REMOTE_SSH_CONTENT_1780' : payload
+              return new Response(sse([{ type: 'text', text: `SSH_E2E_VERIFIED:${verified}` }], 'end_turn'), {
+                headers: { 'content-type': 'text/event-stream' },
+              })
+            }
+            if (lastText.includes('RESUME_SSH_CHECK')) {
+              return new Response(sse([{ type: 'text', text: 'SSH_RESUME_OK' }], 'end_turn'), {
+                headers: { 'content-type': 'text/event-stream' },
+              })
+            }
+            return new Response(sse([{ type: 'text', text: 'SSH_DEFAULT_OK' }], 'end_turn'), {
+              headers: { 'content-type': 'text/event-stream' },
+            })
+          },
+        })
+
+        let web: ReturnType<typeof Bun.spawn> | undefined
+        let signInUrl = ''
+        const resolved = Bun.spawnSync(['node', '-p', "require.resolve('playwright')"])
+        const { chromium } = await import(resolved.stdout.toString().trim())
+        const browser = await chromium.launch()
+        try {
+          web = Bun.spawn(
+            [binary!, 'web', '--no-open', '--port', '0', '--workspace', localWorkspace, '--max-sessions', '6'],
+            {
+              cwd: home,
+              env: {
+                PATH: process.env.PATH ?? '/usr/bin:/bin',
+                HOME: home,
+                CLAUDE_CODE_SSH_CONFIG: clientSshConfig,
+                IS_SANDBOX: '1',
+                ANTHROPIC_API_KEY: 'sk-fake-ssh-proxy',
+                ANTHROPIC_BASE_URL: `http://127.0.0.1:${api.port}`,
+                CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+                CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL: '1',
+                DISABLE_AUTOUPDATER: '1',
+              },
+              stdout: 'pipe',
+              stderr: 'pipe',
+            },
+          )
+          signInUrl = await readWebSignInUrl(web)
+          const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1280, height: 800 } })
+          const page = await context.newPage()
+          const errors: string[] = []
+          page.on('pageerror', e => errors.push(e.message))
+
+          await page.goto(signInUrl)
+          await page.locator('.wl-hi').waitFor()
+
+          // 1. Open StartPage environment selector ("This Computer") -> "SSH Host" -> select "orb-e2e"
+          await page.getByRole('button', { name: 'This Computer' }).click()
+          await page.locator('.wl-env-pick').waitFor()
+          await page.getByRole('menuitem', { name: 'SSH Host' }).click()
+          const flyout = page.locator('.wl-ssh-flyout')
+          await flyout.waitFor()
+          await flyout.getByRole('menuitemradio', { name: /orb-e2e/ }).click()
+
+          // 2. Set remote starting directory to remoteProject
+          await page.getByRole('button', { name: 'Remote directory' }).click()
+          const dirInput = page.getByRole('textbox', { name: 'Remote directory' })
+          await dirInput.fill(remoteProject)
+          await dirInput.press('Enter')
+
+          // 3. Send prompt -> deploys binary over SSH, forwards API via reverse UDS proxy, executes Read on remote
+          const startInput = page.getByLabel('Message', { exact: true })
+          await startInput.fill('READ_REMOTE_SSH --bypass')
+          // Switch to bypassPermissions so remote Read tool runs without manual approval click
+          await page.locator('.wl-bar .footbtn.perm').click()
+          await page.getByRole('menuitemradio', { name: /bypass permissions/i }).click()
+          await startInput.press('Enter')
+
+          const feed = page.locator('.feed')
+          await showing(feed.getByText('SSH_E2E_VERIFIED:REMOTE_SSH_CONTENT_1780').waitFor({ timeout: 60_000 }), feed)
+
+          // 4. Verify topbar SSH chip and sidebar "SSH · orb-e2e" group
+          const sshChip = page.locator('.meta .ssh-chip')
+          await sshChip.waitFor()
+          expect(await sshChip.textContent()).toContain(`SSH · orb-e2e:${remoteProject}`)
+          await showing(page.locator('.sessions').getByText('SSH · orb-e2e').waitFor({ timeout: 10_000 }), page.locator('.sessions'))
+
+          // 5. Verify remote @ file autocomplete routes over ssh_file_suggestions
+          const chatInput = page.locator('.cbox textarea')
+          await chatInput.fill('check @remoteOnly')
+          const remoteOpt = page.getByRole('option', { name: /remoteOnlyWidget\.ts/ })
+          await showing(remoteOpt.waitFor({ timeout: 15_000 }), page.locator('.composer'))
+          await chatInput.fill('')
+
+          // 6. Stop live SSH process, reload page (reads mirror transcript), and send a follow-up to verify SSH --resume
+          const hashSid = new URL(page.url()).hash.replace(/^#s=/, '')
+          expect(hashSid.length).toBeGreaterThan(10)
+          const signInRes = await fetch(signInUrl, { redirect: 'manual' })
+          const cookie = (signInRes.headers.get('set-cookie') ?? '').split(';')[0]!
+          const origin = new URL(signInUrl).origin
+          const stopRes = await fetch(`${origin}/api/sessions/${hashSid}`, {
+            method: 'DELETE',
+            headers: { cookie, origin },
+          })
+          expect(stopRes.ok).toBe(true)
+
+          await page.reload()
+          await showing(feed.getByText('SSH_E2E_VERIFIED:REMOTE_SSH_CONTENT_1780').waitFor({ timeout: 20_000 }), feed)
+
+          const resumedInput = page.locator('.cbox textarea')
+          await resumedInput.fill('RESUME_SSH_CHECK')
+          await resumedInput.press('Enter')
+          await showing(feed.getByText('SSH_RESUME_OK').waitFor({ timeout: 60_000 }), feed)
+
+          expect(errors).toEqual([])
+        } finally {
+          await browser.close()
+          await stopWebProcess(web, signInUrl)
+          api.stop(true)
+          try {
+            sshd.kill('SIGTERM')
+          } catch {
+            // Ignore if already exited.
+          }
+          await Promise.race([sshd.exited.catch(() => {}), Bun.sleep(3_000)])
+          if (!hadCacheBefore && cacheVersionDir) {
+            rmSync(cacheVersionDir, { recursive: true, force: true })
+          }
+          rmSync(home, { recursive: true, force: true })
+        }
+      },
+      120_000,
+    )
+  },
+)

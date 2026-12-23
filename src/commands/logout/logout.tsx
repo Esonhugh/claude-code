@@ -1,7 +1,7 @@
 import { rm } from 'fs/promises'
 import * as React from 'react'
 import { clearTrustedDeviceTokenCache } from '../../bridge/trustedDevice.js'
-import { Text } from '../../ink.js'
+import { Box, Text } from '../../ink.js'
 import { refreshGrowthBookAfterAuthChange } from '../../services/analytics/growthbook.js'
 import {
   getGroveNoticeConfig,
@@ -11,6 +11,7 @@ import {
   clearGeminiAuthCaches,
   getGeminiAuthPath,
 } from '../../services/gemini-auth/storage.js'
+import { revokeRecentMcpTokensOnLogout } from '../../services/mcp/auth.js'
 import { getOpenAIAuthPath } from '../../services/openai-oauth/storage.js'
 import { clearPolicyLimitsCache } from '../../services/policyLimits/index.js'
 // flushTelemetry is loaded lazily to avoid pulling in ~1.1MB of OpenTelemetry at startup
@@ -30,14 +31,34 @@ import { getSecureStorage } from '../../utils/secureStorage/index.js'
 import { clearToolSchemaCache } from '../../utils/toolSchemaCache.js'
 import { resetUserCache } from '../../utils/user.js'
 
+export function formatUnrevokedMcpServersWarning(
+  unrevokedServerNames: string[],
+): string | null {
+  if (unrevokedServerNames.length === 0) {
+    return null
+  }
+  return `Local MCP OAuth tokens were cleared, but server-side token revocation could not be confirmed for: ${unrevokedServerNames.join(', ')}. Revoke access directly with the provider if needed.`
+}
+
 export async function performLogout({
   clearOnboarding = false,
+  revokeMcpTokens = false,
+  onMcpRevocationResult,
+}: {
+  clearOnboarding?: boolean
+  revokeMcpTokens?: boolean
+  onMcpRevocationResult?: (result: { unrevokedServerNames: string[] }) => void
 }): Promise<void> {
   // Flush telemetry BEFORE clearing credentials to prevent org data leakage
   const { flushTelemetry } = await import(
     '../../utils/telemetry/instrumentation.js'
   )
   await flushTelemetry()
+
+  if (revokeMcpTokens) {
+    const revocationResult = await revokeRecentMcpTokensOnLogout()
+    onMcpRevocationResult?.(revocationResult)
+  }
 
   await removeApiKey()
 
@@ -79,8 +100,12 @@ export function getLogoutProviderLabel(provider: LogoutProvider): string {
 
 export async function performProviderLogout({
   clearOnboarding = true,
+  revokeMcpTokens = false,
+  onMcpRevocationResult,
 }: {
   clearOnboarding?: boolean
+  revokeMcpTokens?: boolean
+  onMcpRevocationResult?: (result: { unrevokedServerNames: string[] }) => void
 } = {}): Promise<LogoutProvider> {
   const apiProvider = getAPIProvider()
   if (apiProvider === 'gemini') {
@@ -97,7 +122,11 @@ export async function performProviderLogout({
     await clearAuthRelatedCaches()
     return 'openai'
   }
-  await performLogout({ clearOnboarding })
+  await performLogout({
+    clearOnboarding,
+    revokeMcpTokens,
+    onMcpRevocationResult,
+  })
   return 'anthropic'
 }
 
@@ -126,9 +155,24 @@ export async function clearAuthRelatedCaches(): Promise<void> {
 }
 
 export async function call(): Promise<React.ReactNode> {
-  const provider = await performProviderLogout({ clearOnboarding: true })
+  let unrevokedServerNames: string[] = []
+  const provider = await performProviderLogout({
+    clearOnboarding: true,
+    revokeMcpTokens: true,
+    onMcpRevocationResult: result => {
+      unrevokedServerNames = result.unrevokedServerNames
+    },
+  })
   const label = getLogoutProviderLabel(provider)
-  const message = <Text>Successfully logged out from your {label} account.</Text>
+  const warning = formatUnrevokedMcpServersWarning(unrevokedServerNames)
+  const message = warning ? (
+    <Box flexDirection="column">
+      <Text>Successfully logged out from your {label} account.</Text>
+      <Text color="warning">{warning}</Text>
+    </Box>
+  ) : (
+    <Text>Successfully logged out from your {label} account.</Text>
+  )
 
   setTimeout(() => {
     gracefulShutdownSync(0, 'logout')

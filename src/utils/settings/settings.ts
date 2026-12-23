@@ -574,6 +574,7 @@ const RESTRICTIVE_SETTING_PATHS: {
   { path: ['permissions', 'disableAutoMode'], restrictive: 'disable' },
   { path: ['permissions', 'blockWritesOutsideWorkingDirectories'], restrictive: true },
   { path: ['permissions', 'denyInsteadOfPrompting'], restrictive: true },
+  { path: ['permissions', 'webFetchAllowRulesSkipAsk'], restrictive: false },
   { path: ['autoMode', 'classifyAllShell'], restrictive: true },
   { path: ['enableWorkflows'], restrictive: false },
   { path: ['useAutoModeDuringPlan'], restrictive: false },
@@ -589,6 +590,8 @@ const RESTRICTIVE_SETTING_PATHS: {
   { path: ['sandbox', 'failIfUnavailable'], restrictive: true },
   { path: ['sandbox', 'autoAllowBashIfSandboxed'], restrictive: false },
   { path: ['sandbox', 'allowUnsandboxedCommands'], restrictive: false },
+  { path: ['sandbox', 'allowNewRepositories'], restrictive: false },
+  { path: ['sandbox', 'allowManagedExcludedCommandsOnly'], restrictive: true },
   { path: ['sandbox', 'enableWeakerNestedSandbox'], restrictive: false },
   { path: ['sandbox', 'allowNestedUserNamespaces'], restrictive: false },
   { path: ['sandbox', 'enableWeakerNetworkIsolation'], restrictive: false },
@@ -923,11 +926,15 @@ export function getManagedSettingsKeysForLogging(
       'additionalDirectories',
       'blockWritesOutsideWorkingDirectories',
       'denyInsteadOfPrompting',
+      'webFetchAllowRulesSkipAsk',
     ]),
     sandbox: new Set([
       'enabled',
       'failIfUnavailable',
       'allowUnsandboxedCommands',
+      'allowNewRepositories',
+      'allowManagedExcludedCommandsOnly',
+      'credentials',
       'network',
       'filesystem',
       'ignoreViolations',
@@ -953,6 +960,7 @@ export function getManagedSettingsKeysForLogging(
       'TeammateIdle',
       'TaskCreated',
       'TaskCompleted',
+      'Interrupt',
     ]),
   }
 
@@ -1218,6 +1226,21 @@ export function isDenyInsteadOfPromptingEnabled(): boolean {
       source !== 'projectSettings' &&
       source !== 'localSettings' &&
       getSettingsForSource(source)?.permissions?.denyInsteadOfPrompting ===
+        true,
+  )
+}
+
+/**
+ * permissions.webFetchAllowRulesSkipAsk (official 2.1.345). projectSettings
+ * and localSettings are excluded so an untrusted repository cannot weaken a
+ * user's or admin's WebFetch ask rule.
+ */
+export function isWebFetchAllowRulesSkipAskEnabled(): boolean {
+  return getEnabledSettingSources().some(
+    source =>
+      source !== 'projectSettings' &&
+      source !== 'localSettings' &&
+      getSettingsForSource(source)?.permissions?.webFetchAllowRulesSkipAsk ===
         true,
   )
 }

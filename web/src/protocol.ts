@@ -137,6 +137,43 @@ export type ContextUsage = {
   threshold?: number
 }
 
+export type ContextCategoryItem = {
+  id: string
+  name: string
+  tokens: number
+  kind: 'used' | 'free' | 'buffer' | 'deferred'
+  isDeferred?: boolean
+}
+
+export type ContextDetail = {
+  model?: string
+  categories: ContextCategoryItem[]
+  systemPromptSections: { name: string; tokens: number }[]
+  systemTools: { name: string; tokens: number }[]
+  deferredBuiltinTools: { name: string; tokens: number; isLoaded: boolean }[]
+  mcpTools: { name: string; serverName: string; tokens: number; isLoaded: boolean }[]
+  mcpInstructions: { serverName: string; tokens: number }[]
+  memoryFiles: { path: string; type: string; tokens: number }[]
+  agents: { agentType: string; source: string; tokens: number }[]
+  skills?: {
+    totalSkills: number
+    includedSkills: number
+    tokens: number
+    items: { name: string; source: string; tokens: number }[]
+  }
+  messageBreakdown?: {
+    userMessageTokens: number
+    assistantMessageTokens: number
+    toolCallTokens: number
+    toolResultTokens: number
+    attachmentTokens: number
+    unattributedTokens: number
+    toolCallsByType: { name: string; callTokens: number; resultTokens: number }[]
+    attachmentsByType: { name: string; tokens: number }[]
+  }
+  apiUsage?: Usage
+}
+
 export type RateLimit = { type?: string; utilization?: number; resetsAt?: number }
 
 export type ModelOption = {
@@ -144,9 +181,12 @@ export type ModelOption = {
   displayName: string
   resolvedModel?: string
   description?: string
+  supportsEffort?: boolean
   effortLevels?: string[]
   /** Context windows the picker offers, smallest first; the last is the model maximum. */
   contextWindowTiers?: number[]
+  /** False when the backend explicitly reports the model does not support auto mode. */
+  supportsAutoMode?: boolean
 }
 
 /** The SDK `ModelInfo` list (initialize `models`, `/api/models`) as the picker's options. */
@@ -158,6 +198,7 @@ export function parseModels(raw: unknown): ModelOption[] {
         ...withoutUndefined({
           resolvedModel: str(m.resolvedModel),
           description: str(m.description),
+          supportsEffort: m.supportsEffort === false ? false : undefined,
           effortLevels:
             m.supportsEffort === true && Array.isArray(m.supportedEffortLevels)
               ? m.supportedEffortLevels.filter(l => typeof l === 'string')
@@ -165,6 +206,7 @@ export function parseModels(raw: unknown): ModelOption[] {
           contextWindowTiers: Array.isArray(m.contextWindowTiers)
             ? m.contextWindowTiers.filter(n => typeof n === 'number' && Number.isFinite(n))
             : undefined,
+          supportsAutoMode: m.supportsAutoMode === false ? false : undefined,
         }),
       }))
     : []
@@ -220,6 +262,7 @@ export type ChatState = {
   decisions: Record<string, Decision>
   goal?: Goal
   context?: ContextUsage
+  contextDetail?: ContextDetail
   /** Latest `rate_limit_event` per window type. */
   rateLimits: Record<string, RateLimit>
   /** Tasks that ended, in order, each after the item that was last when it did (a project's notice lines). */
@@ -724,6 +767,93 @@ export function contextUsage(body: Json): ContextUsage | undefined {
     messages,
     autoCompact: body.isAutoCompactEnabled === true,
     ...(typeof body.autoCompactThreshold === 'number' && { threshold: body.autoCompactThreshold }),
+  }
+}
+
+/** Detailed drill-down breakdown of a `get_context_usage` answer. */
+export function contextDetail(body: Json): ContextDetail {
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0)
+  const named = (raw: unknown) =>
+    (Array.isArray(raw) ? raw.filter(isObj) : [])
+      .map(x => ({ name: str(x.name) ?? '', tokens: num(x.tokens) }))
+      .filter(x => x.name && x.tokens > 0)
+
+  const categories: ContextCategoryItem[] = (Array.isArray(body.categories) ? body.categories.filter(isObj) : []).map(c => {
+    const rawKind = str(c.kind)
+    const kind: ContextCategoryItem['kind'] =
+      rawKind === 'free' || rawKind === 'buffer' || rawKind === 'deferred'
+        ? rawKind
+        : c.isDeferred === true
+          ? 'deferred'
+          : 'used'
+    return {
+      id: str(c.id) ?? str(c.name) ?? 'unknown',
+      name: str(c.name) ?? str(c.id) ?? '',
+      tokens: num(c.tokens),
+      kind,
+      ...(c.isDeferred === true && { isDeferred: true }),
+    }
+  })
+
+  const rawSkills = isObj(body.skills) ? body.skills : undefined
+  const skills = rawSkills
+    ? {
+        totalSkills: num(rawSkills.totalSkills),
+        includedSkills: num(rawSkills.includedSkills),
+        tokens: num(rawSkills.tokens),
+        items: (Array.isArray(rawSkills.skillFrontmatter) ? rawSkills.skillFrontmatter.filter(isObj) : [])
+          .map(s => ({ name: str(s.name) ?? '', source: str(s.source) ?? '', tokens: num(s.tokens) }))
+          .filter(s => s.name)
+          .sort((a, b) => b.tokens - a.tokens),
+      }
+    : undefined
+
+  const rawMb = isObj(body.messageBreakdown) ? body.messageBreakdown : undefined
+  const messageBreakdown = rawMb
+    ? {
+        userMessageTokens: num(rawMb.userMessageTokens),
+        assistantMessageTokens: num(rawMb.assistantMessageTokens),
+        toolCallTokens: num(rawMb.toolCallTokens),
+        toolResultTokens: num(rawMb.toolResultTokens),
+        attachmentTokens: num(rawMb.attachmentTokens),
+        unattributedTokens: num(rawMb.unattributedTokens),
+        toolCallsByType: (Array.isArray(rawMb.toolCallsByType) ? rawMb.toolCallsByType.filter(isObj) : [])
+          .map(t => ({ name: str(t.name) ?? '', callTokens: num(t.callTokens), resultTokens: num(t.resultTokens) }))
+          .filter(t => t.name),
+        attachmentsByType: named(rawMb.attachmentsByType),
+      }
+    : undefined
+
+  return {
+    ...(str(body.model) && { model: str(body.model) }),
+    categories,
+    systemPromptSections: named(body.systemPromptSections),
+    systemTools: named(body.systemTools).sort((a, b) => b.tokens - a.tokens),
+    deferredBuiltinTools: (Array.isArray(body.deferredBuiltinTools) ? body.deferredBuiltinTools.filter(isObj) : [])
+      .map(t => ({ name: str(t.name) ?? '', tokens: num(t.tokens), isLoaded: t.isLoaded === true }))
+      .filter(t => t.name),
+    mcpTools: (Array.isArray(body.mcpTools) ? body.mcpTools.filter(isObj) : [])
+      .map(t => ({
+        name: str(t.name) ?? '',
+        serverName: str(t.serverName) ?? '',
+        tokens: num(t.tokens),
+        isLoaded: t.isLoaded === true,
+      }))
+      .filter(t => t.name)
+      .sort((a, b) => b.tokens - a.tokens),
+    mcpInstructions: (Array.isArray(body.mcpInstructions) ? body.mcpInstructions.filter(isObj) : [])
+      .map(m => ({ serverName: str(m.serverName) ?? '', tokens: num(m.tokens) }))
+      .filter(m => m.serverName && m.tokens > 0),
+    memoryFiles: (Array.isArray(body.memoryFiles) ? body.memoryFiles.filter(isObj) : [])
+      .map(m => ({ path: str(m.path) ?? '', type: str(m.type) ?? '', tokens: num(m.tokens) }))
+      .filter(m => m.path),
+    agents: (Array.isArray(body.agents) ? body.agents.filter(isObj) : [])
+      .map(a => ({ agentType: str(a.agentType) ?? '', source: str(a.source) ?? '', tokens: num(a.tokens) }))
+      .filter(a => a.agentType)
+      .sort((a, b) => b.tokens - a.tokens),
+    ...(skills && { skills }),
+    ...(messageBreakdown && { messageBreakdown }),
+    ...(usageOf(body.apiUsage) && { apiUsage: usageOf(body.apiUsage) }),
   }
 }
 
@@ -1429,19 +1559,39 @@ export type Todo = { content: string; status: string; activeForm?: string }
  * The todo list: the latest TodoWrite call's list, or, on sessions that plan
  * with TaskCreate / TaskUpdate instead, the tasks those calls left.
  */
+const parsedToolInputCache = new WeakMap<Extract<Block, { kind: 'tool' }>, Record<string, unknown> | null>()
+
+/** Parse a tool block's JSON input once once settled (`result !== undefined`), auto-GC'd with the block. */
+export function parsedToolBlockInput(block: Extract<Block, { kind: 'tool' }>): Record<string, unknown> | undefined {
+  const settled = block.result !== undefined
+  if (settled && parsedToolInputCache.has(block)) {
+    return parsedToolInputCache.get(block) ?? undefined
+  }
+  try {
+    const parsed = JSON.parse(block.input) as unknown
+    const obj = isObj(parsed) ? parsed : null
+    if (settled) parsedToolInputCache.set(block, obj)
+    return obj ?? undefined
+  } catch {
+    if (settled) parsedToolInputCache.set(block, null)
+    return undefined
+  }
+}
+
 export function currentTodos(items: Item[]): Todo[] {
   let todos: (Todo & { id?: string })[] = []
   for (const item of items) {
     if (item.kind !== 'assistant') continue
     for (const block of item.blocks) {
-      if (block.kind !== 'tool' || block.isError) continue
-      let input: Record<string, unknown>
-      try {
-        input = JSON.parse(block.input) as Record<string, unknown>
-      } catch {
-        // Still streaming; the list so far stands.
+      if (
+        block?.kind !== 'tool' ||
+        block.isError ||
+        (block.name !== 'TodoWrite' && block.name !== 'TaskCreate' && block.name !== 'TaskUpdate')
+      ) {
         continue
       }
+      const input = parsedToolBlockInput(block)
+      if (!input) continue
       if (block.name === 'TodoWrite' && Array.isArray(input.todos)) {
         todos = input.todos.filter(isObj).map(t => ({
           content: str(t.content) ?? '',
@@ -1498,12 +1648,8 @@ export function teamName(items: Item[]): string | undefined {
     if (item.kind !== 'assistant') continue
     for (const block of item.blocks) {
       if (block?.kind !== 'tool' || block.name !== 'TeamCreate') continue
-      try {
-        const name = (JSON.parse(block.input) as { team_name?: unknown }).team_name
-        if (typeof name === 'string' && name) return name
-      } catch {
-        // Still streaming.
-      }
+      const name = parsedToolBlockInput(block)?.team_name
+      if (typeof name === 'string' && name) return name
     }
   }
   return undefined
@@ -1611,7 +1757,14 @@ function reduceControlResponse(state: ChatState, raw: Json): ChatState {
   }
   if (id.startsWith(REQUEST_PREFIX.context)) {
     const context = contextUsage(body)
-    if (context) return { ...state, context, contextPercent: context.percent }
+    if (context) {
+      return {
+        ...state,
+        context,
+        contextDetail: contextDetail(body),
+        contextPercent: context.percent,
+      }
+    }
     return typeof body.percentUsed === 'number'
       ? { ...state, contextPercent: body.percentUsed }
       : state

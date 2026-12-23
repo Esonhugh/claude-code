@@ -2,6 +2,7 @@
 
 import {
   clearAuthRelatedCaches,
+  formatUnrevokedMcpServersWarning,
   getLogoutProviderLabel,
   performLogout,
   performProviderLogout,
@@ -485,13 +486,24 @@ export async function authStatus(opts: {
 
 export async function authLogout(): Promise<void> {
   let provider
+  let unrevokedServerNames: string[] = []
   try {
-    provider = await performProviderLogout({ clearOnboarding: false })
+    provider = await performProviderLogout({
+      clearOnboarding: false,
+      revokeMcpTokens: true,
+      onMcpRevocationResult: result => {
+        unrevokedServerNames = result.unrevokedServerNames
+      },
+    })
   } catch {
     process.stderr.write('Failed to log out.\n')
     process.exit(1)
   }
   const label = getLogoutProviderLabel(provider)
   process.stdout.write(`Successfully logged out from your ${label} account.\n`)
+  const warning = formatUnrevokedMcpServersWarning(unrevokedServerNames)
+  if (warning) {
+    process.stderr.write(`Warning: ${warning}\n`)
+  }
   process.exit(0)
 }

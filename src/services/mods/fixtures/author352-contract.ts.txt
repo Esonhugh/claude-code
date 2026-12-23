@@ -1,0 +1,98 @@
+import type {
+  ClassicEventOf,
+  EngineEventOf,
+  InvalidatableEventName,
+  OpEventOf,
+  PluginState,
+  Register,
+  RenderComponent,
+} from 'claude-code'
+import { update } from 'claude-code'
+import { coord, mix, vec2 } from 'claude-code/shader'
+// @ts-expect-error Shader values do not live in the main author namespace.
+import { coord as mainCoord } from 'claude-code'
+
+declare module 'claude-code' {
+  interface EngineInterface {
+    tail: {
+      lines(e: { path: string }, options?: { signal?: AbortSignal }): AsyncGenerator<string, { count: number }>
+    }
+  }
+  interface PluginState {
+    author352: {
+      notes: string[]
+    }
+  }
+}
+
+const newEngineEvents = [
+  'ui.key', 'ui.tip', 'ui.offer',
+  'vcs.detect', 'vcs.diff', 'vcs.isolate', 'vcs.list', 'vcs.status', 'vcs.release',
+  'session.load', 'session.state',
+] as const satisfies readonly (keyof EngineEventOf)[]
+
+const newOpEvents = [
+  'session.redact', 'session.waitUntil',
+  'fs.remove', 'fs.rename', 'fs.copy',
+  'process.open', 'process.send', 'process.end', 'process.read', 'process.signal', 'process.close',
+] as const satisfies readonly (keyof OpEventOf)[]
+
+const classicInterrupt = 'classic.Interrupt' as const satisfies keyof ClassicEventOf
+const invalidatable = ['tool.offer', 'ui.offer'] as const satisfies readonly InvalidatableEventName[]
+const components = [
+  'Ask', 'CodeBlock', 'Welcome', 'StatusLine', 'Placeholder',
+  'BesidePrompt', 'BesidePromptList', 'CommandRow', 'Underlay', 'UnderlayList',
+] as const satisfies readonly RenderComponent[]
+
+// @ts-expect-error Internal operations do not leak into the public author table.
+const internal: keyof OpEventOf = 'flag.value'
+const cue = mix(coord, vec2(0), 0.5)
+
+export const register: Register = on => {
+  void newEngineEvents
+  void newOpEvents
+  void classicInterrupt
+  void invalidatable
+  void components
+  void internal
+  void cue
+  void mainCoord
+
+  on('engine.create', async (_$, e, next) => ({
+    ...(await next(e)),
+    tail: {
+      async *lines(input, { signal }) {
+        if (!signal.aborted) yield input.path
+        return { count: 1 }
+      },
+    },
+  }))
+
+  on('tail.lines', async function* (_$, e, next) {
+    return yield* next(e)
+  })
+
+  on('session.start', async ($, e, next) => {
+    const tool = await $.tool.register({ name: 'probe', description: 'Probe' })
+    const cmd = await $.command.register({ name: 'probe', description: 'Probe' })
+    const agent = await $.agent.register({ name: 'probe', description: 'Probe', prompt: 'Probe' })
+    await tool.dispose()
+    await cmd.dispose()
+    await agent.dispose()
+    const stat = await $.fs.stat('README.md')
+    await $.fs.write('out.txt', { base64: 'YWJj' }, { ifVersion: stat.version ?? 0 })
+    await $.fs.copy('out.txt', 'copy.txt')
+    await $.fs.rename('copy.txt', 'moved.txt')
+    await $.fs.remove('moved.txt', { ifVersion: 0 })
+    const held = await $.store.get('k', { isVersioned: true })
+    await $.store.set('k', 1, { ifVersion: held.version })
+    await $.store.delete('k', { ifVersion: 1 })
+    const mode = await $.state.get({ plugin: 'engine', key: 'mode' })
+    void mode.value
+    await $.state.set({ plugin: 'author352', key: 'notes' }, ['a'], { lasts: 'transcript' })
+    await update($, { plugin: 'author352', key: 'notes' }, (prev = []) => [...prev, 'b'], { lasts: 'transcript' })
+    $.ui.invalidate('tool.offer', { agentId: 'a1' })
+    $.ui.invalidate('ui.offer')
+    return next(e)
+  })
+}

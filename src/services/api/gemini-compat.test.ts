@@ -1066,4 +1066,202 @@ describe('Gemini Pro thinking floor, Structured Outputs, URL Context, and Auto M
     expect(modelSupportsStructuredOutputs('gemini-3.1-pro-preview')).toBe(true)
     expect(modelSupportsStructuredOutputs('gemini-2.5-flash')).toBe(true)
   })
+
+  test('backfills skip_thought_signature_validator on the first functionCall of unsigned historical model turns without touching signed turns', () => {
+    const contents = anthropicMessagesToGeminiContents([
+      { role: 'user', content: 'Run two tools' },
+      {
+        role: 'assistant',
+        content: [
+          {
+            type: 'tool_use',
+            id: 'fc_unsigned_1',
+            name: 'Agent',
+            input: { prompt: 'one' },
+          },
+          {
+            type: 'tool_use',
+            id: 'fc_unsigned_2',
+            name: 'Agent',
+            input: { prompt: 'two' },
+          },
+        ] as any,
+      },
+      {
+        role: 'user',
+        content: [
+          { type: 'tool_result', tool_use_id: 'fc_unsigned_1', content: 'ok1' },
+          { type: 'tool_result', tool_use_id: 'fc_unsigned_2', content: 'ok2' },
+        ] as any,
+      },
+      {
+        role: 'assistant',
+        content: [
+          {
+            type: 'tool_use',
+            id: 'fc_signed_1',
+            name: 'Read',
+            input: { file_path: 'a.ts' },
+            geminiThoughtSignature: 'real-gemini-sig',
+          },
+          {
+            type: 'tool_use',
+            id: 'fc_signed_2',
+            name: 'Read',
+            input: { file_path: 'b.ts' },
+          },
+        ] as any,
+      },
+    ])
+
+    // Unsigned model turn gets sentinel on ONLY its first functionCall part
+    expect(contents[1]!.parts).toEqual([
+      {
+        functionCall: {
+          id: 'fc_unsigned_1',
+          name: 'Agent',
+          args: { prompt: 'one' },
+        },
+        thoughtSignature: 'skip_thought_signature_validator',
+      },
+      {
+        functionCall: {
+          id: 'fc_unsigned_2',
+          name: 'Agent',
+          args: { prompt: 'two' },
+        },
+      },
+    ])
+
+    // Signed model turn preserves its real signature verbatim and leaves sibling untouched
+    expect(contents[3]!.parts).toEqual([
+      {
+        functionCall: {
+          id: 'fc_signed_1',
+          name: 'Read',
+          args: { file_path: 'a.ts' },
+        },
+        thoughtSignature: 'real-gemini-sig',
+      },
+      {
+        functionCall: {
+          id: 'fc_signed_2',
+          name: 'Read',
+          args: { file_path: 'b.ts' },
+        },
+      },
+    ])
+  })
+
+  test('routes streamGenerateContent and countTokens over CLAUDE_CODE_GEMINI_UNIX_SOCKET through SSH auth proxy without remote API key', async () => {
+    const { mkdtemp, rm } = await import('node:fs/promises')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const { startSSHAuthProxy } = await import('../../ssh/sshAuthProxy.js')
+    const { getAnthropicClient } = await import('./client.js')
+    const { shouldShowGeminiAutoLogin } = await import('../../utils/geminiAutoLogin.js')
+
+    const dir = await mkdtemp(join(tmpdir(), 'claude-gemini-ssh-e2e-'))
+    const observed: Array<{ url: string; apiKey: string | null }> = []
+    const proxy = await startSSHAuthProxy({
+      socketPath: join(dir, 'proxy.sock'),
+      provider: 'gemini',
+      upstream: 'https://gemini-ssh.example.test/v1beta',
+      getAuth: () => ({
+        kind: 'api-key',
+        headers: { 'x-goog-api-key': 'local-host-gemini-secret' },
+      }),
+      fetch: async (input, init) => {
+        const url = String(input)
+        observed.push({
+          url,
+          apiKey: new Headers(init?.headers).get('x-goog-api-key'),
+        })
+        if (url.endsWith(':countTokens')) {
+          return new Response(JSON.stringify({ totalTokens: 42 }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        }
+        return makeSSEResponse([
+          {
+            candidates: [
+              {
+                content: {
+                  role: 'model',
+                  parts: [{ text: 'hello via ssh gemini proxy' }],
+                },
+                finishReason: 'STOP',
+              },
+            ],
+            usageMetadata: {
+              promptTokenCount: 10,
+              candidatesTokenCount: 5,
+            },
+          },
+        ])
+      },
+    })
+
+    const prevUseGemini = process.env.CLAUDE_CODE_USE_GEMINI
+    const prevGeminiKey = process.env.GEMINI_API_KEY
+    const prevGeminiBase = process.env.GEMINI_BASE_URL
+    const prevSocket = process.env.CLAUDE_CODE_GEMINI_UNIX_SOCKET
+    const prevOAuth = process.env.CLAUDE_CODE_OAUTH_TOKEN
+    try {
+      process.env.CLAUDE_CODE_USE_GEMINI = '1'
+      delete process.env.GEMINI_API_KEY
+      delete process.env.GEMINI_BASE_URL
+      process.env.CLAUDE_CODE_GEMINI_UNIX_SOCKET = proxy.socketPath
+      process.env.CLAUDE_CODE_OAUTH_TOKEN = 'ssh-anthropic-placeholder'
+
+      expect(shouldShowGeminiAutoLogin()).toBe(false)
+
+      const client = await getAnthropicClient({
+        maxRetries: 0,
+        model: 'gemini-2.5-pro',
+        source: 'main_query',
+      })
+      const counted = await client.beta.messages.countTokens({
+        model: 'gemini-2.5-pro',
+        messages: [{ role: 'user', content: 'ping' }],
+      } as any)
+      expect(counted.input_tokens).toBe(42)
+
+      const msg = (await client.beta.messages.create({
+        model: 'gemini-2.5-pro',
+        max_tokens: 128,
+        stream: false,
+        messages: [{ role: 'user', content: 'ping' }],
+      } as any)) as any
+
+      expect(msg.content[0]).toEqual({
+        type: 'text',
+        text: 'hello via ssh gemini proxy',
+      })
+      expect(observed).toEqual([
+        {
+          url: 'https://gemini-ssh.example.test/v1beta/models/gemini-2.5-pro:countTokens',
+          apiKey: 'local-host-gemini-secret',
+        },
+        {
+          url: 'https://gemini-ssh.example.test/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse',
+          apiKey: 'local-host-gemini-secret',
+        },
+      ])
+    } finally {
+      proxy.stop()
+      if (prevUseGemini === undefined) delete process.env.CLAUDE_CODE_USE_GEMINI
+      else process.env.CLAUDE_CODE_USE_GEMINI = prevUseGemini
+      if (prevGeminiKey === undefined) delete process.env.GEMINI_API_KEY
+      else process.env.GEMINI_API_KEY = prevGeminiKey
+      if (prevGeminiBase === undefined) delete process.env.GEMINI_BASE_URL
+      else process.env.GEMINI_BASE_URL = prevGeminiBase
+      if (prevSocket === undefined) delete process.env.CLAUDE_CODE_GEMINI_UNIX_SOCKET
+      else process.env.CLAUDE_CODE_GEMINI_UNIX_SOCKET = prevSocket
+      if (prevOAuth === undefined) delete process.env.CLAUDE_CODE_OAUTH_TOKEN
+      else process.env.CLAUDE_CODE_OAUTH_TOKEN = prevOAuth
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
 })

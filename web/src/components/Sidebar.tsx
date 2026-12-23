@@ -112,7 +112,7 @@ export function Sidebar({
   view: string | null
   tempRoot?: string
   searchRef: RefObject<HTMLInputElement | null>
-  onNew: (start?: { cwd?: string; temporary?: boolean }) => void
+  onNew: (start?: { cwd?: string; sshHost?: string; remoteCwd?: string; temporary?: boolean }) => void
   onOpen: (entry: HistoryEntry) => void
   /** A session's marks changed on the server. */
   onPatched: (id: string, patch: Partial<HistoryEntry>) => void
@@ -150,7 +150,8 @@ export function Sidebar({
 
   const q = filter.trim().toLowerCase()
   const groups = groupSidebar(history, { filter, tempRoot, folders })
-  const activeCwd = history.find(h => h.id === view)?.cwd
+  const activeEntry = history.find(h => h.id === view)
+  const activeCwd = activeEntry?.sshHost ? `ssh:${activeEntry.sshHost}` : activeEntry?.cwd
 
   useEffect(() => () => clearTimeout(flashTimer.current), [])
   // Opening a session expands its folder once; the folder can still be collapsed after.
@@ -412,6 +413,7 @@ export function Sidebar({
     const live = running[entry.id]
     const tipRows: Tip['rows'] = [
       { k: t('tipLastModified'), v: live ? t('justNow') : when(entry.lastModified, lang, t) },
+      { k: entry.sshHost ? t('tipSshHost') : '', v: entry.sshHost ?? '' },
       { k: temp ? '' : t('tipFolder'), v: temp || !entry.cwd ? '' : tilde(entry.cwd) },
       { k: t('tipStatus'), v: live ? t('statusRunning') : entry.unread ? t('tipUnread') : '' },
       { k: t('tipChanges'), v: entry.files ? t('tipFiles', { n: String(entry.files) }) : '' },
@@ -586,7 +588,12 @@ export function Sidebar({
     const tip: Tip = {
       t: name,
       rows: [
-        { k: t('tipFolder'), v: tilde(g.cwd) },
+        ...(g.sshHost
+          ? [
+              { k: t('tipSshHost'), v: g.sshHost },
+              ...(g.remoteCwd ? [{ k: t('tipFolder'), v: g.remoteCwd }] : []),
+            ]
+          : [{ k: t('tipFolder'), v: tilde(g.cwd) }]),
         { k: t('tipLastModified'), v: when(g.lastChange, lang, t) },
         { k: t('tipSessions'), v: t('tipSessionCount', { n: String(g.count) }) },
       ],
@@ -612,7 +619,13 @@ export function Sidebar({
             className="proj-new"
             aria-label={t('newInFolder', { name })}
             title={t('newInThisFolder')}
-            onClick={() => onNew({ cwd: g.cwd || undefined })}
+            onClick={() =>
+              onNew(
+                g.sshHost
+                  ? { sshHost: g.sshHost, remoteCwd: g.remoteCwd, temporary: false }
+                  : { cwd: g.cwd || undefined, sshHost: undefined, remoteCwd: undefined },
+              )
+            }
           >
             +
           </button>

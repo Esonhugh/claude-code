@@ -174,7 +174,7 @@ export function createModAgents(pluginOf: (owner: object) => { name: string; sto
       if (!snapshot.length && !base.allAgents.some(agent => projected.has(agent)) && !base.activeAgents.some(agent => projected.has(agent))) return base
       return {...base, allAgents: projection(base.allAgents), activeAgents: projection(base.activeAgents)}
     },
-    register(owner: object, input: Record<string, unknown>) {
+    register(owner: object, input: Record<string, unknown>, onDispose?: (dispose: () => void) => void) {
       if (!input || typeof input !== 'object' || Array.isArray(input) || typeof input.name !== 'string' || !input.name.trim())
         throw new TypeError('agent.register requires a name and agent specification')
       const plugin = pluginOf(owner)
@@ -183,6 +183,18 @@ export function createModAgents(pluginOf: (owner: object) => { name: string; sto
       if (!parsed) throw new TypeError('agent.register requires a valid settings agent definition')
       const definition: AgentDefinition = {...parsed, source: 'plugin', plugin: plugin.storageId}
       projected.add(definition)
+      onDispose?.(() => {
+        const staged = candidates.get(owner)
+        if (staged?.get(name) === definition) {
+          staged.delete(name)
+          return
+        }
+        const current = active.get(name)
+        if (published.has(owner) && current?.owner === owner && current.definition === definition) {
+          active.delete(name)
+          publish()
+        }
+      })
       if (published.has(owner)) {
         const current = active.get(name)
         if (current && current.owner !== owner) throw new Error(`Mod agent ${name} is already owned by another activation`)

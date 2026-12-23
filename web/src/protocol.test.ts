@@ -912,6 +912,7 @@ describe('conversation extras', () => {
       autoCompact: true,
       threshold: 187000,
     })
+    expect(state.contextDetail?.categories.find(c => c.id === 'mcp_tools')?.tokens).toBe(4000)
   })
 
   it('keeps the latest rate limit per window', () => {
@@ -1266,5 +1267,43 @@ describe('isConnectionDrop', () => {
     expect(isConnectionDrop(1011)).toBe(false)
     expect(isConnectionDrop(1006)).toBe(true)
     expect(isConnectionDrop(1001)).toBe(true)
+  })
+})
+
+describe('currentTodos streaming performance (#1776)', () => {
+  it('skips JSON.parse on non-todo tool blocks and caches settled TodoWrite blocks across repeated calls', () => {
+    const items: Item[] = [
+      {
+        kind: 'assistant',
+        id: 'a1',
+        streamed: false,
+        blocks: [
+          { kind: 'tool', id: 'w1', name: 'Write', input: '{"file_path":"/a.ts","content":"huge"}', result: 'ok' },
+          {
+            kind: 'tool',
+            id: 'td1',
+            name: 'TodoWrite',
+            input: JSON.stringify({ todos: [{ content: 'Ship fix', status: 'in_progress', activeForm: 'Shipping fix' }] }),
+            result: 'updated',
+          },
+          { kind: 'tool', id: 'b1', name: 'Bash', input: '{"command":"bun test"}', result: 'pass' },
+        ],
+      },
+    ]
+    const origParse = JSON.parse
+    let parseCalls = 0
+    JSON.parse = ((...args: Parameters<typeof JSON.parse>) => {
+      parseCalls += 1
+      return origParse(...args)
+    }) as typeof JSON.parse
+    try {
+      expect(currentTodos(items)).toEqual([{ content: 'Ship fix', status: 'in_progress', activeForm: 'Shipping fix' }])
+      expect(parseCalls).toBe(1)
+      // Subsequent streaming frames reuse the settled WeakMap entry with 0 JSON.parse calls.
+      expect(currentTodos(items)).toEqual([{ content: 'Ship fix', status: 'in_progress', activeForm: 'Shipping fix' }])
+      expect(parseCalls).toBe(1)
+    } finally {
+      JSON.parse = origParse
+    }
   })
 })

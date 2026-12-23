@@ -12,9 +12,12 @@
  * import from MCP-specific code.
  */
 
+import { existsSync } from 'fs'
+import { join } from 'path'
 import memoize from 'lodash-es/memoize.js'
 import type { LoadedPlugin } from '../../types/plugin.js'
 import { logForDebugging } from '../debug.js'
+import { getClaudeConfigHomeDir } from '../envUtils.js'
 import { logError } from '../log.js'
 import { getSecureStorage } from '../secureStorage/index.js'
 import {
@@ -272,77 +275,133 @@ export function savePluginOptions(
  * the uninstall itself succeeded and we don't want to surface a confusing
  * "uninstall failed" message for a cleanup side-effect.
  */
-export function deletePluginOptions(pluginId: string): void {
+export type DeletePluginOptionsResult = {
+  optionsFailed: boolean
+  secretsFailed: boolean
+  warning?: string
+}
+
+export function deletePluginOptions(
+  pluginId: string,
+  options?: { storage?: ReturnType<typeof getSecureStorage> },
+): DeletePluginOptionsResult {
   // Settings side — also wipes the legacy mcpServers sub-key (same story:
   // orphaned on uninstall, never cleaned up before this PR).
   //
   // Use `undefined` (not `delete`) because `updateSettingsForSource` merges
   // via `mergeWith` — absent keys are ignored, only `undefined` triggers
-  // removal. Cast is deliberate (CLAUDE.md's 10% case): adding z.undefined()
-  // to the schema instead (like enabledPlugins:466 does) leaks
-  // `| {[k: string]: unknown}` into the public SDK type, which subsumes the
-  // real object arm and kills excess-property checks for SDK consumers. The
-  // mergeWith-deletion contract is internal plumbing — it shouldn't shape
-  // the Zod schema. enabledPlugins gets away with it only because its other
-  // arms (string[] | boolean) are non-objects that stay distinct.
+  // removal.
+  let optionsFailed = false
+  let secretsFailed = false
   const settings = getSettings_DEPRECATED()
+  const userConfigs = getSettingsForSource('userSettings')?.pluginConfigs
   type PluginConfigs = NonNullable<typeof settings.pluginConfigs>
-  if (settings.pluginConfigs?.[pluginId]) {
-    // Partial<Record<K,V>> = Record<K, V | undefined> — gives us the widening
-    // for the undefined value, and Partial-of-X overlaps with X so the cast
-    // is a narrowing TS accepts (same approach as marketplaceManager.ts:1795).
+  if (settings.pluginConfigs?.[pluginId] || userConfigs?.[pluginId]) {
     const pluginConfigs: Partial<PluginConfigs> = { [pluginId]: undefined }
-    const { error } = updateSettingsForSource('userSettings', {
-      pluginConfigs: pluginConfigs as PluginConfigs,
-    })
-    if (error) {
+    try {
+      const { error } = updateSettingsForSource('userSettings', {
+        pluginConfigs: pluginConfigs as PluginConfigs,
+      })
+      if (error) {
+        optionsFailed = true
+        logForDebugging(
+          `deletePluginOptions: failed to clear settings.pluginConfigs[${pluginId}]: ${error.message}`,
+          { level: 'warn' },
+        )
+      }
+    } catch (error) {
+      optionsFailed = true
       logForDebugging(
-        `deletePluginOptions: failed to clear settings.pluginConfigs[${pluginId}]: ${error.message}`,
+        `deletePluginOptions: threw clearing settings.pluginConfigs[${pluginId}]: ${error}`,
         { level: 'warn' },
       )
     }
   }
 
   // Secure storage side — delete both the top-level pluginSecrets[pluginId]
-  // and any per-server composite keys `${pluginId}/${server}` (from
-  // saveMcpServerUserConfig's sensitive split). `/` prefix match is safe:
-  // plugin IDs are `name@marketplace`, never contain `/`, so
-  // startsWith(`${id}/`) can't false-positive on a different plugin.
-  const storage = getSecureStorage()
-  // @ts-ignore - recovered code
-  const existing = storage.read()
-  // @ts-ignore - recovered code
-  if (existing?.pluginSecrets) {
-    const prefix = `${pluginId}/`
-    // @ts-ignore - recovered code
-    const survivingEntries = Object.entries(existing.pluginSecrets).filter(
-      ([k]) => k !== pluginId && !k.startsWith(prefix),
-    )
+  // and any per-server composite keys `${pluginId}/${server}`.
+  try {
+    const storage = options?.storage ?? getSecureStorage()
+    const detailed =
+      typeof storage.readWithSource === 'function'
+        ? (
+            storage.readWithSource as () => {
+              data: Record<string, unknown> | null
+              source: 'primary' | 'secondary' | 'none'
+              backendName: string
+            }
+          )()
+        : (() => {
+            // @ts-ignore - recovered code
+            const data = storage.read() as Record<string, unknown> | null
+            return {
+              data: data ?? null,
+              source: data != null ? ('primary' as const) : ('none' as const),
+              backendName: storage.name ?? '',
+            }
+          })()
+    const existing = detailed.data
     if (
-      // @ts-ignore - recovered code
-      survivingEntries.length !== Object.keys(existing.pluginSecrets).length
+      existing === null &&
+      detailed.backendName === 'plaintext' &&
+      existsSync(join(getClaudeConfigHomeDir(), '.credentials.json'))
     ) {
+      secretsFailed = true
+      logForDebugging(
+        `deletePluginOptions: failed to read/parse .credentials.json while clearing secrets for ${pluginId}`,
+        { level: 'warn' },
+      )
+    }
+    // @ts-ignore - recovered code
+    if (existing?.pluginSecrets) {
+      const prefix = `${pluginId}/`
       // @ts-ignore - recovered code
-      const result = storage.update({
+      const survivingEntries = Object.entries(existing.pluginSecrets).filter(
+        ([k]) => k !== pluginId && !k.startsWith(prefix),
+      )
+      if (
         // @ts-ignore - recovered code
-        ...existing,
-        pluginSecrets:
-          survivingEntries.length > 0
-            ? Object.fromEntries(survivingEntries)
-            : undefined,
-      })
-      // @ts-ignore - recovered code
-      if (!result.success) {
-        logForDebugging(
-          `deletePluginOptions: failed to clear pluginSecrets for ${pluginId} from keychain`,
-          { level: 'warn' },
-        )
+        survivingEntries.length !== Object.keys(existing.pluginSecrets).length
+      ) {
+        // @ts-ignore - recovered code
+        const result = storage.update({
+          // @ts-ignore - recovered code
+          ...existing,
+          pluginSecrets:
+            survivingEntries.length > 0
+              ? Object.fromEntries(survivingEntries)
+              : undefined,
+        })
+        // @ts-ignore - recovered code
+        if (!result?.success) {
+          secretsFailed = true
+          logForDebugging(
+            `deletePluginOptions: failed to clear pluginSecrets for ${pluginId} from keychain`,
+            { level: 'warn' },
+          )
+        }
       }
     }
+  } catch (error) {
+    secretsFailed = true
+    logForDebugging(
+      `deletePluginOptions: threw clearing pluginSecrets for ${pluginId}: ${error}`,
+      { level: 'warn' },
+    )
   }
 
   clearPluginOptionsCache()
   for (const listener of optionChangeListeners) listener()
+
+  const failedParts = [
+    ...(optionsFailed ? ['saved options'] : []),
+    ...(secretsFailed ? ['saved secrets'] : []),
+  ]
+  const warning =
+    failedParts.length > 0
+      ? `Warning: could not delete ${failedParts.join(' and ')} for ${pluginId}.`
+      : undefined
+  return { optionsFailed, secretsFailed, ...(warning ? { warning } : {}) }
 }
 
 /**

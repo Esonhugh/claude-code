@@ -266,7 +266,7 @@ export function filterInvalidPermissionRules(
   const perms = obj.permissions as Record<string, unknown>
 
   const warnings: ValidationError[] = []
-  for (const key of ['allow', 'deny', 'ask']) {
+  for (const key of ['allow', 'deny', 'ask'] as const) {
     const rules = perms[key]
     if (!Array.isArray(rules)) continue
 
@@ -280,7 +280,7 @@ export function filterInvalidPermissionRules(
         })
         return false
       }
-      const result = validatePermissionRule(rule)
+      const result = validatePermissionRule(rule, key)
       if (!result.valid) {
         let message = `Invalid permission rule "${rule}" was skipped`
         if (result.error) message += `: ${result.error}`

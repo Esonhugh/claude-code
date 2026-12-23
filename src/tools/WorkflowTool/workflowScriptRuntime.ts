@@ -25,6 +25,7 @@ import {
   interruptWorkflowAgentAttempt,
   recordWorkflowAgentController,
   recordWorkflowAgentProgress,
+  recordWorkflowAgentRuntimeId,
   recordWorkflowAgentStarted,
   recordWorkflowEvent,
   registerWorkflowTask,
@@ -535,14 +536,21 @@ export async function loadWorkflowScriptResume({
   if (!session || (journal.length === 0 && session.resumeCacheEntries.length === 0)) {
     throw new Error(`No journal found for workflow run ${workflowRunId}, so there is nothing to resume. To run the workflow from the start, call Workflow again without resumeFromRunId.`)
   }
-  // A skipped or user-interrupted attempt (this build's statuses) respawns like an unfinished one.
-  const finished = new Set(journal.flatMap(entry =>
-    entry.type === 'result' || (entry.type === 'failed' && (entry.status ?? 'failed') === 'failed') ? [entry.key] : []))
+  // Only agents with a persisted 'result' entry completed; failed, skipped, paused, or
+  // interrupted attempts respawn from their checkpoint without invalidating completed siblings (#1762).
+  const completed = new Set(journal.flatMap(entry =>
+    entry.type === 'result' ? [entry.key] : []))
   return {
     entries: journal.length > 0
       ? await readWorkflowJournalCacheEntries(session.transcriptDir)
       : session.resumeCacheEntries,
-    interruptedIdentities: new Set(journal.flatMap(entry => entry.type === 'started' && !finished.has(entry.key) ? [entry.key] : [])),
+    interruptedIdentities: new Set(
+      journal.flatMap(entry =>
+        (entry.type === 'started' || entry.type === 'failed') && !completed.has(entry.key)
+          ? [entry.key]
+          : [],
+      ),
+    ),
   }
 }
 
@@ -1489,6 +1497,12 @@ export async function runWorkflowScript({
           if (data?.type === 'agent_progress' && row.agentId === undefined && data.agentId) {
             row.agentId = data.agentId
             row.model = data.resolvedModel ?? row.model
+            recordWorkflowAgentRuntimeId({
+              taskId: workflowTask.id,
+              agentId,
+              runtimeAgentId: data.agentId,
+              setAppState,
+            })
             row.report('start')
           }
           let tokenDelta = 0

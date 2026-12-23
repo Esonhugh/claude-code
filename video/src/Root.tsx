@@ -100,7 +100,7 @@ const OutroStandalone: React.FC = () => (
 export const RemotionRoot: React.FC = () => (
   <>
     <Composition
-      id="Release299"
+      id="Release301"
       component={ReleaseVideo}
       durationInFrames={RELEASE_DURATION}
       fps={30}
@@ -108,7 +108,7 @@ export const RemotionRoot: React.FC = () => (
       height={1080}
     />
     <Still
-      id="Release299Cover"
+      id="Release301Cover"
       component={Cover}
       width={1920}
       height={1080}

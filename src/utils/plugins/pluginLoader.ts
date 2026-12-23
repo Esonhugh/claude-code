@@ -35,6 +35,7 @@
 import {
   copyFile,
   lstat,
+  mkdir,
   readdir,
   readFile,
   readlink,
@@ -153,6 +154,10 @@ import { getPluginSeedDirs, getPluginsDirectory } from './pluginDirectories.js'
 import { markPluginVersionsInUse } from './pluginInUseMarkers.js'
 import { parsePluginIdentifier } from './pluginIdentifier.js'
 import { validatePathWithinBase } from './pluginInstallationHelpers.js'
+import {
+  getManagedPluginRedirects,
+  resolvePluginRedirect,
+} from './pluginPolicy.js'
 import { calculatePluginVersion } from './pluginVersioning.js'
 import { installFromCommand, isCommandPluginSource } from './commandSource.js'
 import {
@@ -618,6 +623,16 @@ export async function copyPluginToVersionedCache(
       const gitPath = join(stagingPath, '.git')
       await rm(gitPath, { recursive: true, force: true })
 
+      const isUnzippedLinkMode = Boolean(
+        entry &&
+          isCommandPluginSource(entry.source) &&
+          entry.source.mode === 'link' &&
+          !zipCacheMode,
+      )
+      if (!isUnzippedLinkMode) {
+        await installPluginNpmDependencies(stagingPath)
+      }
+
       // Validate that cache has content - if empty, throw so fallback can be used
       const cacheEntries = await readdir(stagingPath)
       if (cacheEntries.length === 0) {
@@ -644,22 +659,113 @@ export async function copyPluginToVersionedCache(
 }
 
 /**
+ * Install runtime npm `"dependencies"` declared in `<stagingDir>/package.json`
+ * inside the staging directory before publication.
+ *
+ * - No-op if `package.json` is absent or `"dependencies"` is absent/empty
+ *   (`devDependencies` are ignored).
+ * - No-op if all top-level `"dependencies"` already exist under
+ *   `stagingDir/node_modules/<dep>/package.json`.
+ * - Always passes `--ignore-scripts` so package lifecycle scripts never run.
+ * - Throws on non-zero exit so `publishDirectory` deletes `stagingDir` and
+ *   keeps any existing installed plugin version active.
+ */
+export async function installPluginNpmDependencies(
+  stagingDir: string,
+): Promise<void> {
+  const pkgPath = join(stagingDir, 'package.json')
+  if (!(await pathExists(pkgPath))) {
+    return
+  }
+
+  let parsed: unknown
+  try {
+    const raw = await readFile(pkgPath, { encoding: 'utf-8' })
+    parsed = jsonParse(stripBOM(raw))
+  } catch (err) {
+    throw new Error(
+      `Failed to parse plugin package.json at ${pkgPath}: ${errorMessage(err)}`,
+    )
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return
+  }
+
+  const dependencies = (parsed as { dependencies?: unknown }).dependencies
+  if (
+    !dependencies ||
+    typeof dependencies !== 'object' ||
+    Array.isArray(dependencies)
+  ) {
+    return
+  }
+
+  const depNames = Object.keys(dependencies)
+  if (depNames.length === 0) {
+    return
+  }
+
+  const allPresent = (
+    await Promise.all(
+      depNames.map(dep =>
+        pathExists(
+          join(stagingDir, 'node_modules', ...dep.split('/'), 'package.json'),
+        ),
+      ),
+    )
+  ).every(Boolean)
+  if (allPresent) {
+    return
+  }
+
+  logForDebugging(
+    `Installing plugin npm runtime dependencies (${depNames.join(', ')}) in ${stagingDir}`,
+  )
+  const result = await execFileNoThrowWithCwd(
+    'npm',
+    [
+      'install',
+      '--omit=dev',
+      '--ignore-scripts',
+      '--no-audit',
+      '--no-fund',
+    ],
+    { cwd: stagingDir },
+  )
+  if (result.code !== 0) {
+    const detail = (
+      result.stderr ||
+      result.stdout ||
+      `npm exited with code ${result.code}`
+    ).trim()
+    throw new Error(`Failed to install plugin npm dependencies: ${detail}`)
+  }
+}
+
+/**
  * Validate a git URL using Node.js URL parsing
  */
 function validateGitUrl(url: string): string {
+  if (/^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+:.+/.test(url)) {
+    return url
+  }
   try {
     const parsed = new URL(url)
-    if (!['https:', 'http:', 'file:'].includes(parsed.protocol)) {
-      if (!/^git@[a-zA-Z0-9.-]+:/.test(url)) {
-        throw new Error(
-          `Invalid git URL protocol: ${parsed.protocol}. Only HTTPS, HTTP, file:// and SSH (git@) URLs are supported.`,
-        )
-      }
+    if (
+      !['https:', 'http:', 'file:', 'ssh:', 'git:'].includes(parsed.protocol)
+    ) {
+      throw new Error(
+        `Invalid git URL protocol: ${parsed.protocol}. Only HTTPS, HTTP, file://, ssh://, git:// and SSH (git@) URLs are supported.`,
+      )
     }
     return url
-  } catch {
-    if (/^git@[a-zA-Z0-9.-]+:/.test(url)) {
-      return url
+  } catch (e) {
+    if (
+      e instanceof Error &&
+      e.message.startsWith('Invalid git URL protocol:')
+    ) {
+      throw e
     }
     throw new Error(`Invalid git URL: ${url}`)
   }
@@ -680,26 +786,70 @@ export async function installFromNpm(
   const packageSpec = options.version
     ? `${packageName}@${options.version}`
     : packageName
-  const packagePath = join(npmCachePath, 'node_modules', packageName)
-  const needsInstall = !(await pathExists(packagePath))
+  const packagePath = join(
+    npmCachePath,
+    'node_modules',
+    ...packageName.split('/'),
+  )
+  let needsInstall = !(await pathExists(packagePath))
+  if (!needsInstall && options.version) {
+    try {
+      const cachedPkgRaw = await readFile(join(packagePath, 'package.json'), {
+        encoding: 'utf-8',
+      })
+      const cachedPkg = jsonParse(stripBOM(cachedPkgRaw)) as {
+        version?: string
+      }
+      if (cachedPkg?.version !== options.version) {
+        needsInstall = true
+      }
+    } catch {
+      needsInstall = true
+    }
+  }
 
   if (needsInstall) {
-    logForDebugging(`Installing npm package ${packageSpec} to cache`)
-    const args = [
-      'install',
-      packageSpec,
-      '--prefix',
+    const stageDir = join(
       npmCachePath,
-      '--ignore-scripts',
-    ]
-    if (options.registry) {
-      args.push('--registry', options.registry)
-    }
-    const result = await execFileNoThrow('npm', args, { useCwd: false })
+      `.stage-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    )
+    await mkdir(stageDir, { recursive: true })
+    try {
+      logForDebugging(`Installing npm package ${packageSpec} to staging cache`)
+      const args = [
+        'install',
+        packageSpec,
+        '--prefix',
+        stageDir,
+        '--ignore-scripts',
+        '--no-audit',
+        '--no-fund',
+      ]
+      if (options.registry) {
+        args.push('--registry', options.registry)
+      }
+      const result = await execFileNoThrow('npm', args, { useCwd: false })
 
-    if (result.code !== 0) {
-      throw new Error(`Failed to install npm package: ${result.stderr}`)
+      if (result.code !== 0) {
+        throw new Error(`Failed to install npm package: ${result.stderr}`)
+      }
+
+      const stagedPackagePath = join(
+        stageDir,
+        'node_modules',
+        ...packageName.split('/'),
+      )
+      await copyDir(stagedPackagePath, targetPath)
+      await rm(packagePath, { recursive: true, force: true })
+      await mkdir(dirname(packagePath), { recursive: true })
+      await copyDir(stagedPackagePath, packagePath)
+    } finally {
+      await rm(stageDir, { recursive: true, force: true })
     }
+    logForDebugging(
+      `Copied staged npm package ${packageName} to ${targetPath} and cache`,
+    )
+    return
   }
 
   await copyDir(packagePath, targetPath)
@@ -855,11 +1005,21 @@ async function installFromGitHub(
       `Invalid GitHub repository format: ${repo}. Expected format: owner/repo`,
     )
   }
-  // Use HTTPS for CCR (no SSH keys), SSH for normal CLI
-  const gitUrl = isEnvTruthy(process.env.CLAUDE_CODE_REMOTE)
-    ? `https://github.com/${repo}.git`
-    : `git@github.com:${repo}.git`
-  return installFromGit(gitUrl, targetPath, ref, sha)
+  const httpsUrl = `https://github.com/${repo}.git`
+  if (isEnvTruthy(process.env.CLAUDE_CODE_REMOTE)) {
+    return installFromGit(httpsUrl, targetPath, ref, sha)
+  }
+  const sshUrl = `git@github.com:${repo}.git`
+  try {
+    return await installFromGit(sshUrl, targetPath, ref, sha)
+  } catch (sshErr) {
+    await rm(targetPath, { recursive: true, force: true }).catch(() => {})
+    try {
+      return await installFromGit(httpsUrl, targetPath, ref, sha)
+    } catch {
+      throw sshErr
+    }
+  }
 }
 
 /**
@@ -2257,7 +2417,7 @@ async function loadPluginsFromMarketplaces({
   }
 
   // Filter to plugin@marketplace format and validate
-  const enabledEntries = Object.entries(enabledPlugins).filter(
+  const rawEnabledEntries = Object.entries(enabledPlugins).filter(
     ([key, value]) => {
       // Check if it's in plugin@marketplace format (includes both enabled and disabled)
       const isValidFormat = PluginIdSchema().safeParse(key).success
@@ -2269,6 +2429,53 @@ async function loadPluginsFromMarketplaces({
       )
     },
   )
+
+  // Managed pluginRedirects (official 2.1.352): transparently migrate plugins to
+  // their managed marketplace target, inheriting enabled state & non-sensitive
+  // pluginConfigs while leaving keychain secrets untouched.
+  const explicitTargetEntries = new Map(rawEnabledEntries)
+  const redirectedByOldId = new Map<string, string>()
+  const seenEnabledIds = new Set<string>()
+  const enabledEntries: Array<[string, NonNullable<(typeof enabledPlugins)[string]>]> = []
+  for (const [pluginId, value] of rawEnabledEntries) {
+    if (value === undefined) continue
+    const { targetId, redirected } = resolvePluginRedirect(pluginId)
+    if (redirected) {
+      redirectedByOldId.set(pluginId, targetId)
+      if (explicitTargetEntries.has(targetId) || seenEnabledIds.has(targetId)) {
+        continue
+      }
+      seenEnabledIds.add(targetId)
+      enabledEntries.push([targetId, value])
+    } else if (!seenEnabledIds.has(pluginId)) {
+      seenEnabledIds.add(pluginId)
+      enabledEntries.push([pluginId, value])
+    }
+  }
+  const managedRedirects = getManagedPluginRedirects()
+  if (managedRedirects) {
+    for (const oldId of Object.keys(managedRedirects)) {
+      if (redirectedByOldId.has(oldId)) continue
+      const { targetId, redirected } = resolvePluginRedirect(oldId)
+      if (redirected) {
+        redirectedByOldId.set(oldId, targetId)
+      }
+    }
+  }
+  if (!contractOnly && redirectedByOldId.size > 0) {
+    const redirectedPlugins = [...redirectedByOldId.entries()].map(
+      ([oldId, newId]) => ({ oldId, newId }),
+    )
+    try {
+      removeRenamedPluginInstallations(redirectedPlugins)
+    } catch (error) {
+      logForDebugging(
+        `removeRenamedPluginInstallations (pluginRedirects) failed: ${errorMessage(error)}`,
+        { level: 'warn' },
+      )
+    }
+    migrateRenamedPluginsInSettings(redirectedPlugins)
+  }
 
   // Load known marketplaces config to look up sources for policy checking.
   // A corrupted config doesn't crash all plugin loading: its marketplaces are
@@ -3272,8 +3479,12 @@ async function finishLoadingPluginFromPath(
       }
     }
 
-    // Process inline hooks from marketplace entry
-    if (entry.hooks) {
+    // Process inline hooks from marketplace entry (file paths / arrays are ignored)
+    if (
+      entry.hooks &&
+      typeof entry.hooks === 'object' &&
+      !Array.isArray(entry.hooks)
+    ) {
       plugin.hooksConfig = entry.hooks as HooksSettings
     }
   } else if (
@@ -3282,7 +3493,9 @@ async function finishLoadingPluginFromPath(
     (entry.commands ||
       entry.agents ||
       entry.skills ||
-      entry.hooks ||
+      (entry.hooks &&
+        typeof entry.hooks === 'object' &&
+        !Array.isArray(entry.hooks)) ||
       entry.outputStyles)
   ) {
     // In non-strict mode with plugin.json, marketplace entries for commands/agents/skills/hooks/outputStyles are conflicts
@@ -3500,8 +3713,12 @@ async function finishLoadingPluginFromPath(
       }
     }
 
-    // Supplement hooks from marketplace entry
-    if (entry.hooks) {
+    // Supplement hooks from marketplace entry (file paths / arrays are ignored)
+    if (
+      entry.hooks &&
+      typeof entry.hooks === 'object' &&
+      !Array.isArray(entry.hooks)
+    ) {
       plugin.hooksConfig = {
         ...(plugin.hooksConfig || {}),
         ...(entry.hooks as HooksSettings),

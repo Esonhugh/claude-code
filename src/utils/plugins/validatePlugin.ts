@@ -24,6 +24,7 @@ import type { LoadedPlugin } from '../../types/plugin.js'
 import { errorMessage, getErrnoCode, isENOENT } from '../errors.js'
 import {
   FRONTMATTER_REGEX,
+  MAX_FRONTMATTER_BYTES,
   quoteProblematicValues,
 } from '../frontmatterParser.js'
 import { stripBOM } from '../jsonRead.js'
@@ -390,6 +391,12 @@ function checkMarketplaceFields(raw: Record<string, unknown>, errors: Validation
       warnings.push({
         path: `${at}.metadata`,
         message: `'metadata' must be a free-form object; got ${jsonKind(entry.metadata)}. It will be ignored at load time.`,
+      })
+    }
+    if (entry.hooks !== undefined && !isPlainObject(entry.hooks)) {
+      warnings.push({
+        path: `${at}.hooks`,
+        message: `'hooks' in a marketplace entry must be an inline hooks event-map object; got ${jsonKind(entry.hooks)}. File paths and arrays belong in plugin.json or hooks/hooks.json and will be ignored at load time.`,
       })
     }
     checkEngines(entry.engines, `${at}.engines`, errors, warnings)
@@ -1024,6 +1031,19 @@ export async function validatePluginManifest(
     }
   }
 
+  const binDir = path.join(pluginRoot, 'bin')
+  if ((await plainDirectory(pluginRoot, binDir)) === 'ok') {
+    const binEntries = (await readdir(binDir, { withFileTypes: true }).catch(() => []))
+      .filter(entry => !entry.name.startsWith('.') && (entry.isFile() || entry.isSymbolicLink()))
+      .map(entry => entry.name)
+      .sort()
+    if (binEntries.length > 0) {
+      notes.push(
+        `bin/ contains ${binEntries.length} ${plural(binEntries.length, 'executable', 'executables')} (${binEntries.slice(0, 8).join(', ')}${binEntries.length > 8 ? ', …' : ''}) added to PATH when the plugin is enabled`,
+      )
+    }
+  }
+
   return {
     success: errors.length === 0,
     errors,
@@ -1345,6 +1365,14 @@ function validateComponentFile(
   }
 
   const frontmatterText = match[1] || ''
+  const frontmatterBytes = Buffer.byteLength(frontmatterText, 'utf8')
+  if (frontmatterBytes > MAX_FRONTMATTER_BYTES) {
+    errors.push({
+      path: 'frontmatter',
+      message: `YAML frontmatter is ${frontmatterBytes} bytes, exceeding the ${MAX_FRONTMATTER_BYTES}-byte (64 KB) limit. At runtime Claude Code refuses to load this ${fileType} and lists it in /status.`,
+    })
+    return { success: false, errors, warnings, filePath, fileType }
+  }
   let parsed: unknown
   let parseError: unknown
   try {
@@ -1430,7 +1458,7 @@ function validateComponentFile(
         path: 'allowed-tools',
         message: `allowed-tools must be a string or array of strings, got ${typeof at}.`,
       })
-    } else if (Array.isArray(at) && at.some(t => typeof t !== 'string')) {
+    } else if (Array.isArray(at) && Array.isArray(at) && at.some(t => typeof t !== 'string')) {
       errors.push({
         path: 'allowed-tools',
         message: 'allowed-tools array must contain only strings.',
@@ -1442,6 +1470,13 @@ function validateComponentFile(
     warnings.push({
       path: 'metadata',
       message: `'metadata' must be a mapping (key: value pairs); got ${Array.isArray(fm.metadata) ? 'array' : typeof fm.metadata}. It is dropped at load time.`,
+    })
+  }
+
+  if (fm.hooks != null && !isRecord(fm.hooks)) {
+    warnings.push({
+      path: 'hooks',
+      message: `'hooks' must be an inline hooks event-map object; got ${Array.isArray(fm.hooks) ? 'array' : typeof fm.hooks}. File paths and arrays are ignored at load time.`,
     })
   }
 

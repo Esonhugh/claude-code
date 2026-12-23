@@ -10,6 +10,7 @@ import { isENOENT } from '../utils/errors.js'
 import { listSessionsImpl } from '../utils/listSessionsImpl.js'
 import type { TranscriptMessage } from '../types/logs.js'
 import {
+  applyPreservedSegmentRelinks,
   buildConversationChain,
   findLatestMessage,
   loadTranscriptFile,
@@ -129,10 +130,8 @@ export async function readTranscript(
   const log = await loadTranscriptFile(found.filePath, { keepPreCompact: true })
   const leaf = findLatestMessage(log.messages.values(), m => log.leafUuids.has(m.uuid))
   if (!leaf) return undefined
-  const chain = wholeChain(log.messages, leaf)
-  const visible = toStreamJson(chain, false)
-  const end = Math.min(before ?? visible.length, visible.length)
-  const start = Math.max(0, end - limit)
+  const chain = wholeChain(log.messages, trailingVisibleLeaf(log.messages, leaf))
+  const { messages, start, total } = toStreamJsonPage(chain, false, before, limit)
   let chainCwd: string | undefined
   for (let i = chain.length - 1; i >= 0; i--) {
     const candidate = (chain[i] as { cwd?: unknown } | undefined)?.cwd
@@ -143,22 +142,81 @@ export async function readTranscript(
   }
   const sessionMode = log.modes.get(leaf.sessionId as UUID)
   return {
-    messages: visible.slice(start, end),
+    messages,
     start,
-    total: visible.length,
+    total,
     cwd: chainCwd ?? found.projectPath,
     title: log.customTitles.get(leaf.sessionId as UUID) ?? log.summaries.get(leaf.uuid),
     ...(sessionMode === 'coordinator' && { sessionMode: 'coordinator' as const }),
-    ...(before === undefined && { rewindPoints: await resumedRewindPoints(found.filePath, leaf.uuid) }),
+    ...(before === undefined && { rewindPoints: resumedRewindPoints(log.messages, leaf.uuid) }),
   }
 }
 
-/** What --resume loads (no pre-compact messages), filtered as /rewind lists it. */
-async function resumedRewindPoints(filePath: string, leafUuid: UUID): Promise<string[]> {
-  const log = await loadTranscriptFile(filePath)
-  const leaf = log.messages.get(leafUuid)
+/** What --resume loads (no pre-compact messages), filtered as /rewind lists it, computed from the already-loaded map. */
+function resumedRewindPoints(allMessages: Map<UUID, TranscriptMessage>, leafUuid: UUID): string[] {
+  const relinked = new Map<UUID, TranscriptMessage>()
+  for (const [uuid, msg] of allMessages) {
+    relinked.set(uuid, { ...msg })
+  }
+  applyPreservedSegmentRelinks(relinked)
+  const leaf = relinked.get(leafUuid)
   if (!leaf) return []
-  return (buildConversationChain(log.messages, leaf) as Message[]).filter(selectableUserMessagesFilter).map(m => m.uuid)
+  return (buildConversationChain(relinked, leaf) as Message[]).filter(selectableUserMessagesFilter).map(m => m.uuid)
+}
+
+/**
+ * `loadTranscriptFile` anchors `leafUuids` at the nearest `user`/`assistant`
+ * message so `--resume` has an API-valid leaf. Visible `system` or `attachment`
+ * entries appended after that leaf (such as `<local-command-stdout>` from a
+ * trailing `/list-agents` or `/recap`) hang off `leaf` and would otherwise be
+ * dropped by `wholeChain(messages, leaf)`.
+ */
+function trailingVisibleLeaf(
+  messages: Map<UUID, TranscriptMessage>,
+  leaf: TranscriptMessage,
+): TranscriptMessage {
+  const memo = new Map<UUID, boolean>()
+  const descendants: TranscriptMessage[] = []
+  for (const m of messages.values()) {
+    if (m.isSidechain || m.type === 'user' || m.type === 'assistant') continue
+    if (!isVisible(m as Record<string, unknown>, false)) continue
+    const path: UUID[] = []
+    const visiting = new Set<UUID>([m.uuid])
+    let cur = m.parentUuid ? messages.get(m.parentUuid) : undefined
+    let reached = false
+    while (cur) {
+      if (cur.uuid === leaf.uuid) {
+        reached = true
+        break
+      }
+      if (cur.type === 'user' || cur.type === 'assistant') {
+        reached = false
+        break
+      }
+      const cached = memo.get(cur.uuid)
+      if (cached !== undefined) {
+        reached = cached
+        break
+      }
+      if (visiting.has(cur.uuid)) {
+        reached = false
+        break
+      }
+      visiting.add(cur.uuid)
+      path.push(cur.uuid)
+      cur = cur.parentUuid ? messages.get(cur.parentUuid) : undefined
+    }
+    memo.set(m.uuid, reached)
+    for (const id of path) memo.set(id, reached)
+    if (reached) descendants.push(m)
+  }
+  if (!descendants.length) return leaf
+  const parents = new Set<UUID>()
+  for (const d of descendants) {
+    if (d.parentUuid) parents.add(d.parentUuid)
+  }
+  const terminals = descendants.filter(d => !parents.has(d.uuid))
+  return findLatestMessage(terminals.length ? terminals : descendants, () => true) ?? leaf
 }
 
 /**
@@ -193,6 +251,15 @@ function toStreamJson(
   messages: unknown[],
   sidechain: boolean,
 ): Record<string, unknown>[] {
+  return toStreamJsonPage(messages, sidechain, undefined, Number.POSITIVE_INFINITY).messages
+}
+
+function toStreamJsonPage(
+  messages: unknown[],
+  sidechain: boolean,
+  beforeIndex: number | undefined,
+  limit: number,
+): { messages: Record<string, unknown>[]; start: number; total: number } {
   // When the entry before each message was written: a thinking block ends about that long after it.
   const before = new Map<unknown, number>()
   let last: number | undefined
@@ -201,9 +268,11 @@ function toStreamJson(
     if (last !== undefined) before.set(m, last)
     if (Number.isFinite(at)) last = at
   }
-  return (messages as Record<string, unknown>[])
-    .filter(m => (sidechain || !m.isSidechain) && isVisible(m, sidechain))
-    .map(m => {
+  const visible = (messages as Record<string, unknown>[]).filter(m => (sidechain || !m.isSidechain) && isVisible(m, sidechain))
+  const total = visible.length
+  const end = Math.min(beforeIndex ?? total, total)
+  const start = Math.max(0, end - limit)
+  const mapped = visible.slice(start, end).map(m => {
       // Shaped like the live stream's `system/compact_boundary` and `goal_state_changed`.
       if (m.type === 'system' && m.subtype === 'local_command') {
         // `/name` and its `<local-command-stdout>`, as the live stream replays them.
@@ -254,6 +323,7 @@ function toStreamJson(
         ...(m.type === 'assistant' && thinkingMs(m, before.get(m))),
       }
     })
+  return { messages: mapped, start, total }
 }
 
 /** How long a thinking entry took, from the entry written before it; the transcript keeps no duration. */

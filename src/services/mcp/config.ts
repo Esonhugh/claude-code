@@ -620,7 +620,7 @@ function expandEnvVars(config: McpServerConfig): {
       expanded = {
         ...stdioConfig,
         command: expandString(stdioConfig.command),
-        args: stdioConfig.args.map(expandString),
+        args: (stdioConfig.args ?? []).map(expandString),
         env: stdioConfig.env
           ? mapValues(stdioConfig.env, expandString)
           : undefined,
@@ -1786,4 +1786,52 @@ export function setMcpServerEnabled(name: string, enabled: boolean): void {
       enabled,
     })
   }
+}
+
+export type UnapprovedProjectMcpServer = {
+  name: string
+  config: ScopedMcpServerConfig
+  approvalStatus: 'pending' | 'rejected'
+}
+
+/**
+ * Collects `.mcp.json` project servers that are currently pending approval or
+ * rejected in settings (filtered by policy and excluding servers shadowed by
+ * active local/user/connected servers). Intended strictly for `/mcp` UI status
+ * display — never connect to these configs.
+ */
+export function getUnapprovedProjectMcpServers(
+  activeServerNames?: ReadonlySet<string>,
+): UnapprovedProjectMcpServer[] {
+  if (
+    isSafeMode() ||
+    doesEnterpriseMcpConfigExist() ||
+    isRestrictedToPluginOnly('mcp')
+  ) {
+    return []
+  }
+
+  const { servers: projectServers } = getMcpConfigsByScope('project')
+  const { servers: localServers } = getMcpConfigsByScope('local')
+  const { servers: userServers } = getMcpConfigsByScope('user')
+  const unapproved: UnapprovedProjectMcpServer[] = []
+
+  for (const [name, config] of Object.entries(projectServers)) {
+    if (!isMcpServerAllowedByPolicy(name, config)) {
+      continue
+    }
+    if (
+      localServers[name] !== undefined ||
+      userServers[name] !== undefined ||
+      activeServerNames?.has(name)
+    ) {
+      continue
+    }
+    const status = getProjectMcpServerStatus(name, { settingsOnly: true })
+    if (status === 'pending' || status === 'rejected') {
+      unapproved.push({ name, config, approvalStatus: status })
+    }
+  }
+
+  return unapproved.sort((a, b) => a.name.localeCompare(b.name))
 }

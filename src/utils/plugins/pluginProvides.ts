@@ -27,6 +27,7 @@ type Components = {
   name: string
   path: string
   manifest: PluginManifest
+  rawManifest: Record<string, unknown>
   skills: string[]
   commands: string[]
   commandsMetadata: Record<string, { source?: string; content?: string }>
@@ -102,7 +103,7 @@ async function readComponents(root: string): Promise<Components> {
   }
 
   return {
-    name: manifest.name, path: root, manifest,
+    name: manifest.name, path: root, manifest, rawManifest: raw,
     skills: await componentPaths(root, manifest.skills, 'skills'),
     commands, commandsMetadata,
     agents: await componentPaths(root, manifest.agents, 'agents'),
@@ -191,7 +192,7 @@ function hooks(plugin: Components): Entry[] {
 // The MCP and LSP readers take only the plugin's name, path and manifest, which contract discovery has.
 const asPlugin = (plugin: Components) => ({ name: plugin.name, path: plugin.path, manifest: plugin.manifest }) as LoadedPlugin
 
-async function mcpServers(plugin: Components): Promise<Entry[]> {
+async function mcpServersWithHelpers(plugin: Components): Promise<{ entries: Entry[]; helpers: { name: string; helper: string }[] }> {
   const specs: (string | Record<string, unknown>)[] = ['.mcp.json', ...[plugin.manifest.mcpServers ?? []].flat() as (string | Record<string, unknown>)[]]
   const loaded = await Promise.all(specs.map(spec => typeof spec !== 'string' ? spec : isMcpbSource(spec) ? null : loadMcpServersFromFile(asPlugin(plugin), spec, [])))
   const servers = loaded.flatMap(config => Object.entries(config ?? {})) as [string, Record<string, unknown>][]
@@ -201,16 +202,65 @@ async function mcpServers(plugin: Components): Promise<Entry[]> {
   })
   // The last server of a name states the hosts it reaches, as official 2.1.329's Bdo reads them.
   const last = new Map(servers)
-  return [...servers.map(([name, config]) => ({
+  const helpers: { name: string; helper: string }[] = []
+  for (const [name, config] of last.entries()) {
+    if (typeof config.headersHelper === 'string' && config.headersHelper.trim() !== '') {
+      helpers.push({ name, helper: config.headersHelper })
+    }
+  }
+  const entries = [...servers.map(([name, config]) => ({
     ...('command' in config
       ? { name, type: 'stdio', target: config.command, ...(config.args !== undefined && { args: config.args }) }
       : { name, type: config.type === 'sse' || config.type === 'ws' ? config.type : 'http', target: typeof config.url === 'string' ? listedUrl(config.url) : '' }),
     hosts: last.get(name) === config && 'network' in config ? declaredHosts(config.network) : undefined,
   })), ...bundles]
+  return { entries, helpers }
 }
 
 async function lspServers(plugin: Components): Promise<Entry[]> {
   return Object.entries(await loadPluginLspServers(asPlugin(plugin), []) ?? {}).map(([name, config]) => ({ name, command: config.command, ...(config.args !== undefined && { args: config.args }) }))
+}
+
+async function monitors(plugin: Components): Promise<Entry[]> {
+  const experimental = plugin.rawManifest.experimental
+  const rawMonitors =
+    (experimental && typeof experimental === 'object' && 'monitors' in experimental
+      ? (experimental as { monitors?: unknown }).monitors
+      : undefined) ?? plugin.rawManifest.monitors
+  if (!rawMonitors) return []
+  const items: unknown[] = []
+  for (const spec of Array.isArray(rawMonitors) ? rawMonitors : [rawMonitors]) {
+    if (typeof spec === 'string') {
+      const monitorPath = join(plugin.path, spec)
+      if (await exists(monitorPath)) {
+        const parsed = await readJson(monitorPath)
+        const list = Array.isArray(parsed)
+          ? parsed
+          : parsed && typeof parsed === 'object' && 'monitors' in parsed && Array.isArray((parsed as { monitors: unknown }).monitors)
+            ? (parsed as { monitors: unknown[] }).monitors
+            : []
+        items.push(...list)
+      }
+    } else if (spec && typeof spec === 'object') {
+      items.push(spec)
+    }
+  }
+  return items.flatMap(item => {
+    if (!item || typeof item !== 'object') return []
+    const rec = item as Record<string, unknown>
+    if (typeof rec.name !== 'string' || typeof rec.command !== 'string') return []
+    return [{ name: rec.name, command: rec.command, when: typeof rec.when === 'string' ? rec.when : 'always' }]
+  })
+}
+
+async function binExecutables(plugin: Components): Promise<Entry[]> {
+  const binDir = join(plugin.path, 'bin')
+  if (!(await isDirectory(binDir))) return []
+  const entries: Dirent[] = await readdir(binDir, { withFileTypes: true }).catch(() => [])
+  return entries
+    .filter(entry => !entry.name.startsWith('.') && (entry.isFile() || entry.isSymbolicLink()))
+    .map(entry => entry.name)
+    .sort()
 }
 
 async function agents(plugin: Components): Promise<Entry[]> {
@@ -284,8 +334,10 @@ function pluginHosts(provides: PluginProvides, uses: Uses | null, declared: Decl
     ['hooks', hookList.flatMap(hook => hook.type === 'command' ? [hook.event] : [])],
     ['mcpServers', servers.flatMap(({ name, type }) => type === 'stdio' || type === 'mcpb' ? [name] : [])],
     ['lspServers', (provides.lspServers as { name: string }[]).map(({ name }) => name)],
+    ['monitors', ((provides.monitors as { name: string }[] | undefined) ?? []).map(({ name }) => name)],
     ['skills', provides.skills as string[]],
     ['commands', provides.commands as string[]],
+    ['bin', (provides.bin as string[] | undefined) ?? []],
   ]
   const unread = uniqueByJson<Part>([
     ...process.flatMap(([kind, names]) => names.map(name => ({ kind, name, reason: 'process' as const }))),
@@ -298,6 +350,45 @@ function pluginHosts(provides: PluginProvides, uses: Uses | null, declared: Decl
     unread,
     declared: { plugin: declared.some(({ server }) => server === undefined), servers: [...new Set(declared.flatMap(({ server }) => server ?? []))] },
   }
+}
+
+function buildPluginRunsLines(
+  provides: PluginProvides,
+  mcpHelpers: readonly { name: string; helper: string }[],
+): string[] {
+  const lines: string[] = []
+  for (const mod of (provides.modules as { path: string }[] | undefined) ?? []) {
+    lines.push(`module: ${mod.path}`)
+  }
+  for (const hook of (provides.hooks as { event: string; matcher?: string; type: string; command?: string; args?: unknown }[] | undefined) ?? []) {
+    if (hook.type === 'command' && typeof hook.command === 'string') {
+      const scope = hook.matcher ? `${hook.event} (${hook.matcher})` : hook.event
+      const args = Array.isArray(hook.args) && hook.args.length > 0 ? ` ${JSON.stringify(hook.args)}` : ''
+      lines.push(`hook ${scope}: ${hook.command}${args}`)
+    }
+  }
+  for (const srv of (provides.mcpServers as { name: string; type: string; target: string; args?: unknown }[] | undefined) ?? []) {
+    if (srv.type === 'stdio') {
+      const args = Array.isArray(srv.args) && srv.args.length > 0 ? ` ${JSON.stringify(srv.args)}` : ''
+      lines.push(`mcpServer ${srv.name}: ${srv.target}${args}`)
+    } else if (srv.type === 'mcpb') {
+      lines.push(`mcpServer ${srv.name}: ${srv.target}`)
+    }
+  }
+  for (const { name, helper } of mcpHelpers) {
+    lines.push(`mcpServer ${name} headersHelper: ${helper}`)
+  }
+  for (const lsp of (provides.lspServers as { name: string; command: string; args?: unknown }[] | undefined) ?? []) {
+    const args = Array.isArray(lsp.args) && lsp.args.length > 0 ? ` ${JSON.stringify(lsp.args)}` : ''
+    lines.push(`lspServer ${lsp.name}: ${lsp.command}${args}`)
+  }
+  for (const mon of (provides.monitors as { name: string; command: string }[] | undefined) ?? []) {
+    lines.push(`monitor ${mon.name}: ${mon.command}`)
+  }
+  for (const bin of (provides.bin as string[] | undefined) ?? []) {
+    lines.push(`bin: bin/${bin}`)
+  }
+  return lines
 }
 
 /** The "Hosts" lines official 2.1.329 prints under the listing (its ze). */
@@ -314,11 +405,13 @@ export function formatPluginHosts({ named, unread, declared }: PluginHosts): str
 }
 
 /**
- * What a plugin folder provides and the hosts its parts reach, or null when a
- * part of it could not be read. `results` are the folder's validation results,
- * whose hooks entries carry each module's scan.
+ * What a plugin folder provides, the commands/services it runs, and the hosts
+ * its parts reach, or null when a part of it could not be read.
  */
-export async function listPluginProvides(pluginRoot: string, results: readonly ValidationResult[]): Promise<{ provides: PluginProvides; hosts: PluginHosts } | null> {
+export async function listPluginProvides(
+  pluginRoot: string,
+  results: readonly ValidationResult[],
+): Promise<{ provides: PluginProvides; hosts: PluginHosts; runsLines: string[] } | null> {
   try {
     const plugin = await readComponents(pluginRoot)
     const listed = async (kind: string, list: () => Entry[] | Promise<Entry[]>) => {
@@ -326,11 +419,24 @@ export async function listPluginProvides(pluginRoot: string, results: readonly V
         throw new Error(`Could not list the ${kind} of plugin ${plugin.name}: ${errorMessage(error)}`)
       }
     }
-    const [servers, lsp, skillList, commandList, agentList, styleList] = await Promise.all([
-      listed('mcpServers', () => mcpServers(plugin)), listed('lspServers', () => lspServers(plugin)),
-      listed('skills', () => skills(plugin)), listed('commands', () => commands(plugin)),
-      listed('agents', () => agents(plugin)), listed('outputStyles', () => outputStyles(plugin)),
+    const mcpLoaded = await (async () => {
+      try {
+        const raw = await mcpServersWithHelpers(plugin)
+        return { servers: byJson(raw.entries), helpers: raw.helpers }
+      } catch (error) {
+        throw new Error(`Could not list the mcpServers of plugin ${plugin.name}: ${errorMessage(error)}`)
+      }
+    })()
+    const [lsp, monitorList, skillList, commandList, agentList, styleList, binList] = await Promise.all([
+      listed('lspServers', () => lspServers(plugin)),
+      listed('monitors', () => monitors(plugin)),
+      listed('skills', () => skills(plugin)),
+      listed('commands', () => commands(plugin)),
+      listed('agents', () => agents(plugin)),
+      listed('outputStyles', () => outputStyles(plugin)),
+      listed('bin', () => binExecutables(plugin)),
     ])
+    const servers = mcpLoaded.servers
     const mcp = servers.map(entry => {
       const { hosts: _hosts, ...server } = entry as Record<string, unknown>
       return server
@@ -345,11 +451,23 @@ export async function listPluginProvides(pluginRoot: string, results: readonly V
     ]
     const first = plugin.modules[0]
     const provides: PluginProvides = {
-      modules: first === undefined ? [] : [{ path: modulePath(plugin, first) }], hooks: uniqueByJson(hooks(plugin)), mcpServers: uniqueByJson(mcp), lspServers: lsp,
-      skills: skillList, commands: commandList, agents: agentList, outputStyles: styleList,
+      modules: first === undefined ? [] : [{ path: modulePath(plugin, first) }],
+      hooks: uniqueByJson(hooks(plugin)),
+      mcpServers: uniqueByJson(mcp),
+      lspServers: lsp,
+      monitors: monitorList,
+      skills: skillList,
+      commands: commandList,
+      agents: agentList,
+      outputStyles: styleList,
+      bin: binList,
     }
     const scanned = results.flatMap(result => result.modules ?? []).find(module => first !== undefined && module.path === modulePath(plugin, first))
-    return { provides, hosts: pluginHosts(provides, scanned ?? null, declared) }
+    return {
+      provides,
+      hosts: pluginHosts(provides, scanned ?? null, declared),
+      runsLines: buildPluginRunsLines(provides, mcpLoaded.helpers),
+    }
   } catch (error) {
     logForDebugging(`Could not list what the plugin provides: ${errorMessage(error)}`, { level: 'error' })
     return null

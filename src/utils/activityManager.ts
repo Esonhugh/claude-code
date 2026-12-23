@@ -1,8 +1,13 @@
 import { getActiveTimeCounter as getActiveTimeCounterImpl } from '../bootstrap/state.js'
 
+const DEFAULT_CLI_HEARTBEAT_INTERVAL_MS = 1_000
+const DEFAULT_SLEEP_GAP_THRESHOLD_MS = 15_000
+
 type ActivityManagerOptions = {
   getNow?: () => number
   getActiveTimeCounter?: typeof getActiveTimeCounterImpl
+  heartbeatIntervalMs?: number
+  sleepGapThresholdMs?: number
 }
 
 /**
@@ -17,8 +22,11 @@ export class ActivityManager {
   private lastCLIRecordedTime: number
 
   private isCLIActive: boolean = false
+  private cliHeartbeatTimer: ReturnType<typeof setInterval> | null = null
 
   private readonly USER_ACTIVITY_TIMEOUT_MS = 5000 // 5 seconds
+  private readonly heartbeatIntervalMs: number
+  private readonly sleepGapThresholdMs: number
 
   private readonly getNow: () => number
   private readonly getActiveTimeCounter: typeof getActiveTimeCounterImpl
@@ -29,6 +37,14 @@ export class ActivityManager {
     this.getNow = options?.getNow ?? (() => Date.now())
     this.getActiveTimeCounter =
       options?.getActiveTimeCounter ?? getActiveTimeCounterImpl
+    this.heartbeatIntervalMs =
+      options?.heartbeatIntervalMs && options.heartbeatIntervalMs > 0
+        ? options.heartbeatIntervalMs
+        : DEFAULT_CLI_HEARTBEAT_INTERVAL_MS
+    this.sleepGapThresholdMs =
+      options?.sleepGapThresholdMs && options.sleepGapThresholdMs > 0
+        ? options.sleepGapThresholdMs
+        : DEFAULT_SLEEP_GAP_THRESHOLD_MS
     this.lastCLIRecordedTime = this.getNow()
   }
 
@@ -43,6 +59,7 @@ export class ActivityManager {
    * Reset the singleton instance (for testing purposes)
    */
   static resetInstance(): void {
+    ActivityManager.instance?.stopCLIHeartbeat()
     ActivityManager.instance = null
   }
 
@@ -50,8 +67,49 @@ export class ActivityManager {
    * Create a new instance with custom options (for testing purposes)
    */
   static createInstance(options?: ActivityManagerOptions): ActivityManager {
+    ActivityManager.instance?.stopCLIHeartbeat()
     ActivityManager.instance = new ActivityManager(options)
     return ActivityManager.instance
+  }
+
+  private startCLIHeartbeat(): void {
+    this.stopCLIHeartbeat()
+    const timer = setInterval(() => {
+      if (!this.isCLIActive) {
+        this.stopCLIHeartbeat()
+        return
+      }
+      this.flushCLIDelta(this.getNow())
+    }, this.heartbeatIntervalMs)
+    timer.unref?.()
+    this.cliHeartbeatTimer = timer
+  }
+
+  private stopCLIHeartbeat(): void {
+    if (this.cliHeartbeatTimer !== null) {
+      clearInterval(this.cliHeartbeatTimer)
+      this.cliHeartbeatTimer = null
+    }
+  }
+
+  /**
+   * Flush elapsed CLI active time since `lastCLIRecordedTime`, clamping wall-clock
+   * jumps larger than `sleepGapThresholdMs` (OS sleep/suspend while timers were paused)
+   * down to a single `heartbeatIntervalMs` tick (official 2.1.345).
+   */
+  private flushCLIDelta(now: number): void {
+    const deltaMs = now - this.lastCLIRecordedTime
+    this.lastCLIRecordedTime = now
+    if (deltaMs <= 0) {
+      return
+    }
+    const activeTimeCounter = this.getActiveTimeCounter()
+    if (!activeTimeCounter) {
+      return
+    }
+    const creditedMs =
+      deltaMs > this.sleepGapThresholdMs ? this.heartbeatIntervalMs : deltaMs
+    activeTimeCounter.add(creditedMs / 1000, { type: 'cli' })
   }
 
   /**
@@ -97,6 +155,7 @@ export class ActivityManager {
     if (wasEmpty) {
       this.isCLIActive = true
       this.lastCLIRecordedTime = this.getNow()
+      this.startCLIHeartbeat()
     }
   }
 
@@ -107,20 +166,13 @@ export class ActivityManager {
     this.activeOperations.delete(operationId)
 
     if (this.activeOperations.size === 0) {
-      // Last operation ended - CLI becoming inactive
-      // Record the CLI time before switching to inactive
-      const now = this.getNow()
-      const timeSinceLastRecord = (now - this.lastCLIRecordedTime) / 1000
-
-      if (timeSinceLastRecord > 0) {
-        const activeTimeCounter = this.getActiveTimeCounter()
-        if (activeTimeCounter) {
-          activeTimeCounter.add(timeSinceLastRecord, { type: 'cli' })
-        }
+      this.stopCLIHeartbeat()
+      if (this.isCLIActive) {
+        // Last operation ended - CLI becoming inactive
+        // Record the remaining CLI time (clamped for OS sleep) before switching to inactive
+        this.flushCLIDelta(this.getNow())
+        this.isCLIActive = false
       }
-
-      this.lastCLIRecordedTime = now
-      this.isCLIActive = false
     }
   }
 

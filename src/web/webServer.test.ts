@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, spyOn } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
 import { spawn, type ChildProcess } from 'child_process'
 import { EventEmitter } from 'events'
 import { PassThrough } from 'stream'
@@ -18,6 +18,7 @@ import { STDIO_FRAME_PREFIX, STDIO_HOST } from './stdioTransport.js'
 import {
   cliWebTheme,
   contentSecurityPolicy,
+  decodeWebManifest,
   normalizeProjectDir,
   openLocal,
   parsePreviewOrigin,
@@ -100,8 +101,28 @@ type Running = {
 
 const running: Running[] = []
 
+const PROVIDER_ENV_KEYS = [
+  'CLAUDE_CODE_USE_GEMINI',
+  'CLAUDE_CODE_USE_OPENAI',
+  'CLAUDE_CODE_USE_BEDROCK',
+  'CLAUDE_CODE_USE_VERTEX',
+  'CLAUDE_CODE_USE_FOUNDRY',
+] as const
+const savedProviderEnv = new Map<string, string | undefined>()
+
+beforeEach(() => {
+  for (const key of PROVIDER_ENV_KEYS) {
+    savedProviderEnv.set(key, process.env[key])
+    delete process.env[key]
+  }
+})
+
 afterEach(async () => {
   await Promise.all(running.splice(0).map(r => r.stop()))
+  for (const [key, val] of savedProviderEnv) {
+    if (val === undefined) delete process.env[key]
+    else process.env[key] = val
+  }
 })
 
 function start(overrides: Partial<WebServerConfig> = {}, spawnFixture?: (options: SpawnSessionOptions) => ChildProcess): Running {
@@ -1090,8 +1111,12 @@ describe('claude web server', () => {
         while (!answers.has(request_id)) await Bun.sleep(5)
       }
       await ask('web-model-1', { subtype: 'set_model', model: 'sonnet' })
-      await ask('web-effort-1', { subtype: 'apply_flag_settings', settings: { effortLevel: 'high' } })
-      await ask('web-effort-2', { subtype: 'apply_flag_settings', settings: { autoCompactWindow: 200000 } })
+      await ask('web-effort-1', { subtype: 'apply_flag_settings', settings: { effortLevel: 'none' } })
+      expect(await settings()).toEqual({ model: 'sonnet', effort: 'none', context_window: null, permission_mode: 'plan' })
+      await ask('web-effort-clear', { subtype: 'apply_flag_settings', settings: { effortLevel: null } })
+      expect(await settings()).toEqual({ model: 'sonnet', effort: null, context_window: null, permission_mode: 'plan' })
+      await ask('web-effort-2', { subtype: 'apply_flag_settings', settings: { effortLevel: 'high' } })
+      await ask('web-effort-3', { subtype: 'apply_flag_settings', settings: { autoCompactWindow: 200000 } })
       await ask('web-mode-1', { subtype: 'set_permission_mode', mode: 'acceptEdits' })
       ws.close()
       expect(await settings()).toEqual({ model: 'sonnet', effort: 'high', context_window: 200000, permission_mode: 'acceptEdits' })
@@ -1399,7 +1424,7 @@ describe('contentSecurityPolicy', () => {
     const loopback =
       'http://localhost:* https://localhost:* http://127.0.0.1:* https://127.0.0.1:*'
     expect(contentSecurityPolicy()).toBe(
-      `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self' blob: ${loopback}; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`,
+      `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self' blob: ${loopback}; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`,
     )
     expect(
       contentSecurityPolicy(['http://dev.internal:8080', 'https://grafana.lan'])
@@ -1619,10 +1644,48 @@ describe('claude web over stdio', () => {
     const sessionTree = await c.request('GET', `/api/sessions/${session_id}/tree`)
     expect(sessionTree.status).toBe(root.status)
     expect(sessionTree.body).toBe(root.body)
-    // An observed replacement cannot inherit the dedicated directory exception.
+    // An observed replacement cannot inherit the dedicated directory exception,
+    // even if a new session later launches in that externally-created folder.
     renameSync(workspace, `${workspace}-prior`)
     mkdirSync(workspace)
     expect((await c.request('GET', path)).status).toBe(404)
+    const externalSession = await c.request('POST', '/api/sessions', { headers: [['origin', c.origin]], body: '{}' })
+    expect(externalSession.status).toBe(200)
+    const { session_id: externalSessionId } = JSON.parse(externalSession.body) as { session_id: string }
+    expect((await c.request('GET', `/api/sessions/${externalSessionId}/tree`)).status).toBe(404)
+
+    // When the workspace is genuinely absent (ENOENT) and the server itself
+    // recreates it for a new default session, the cache refreshes immediately
+    // while prior session bindings stay invalidated.
+    rmSync(workspace, { recursive: true, force: true })
+    const recreatedSession = await c.request('POST', '/api/sessions', { headers: [['origin', c.origin]], body: '{}' })
+    expect(recreatedSession.status).toBe(200)
+    writeFileSync(join(workspace, 'recreated.txt'), 'fresh')
+    const { session_id: recreatedSessionId } = JSON.parse(recreatedSession.body) as { session_id: string }
+    const recreatedTree = await c.request('GET', `/api/sessions/${recreatedSessionId}/tree`)
+    expect(recreatedTree.status).toBe(200)
+    expect(JSON.parse(recreatedTree.body)).toEqual({
+      entries: [{ name: 'recreated.txt', type: 'file' }],
+      truncated: false,
+    })
+    expect((await c.request('GET', `/api/sessions/${session_id}/tree`)).status).toBe(404)
+
+    // Fresh first-launch boot before `<configDir>/web/workspace` exists on disk.
+    rmSync(workspace, { recursive: true, force: true })
+    const freshBoot = stdioClient({ ...config, ...defaults })
+    const firstLaunchSession = await freshBoot.request('POST', '/api/sessions', {
+      headers: [['origin', freshBoot.origin]],
+      body: '{}',
+    })
+    expect(firstLaunchSession.status).toBe(200)
+    writeFileSync(join(workspace, 'first-boot.txt'), 'ok')
+    const { session_id: firstLaunchId } = JSON.parse(firstLaunchSession.body) as { session_id: string }
+    const firstLaunchTree = await freshBoot.request('GET', `/api/sessions/${firstLaunchId}/tree`)
+    expect(firstLaunchTree.status).toBe(200)
+    expect(JSON.parse(firstLaunchTree.body)).toEqual({
+      entries: [{ name: 'first-boot.txt', type: 'file' }],
+      truncated: false,
+    })
   })
 
   it('uses each admitted active session launch cwd without falling back on resume or project roots', async () => {
@@ -2291,5 +2354,374 @@ describe('branch and background fork endpoint', () => {
       if (prior === undefined) delete process.env.CLAUDE_CONFIG_DIR
       else process.env.CLAUDE_CONFIG_DIR = prior
     }
+  })
+
+  it('decodes Brotli-compressed and legacy web asset manifests identically', async () => {
+    const { brotliCompressSync } = await import('node:zlib')
+
+    const rawEntries = {
+      '/index.html': { type: 'text/html; charset=utf-8', text: '<!doctype html><title>Claude</title>' },
+      '/font.woff2': { type: 'font/woff2', base64: Buffer.from([0x77, 0x4f, 0x46, 0x32]).toString('base64') },
+    }
+    const compressed = {
+      brotli: brotliCompressSync(Buffer.from(JSON.stringify(rawEntries), 'utf8')).toString('base64'),
+    }
+
+    const fromBrotli = decodeWebManifest(compressed)
+    const fromLegacy = decodeWebManifest(rawEntries)
+    expect(fromBrotli.get('/index.html')).toEqual(fromLegacy.get('/index.html'))
+    expect(Buffer.from(fromBrotli.get('/font.woff2')!.body as Uint8Array)).toEqual(Buffer.from([0x77, 0x4f, 0x46, 0x32]))
+
+    if (existsSync(new URL('../../web/dist/assets.json', import.meta.url))) {
+      const { loadWebAssets } = await import('./assets.js')
+      const realAssets = loadWebAssets()
+      const indexHtml = realAssets.get('/index.html')
+      expect(indexHtml?.type).toBe('text/html; charset=utf-8')
+      expect(String(indexHtml?.body)).toContain('<div id="root">')
+    }
+  })
+
+  it('includes Content-Length on 200/206 stdio media streams, chunks open-ended Ranges, and supports resolve_only open (#1770)', async () => {
+    const c = stdioClient({ projectsDb: ':memory:' })
+    const created = await c.request('POST', '/api/sessions', {
+      headers: [['origin', c.origin]],
+      body: JSON.stringify({ cwd: c.r.workspace }),
+    })
+    expect(created.status).toBe(200)
+    const { session_id: sid } = JSON.parse(created.body) as { session_id: string }
+
+    const mediaPath = join(c.r.workspace, 'clip.mp4')
+    // 3 MiB payload to verify 2 MiB open-ended Range chunking over stdio
+    const totalSize = 3 * 1024 * 1024
+    const payload = Buffer.alloc(totalSize, 0x61)
+    payload.write('ftypisom', 4)
+    payload.write('moovTAIL', totalSize - 8)
+    writeFileSync(mediaPath, payload)
+
+    // 1. Full 200 GET and HEAD carry explicit Content-Length over stdio
+    const headRes = await c.request('HEAD', `/api/files/${sid}?path=${encodeURIComponent(mediaPath)}`)
+    expect(headRes.status).toBe(200)
+    expect(new Map(headRes.headers).get('content-length')).toBe(String(totalSize))
+    expect(headRes.body.length).toBe(0)
+
+    // 2. Open-ended Range `bytes=0-` over stdio returns a bounded 2 MiB 206 chunk with exact Content-Length
+    const openRange = await c.request('GET', `/api/files/${sid}?path=${encodeURIComponent(mediaPath)}`, {
+      headers: [['range', 'bytes=0-']],
+    })
+    expect(openRange.status).toBe(206)
+    const openHeaders = new Map(openRange.headers)
+    expect(openHeaders.get('content-length')).toBe(String(2 * 1024 * 1024))
+    expect(openHeaders.get('content-range')).toBe(`bytes 0-${2 * 1024 * 1024 - 1}/${totalSize}`)
+    expect(Buffer.byteLength(openRange.body)).toBe(2 * 1024 * 1024)
+
+    // 3. Tail seek Range `bytes=<tail>-` reads the moov atom cleanly with exact Content-Length
+    const tailStart = totalSize - 8
+    const tailRange = await c.request('GET', `/api/files/${sid}?path=${encodeURIComponent(mediaPath)}`, {
+      headers: [['range', `bytes=${tailStart}-`]],
+    })
+    expect(tailRange.status).toBe(206)
+    const tailHeaders = new Map(tailRange.headers)
+    expect(tailHeaders.get('content-length')).toBe('8')
+    expect(tailHeaders.get('content-range')).toBe(`bytes ${tailStart}-${totalSize - 1}/${totalSize}`)
+    expect(tailRange.body).toBe('moovTAIL')
+
+    // 4. Desktop main-process resolve_only open validates path allowlist and returns resolved target
+    const resolvedOpen = await c.request('POST', `/api/sessions/${sid}/open`, {
+      headers: [['origin', c.origin]],
+      body: JSON.stringify({ path: mediaPath, reveal: true, resolve_only: true }),
+    })
+    expect(resolvedOpen.status).toBe(200)
+    expect(JSON.parse(resolvedOpen.body)).toEqual({
+      target: c.r.workspace,
+      file: mediaPath,
+      reveal: true,
+    })
+
+    // Credential files remain blocked under resolve_only
+    writeFileSync(join(c.r.workspace, '.env'), 'SECRET=1')
+    const deniedEnv = await c.request('POST', `/api/sessions/${sid}/open`, {
+      headers: [['origin', c.origin]],
+      body: JSON.stringify({ path: join(c.r.workspace, '.env'), resolve_only: true }),
+    })
+    expect(deniedEnv.status).toBe(404)
+
+    // 5. Cold project session (before any coordinator turn/transcript exists) serves media on the very first open (#1770)
+    const projRes = await c.request('POST', '/api/projects', {
+      headers: [['origin', c.origin]],
+      body: JSON.stringify({ name: 'Media Project', cwd: c.r.workspace, trust: true }),
+    })
+    expect(projRes.status).toBe(201)
+    const proj = JSON.parse(projRes.body) as { id: string; coordinator_session_id: string | null }
+    // Even if coordinator has not written a transcript yet, bind a cold coordinator session id in projects DB
+    const coordRes = await c.request('POST', `/api/projects/${proj.id}/coordinator`, {
+      headers: [['origin', c.origin]],
+      body: '{}',
+    })
+    expect(coordRes.status).toBe(200)
+    const { session_id: coordSid } = JSON.parse(coordRes.body) as { session_id: string }
+    // Stop live process to simulate cold reopen of Desktop project before user sends any prompt
+    await c.request('DELETE', `/api/sessions/${coordSid}`, { headers: [['origin', c.origin]] })
+
+    const coldMedia = await c.request('GET', `/api/files/${coordSid}?path=${encodeURIComponent(mediaPath)}`, {
+      headers: [['range', 'bytes=0-15']],
+    })
+    expect(coldMedia.status).toBe(206)
+    expect(new Map(coldMedia.headers).get('content-length')).toBe('16')
+
+    const coldOpen = await c.request('POST', `/api/sessions/${coordSid}/open`, {
+      headers: [['origin', c.origin]],
+      body: JSON.stringify({ path: mediaPath, resolve_only: true }),
+    })
+    expect(coldOpen.status).toBe(200)
+    expect(JSON.parse(coldOpen.body).target).toBe(mediaPath)
+  })
+})
+
+describe('claude web SSH host sessions (#1780)', () => {
+  const FAKE_REMOTE_SSH_CHILD = `
+    const out = m => process.stdout.write(JSON.stringify(m) + '\\n')
+    out({ type: 'system', subtype: 'init', session_id: process.env.TEST_SID || 'sid', cwd: '/srv/remote-app', model: 'claude-sonnet-4-6' })
+    let buf = ''
+    process.stdin.on('data', chunk => {
+      buf += chunk
+      let i
+      while ((i = buf.indexOf('\\n')) !== -1) {
+        const msg = JSON.parse(buf.slice(0, i))
+        buf = buf.slice(i + 1)
+        if (msg.type === 'control_request') {
+          if (msg.request?.subtype === 'ssh_file_suggestions') {
+            const q = String(msg.request.query || '').toLowerCase()
+            const all = ['src/index.ts', 'src/remoteOnly.ts', 'README.md']
+            out({
+              type: 'control_response',
+              response: {
+                subtype: 'success',
+                request_id: msg.request_id,
+                response: {
+                  items: all.filter(p => !q || p.toLowerCase().includes(q)).map(path => ({ path, label: path })),
+                },
+              },
+            })
+            continue
+          }
+          out({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: {} } })
+          continue
+        }
+        if (msg.type === 'user') {
+          const content = msg.message?.content
+          const text = Array.isArray(content) ? content[0]?.text : content
+          out({ type: 'system', subtype: 'session_state_changed', state: 'running' })
+          out({
+            type: 'assistant',
+            parent_tool_use_id: null,
+            message: { id: 'm-ssh-1', role: 'assistant', content: [{ type: 'text', text: 'remote:' + text }] },
+          })
+          out({ type: 'result', subtype: 'success', is_error: false, result: 'remote:' + text })
+          out({ type: 'system', subtype: 'session_state_changed', state: 'idle' })
+        }
+      }
+    })
+  `
+
+  it('lists ~/.ssh/config hosts on loopback and denies LAN clients', async () => {
+    const sshCfgDir = mkdtempSync(join(tmpdir(), 'web-ssh-cfg-'))
+    const sshCfgPath = join(sshCfgDir, 'config')
+    writeFileSync(
+      sshCfgPath,
+      [
+        'Host orb',
+        '  HostName 192.168.64.2',
+        '  User ubuntu',
+        '  Port 2222',
+        'Host *.wildcard',
+        '  User ignored',
+      ].join('\n'),
+    )
+    try {
+      const r = start({ host: '0.0.0.0', allowLocalNetwork: true, sshConfigPath: sshCfgPath })
+      const cookie = await signIn(r)
+      const res = await fetch(`${r.base}/api/ssh/hosts`, { headers: { cookie } })
+      expect(res.status).toBe(200)
+      const body = (await res.json()) as {
+        hosts: { id: string; name: string; sshHost: string; hostName?: string; user?: string; port?: number }[]
+        supported: boolean
+      }
+      expect(body.supported).toBe(true)
+      expect(body.hosts.some(h => h.name === 'orb' && h.hostName === '192.168.64.2' && h.user === 'ubuntu' && h.port === 2222)).toBe(true)
+      expect(body.hosts.some(h => h.name.includes('*'))).toBe(false)
+
+      // Non-loopback LAN client must receive 403 for both host enumeration and SSH session creation
+      const lanIp = Object.values(networkInterfaces())
+        .flat()
+        .find(i => i && i.family === 'IPv4' && addressKind(i.address) === 'lan')?.address
+      if (lanIp) {
+        const port = new URL(r.base).port
+        const lanBase = `http://${lanIp}:${port}`
+        const lanSignIn = await fetch(`${lanBase}/?token=${TOKEN}`, { redirect: 'manual' })
+        const lanCookie = (lanSignIn.headers.get('set-cookie') ?? '').split(';')[0]!
+        const lanHosts = await fetch(`${lanBase}/api/ssh/hosts`, { headers: { cookie: lanCookie } })
+        expect(lanHosts.status).toBe(403)
+        const lanCreate = await fetch(`${lanBase}/api/sessions`, {
+          method: 'POST',
+          headers: { cookie: lanCookie, origin: lanBase, 'content-type': 'application/json' },
+          body: JSON.stringify({ ssh_host: 'orb' }),
+        })
+        expect(lanCreate.status).toBe(403)
+      }
+    } finally {
+      rmSync(sshCfgDir, { recursive: true, force: true })
+    }
+  })
+
+  it('spawns, mirrors, queries remote @ files, isolates local fs, resumes, and deletes SSH sessions', async () => {
+    const r = start({}, options => {
+      if (options.sshHost) {
+        setTimeout(() => {
+          options.onSSHReady?.({
+            remoteCwd: '/srv/remote-app',
+            sshRemoteToken: 'remote-tok-1',
+            target: `ubuntu@${options.sshHost}`,
+          })
+        }, 5)
+        return spawn(process.execPath, ['-e', FAKE_REMOTE_SSH_CHILD], {
+          cwd: r.workspace,
+          env: { ...process.env, ...options.env, TEST_SID: options.sessionId },
+          stdio: ['pipe', 'pipe', 'pipe'],
+        })
+      }
+      return spawn(process.execPath, ['-e', FAKE_CHILD], {
+        cwd: options.cwd,
+        env: { ...process.env, ...options.env },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      })
+    })
+    const cookie = await signIn(r)
+    const postHeaders = { cookie, origin: r.origin, 'content-type': 'application/json' }
+
+    // Rejects invalid option injection and temporary+ssh_host combinations
+    expect(
+      (
+        await fetch(`${r.base}/api/sessions`, {
+          method: 'POST',
+          headers: postHeaders,
+          body: JSON.stringify({ ssh_host: '-oProxyCommand=evil' }),
+        })
+      ).status,
+    ).toBe(400)
+    expect(
+      (
+        await fetch(`${r.base}/api/sessions`, {
+          method: 'POST',
+          headers: postHeaders,
+          body: JSON.stringify({ ssh_host: 'orb', temporary: true }),
+        })
+      ).status,
+    ).toBe(400)
+
+    // Create SSH session
+    const createRes = await fetch(`${r.base}/api/sessions`, {
+      method: 'POST',
+      headers: postHeaders,
+      body: JSON.stringify({ ssh_host: 'orb', cwd: '~/app' }),
+    })
+    expect(createRes.status).toBe(200)
+    const created = (await createRes.json()) as { session_id: string; work_dir: string; ssh_host?: string }
+    expect(created.ssh_host).toBe('orb')
+    expect(created.work_dir).toBe('~/app')
+    expect(r.spawned[0]?.sshHost).toBe('orb')
+
+    const sid = created.session_id
+    const ws = new WebSocket(`${r.base.replace('http', 'ws')}/api/sessions/${sid}/ws`, {
+      headers: { cookie, origin: r.origin },
+    } as unknown as string[])
+
+    const received: Record<string, unknown>[] = []
+    await new Promise<void>((resolve, reject) => {
+      ws.addEventListener('open', () => {
+        ws.send(
+          JSON.stringify({
+            type: 'user',
+            uuid: 'u-ssh-1',
+            message: { role: 'user', content: [{ type: 'text', text: 'uname -a' }] },
+          }),
+        )
+      })
+      ws.addEventListener('message', ev => {
+        const parsed = JSON.parse(String(ev.data)) as Record<string, unknown>
+        received.push(parsed)
+        if (parsed.type === 'result') resolve()
+      })
+      ws.addEventListener('error', reject)
+    })
+
+    expect(received.some(m => m.type === 'result' && m.result === 'remote:uname -a')).toBe(true)
+
+    // Remote @ file autocomplete delegates to ssh_file_suggestions control_request
+    const filesRes = await fetch(`${r.base}/api/files/${sid}/list?q=remoteOnly`, { headers: { cookie } })
+    expect(filesRes.status).toBe(200)
+    expect(await filesRes.json()).toEqual({ files: ['src/remoteOnly.ts'] })
+
+    // Local filesystem isolation: /open returns 404 and local workspace files cannot be read through SSH session
+    const localSecret = join(r.workspace, 'local-only.txt')
+    writeFileSync(localSecret, 'DO_NOT_LEAK')
+    const openRes = await fetch(`${r.base}/api/sessions/${sid}/open`, {
+      method: 'POST',
+      headers: postHeaders,
+      body: JSON.stringify({ path: localSecret }),
+    })
+    expect(openRes.status).toBe(404)
+    const readLocalRes = await fetch(`${r.base}/api/files/${sid}?path=${encodeURIComponent(localSecret)}`, {
+      headers: { cookie },
+    })
+    expect(readLocalRes.status).toBe(404)
+
+    ws.close()
+
+    // Sidebar and history mirror reflect sshHost and remote cwd
+    const sidebar = (await (await fetch(`${r.base}/api/sidebar?limit=20`, { headers: { cookie } })).json()) as {
+      sessions: { id: string; title: string; cwd?: string; sshHost?: string }[]
+    }
+    const row = sidebar.sessions.find(s => s.id === sid)
+    expect(row).toMatchObject({
+      id: sid,
+      title: 'uname -a',
+      cwd: '/srv/remote-app',
+      sshHost: 'orb',
+    })
+
+    const hist = (await (await fetch(`${r.base}/api/history/${sid}/messages?limit=50`, { headers: { cookie } })).json()) as {
+      total: number
+      cwd?: string
+      ssh_host?: string
+    }
+    expect(hist).toMatchObject({
+      cwd: '/srv/remote-app',
+      ssh_host: 'orb',
+    })
+    expect(hist.total).toBeGreaterThanOrEqual(2)
+
+    // Stop live process, then resume WITHOUT passing ssh_host — server auto-recovers stored ssh_host ('orb')!
+    await fetch(`${r.base}/api/sessions/${sid}`, { method: 'DELETE', headers: { cookie, origin: r.origin } })
+    const resumeRes = await fetch(`${r.base}/api/sessions`, {
+      method: 'POST',
+      headers: postHeaders,
+      body: JSON.stringify({ resume: sid }),
+    })
+    expect(resumeRes.status).toBe(200)
+    expect(await resumeRes.json()).toMatchObject({
+      session_id: sid,
+      ssh_host: 'orb',
+      work_dir: '/srv/remote-app',
+    })
+    expect(r.spawned[1]?.sshHost).toBe('orb')
+    expect(r.spawned[1]?.resume).toBe(true)
+
+    // DELETE ?transcript=1 removes both the SSH mirror transcript and session_ssh metadata
+    const delRes = await fetch(`${r.base}/api/sessions/${sid}?transcript=1`, {
+      method: 'DELETE',
+      headers: { cookie, origin: r.origin },
+    })
+    expect(delRes.status).toBe(204)
+    expect((await fetch(`${r.base}/api/history/${sid}/messages?limit=50`, { headers: { cookie } })).status).toBe(404)
   })
 })

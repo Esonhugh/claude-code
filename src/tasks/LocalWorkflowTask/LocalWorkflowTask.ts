@@ -170,6 +170,7 @@ export type WorkflowLiveAgentState = {
   prompt?: string
   activity?: string
   recentActivities?: string[]
+  runtimeAgentId?: string
 }
 
 export type WorkflowAgentControllerState = {
@@ -178,6 +179,7 @@ export type WorkflowAgentControllerState = {
   attempt?: number
   attemptId?: string
   index?: number
+  runtimeAgentId?: string
 }
 
 export type LocalWorkflowTaskState = TaskStateBase & {
@@ -761,6 +763,108 @@ export function recordWorkflowAgentController({
       },
     })
   })
+}
+
+export function recordWorkflowAgentRuntimeId({
+  taskId,
+  agentId,
+  runtimeAgentId,
+  setAppState,
+}: {
+  taskId: string
+  agentId: string
+  runtimeAgentId: string
+  setAppState: SetAppState
+}): void {
+  withWorkflowTask(taskId, setAppState, task => {
+    if (task.status !== 'running') return task
+    const controller = task.agentControllers?.[agentId]
+    const live = task.liveAgents?.[agentId]
+    if (!controller && !live) return task
+    if (controller?.runtimeAgentId === runtimeAgentId && live?.runtimeAgentId === runtimeAgentId) {
+      return task
+    }
+    return {
+      ...task,
+      ...(controller && {
+        agentControllers: {
+          ...task.agentControllers,
+          [agentId]: { ...controller, runtimeAgentId },
+        },
+      }),
+      ...(live && {
+        liveAgents: {
+          ...task.liveAgents,
+          [agentId]: { ...live, runtimeAgentId },
+        },
+      }),
+    }
+  })
+}
+
+/**
+ * Resolve a running child agent inside a live local_workflow task by:
+ *  - `<workflowTaskId>:<agentId>` or `<workflowTaskId>/<agentId>`
+ *  - child subagent `runtimeAgentId` (emitted on SdkWorkflowAgentProgress)
+ *  - bare `agentId` / `logicalAgentId` when uniquely running in a workflow
+ */
+export function findRunningWorkflowChildAgent(
+  selector: string,
+  tasks: AppState['tasks'] | undefined,
+): { workflowTask: LocalWorkflowTaskState; agentId: string } | undefined {
+  if (!tasks || !selector) return undefined
+  const runningWorkflows = Object.values(tasks).filter(
+    (t): t is LocalWorkflowTaskState => t.type === 'local_workflow' && t.status === 'running',
+  )
+  if (runningWorkflows.length === 0) return undefined
+
+  for (const sep of [':', '/']) {
+    const idx = selector.indexOf(sep)
+    if (idx > 0) {
+      const wfId = selector.slice(0, idx)
+      const subId = selector.slice(idx + 1)
+      const wf = runningWorkflows.find(w => w.id === wfId || w.workflowRunId === wfId)
+      if (wf) {
+        const direct = Object.entries(wf.agentControllers ?? {}).find(
+          ([aid, ctrl]) =>
+            aid === subId || ctrl.logicalAgentId === subId || ctrl.runtimeAgentId === subId,
+        )
+        if (direct && workflowAgentIsControllable(wf, direct[0])) {
+          return { workflowTask: wf, agentId: direct[0] }
+        }
+      }
+    }
+  }
+
+  // Match by runtimeAgentId first (never collides with workflow task IDs, and
+  // intercepts foreground subagent IDs so TaskStop skips only the workflow child).
+  for (const wf of runningWorkflows) {
+    for (const [aid, ctrl] of Object.entries(wf.agentControllers ?? {})) {
+      if (ctrl.runtimeAgentId === selector && workflowAgentIsControllable(wf, aid)) {
+        return { workflowTask: wf, agentId: aid }
+      }
+    }
+    for (const [aid, live] of Object.entries(wf.liveAgents ?? {})) {
+      if (live.runtimeAgentId === selector && workflowAgentIsControllable(wf, aid)) {
+        return { workflowTask: wf, agentId: aid }
+      }
+    }
+  }
+
+  // If selector is not a top-level task ID, match a unique running workflow agent label.
+  if (!tasks[selector]) {
+    const matches: Array<{ workflowTask: LocalWorkflowTaskState; agentId: string }> = []
+    for (const wf of runningWorkflows) {
+      for (const [aid, ctrl] of Object.entries(wf.agentControllers ?? {})) {
+        if ((aid === selector || ctrl.logicalAgentId === selector) && workflowAgentIsControllable(wf, aid)) {
+          matches.push({ workflowTask: wf, agentId: aid })
+        }
+      }
+    }
+    if (matches.length === 1) return matches[0]
+  }
+
+  return undefined
 }
 
 export function recordWorkflowAgentProgress({

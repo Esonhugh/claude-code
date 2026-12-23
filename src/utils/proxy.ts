@@ -280,6 +280,7 @@ export function getWebSocketProxyUrl(url: string): string | undefined {
  *
  * @param opts.forAnthropicAPI - Enables ANTHROPIC_UNIX_SOCKET tunneling.
  * @param opts.forOpenAIAPI - Enables CLAUDE_CODE_OPENAI_UNIX_SOCKET tunneling.
+ * @param opts.forGeminiAPI - Enables CLAUDE_CODE_GEMINI_UNIX_SOCKET tunneling.
  *   These env vars are set by `claude ssh` on the remote CLI to route inference
  *   through an ssh -R forwarded unix socket. They MUST NOT leak into MCP or
  *   unrelated fetch paths.
@@ -287,6 +288,7 @@ export function getWebSocketProxyUrl(url: string): string | undefined {
 export function getProxyFetchOptions(opts?: {
   forAnthropicAPI?: boolean
   forOpenAIAPI?: boolean
+  forGeminiAPI?: boolean
   /** Target URL; a NO_PROXY match skips the proxy. */
   url?: string
 }): {
@@ -305,7 +307,9 @@ export function getProxyFetchOptions(opts?: {
     ? process.env.ANTHROPIC_UNIX_SOCKET
     : opts?.forOpenAIAPI
       ? process.env.CLAUDE_CODE_OPENAI_UNIX_SOCKET
-      : undefined
+      : opts?.forGeminiAPI
+        ? process.env.CLAUDE_CODE_GEMINI_UNIX_SOCKET
+        : undefined
   if (unixSocket && typeof Bun !== 'undefined') {
     return { ...base, unix: unixSocket }
   }

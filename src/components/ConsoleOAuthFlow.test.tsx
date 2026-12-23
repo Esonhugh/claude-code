@@ -2,6 +2,7 @@ import { expect, spyOn, test } from 'bun:test'
 import React from 'react'
 import { PassThrough } from 'node:stream'
 import stripAnsi from 'strip-ansi'
+import * as osc from '../ink/termio/osc.js'
 import { render } from '../ink.js'
 import { KeybindingSetup } from '../keybindings/KeybindingProviderSetup.js'
 import { OAuthService } from '../services/oauth/index.js'
@@ -113,6 +114,11 @@ test('ConsoleOAuthFlow offers Anthropic API key without Gemini in Claude mode an
 
 test('ConsoleOAuthFlow OAuth waiting screen shows c-to-copy feedback and Esc goes back cleanly', async () => {
   let cleanedUp = 0
+  const copiedUrls: string[] = []
+  const clipboardSpy = spyOn(osc, 'setClipboard').mockImplementation(async text => {
+    copiedUrls.push(text)
+    return ''
+  })
   const startSpy = spyOn(OAuthService.prototype, 'startOAuthFlow').mockImplementation(
     async authURLHandler => {
       await authURLHandler('https://claude.ai/oauth/authorize?state=test')
@@ -138,6 +144,7 @@ test('ConsoleOAuthFlow OAuth waiting screen shows c-to-copy feedback and Esc goe
     expect(await flow.waitFor('Copied URL to clipboard')).toContain(
       'Copied URL to clipboard',
     )
+    expect(copiedUrls).toEqual(['https://claude.ai/oauth/authorize?state=test'])
 
     // Press Esc -> cleans up OAuth service and returns to login method menu
     flow.resetOutput()
@@ -146,6 +153,7 @@ test('ConsoleOAuthFlow OAuth waiting screen shows c-to-copy feedback and Esc goe
     expect(cleanedUp).toBeGreaterThanOrEqual(1)
   } finally {
     flow.unmount()
+    clipboardSpy.mockRestore()
     startSpy.mockRestore()
     cleanupSpy.mockRestore()
   }
@@ -155,9 +163,29 @@ test('ConsoleOAuthFlow configures gateway key and Base URL, validates URLs, pres
   const { mkdtempSync, readFileSync, rmSync } = await import('node:fs')
   const { tmpdir } = await import('node:os')
   const { join } = await import('node:path')
-  const { enableConfigs, getGlobalConfig } = await import('../utils/config.js')
-  const { getAnthropicApiKeyWithSource, removeApiKey } = await import('../utils/auth.js')
+  const { enableConfigs, getGlobalConfig, saveGlobalConfig } = await import('../utils/config.js')
+  const authModule = await import('../utils/auth.js')
+  const secureStorageModule = await import('../utils/secureStorage/index.js')
   const { resetSettingsCache } = await import('../utils/settings/settingsCache.js')
+
+  let storedCredentials: Record<string, unknown> = {
+    claudeAiOauth: { accessToken: 'stale-oauth-token' },
+  }
+  const storageSpy = spyOn(secureStorageModule, 'getSecureStorage').mockReturnValue({
+    name: 'test-memory',
+    read: () => storedCredentials,
+    update: (data: Record<string, unknown>) => {
+      storedCredentials = data
+      return { success: true }
+    },
+    delete: () => {
+      storedCredentials = {}
+      return true
+    },
+  } as unknown as ReturnType<typeof secureStorageModule.getSecureStorage>)
+  const saveApiKeySpy = spyOn(authModule, 'saveApiKey').mockImplementation(async (key: string) => {
+    saveGlobalConfig(current => ({ ...current, primaryApiKey: key }))
+  })
 
   const root = mkdtempSync(join(tmpdir(), 'console-oauth-test-'))
   const configDir = join(root, 'config')
@@ -257,10 +285,12 @@ test('ConsoleOAuthFlow configures gateway key and Base URL, validates URLs, pres
       env?: Record<string, string>
     }
     expect(settings.env?.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:8787')
-    expect(getGlobalConfig().primaryApiKey || getAnthropicApiKeyWithSource().key).toBeTruthy()
+    expect(getGlobalConfig().primaryApiKey).toBe('gw.key_01:sec+v1/ab=')
+    expect(storedCredentials.claudeAiOauth).toBeUndefined()
   } finally {
     instance.unmount()
-    await removeApiKey().catch(() => {})
+    saveApiKeySpy.mockRestore()
+    storageSpy.mockRestore()
     for (const [k, v] of Object.entries(prior)) {
       if (v === undefined) delete process.env[k]
       else process.env[k] = v

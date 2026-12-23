@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 
 const projectDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const webDir = path.join(projectDir, 'web');
@@ -59,15 +60,22 @@ export async function buildWeb() {
     }
   }
   if (!assets['/index.html']) throw new Error('claude web: Vite produced no index.html');
-  fs.writeFileSync(path.join(distDir, 'assets.json'), JSON.stringify(assets));
-  return assets;
+  const rawJson = Buffer.from(JSON.stringify(assets), 'utf8');
+  const compressed = zlib.brotliCompressSync(rawJson, {
+    params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 9 },
+  });
+  const payload = JSON.stringify({ brotli: compressed.toString('base64') });
+  fs.writeFileSync(path.join(distDir, 'assets.json'), payload);
+  return { assets, compressedBytes: Buffer.byteLength(payload, 'utf8') };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const assets = await buildWeb();
+  const { assets, compressedBytes } = await buildWeb();
   const bytes = Object.values(assets).reduce(
     (sum, a) => sum + (a.text?.length ?? Math.floor((a.base64.length * 3) / 4)),
     0,
   );
-  console.log(`claude web: ${Object.keys(assets).length} files, ${(bytes / 1024).toFixed(0)} KiB -> web/dist/assets.json`);
+  console.log(
+    `claude web: ${Object.keys(assets).length} files, ${(bytes / 1024).toFixed(0)} KiB -> ${(compressedBytes / 1024).toFixed(0)} KiB in web/dist/assets.json`,
+  );
 }

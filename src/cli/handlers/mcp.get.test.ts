@@ -226,4 +226,71 @@ async function runChild(): Promise<void> {
     expect(local.enabledMcpjsonServers).toBeUndefined()
     expect(local.disabledMcpjsonServers).toBeUndefined()
   })
+
+  test('masks sensitive headers, credential values, and secret env vars as [REDACTED] while preserving non-secrets and unexpanded ${VAR}', async () => {
+    saveGlobalConfig(current => ({
+      ...current,
+      mcpServers: {
+        ...current.mcpServers,
+        httpSecrets: {
+          type: 'http',
+          url: 'https://mcp.example.com/v1',
+          headers: {
+            Authorization: 'Bearer super-secret-jwt-value',
+            'X-Api-Key': 'raw-key-123',
+            'X-Trace-Token': '${UNEXPANDED_TRACE_TOKEN}',
+            'X-Bearer-Placeholder': 'Bearer ${UNEXPANDED_BEARER}',
+            'X-Custom-Embedded': 'sk-ant-api03-1234567890abcdef1234567890',
+            Accept: 'application/json',
+          },
+        },
+        stdioSecrets: {
+          type: 'stdio',
+          command: 'node',
+          args: ['server.js'],
+          env: {
+            GITHUB_TOKEN: 'ghp_123456789012345678901234567890123456',
+            DATABASE_PASSWORD: 'hunter2password',
+            UNSET_SECRET: '${MY_RUNTIME_SECRET}',
+            PLAIN_WITH_CRED: 'AKIA1234567890ABCDEF',
+            NODE_ENV: 'production',
+          },
+        },
+      },
+    }))
+
+    const httpRes = await get('httpSecrets')
+    expect(httpRes.output).toContain('Authorization: [REDACTED]')
+    expect(httpRes.output).toContain('X-Api-Key: [REDACTED]')
+    expect(httpRes.output).toContain('X-Custom-Embedded: [REDACTED]')
+    expect(httpRes.output).toContain(
+      'X-Trace-Token: ${UNEXPANDED_TRACE_TOKEN}',
+    )
+    expect(httpRes.output).toContain(
+      'X-Bearer-Placeholder: Bearer ${UNEXPANDED_BEARER}',
+    )
+    expect(httpRes.output).toContain('Accept: application/json')
+    expect(httpRes.output).not.toContain('super-secret-jwt-value')
+    expect(httpRes.output).not.toContain('raw-key-123')
+    expect(httpRes.output).not.toContain('sk-ant-api03-')
+
+    const stdioRes = await get('stdioSecrets')
+    expect(stdioRes.output).toContain('GITHUB_TOKEN=[REDACTED]')
+    expect(stdioRes.output).toContain('DATABASE_PASSWORD=[REDACTED]')
+    expect(stdioRes.output).toContain('PLAIN_WITH_CRED=[REDACTED]')
+    expect(stdioRes.output).toContain('UNSET_SECRET=${MY_RUNTIME_SECRET}')
+    expect(stdioRes.output).toContain('NODE_ENV=production')
+    expect(stdioRes.output).not.toContain('hunter2password')
+    expect(stdioRes.output).not.toContain('AKIA1234567890ABCDEF')
+
+    const { redactMcpEnvValue, redactMcpHeaderValue } = await import(
+      '../../services/mcp/redact.js'
+    )
+    // Plugin stdio/ws servers mask all resolved env and ws header values
+    expect(redactMcpEnvValue('NODE_ENV', 'production', true)).toBe('[REDACTED]')
+    expect(redactMcpHeaderValue('X-Custom', 'hello', true)).toBe('[REDACTED]')
+    expect(redactMcpEnvValue('TOKEN', '${USER_TOKEN}', true)).toBe(
+      '${USER_TOKEN}',
+    )
+  })
 }

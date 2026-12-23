@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { tmpdir, totalmem } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { setOriginalCwd } from '../../bootstrap/state.js'
@@ -87,14 +87,15 @@ async function fixture(names = ['author']) {
   }
 }
 
+const defaultConcurrencyLimit = totalmem() <= 4 * 1024 * 1024 * 1024 ? 32 : 64
 for (const value of [undefined, '0', '-2', '1.5', '2agents', '2e1', '', '9'.repeat(400)]) {
-  test('default 20 spawns for invalid or missing limit ' + JSON.stringify(value), async () => {
+  test(`default ${defaultConcurrencyLimit} spawns for invalid or missing limit ` + JSON.stringify(value), async () => {
     if (value !== undefined) process.env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS = value
     const f = await fixture()
-    const result = await f.invoke('author', 21)
-    expect(result.results).toHaveLength(20)
-    expect(result.error).toBe('author: $.agent.spawn refused: 20 spawns are running at once')
-    expect(f.calls()).toBe(20)
+    const result = await f.invoke('author', defaultConcurrencyLimit + 1)
+    expect(result.results).toHaveLength(defaultConcurrencyLimit)
+    expect(result.error).toBe(`author: $.agent.spawn refused: ${defaultConcurrencyLimit} spawns are running at once`)
+    expect(f.calls()).toBe(defaultConcurrencyLimit)
   })
 }
 

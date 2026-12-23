@@ -2535,6 +2535,9 @@ export const AgentTool = buildTool({
   isConcurrencySafe() {
     return true
   },
+  deferUntilStreamComplete(input) {
+    return normalizeAgentType(input.subagent_type ?? '') === FORK_AGENT.agentType
+  },
   userFacingName,
   userFacingNameBackgroundColor,
   getActivityDescription(input) {

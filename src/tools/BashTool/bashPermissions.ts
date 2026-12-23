@@ -27,6 +27,7 @@ import {
   getCommandSubcommandPrefix,
   splitCommand_DEPRECATED,
 } from '../../utils/bash/commands.js'
+import { stripLiteralHeredocBodies } from '../../utils/bash/literalHeredoc.js'
 import { parseCommandRawForRemoval, type Node, PARSE_ABORTED } from '../../utils/bash/parser.js'
 import { tryParseShellCommand } from '../../utils/bash/shellQuote.js'
 import { getCwd } from '../../utils/cwd.js'
@@ -400,8 +401,9 @@ const SAFE_ENV_VARS = new Set([
   'RUST_BACKTRACE', // backtrace verbosity
   'RUST_LOG', // logging filter
 
-  // Node - environment name only (not NODE_OPTIONS!)
+  // Node - environment name & built-in env proxy toggle only (not NODE_OPTIONS!)
   'NODE_ENV',
+  'NODE_USE_ENV_PROXY',
 
   // Python - behavior flags only (not PYTHONPATH!)
   'PYTHONUNBUFFERED', // disable buffering
@@ -474,6 +476,12 @@ export function isSafeEnvAssignment(name: string, value: string): boolean {
     LOCALE_ENV_VARS.has(name) &&
     !LOCALE_VALUE_RE.test(value) &&
     !(name === 'LANG' && value === '')
+  ) {
+    return false
+  }
+  if (
+    name === 'NODE_USE_ENV_PROXY' &&
+    !/^(['"]?)[01]\1$/.test(value)
   ) {
     return false
   }
@@ -996,11 +1004,18 @@ function filterRulesByContentsMatchingInput(
                   return true
                 }
                 // Also match "xargs <prefix>" for bare xargs with no flags.
-                // This allows Bash(grep:*) to match "xargs grep pattern",
-                // and deny rules like Bash(rm:*) to block "xargs rm file".
-                // Natural word-boundary: "xargs -n1 grep" does NOT start with
-                // "xargs grep " so flagged xargs invocations are not matched.
-                if (rule.ruleBehavior === 'allow' && /^(?:\S*\/)?(?:rm|rmdir|unlink)(?: |$)/.test(bashRule.prefix)) {
+                // Official 2.1.347: allow rules such as `Bash(rm *)` or
+                // `Bash(sed *)` / `Bash(sed:*)` must NOT implicitly authorize
+                // `xargs rm` / `xargs sed`, because xargs feeds runtime stdin
+                // arguments that the allow rule did not validate. Only pure
+                // read-only utilities remain implicitly allowed behind bare
+                // xargs; deny and ask rules still match `xargs <prefix>`.
+                if (
+                  rule.ruleBehavior === 'allow' &&
+                  !/^(?:echo|printf|wc|grep|egrep|fgrep|rg|head|tail|cat|ls|stat|file|du|diff)(?: |$)/.test(
+                    bashRule.prefix,
+                  )
+                ) {
                   return false
                 }
                 const xargsPrefix = 'xargs ' + bashRule.prefix
@@ -1597,8 +1612,11 @@ function checkUnanalyzableCommand(
     toolPermissionContext,
   )
   if (exactMatchResult.behavior === 'deny') return exactMatchResult
+  const ruleScanCommand = stripLiteralHeredocBodies(input.command)
   const denyMatch = matchingRulesForInput(
-    input,
+    ruleScanCommand === input.command
+      ? input
+      : { ...input, command: ruleScanCommand },
     toolPermissionContext,
     'prefix',
   ).matchingDenyRules[0]
@@ -1645,8 +1663,11 @@ function checkEarlyExitDeny(
   if (exactMatchResult.behavior !== 'passthrough' && !allowedByOtherText) {
     return exactMatchResult
   }
+  const ruleScanCommand = stripLiteralHeredocBodies(input.command)
   const denyMatch = matchingRulesForInput(
-    input,
+    ruleScanCommand === input.command
+      ? input
+      : { ...input, command: ruleScanCommand },
     toolPermissionContext,
     'prefix',
   ).matchingDenyRules[0]
@@ -1982,19 +2003,26 @@ function checkRemovalPermission(
     }
     // A removal that needs no prompt still meets deny rules on each inner
     // command (loop bodies, substitutions), as the prompt path below does.
+    // Strip literal quoted/escaped heredoc bodies before scanning so prose
+    // inside long heredocs does not falsely match deny rules (official 2.1.349).
+    const strippedCommand = stripLiteralHeredocBodies(input.command)
+    const strippedInput =
+      strippedCommand === input.command
+        ? input
+        : { ...input, command: strippedCommand }
     const allowed = () =>
-      removal.behavior === 'ask' ? removal : checkInlineShellRemovalDeny(input, toolPermissionContext, root)
-    if (removal.behavior !== 'ask' && !/\b(?:rm|rmdir|unlink)\b/.test(input.command)) return allowed()
+      removal.behavior === 'ask' ? removal : checkInlineShellRemovalDeny(strippedInput, toolPermissionContext, root)
+    if (removal.behavior !== 'ask' && !/\b(?:rm|rmdir|unlink)\b/.test(strippedCommand)) return allowed()
     if (getDenyRules(toolPermissionContext).length === 0) return allowed()
 
-    const commands = [input.command]
+    const commands = [strippedCommand]
     const pathNodes: Node[] = []
     const pending = root && typeof root !== 'symbol' ? [root] : []
     while (pending.length) {
       const node = pending.pop()!
       if (node.type === 'function_definition') continue
       if (node.type === 'command' || node.type === 'declaration_command') {
-        commands.push(node.text)
+        commands.push(stripLiteralHeredocBodies(node.text))
         pathNodes.push(node)
       }
       pending.push(...node.children)
@@ -2011,7 +2039,7 @@ function checkRemovalPermission(
         decisionReason: { type: 'rule', rule },
       }
     }
-    const pathResult = checkPathConstraints(input, getCwd(), toolPermissionContext)
+    const pathResult = checkPathConstraints(strippedInput, getCwd(), toolPermissionContext)
     if (pathResult.behavior === 'deny') return pathResult
     // The legacy path parser can lose quoted backslashes. Reuse the existing
     // AST path checker for statically resolved commands, for deny results only.
@@ -2055,12 +2083,14 @@ function checkNestedCommandRule(
 ): PermissionResult | null {
   const rules = getRuleByContentsForTool(toolPermissionContext, BashTool, behavior)
   if (rules.size === 0) return null
-  const commands = [input.command]
+  const strippedTop = stripLiteralHeredocBodies(input.command)
+  const commands = [strippedTop]
   const pending = root && typeof root !== 'symbol' ? [root] : []
   while (pending.length) {
     const node = pending.pop()!
     if (node.type === 'command' || node.type === 'declaration_command') {
-      commands.push(node.text)
+      const strippedNodeText = stripLiteralHeredocBodies(node.text)
+      commands.push(strippedNodeText)
       const parsed = parseForSecurityFromAst(node.text, node)
       // Wrappers like sudo come before the program, so name every word by basename.
       for (const command of parsed.kind === 'simple' ? parsed.commands : []) {
@@ -2240,6 +2270,32 @@ export async function bashToolHasPermission(
   }
 }
 
+async function runPreAstRuleAndSafetyChecks(
+  input: z.infer<typeof BashTool.inputSchema>,
+  toolPermissionContext: ToolPermissionContext,
+  rawRoot: Node | null | typeof PARSE_ABORTED,
+  isPipeSegment: boolean,
+): Promise<PermissionResult | null> {
+  let ruleRoot = rawRoot
+  if (ruleRoot === null) {
+    const stripped = stripLiteralHeredocBodies(input.command)
+    if (stripped !== input.command) {
+      ruleRoot = await parseCommandRawForRemoval(stripped)
+    }
+  }
+  const strippedForPath =
+    rawRoot === null && ruleRoot !== null
+      ? { ...input, command: stripLiteralHeredocBodies(input.command) }
+      : input
+  return (
+    checkRemovalPermission(input, toolPermissionContext, ruleRoot, isPipeSegment) ??
+    checkNestedCommandRule(input, toolPermissionContext, ruleRoot, 'deny') ??
+    checkEarlyPathDeny(strippedForPath, toolPermissionContext, ruleRoot) ??
+    checkNestedCommandRule(input, toolPermissionContext, ruleRoot, 'ask') ??
+    checkUnanalyzableCommand(input, toolPermissionContext)
+  )
+}
+
 async function checkBashCommandPermission(
   input: z.infer<typeof BashTool.inputSchema>,
   context: ToolUseContext,
@@ -2267,12 +2323,12 @@ async function checkBashCommandPermission(
   // Removal protection runs before ordinary approval shortcuts in every build.
   // Inspect the original tree before the security walker rewrites command text.
   const rawRoot = await parseCommandRawForRemoval(input.command)
-  const removalPermission =
-    checkRemovalPermission(input, appState.toolPermissionContext, rawRoot, isPipeSegment) ??
-    checkNestedCommandRule(input, appState.toolPermissionContext, rawRoot, 'deny') ??
-    checkEarlyPathDeny(input, appState.toolPermissionContext, rawRoot) ??
-    checkNestedCommandRule(input, appState.toolPermissionContext, rawRoot, 'ask') ??
-    checkUnanalyzableCommand(input, appState.toolPermissionContext)
+  const removalPermission = await runPreAstRuleAndSafetyChecks(
+    input,
+    appState.toolPermissionContext,
+    rawRoot,
+    isPipeSegment,
+  )
   if (removalPermission) return removalPermission
   let astRoot = !injectionCheckDisabled &&
     (feature('TREE_SITTER_BASH') || (feature('TREE_SITTER_BASH_SHADOW') && shadowEnabled))

@@ -131,3 +131,4 @@ CLAUDE_CODE_USE_GEMINI=1 \
 | 多模态 | 支持用户消息与工具返回值（`functionResponse.parts`）中的 base64 图片与 PDF |
 | `/status` | 显示 `API provider: Google Gemini` 与当前生效的 `Gemini base URL` |
 | Web / Desktop | 在 `claude web` 与 Electron 桌面应用的账号菜单与登录门禁中提供 **Gemini API key** 选项，可保存/切换 `GEMINI_API_KEY` 与 `GEMINI_BASE_URL`（同步写入 `~/.gemini/auth.json`），右侧 Status 显示 `Google Gemini`，跨 provider 切换自动隔离模型选项 |
+| SSH Remote | 支持 `CLAUDE_CODE_USE_GEMINI=1 claude ssh <host>`：远端通过 `-R` Unix socket（`CLAUDE_CODE_GEMINI_UNIX_SOCKET`）经本机认证代理转发 `:streamGenerateContent`、`:countTokens` 与 `/cachedContents`，`GEMINI_API_KEY` 与 `GEMINI_BASE_URL` 仅留在本机，不复制到远端 |

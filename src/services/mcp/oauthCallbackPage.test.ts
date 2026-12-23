@@ -4,7 +4,6 @@ import {
   mcpOAuthCallbackResponse,
   renderCallbackPage,
   renderPixelgram,
-  xaaIdpCallbackResponse,
 } from './oauthCallbackPage.js'
 import { BROKEN_LINK, CHECKMARK } from './oauthCallbackPixelFrames.js'
 
@@ -125,57 +124,5 @@ describe('mcpOAuthCallbackResponse', () => {
     const outcome = mcpOAuthCallbackResponse('/callback', { state: 's' }, 's', REDIRECT)
     expect(outcome.status).toBe(404)
     expect(outcome.type).toBe('not_found')
-  })
-})
-
-describe('xaaIdpCallbackResponse', () => {
-  test('other paths get an empty 404', () => {
-    const outcome = xaaIdpCallbackResponse('/', {}, 's')
-    expect(outcome).toEqual({ type: 'not_found', status: 404, html: '' })
-  })
-
-  test('provider error is checked before state and is a 400', () => {
-    const outcome = xaaIdpCallbackResponse(
-      '/callback',
-      { error: 'temporarily_unavailable', errorDescription: 'try later', state: 'wrong' },
-      'expected',
-    )
-    expect(outcome.status).toBe(400)
-    expect(outcome.type).toBe('provider_error')
-    if (outcome.type === 'provider_error') {
-      expect(outcome.message).toBe('XAA IdP: temporarily_unavailable — try later')
-      expect(outcome.html).toContain('<h1>Sign-in failed</h1>')
-      expect(outcome.html).toContain('temporarily_unavailable: try later')
-    }
-  })
-
-  test('state mismatch is a 400 page', () => {
-    const outcome = xaaIdpCallbackResponse('/callback', { state: 'wrong' }, 'expected')
-    expect(outcome.status).toBe(400)
-    if (outcome.type === 'state_mismatch') {
-      expect(outcome.html).toContain('State mismatch. Close this tab and try again.')
-    } else {
-      throw new Error(`unexpected ${outcome.type}`)
-    }
-  })
-
-  test('missing code is a 400 page', () => {
-    const outcome = xaaIdpCallbackResponse('/callback', { state: 's' }, 's')
-    expect(outcome.status).toBe(400)
-    expect(outcome.type).toBe('missing_code')
-    if (outcome.type === 'missing_code') {
-      expect(outcome.html).toContain('No authorization code received.')
-    }
-  })
-
-  test('success is a 200 page that closes the tab', () => {
-    const outcome = xaaIdpCallbackResponse('/callback', { code: 'c', state: 's' }, 's')
-    expect(outcome.status).toBe(200)
-    if (outcome.type === 'code') {
-      expect(outcome.html).toContain('<h1>Sign-in complete</h1>')
-      expect(outcome.html).toContain('window.close()')
-    } else {
-      throw new Error(`unexpected ${outcome.type}`)
-    }
   })
 })

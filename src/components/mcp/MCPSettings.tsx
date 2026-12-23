@@ -6,6 +6,7 @@ import {
 } from '../../services/apps/types.js'
 import { isHostOwnedCodexAppsConfig } from '../../services/apps/trust.js'
 import { ClaudeAuthProvider } from '../../services/mcp/auth.js'
+import { getUnapprovedProjectMcpServers } from '../../services/mcp/config.js'
 import type {
   McpClaudeAIProxyServerConfig,
   McpHTTPServerConfig,
@@ -32,6 +33,7 @@ import type {
   ServerInfo,
   SSEServerInfo,
   StdioServerInfo,
+  UnapprovedProjectServerInfo,
 } from './types.js'
 
 type Props = {
@@ -63,6 +65,25 @@ export function MCPSettings({ onComplete }: Props): React.ReactNode {
         .sort((a, b) => a.name.localeCompare(b.name)),
     [mcpClients],
   )
+
+  const unapprovedProjectServers = useMemo<UnapprovedProjectServerInfo[]>(() => {
+    const activeNames = new Set(filteredClients.map(client => client.name))
+    return getUnapprovedProjectMcpServers(activeNames).map(
+      ({ name, config, approvalStatus }) => ({
+        name,
+        scope: 'project' as const,
+        approvalStatus,
+        transport:
+          config.type === 'sse' || config.type === 'http' || config.type === 'ws'
+            ? config.type
+            : 'stdio',
+        ...('command' in config
+          ? { command: config.command, args: config.args }
+          : {}),
+        ...('url' in config ? { url: config.url } : {}),
+      }),
+    )
+  }, [filteredClients])
 
   React.useEffect(() => {
     let cancelled = false
@@ -160,8 +181,12 @@ export function MCPSettings({ onComplete }: Props): React.ReactNode {
       return
     }
 
-    // Only show "no servers" message if no regular servers AND no agent servers
-    if (servers.length === 0 && agentMcpServers.length === 0) {
+    // Only show "no servers" message if no regular, agent, or unapproved .mcp.json servers exist
+    if (
+      servers.length === 0 &&
+      agentMcpServers.length === 0 &&
+      unapprovedProjectServers.length === 0
+    ) {
       onComplete(
         'No MCP servers configured. Run `claude doctor` if this is unexpected — it lists MCP config files that failed validation. Otherwise, run `claude mcp --help` or visit https://code.claude.com/docs/en/mcp to learn more.',
       )
@@ -170,6 +195,7 @@ export function MCPSettings({ onComplete }: Props): React.ReactNode {
     servers.length,
     filteredClients.length,
     agentMcpServers.length,
+    unapprovedProjectServers.length,
     onComplete,
   ])
 
@@ -179,6 +205,7 @@ export function MCPSettings({ onComplete }: Props): React.ReactNode {
         <MCPListPanel
           servers={servers}
           agentServers={agentMcpServers}
+          unapprovedProjectServers={unapprovedProjectServers}
           onSelectServer={server =>
             setViewState({ type: 'server-menu', server })
           }

@@ -65,16 +65,34 @@ export function createModInterfaceBridge<T extends HostFunction>(call: T, operat
 }
 const streamBridges = new WeakMap<HostFunction, 'invocation' | 'environment'>()
 const timerWaits = new WeakSet<HostFunction>()
-const modelMethods = new WeakMap<HostFunction, 'complete' | 'fork' | 'classify'>()
-export function createModModelBridge<T extends HostFunction>(call: T, method: 'complete' | 'fork' | 'classify'): T {
+const modelMethods = new WeakMap<HostFunction, 'complete' | 'stream' | 'fork' | 'classify'>()
+export function createModModelBridge<T extends HostFunction>(call: T, method: 'complete' | 'stream' | 'fork' | 'classify'): T {
   modelMethods.set(call, method)
   return call
 }
+const httpStreamBridges = new WeakSet<HostFunction>()
+export function createModHttpStreamBridge<T extends HostFunction>(call: T): T {
+  httpStreamBridges.add(call)
+  return call
+}
+const waitUntilBridges = new WeakSet<HostFunction>()
+export function createModWaitUntilBridge<T extends HostFunction>(call: T): T {
+  waitUntilBridges.add(call)
+  return call
+}
 // Capabilities whose second argument may carry `{ signal }`, which the Worker cannot send.
-const signalOptions = new WeakMap<HostFunction, 'agent.call'>()
-export function createModSignalOptionBridge<T extends HostFunction>(call: T, operation: 'agent.call'): T {
+const signalOptions = new WeakMap<HostFunction, string>()
+export function createModSignalOptionBridge<T extends HostFunction>(call: T, operation: string): T {
   signalOptions.set(call, operation)
   return call
+}
+const remoteStreamFunctions = new WeakSet<object>()
+export function isModRemoteStreamFunction(value: unknown): boolean {
+  return (typeof value === 'object' || typeof value === 'function') && value !== null && remoteStreamFunctions.has(value)
+}
+const customCallSignals = new AsyncLocalStorage<AbortSignal | undefined>()
+export function withModCustomCallSignal<T>(signal: AbortSignal | undefined, run: () => T): T {
+  return customCallSignals.run(signal, run)
 }
 export function createModStreamBridge<T extends HostFunction>(call: T, lifetime: 'invocation' | 'environment' = 'invocation'): T {
   streamBridges.set(call, lifetime)
@@ -91,6 +109,8 @@ type ClientInstance = {
 }
 type EnvironmentState = {
   declaration: ModDeclaration
+  registrations: RemoteRegistration
+  onRegistrationChange?: () => void
   clients: Map<number, ClientInstance>
   retiringClients: Map<number, ClientInstance>
   handles: WeakMap<object, number>
@@ -104,6 +124,7 @@ type EnvironmentState = {
 export type ModEnvironment = {
   id: number
   registrations: NonNullable<RemoteRegistration>
+  onRegistrationChange?: () => void
   invoke(handle: number, args: unknown[], next?: ModContinuation, drawing?: number): Promise<unknown>
   invokeStream(handle: number, args: unknown[], next: ModStreamNext): ModHookStream
   invokeDrawing(drawing: number, handle: number, args: unknown[]): Promise<unknown>
@@ -150,7 +171,7 @@ export function createModEnvironmentHost({
   const contexts = new Map<number, ReturnType<typeof AsyncLocalStorage.snapshot>>()
   const callerScopes = new AsyncLocalStorage<{ environment: number; callers: readonly number[]; operation: string } | undefined>()
   const servedCalls = new Map<number, { callee: number; callers: readonly number[] }>()
-  const hostStreams = new Map<number, { environment: number; invocation: number; iterator: AsyncGenerator<unknown, unknown>; continuation: boolean; lifetime: 'invocation' | 'environment' }>()
+  const hostStreams = new Map<number, { environment: number; invocation: number; iterator: AsyncGenerator<unknown, unknown>; continuation: boolean; lifetime: 'invocation' | 'environment'; releaseSignal?: () => void }>()
   const invocationErrors = new Map<number, Map<number, unknown>>()
   const unloading = new Map<number, Promise<void>>()
   let nextRequest = 0, nextFunction = 0, nextEnvironment = 0, nextEngine = 0
@@ -222,6 +243,7 @@ export function createModEnvironmentHost({
       if (stream.environment !== environment || invocation !== undefined && (stream.invocation !== invocation || stream.lifetime === 'environment')) continue
       hostStreams.delete(id)
       functions.delete(id)
+      stream.releaseSignal?.()
       // A failed streaming hook leaves its continuation for dispatch to resume.
       if (invocation !== undefined && stream.continuation) continue
       try { void stream.iterator.return(undefined).catch(error => report(error, environment)) }
@@ -340,7 +362,7 @@ export function createModEnvironmentHost({
       const stateMethod = stateMethods.get(value as HostFunction)
       const modelMethod = modelMethods.get(value as HostFunction)
       const signalOption = signalOptions.get(value as HostFunction)
-      return { type: 'host-function', id: hostHandle(environment, value as HostFunction), ...(mutableResults.has(value as HostFunction) ? {mutableResult:true} : {}), ...(storeMethod === undefined ? {} : { storeMethod }), ...(stateMethod === undefined ? {} : { stateMethod }), ...(streamBridges.has(value as HostFunction) ? { stream: true } : {}), ...(streamBridges.get(value as HostFunction) === 'environment' ? {streamLifetime:'environment' as const} : {}), ...(modelMethod ? {modelMethod} : {}), ...(signalOption ? {signalOption} : {}), ...(wasmBridges.has(value as HostFunction) ? {wasmMethod:'compile' as const} : {}) }
+      return { type: 'host-function', id: hostHandle(environment, value as HostFunction), ...(mutableResults.has(value as HostFunction) ? {mutableResult:true} : {}), ...(storeMethod === undefined ? {} : { storeMethod }), ...(stateMethod === undefined ? {} : { stateMethod }), ...(streamBridges.has(value as HostFunction) ? { stream: true } : {}), ...(streamBridges.get(value as HostFunction) === 'environment' ? {streamLifetime:'environment' as const} : {}), ...(modelMethod ? {modelMethod} : {}), ...(httpStreamBridges.has(value as HostFunction) ? {httpStream:true as const} : {}), ...(waitUntilBridges.has(value as HostFunction) ? {waitUntil:true as const} : {}), ...(signalOption ? {signalOption} : {}), ...(wasmBridges.has(value as HostFunction) ? {wasmMethod:'compile' as const} : {}) }
     }
     if (seen.has(value) || seen.size > 100) throw new Error('Unsupported module value')
     const ui = uiBridges.get(value)
@@ -410,15 +432,23 @@ export function createModEnvironmentHost({
       case 'array': return value.values.map(item => decode(environment, item))
       case 'object': return Object.fromEntries(value.entries.map(([key, item]) => [key, decode(environment, item)]))
       case 'function': {
-        let fn = state.remote.get(value.id)
+        const fnId = value.id
+        let fn = state.remote.get(fnId)
         if (!fn) {
+          const isStreamFn = value.stream === true
+          const takesSignal = value.takesSignal === true
           fn = (...args: unknown[]) => {
             const caller = callerScopes.getStore()
-            return invoke(environment, value.id, args, undefined, undefined, undefined, false,
-              caller ? [...caller.callers, caller.environment] : undefined, caller?.operation)
+            const callers = caller ? [...caller.callers, caller.environment] : undefined
+            const callAbortSignal = customCallSignals.getStore()
+            if (isStreamFn) {
+              return invokeCustomStream(environment, fnId, args, callers, caller?.operation, takesSignal, callAbortSignal)
+            }
+            return invoke(environment, fnId, args, undefined, undefined, undefined, false, callers, caller?.operation, takesSignal, callAbortSignal)
           }
-          state.remote.set(value.id, fn)
-          remoteFunctions.set(fn, { owner: state, id: value.id })
+          if (isStreamFn) remoteStreamFunctions.add(fn)
+          state.remote.set(fnId, fn)
+          remoteFunctions.set(fn, { owner: state, id: fnId })
         }
         return fn
       }
@@ -596,6 +626,29 @@ export function createModEnvironmentHost({
       if (environments.has(message.environment)) report(new Error(message.error), message.environment)
       return
     }
+    if (message.type === 'dynamic-register') {
+      const state = environments.get(message.environment)
+      if (!state) return
+      try {
+        const reg = message.registration
+        if (!state.declaration.events.includes(reg.event)) throw new Error('Actual module registration is absent from scan')
+        state.registrations.push({
+          ...reg,
+          matcher: reg.matcher === undefined ? undefined : normalizeModMatcher(decode(message.environment, reg.matcher)) as ModRegistration['matcher'],
+        })
+        state.onRegistrationChange?.()
+      } catch (error) { report(error, message.environment) }
+      return
+    }
+    if (message.type === 'dynamic-register-catch') {
+      const state = environments.get(message.environment)
+      const target = state?.registrations.find(reg => reg.id === message.id)
+      if (target) {
+        target.hasCatch = true
+        target.catchId = message.catchId
+      }
+      return
+    }
     if (message.type === 'result') {
       const pending = requests.get(message.id)
       if (!pending) return
@@ -647,9 +700,23 @@ export function createModEnvironmentHost({
       if (fn?.environment !== message.environment || typeof fn.call !== 'function') throw new Error('Unknown or unloaded module capability')
       if (fn.invocation !== undefined && (fn.invocation !== message.invocation || !contexts.has(fn.invocation))) throw new Error('Module invocation already settled')
       const args = message.args.map(value => decode(message.environment, value))
-      const signalOption = modelMethods.get(fn.call) === 'complete' ? 'model.complete' : signalOptions.get(fn.call)
+      const modelMethodTag = modelMethods.get(fn.call)
+      const isHttpStream = httpStreamBridges.has(fn.call)
+      const signalOption = modelMethodTag === 'complete'
+        ? 'model.complete'
+        : modelMethodTag === 'stream'
+          ? 'model.stream'
+          : isHttpStream
+            ? 'http.stream'
+            : signalOptions.get(fn.call)
       if (signalOption) {
-        if (args.length !== 1) throw new TypeError(`${signalOption} requires one request`)
+        const isCustomNoun = !['model.complete', 'model.stream', 'http.stream', 'agent.call'].includes(signalOption)
+        if (isHttpStream) {
+          if (args.length < 1 || args.length > 3) throw new TypeError('http.stream requires (url, init?, options?)')
+        } else {
+          if (isCustomNoun ? args.length > 1 : args.length !== 1) throw new TypeError(`${signalOption} requires one request`)
+          if (isCustomNoun && args.length === 0) args.push(undefined)
+        }
         const state = stateFor(message.environment)
         const key = `${message.environment}:${message.call}`
         const cancellation = new AbortController()
@@ -658,7 +725,13 @@ export function createModEnvironmentHost({
         const revoke = () => { modelCalls.delete(key); cancellation.abort() }
         state.cleanups.add(revoke)
         releaseModelCall = () => { modelCalls.delete(key); state.cleanups.delete(revoke) }
-        args.push({signal:cancellation.signal})
+        if (isHttpStream) {
+          while (args.length < 3) args.push(undefined)
+          const existingOpts = args[2] && typeof args[2] === 'object' ? args[2] as Record<string, unknown> : {}
+          args[2] = { ...existingOpts, signal: cancellation.signal }
+        } else {
+          args.push({signal:cancellation.signal})
+        }
       }
       const context = contexts.get(message.invocation)
       if (streamBridges.get(fn.call) === 'invocation' && !context) throw new Error('Module invocation already settled')
@@ -675,6 +748,8 @@ export function createModEnvironmentHost({
         const lifetime = streamBridges.get(fn.call)!
         const iterator = value as AsyncGenerator<unknown, unknown>
         if (!iterator || isProxy(iterator) || typeof iterator.next !== 'function' || typeof iterator.return !== 'function' || typeof iterator.throw !== 'function') throw new Error('Streaming capability must return an async iterator')
+        const releaseStreamSignal = releaseModelCall
+        releaseModelCall = undefined
         const id = hostHandle(message.environment, async (method, input) => {
           const stream = hostStreams.get(id)
           if (!stream) throw new Error('Module stream already settled')
@@ -683,11 +758,11 @@ export function createModEnvironmentHost({
             const value = method === 'throw' && input && typeof input === 'object' && typeof (input as {message?: unknown}).message === 'string'
               ? Object.assign(new Error((input as {message:string}).message), {name:(input as {name?:string}).name ?? 'Error'}) : input
             const item = await iterator[method](value)
-            if (item.done) { hostStreams.delete(id); functions.delete(id) }
+            if (item.done) { hostStreams.delete(id); functions.delete(id); releaseStreamSignal?.() }
             return item
-          } catch (error) { hostStreams.delete(id); functions.delete(id); throw error }
+          } catch (error) { hostStreams.delete(id); functions.delete(id); releaseStreamSignal?.(); throw error }
         }, lifetime === 'environment' ? undefined : message.invocation)
-        hostStreams.set(id, {environment:message.environment, invocation:message.invocation, iterator, continuation:fn.invocation !== undefined, lifetime})
+        hostStreams.set(id, {environment:message.environment, invocation:message.invocation, iterator, continuation:fn.invocation !== undefined, lifetime, releaseSignal:releaseStreamSignal})
         response.value = {type:'host-stream', id, ...(lifetime === 'environment' ? {streamLifetime:'environment'} : {})}
       } else response.value = encode(message.environment, isPromise(value) && !isProxy(value) ? await value : value)
     } catch (error) {
@@ -718,7 +793,7 @@ export function createModEnvironmentHost({
   // Bun's Web Worker exit event is named close (node:worker_threads calls it exit).
   worker.addEventListener('close', () => fail(new Error('Mods Worker exited'), true, faultFor('exit')))
 
-  async function invoke(environment: number, handle: number, args: unknown[], next?: ModContinuation, drawing?: number, callbackDrawing?: number, streaming = false, callers?: readonly number[], operation?: string) {
+  async function invoke(environment: number, handle: number, args: unknown[], next?: ModContinuation, drawing?: number, callbackDrawing?: number, streaming = false, callers?: readonly number[], operation?: string, takesSignal = false, callAbortSignal?: AbortSignal) {
     const state = stateFor(environment)
     const id = ++nextRequest
     contexts.set(id, AsyncLocalStorage.snapshot())
@@ -727,22 +802,50 @@ export function createModEnvironmentHost({
     let unsubscribeTrace: (() => void) | undefined
     let overrun: ReturnType<typeof setTimeout> | undefined
     let retained = false
+    const notifyCustomSignalAbort = (reason?: unknown) => {
+      if (!takesSignal || dead || !environments.has(environment)) return
+      const message = typeof reason === 'string' ? reason : errorMessage(reason, 'Module invocation aborted')
+      const name = reason instanceof Error ? reason.name : 'AbortError'
+      try { worker.postMessage({ type: 'abort', environment, invocation: id, reason: { name, message } } satisfies ModWorkerRequest) } catch { /* worker closed */ }
+    }
     const servingTimeout = callers === undefined ? undefined : setTimeout(() => {
       servedCalls.delete(id)
       if (operation === undefined) return
+      const timeoutError = new Error(`$.${operation}: ${state.declaration.name} did not answer within 10000ms`)
+      notifyCustomSignalAbort(timeoutError)
       const pending = requests.get(id)
       if (!pending) return
       // Settle the host's public call only: the guest may finish and reply later.
       requests.delete(id)
       changed()
       if (requests.size === 0) stopHeartbeat()
-      pending.reject(new Error(`$.${operation}: ${state.declaration.name} did not answer within 10000ms`))
+      pending.reject(timeoutError)
     }, 10000)
     servingTimeout?.unref?.()
     if (callers !== undefined) servedCalls.set(id, { callee: environment, callers })
     const streamAbort = new AbortController()
     const pulls = new Set<number>()
     const unloaded = () => streamAbort.abort(new Error('Module environment unloaded'))
+    const onCallAbort = () => {
+      if (takesSignal) notifyCustomSignalAbort(callAbortSignal?.reason)
+      else if (streaming) cancel()
+      if (takesSignal && streaming && retained) {
+        overrun ??= setTimeout(() => {
+          const error = new Error('Mods Worker did not settle an aborted invocation')
+          for (const pull of pulls) {
+            const pending = requests.get(pull)
+            if (!pending) continue
+            rememberSettlement(pull, pending)
+            requests.delete(pull)
+            pending.reject(error)
+          }
+          pulls.clear()
+          if (requests.size === 0) stopHeartbeat()
+          cleanup()
+        }, 5000)
+        overrun.unref?.()
+      }
+    }
     const cleanup = () => {
       retained = false
       clearTimeout(servingTimeout)
@@ -754,6 +857,7 @@ export function createModEnvironmentHost({
       invocationErrors.delete(id)
       state.cleanups.delete(unloaded)
       next?.signal.removeEventListener('abort', cancel)
+      callAbortSignal?.removeEventListener('abort', onCallAbort)
       if (overrun) clearTimeout(overrun)
       releaseHostStreams(environment, id)
       if (call !== undefined) functions.delete(call)
@@ -761,7 +865,8 @@ export function createModEnvironmentHost({
     }
     const cancel = () => {
       if (dead || !environments.has(environment)) return
-      worker.postMessage({ type: 'abort', environment, invocation: id, ...(streaming && next && canSettleModStreamAfterAbort(next) ? {cooperative:true as const} : {}), ...(next ? {reason:{name:['turn.step','process.spawn','model.complete','model.classify','model.fork','ui.render'].includes(next.event) ? 'HooksError' : 'AbortError',message:typeof next.signal.reason === 'string' ? next.signal.reason : errorMessage(next.signal.reason, 'Module invocation aborted')}} : {}) } satisfies ModWorkerRequest)
+      const activeSignal = next?.signal ?? callAbortSignal
+      worker.postMessage({ type: 'abort', environment, invocation: id, ...(streaming && next && canSettleModStreamAfterAbort(next) ? {cooperative:true as const} : {}), ...(activeSignal ? {reason:{name:next && ['turn.step','process.spawn','model.complete','model.classify','model.fork','ui.render'].includes(next.event) ? 'HooksError' : 'AbortError',message:typeof activeSignal.reason === 'string' ? activeSignal.reason : errorMessage(activeSignal.reason, 'Module invocation aborted')}} : {}) } satisfies ModWorkerRequest)
       if (streaming && retained) {
         // The opening RPC is already settled; the watchdog must cover the
         // retained stream's pulls as well, including a guest-only pending wait.
@@ -793,7 +898,7 @@ export function createModEnvironmentHost({
       }, 5000)
       overrun.unref?.()
       if (streaming && (!next || !canSettleModStreamAfterAbort(next)))
-        streamAbort.abort(next?.signal.reason ?? new Error('Module invocation aborted'))
+        streamAbort.abort(activeSignal?.reason ?? new Error('Module invocation aborted'))
     }
     try {
       const argsWire = args.map((value, index) => {
@@ -818,19 +923,21 @@ export function createModEnvironmentHost({
           }
           return next.to(input as ModInput, tier as Parameters<ModNext['to']>[1])
         }, id)
-        if (next.event === 'turn.step' || next.event === 'process.spawn') {
+        if (streaming || next.event === 'turn.step' || next.event === 'process.spawn') {
           createModStreamBridge(functions.get(call)!.call)
           createModStreamBridge(functions.get(to)!.call)
         }
       }
       const message: WithoutId<Extract<ModWorkerRequest, { type: 'invoke' }>> = {
         type: 'invoke', environment, handle, args: argsWire, drawing, callbackDrawing, stream: streaming,
+        ...(takesSignal ? { callSignal: true as const } : {}),
         ...(callers === undefined ? {} : { callers: [...callers] }),
         ...(next && call !== undefined && to !== undefined ? {
           next: { call, to, event: next.event, origin: encode(environment, next.origin), trace: encode(environment, next.trace), budget: getModBudgetClock(next), ...(next.error ? { error: encode(environment, next.error), called: next.called } : {}) },
         } : {}),
       }
       next?.signal.addEventListener('abort', cancel, { once: true })
+      callAbortSignal?.addEventListener('abort', onCallAbort, { once: true })
       const pending = request(message, id)
       if (next) unsubscribeTrace = subscribeModTrace(next, () => {
         if (dead || !environments.has(environment) || !frames.has(id)) return
@@ -839,6 +946,7 @@ export function createModEnvironmentHost({
         } catch (error) { report(error, environment) }
       })
       if (next?.signal.aborted) cancel()
+      if (callAbortSignal?.aborted) onCallAbort()
       const result = await pending
       if (streaming) {
         if (result.value?.type !== 'stream' || result.value.invocation !== id) throw new Error('Module did not return a stream')
@@ -849,6 +957,7 @@ export function createModEnvironmentHost({
           let pull: number | undefined
           try {
             stateFor(environment)
+            if (method === 'return' && takesSignal) notifyCustomSignalAbort(value instanceof Error ? value : 'Module stream closed before completion')
             const interrupted = method === 'return' ? pendingPull : undefined
             if (interrupted) {
               worker.postMessage({ type: 'abort', environment, invocation: id } satisfies ModWorkerRequest)
@@ -888,13 +997,24 @@ export function createModEnvironmentHost({
 
   function invokeStream(environment: number, handle: number, args: unknown[], next: ModStreamNext): ModHookStream {
     const opened = invoke(environment, handle, args, next, undefined, undefined, true) as Promise<ModHookStream>
-    const result = opened.then(stream => stream.result)
-    void result.catch(() => {})
+    let cachedResult: Promise<unknown> | undefined
     return {
       next: value => opened.then(stream => stream.next(value)),
       return: value => opened.then(stream => stream.return(value)),
       throw: error => opened.then(stream => stream.throw(error)),
-      result,
+      get result() { return cachedResult ??= opened.then(stream => stream.result) },
+      [Symbol.asyncIterator]() { return this },
+    } as ModHookStream
+  }
+
+  function invokeCustomStream(environment: number, handle: number, args: unknown[], callers?: readonly number[], operation?: string, takesSignal = false, callAbortSignal?: AbortSignal): ModHookStream {
+    const opened = invoke(environment, handle, args, undefined, undefined, undefined, true, callers, operation, takesSignal, callAbortSignal) as Promise<ModHookStream>
+    let cachedResult: Promise<unknown> | undefined
+    return {
+      next: value => opened.then(stream => stream.next(value)),
+      return: value => opened.then(stream => stream.return(value)),
+      throw: error => opened.then(stream => stream.throw(error)),
+      get result() { return cachedResult ??= opened.then(stream => stream.result) },
       [Symbol.asyncIterator]() { return this },
     } as ModHookStream
   }
@@ -986,7 +1106,8 @@ export function createModEnvironmentHost({
     async load(declaration: ModDeclaration): Promise<ModEnvironment> {
       if (dead || disposal) throw dead ?? new Error('Mods Worker disposed')
       const id = ++nextEnvironment
-      environments.set(id, { declaration: structuredClone(declaration), clients: new Map(), retiringClients: new Map(), handles: new WeakMap(), remote: new Map(), clocks: new WeakMap(), clockValues: new Map(), engines: new WeakMap(), cleanups: new Set() })
+      const state: EnvironmentState = { declaration: structuredClone(declaration), registrations: [], clients: new Map(), retiringClients: new Map(), handles: new WeakMap(), remote: new Map(), clocks: new WeakMap(), clockValues: new Map(), engines: new WeakMap(), cleanups: new Set() }
+      environments.set(id, state)
       const timeout = setTimeout(() => fail(new Error('Mods Worker module registration timed out')), 10000)
       timeout.unref?.()
       try {
@@ -998,9 +1119,12 @@ export function createModEnvironmentHost({
         for (const registration of registrations) {
           if (!declaration.events.includes(registration.event)) throw new Error('Actual module registration is absent from scan')
         }
+        state.registrations.push(...registrations)
         let disposal: Promise<void> | undefined
         return {
-          id, registrations,
+          id, registrations: state.registrations,
+          get onRegistrationChange() { return state.onRegistrationChange },
+          set onRegistrationChange(listener) { state.onRegistrationChange = listener },
           client: (input, onFault) => client(id, input, onFault),
           invoke: (handle, args, next, drawing) => invoke(id, handle, args, next, drawing),
           invokeStream: (handle, args, next) => invokeStream(id, handle, args, next),

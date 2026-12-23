@@ -11,7 +11,7 @@ import { useTerminalSize } from '../../hooks/useTerminalSize.js'
 import { useTurnDiffs } from '../../hooks/useTurnDiffs.js'
 import { useTasksV2 } from '../../hooks/useTasksV2.js'
 import { isTodoV2Enabled } from '../../utils/tasks.js'
-import { Box, Text, useStdin } from '../../ink.js'
+import { Box, Text, useInput, useStdin } from '../../ink.js'
 import ScrollBox, {
   type ScrollBoxHandle,
 } from '../../ink/components/ScrollBox.js'
@@ -220,7 +220,7 @@ export function DiffView({
     listRef.current?.scrollTo(0)
     bodyRef.current?.scrollTo(0)
     setDetail(false)
-  }, [state.source, state.mode])
+  }, [state.source, state.mode, state.activeRepoIndex])
   const selectedPath = selected?.path
   useEffect(() => {
     if (!selectedPath) return
@@ -380,6 +380,15 @@ export function DiffView({
       },
     },
     { context: 'Scroll', isActive: keyboardEnabled, capture: true },
+  )
+  const repos = state.repos ?? []
+  useInput(
+    (_input, key) => {
+      if (key.tab) {
+        void controller.cycleRepo(key.shift ? -1 : 1)
+      }
+    },
+    { isActive: keyboardEnabled && repos.length > 1 },
   )
 
   const bodies = useMemo(() => {
@@ -577,6 +586,27 @@ export function DiffView({
           <Text dimColor wrap="truncate-end">
             {baseLine}
           </Text>
+        </Box>
+      )}
+      {repos.length > 1 && (
+        <Box flexShrink={0}>
+          <Text dimColor>Repo: </Text>
+          {repos.map((repo, idx) => (
+            <React.Fragment key={`${repo.path}:${idx}`}>
+              {idx > 0 && <Text dimColor> · </Text>}
+              <Box
+                flexShrink={0}
+                onClick={() => void controller.selectRepo(idx)}
+              >
+                <Text
+                  bold={idx === state.activeRepoIndex}
+                  dimColor={idx !== state.activeRepoIndex}
+                >
+                  {diffDisplayText(repo.label)}
+                </Text>
+              </Box>
+            </React.Fragment>
+          ))}
         </Box>
       )}
       {(!compact || sources.length > 1) && (

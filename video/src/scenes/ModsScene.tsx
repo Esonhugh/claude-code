@@ -90,7 +90,7 @@ const EcosystemShowcase: React.FC = () => {
           </div>
           <div style={{ marginTop: 10, fontSize: 25, color: theme.text }}>一行配置对齐最新客户端协议号，免等重编译</div>
           <div style={{ marginTop: 18, padding: "14px 18px", borderRadius: 12, backgroundColor: "rgba(12,11,10,0.85)", fontFamily: theme.mono, fontSize: 20 }}>
-            <div style={{ color: theme.purple }}>ClaudeOAuthClientVersion: "2.1.327"</div>
+            <div style={{ color: theme.purple }}>ClaudeOAuthClientVersion: "2.1.352"</div>
             <div style={{ marginTop: 6, color: theme.muted }}>CodexVersion: "0.170.0"</div>
           </div>
         </Interactive.Div>

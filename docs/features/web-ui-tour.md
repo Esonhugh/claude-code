@@ -50,9 +50,12 @@ A walk through `claude web` in the order of a real session, one screenshot per s
 
 ![回退](images/web-tour-rewind.png)
 
-**第 5 步：Status 页签。** 右侧 Status 顶部是状态、模型、权限模式和上下文；这里上下文用到 64%，旁边直接给出“立即 /compact”。下面的分段可以折叠，图里展开了“会话”（完整 ID 和 `uds:` 消息地址，都能一键复制）和“环境”（版本、账号、同目录里正在运行的其他会话、API Base URL、MCP、记忆、沙箱、Hooks）。
+**第 5 步：Status 页签与可视化上下文分析。** 右侧 Status 顶部是状态、模型、权限模式和上下文；上下文进度条下方常驻“可视化分析占用”按钮（用到 60% 时与“立即 /compact”并排显示，顶栏上下文气泡里也一样）。下面的分段可以折叠，图里展开了“会话”（完整 ID 和 `uds:` 消息地址，都能一键复制）和“环境”（版本、账号、同目录里正在运行的其他会话、API Base URL、MCP、记忆、沙箱、Hooks）。点击“可视化分析占用”或直接输入 `/context` 会切到右侧“上下文”页签，再点右上角 `⤢` 可展开双栏宽屏仪表盘，查看 Token 环形构成、缓存命中分项、逐轮演进柱状图、工具 Token 占用排行以及可搜索过滤的上下文浏览器逐项下钻。
 
 ![Status 页签](images/web-tour-status-env.png)
+
+![双栏宽屏上下文分析仪表盘（浅色）](images/web-ui-context-dashboard-light.png#gh-light-mode-only)
+![双栏宽屏上下文分析仪表盘（深色）](images/web-ui-context-dashboard-dark.png#gh-dark-mode-only)
 
 **第 6 步：后台 agent。** 让 Claude 派一个后台 agent 整理 TODO 注释。对话里出现 Agent 卡片和“已交回报告”一行；右侧 Agents 页签点开这个 agent 看它的完整过程，底部输入框直接给它发消息，发出的消息立即显示成气泡，已结束的 agent 带着上下文恢复后回复。
 
@@ -110,6 +113,7 @@ A walk through `claude web` in the order of a real session, one screenshot per s
 | 回合进行中再说一句 | 直接 `Enter`（排队）；`Ctrl+Enter` 或“立刻发送”打断当前回合 |
 | 回到某条消息之前 | 用户消息上的“↶ 回退”，或回复下方的“回退” |
 | 立即压缩上下文 | Status 顶部的“立即 /compact”（上下文到 60% 时出现），或顶栏“上下文” |
+| 可视化查看是谁占用了上下文 | 顶栏“上下文”浮层或 Status 页签里的“可视化分析占用”，或输入框发送 `/context`（点 `⤢` 展开双栏宽屏仪表盘） |
 | 复制 session id 或消息地址 | Status → 会话，行尾的复制按钮 |
 | 给后台 agent 或任务发消息 | Agents 页签里点开它用底部输入框，或在任意输入框里 `@` 选它 |
 | 往终端里输入 | Terminals 页签，终端下面的输入框；`Ctrl+C` 按钮发中断 |

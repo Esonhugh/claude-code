@@ -88,7 +88,7 @@ test('author Registration is frozen and catch returns undefined while a thrown h
     expect(Object.isFrozen(registration)).toBe(true);
     const attach=registration.catch; await Promise.resolve();
     expect(attach((_$,e,next)=>{
-      expect(next.error).toEqual({kind:'throw',message:'recover this',budget:1000});
+      expect(next.error).toEqual({kind:'throw',message:'recover this',budget:15000});
       expect(Object.isFrozen(next.error)).toBe(true); expect(next.called).toBe(false);
       return {value:'recovered'};
     })).toBeUndefined();
@@ -178,7 +178,7 @@ test('a true author rejection still fails and carries observed engine diagnostic
 test('a real streaming catch continues yielded chunks and settles its generator result', async () => {
   await passes(`test('stream recover',async($,on)=>{
     on('turn.step',async function*(){yield {kind:'text',index:0,text:'before'};throw new Error('stream failed')}).catch(async function*(_$,e,next){
-      expect(next.error).toEqual({kind:'throw',message:'stream failed',budget:1000});expect(next.called).toBe(false);
+      expect(next.error).toEqual({kind:'throw',message:'stream failed',budget:15000});expect(next.called).toBe(false);
       expect(Object.isFrozen(next.error)).toBe(true);expect(Object.isFrozen(next)).toBe(true);
       yield {kind:'text',index:0,text:'recovered'};return {turnId:'turn',index:0,answer:'done',toolUses:[],stopReason:'end_turn',usage:null};
     });
@@ -203,13 +203,13 @@ test('an intentionally asserted engine rejection leaves an otherwise fulfilled a
   });`)
 }, 20000)
 test('an actual timed out host hook enters the catch grace with timeout metadata', async () => {
-  await passes(`test('timeout recovery',{timeoutMs:13000},async($,on)=>{
+  await passes(`test('timeout recovery',{timeoutMs:43000},async($,on)=>{
     on('env.get',()=>new Promise(()=>{})).catch((_$,e,next)=>{
-      expect(next.error).toEqual({kind:'timeout',budget:1000});expect(next.called).toBe(false);return {value:'timed recovery'};
+      expect(next.error).toEqual({kind:'timeout',budget:15000});expect(next.called).toBe(false);return {value:'timed recovery'};
     });
     expect(await $.env.get({name:'timeout'})).toEqual({value:'timed recovery'});
-  });`, 25000)
-}, 30000)
+  });`, 55000)
+}, 60000)
 
 test('stream catch undefined resumes the real lower generator instead of synthesizing an empty completion', async () => {
   await passes(`test('stream absent catch',async($,on)=>{

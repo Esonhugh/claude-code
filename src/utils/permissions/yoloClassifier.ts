@@ -1686,14 +1686,14 @@ function getClassifierModel(): string {
   const mainModel = getMainLoopModel()
   const byMainModel = config?.modelByMainModel?.[mainModel] ?? config?.modelByMainModel?.[getCanonicalName(mainModel)]
   if (byMainModel) return byMainModel
+  const envModel = vetAutoModeModelEnv(process.env.CLAUDE_CODE_AUTO_MODE_MODEL)
+  if (getAPIProvider() === 'openai' || getAPIProvider() === 'gemini') {
+    return envModel ?? mainModel
+  }
   if (config?.model) {
     return config.model
   }
-  const envModel = vetAutoModeModelEnv(process.env.CLAUDE_CODE_AUTO_MODE_MODEL)
   if (envModel) return envModel
-  if (getAPIProvider() === 'openai' || getAPIProvider() === 'gemini') {
-    return mainModel
-  }
   const sonnet5 = sonnet5ClassifierProbe === 'demoted' ? undefined : getDefaultSonnet5Classifier(mainModel)
   return sonnet5 ?? getFallbackClassifierModel(mainModel)
 }

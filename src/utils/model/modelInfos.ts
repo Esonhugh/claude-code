@@ -36,15 +36,15 @@ export function getModelInfos(): ModelInfo[] {
       resolvedModel,
       displayName: option.label,
       description: option.description,
+      supportsEffort: hasEffort,
       ...(hasEffort && {
-        supportsEffort: true,
         supportedEffortLevels: fromGateway
           ? GATEWAY_EFFORT_LEVELS
           : [...getSupportedEffortLevelsForModel(resolvedModel)],
       }),
       ...(hasAdaptiveThinking && { supportsAdaptiveThinking: true }),
       ...(hasFastMode && { supportsFastMode: true }),
-      ...(hasAutoMode && { supportsAutoMode: true }),
+      supportsAutoMode: hasAutoMode,
       // Off maps to adaptive thinking on these models.
       supportsThinkingOff:
         !requiresAlwaysOnAdaptiveThinking(resolvedModel) &&

@@ -37,6 +37,7 @@ async function loadMcpServersFromMcpb(
   plugin: LoadedPlugin,
   mcpbPath: string,
   errors: PluginError[],
+  options?: { preserveUserConfigPlaceholders?: boolean },
 ): Promise<Record<string, McpServerConfig> | null> {
   try {
     logForDebugging(`Loading MCP servers from MCPB: ${mcpbPath}`)
@@ -51,6 +52,9 @@ async function loadMcpServersFromMcpb(
       status => {
         logForDebugging(`MCPB [${plugin.name}]: ${status}`)
       },
+      undefined,
+      undefined,
+      options,
     )
 
     // Check if MCPB needs user configuration
@@ -133,6 +137,7 @@ async function loadMcpServersFromMcpb(
 export async function loadPluginMcpServers(
   plugin: LoadedPlugin,
   errors: PluginError[] = [],
+  options?: { preserveUserConfigPlaceholders?: boolean },
 ): Promise<Record<string, McpServerConfig> | undefined> {
   if (plugin.skipMcpDiscovery) {
     logForDebugging(`[SDK] skipping MCP discovery for launch plugin ${plugin.name}`)
@@ -162,6 +167,7 @@ export async function loadPluginMcpServers(
           plugin,
           mcpServersSpec,
           errors,
+          options,
         )
         if (mcpbServers) {
           servers = { ...servers, ...mcpbServers }
@@ -187,7 +193,7 @@ export async function loadPluginMcpServers(
             if (typeof spec === 'string') {
               // Check if it's an MCPB file
               if (isMcpbSource(spec)) {
-                return await loadMcpServersFromMcpb(plugin, spec, errors)
+                return await loadMcpServersFromMcpb(plugin, spec, errors, options)
               }
               // Path to JSON file
               return await loadMcpServersFromFile(plugin, spec, errors)
@@ -519,10 +525,10 @@ export function resolvePluginMcpEnvironment(
         stdioConfig.command = resolveValue(stdioConfig.command)
       }
 
-      // Resolve args
-      if (stdioConfig.args) {
-        stdioConfig.args = stdioConfig.args.map(arg => resolveValue(arg))
-      }
+      // Resolve args (default to [] for .mcpb/.dxt manifests omitting args)
+      stdioConfig.args = Array.isArray(stdioConfig.args)
+        ? stdioConfig.args.map(arg => resolveValue(arg))
+        : []
 
       // Resolve environment variables and add CLAUDE_PLUGIN_ROOT / CLAUDE_PLUGIN_DATA
       const resolvedEnv: Record<string, string> = {

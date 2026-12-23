@@ -136,6 +136,7 @@ import {
 import { isCodeModeEnabled, withoutCodeModeTools } from '../REPLTool/codeModeGate.js'
 import { type AgentDefinition, isBuiltInAgent } from './loadAgentsDir.js'
 import {
+  buildSubagentAlwaysAllowRules,
   capAgentPermissionMode,
   resolveDeclaredAgentPermissionMode,
   shouldBubbleAgentPermissionPrompts,
@@ -787,20 +788,22 @@ export async function* runAgent({
     // explicit permissions from the SDK consumer that should apply to all agents.
     // Only clear session-level rules from the parent to prevent unintended leakage.
     if (allowedTools !== undefined) {
+      const extraCommandRules =
+        spawnedByForkedSkill || preloadedSkillAllowedTools.length > 0
+          ? [
+              ...(spawnedByForkedSkill
+                ? state.toolPermissionContext.alwaysAllowRules.command ?? []
+                : []),
+              ...preloadedSkillAllowedTools,
+            ]
+          : undefined
       toolPermissionContext = {
         ...toolPermissionContext,
-        alwaysAllowRules: {
-          // Preserve SDK-level permissions from --allowedTools
-          cliArg: state.toolPermissionContext.alwaysAllowRules.cliArg,
-          // Use the provided allowedTools as session-level permissions
-          session: [...allowedTools],
-          ...((spawnedByForkedSkill || preloadedSkillAllowedTools.length > 0)
-            ? { command: [...new Set([
-                ...(spawnedByForkedSkill ? state.toolPermissionContext.alwaysAllowRules.command ?? [] : []),
-                ...preloadedSkillAllowedTools,
-              ])] }
-            : {}),
-        },
+        alwaysAllowRules: buildSubagentAlwaysAllowRules(
+          state.toolPermissionContext.alwaysAllowRules,
+          allowedTools,
+          extraCommandRules,
+        ),
       }
     } else if (preloadedSkillAllowedTools.length > 0) {
       toolPermissionContext = {
@@ -1535,7 +1538,6 @@ export async function* runAgent({
       mcpMod.killMonitorMcpTasksForAgent(
         agentId,
         toolUseContext.getAppState,
-        // @ts-ignore - recovered code
         rootSetAppState,
       )
     }

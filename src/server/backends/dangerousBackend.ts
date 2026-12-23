@@ -1,9 +1,17 @@
 import { type ChildProcess, spawn } from 'child_process'
 import { isInBundledMode } from '../../utils/bundledMode.js'
+import {
+  type CreateSSHSessionFn,
+  type SSHReadyInfo,
+  spawnSSHSessionBridge,
+} from '../../web/sshSessionBridge.js'
 
 export type SpawnSessionOptions = {
   sessionId: string
   cwd: string
+  /** SSH host alias or `user@host` when running via `claude ssh` (#1780). */
+  sshHost?: string
+  onSSHReady?: (info: SSHReadyInfo) => void
   permissionMode?: string
   model?: string
   /** `--effort` (low, medium, high, xhigh, max). */
@@ -46,6 +54,44 @@ export function withoutSettingsFlag(args: string[]): string[] {
  * control requests on stdout and wait for the `control_response` on stdin,
  * which the server relays to and from the connected client.
  */
+const DESKTOP_ENTRYPOINTS = new Set([
+  'claude-desktop',
+  'claude-desktop-3p',
+  'local-agent',
+  'local_agent',
+  'desktop',
+])
+
+export function resolveDangerousBackendChildEnv(
+  baseEnv: NodeJS.ProcessEnv,
+  options: {
+    desktop?: boolean
+    fileCheckpointing?: boolean
+    emitSessionState?: boolean
+    mcpAppsHost?: boolean
+  } = {},
+): NodeJS.ProcessEnv {
+  const env = { ...baseEnv }
+  const isDesktop =
+    options.desktop === true ||
+    env.CLAUDE_CODE_DESKTOP === '1' ||
+    env.CLAUDE_CODE_DESKTOP === 'true' ||
+    DESKTOP_ENTRYPOINTS.has(env.CLAUDE_CODE_ENTRYPOINT ?? '')
+  // Let the child classify itself as a headless (sdk-cli) entrypoint.
+  delete env.CLAUDE_CODE_ENTRYPOINT
+  if (isDesktop) env.CLAUDE_CODE_DESKTOP = '1'
+  if (options.fileCheckpointing) {
+    env.CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING = '1'
+  }
+  if (options.emitSessionState) {
+    env.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS = '1'
+  }
+  if (options.mcpAppsHost) {
+    env.CLAUDE_CODE_MCP_APPS_HOST = '1'
+  }
+  return env
+}
+
 export class DangerousBackend {
   constructor(
     private options: {
@@ -64,14 +110,20 @@ export class DangerousBackend {
       emitSessionState?: boolean
       /** The client renders MCP Apps, so the child offers MCP servers the UI extension. */
       mcpAppsHost?: boolean
+      /** Host is Claude Desktop (`claude web --stdio`), where MCP subscriptions have no 30m cutoff. */
+      desktop?: boolean
       /** More flags every session starts with (`claude web`'s plugin and settings flags). */
       sessionArgs?: string[]
+      /** Optional override for `createSSHSession` (tests). */
+      createSSHSessionFn?: CreateSSHSessionFn
     } = {},
   ) {}
 
   spawn({
     sessionId,
     cwd,
+    sshHost,
+    onSSHReady,
     permissionMode,
     model,
     effort,
@@ -83,15 +135,38 @@ export class DangerousBackend {
     env: extraEnv,
     settings,
   }: SpawnSessionOptions): ChildProcess {
+    if (sshHost) {
+      return spawnSSHSessionBridge({
+        sshHost,
+        sessionId,
+        ...(cwd ? { cwd } : {}),
+        localVersion: MACRO.VERSION,
+        permissionMode,
+        model,
+        effort,
+        autoCompactWindow,
+        resume,
+        channels,
+        systemPrompt,
+        appendSystemPrompt,
+        includePartialMessages: this.options.includePartialMessages,
+        includeHookEvents: this.options.includeHookEvents,
+        fileCheckpointing: this.options.fileCheckpointing,
+        emitSessionState: this.options.emitSessionState,
+        mcpAppsHost: this.options.mcpAppsHost,
+        sessionArgs: this.options.sessionArgs,
+        extraEnv,
+        createSessionFn: this.options.createSSHSessionFn,
+        onReady: onSSHReady,
+      })
+    }
     const [command, ...entry] = isInBundledMode()
       ? [process.execPath]
       : [process.execPath, process.argv[1]!]
-    const env = { ...process.env, ...extraEnv }
-    // Let the child classify itself as a headless (sdk-cli) entrypoint.
-    delete env.CLAUDE_CODE_ENTRYPOINT
-    if (this.options.fileCheckpointing) env.CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING = '1'
-    if (this.options.emitSessionState) env.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS = '1'
-    if (this.options.mcpAppsHost) env.CLAUDE_CODE_MCP_APPS_HOST = '1'
+    const env = resolveDangerousBackendChildEnv(
+      { ...process.env, ...extraEnv },
+      this.options,
+    )
     const child = spawn(
       command,
       [

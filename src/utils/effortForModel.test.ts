@@ -36,4 +36,7 @@ test('--effort and a flag-settings effortLevel hold across the switch', () => {
   flag = null
   getStartupEffort('xhigh')
   expect(getEffortForModel('sonnet')).toBe('xhigh')
+  // A mid-session flag-settings override (e.g. Web/Desktop effort menu) wins over startup --effort.
+  flag = { effortLevel: 'none' }
+  expect(getEffortForModel('sonnet')).toBe('none')
 })

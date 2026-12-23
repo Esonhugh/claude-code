@@ -17,13 +17,39 @@ export type ModWorkerFault = {
   }
 }
 
+type Deferred<T> = {
+  promise: Promise<T>
+  resolve: (value: T | PromiseLike<T>) => void
+  reject: (reason?: unknown) => void
+}
+
 // Public process streams use the native generator lifecycle: closing before
 // entry leaves result pending, while closing a pending read finishes that read.
 export function createModProcessStream(
   pull: (method: 'next' | 'return' | 'throw', value: unknown) => Promise<IteratorResult<unknown, unknown>>,
 ): ModHookStream {
-  const result = Promise.withResolvers<unknown>()
-  void result.promise.catch(() => {})
+  let resultDeferred: Deferred<unknown> | undefined
+  let outcome: { ok: true; value: unknown } | { ok: false; error: unknown } | undefined
+  const resolveResult = (value: unknown) => {
+    outcome = { ok: true, value }
+    resultDeferred?.resolve(value)
+  }
+  const rejectResult = (error: unknown) => {
+    outcome = { ok: false, error }
+    resultDeferred?.reject(error)
+  }
+  const getResult = () => {
+    if (!resultDeferred) {
+      resultDeferred = Promise.withResolvers<unknown>()
+      void resultDeferred.promise.catch(() => {})
+      const settledOutcome = outcome
+      if (settledOutcome) {
+        if (settledOutcome.ok === false) resultDeferred.reject(settledOutcome.error)
+        else resultDeferred.resolve(settledOutcome.value)
+      }
+    }
+    return resultDeferred.promise
+  }
   const interrupted = Promise.withResolvers<IteratorResult<unknown, unknown>>()
   let settled = false
   let closing: Promise<IteratorResult<unknown, unknown>> | undefined
@@ -35,17 +61,17 @@ export function createModProcessStream(
           pull(thrown ? 'throw' : 'next', thrown?.error), interrupted.promise,
         ])
         thrown = undefined
-        if (item.done) {settled = true; result.resolve(item.value); return item.value}
+        if (item.done) {settled = true; resolveResult(item.value); return item.value}
         try {yield item.value} catch (error) {thrown = {error}}
       }
-    } catch (error) {settled = true; result.reject(error); throw error}
+    } catch (error) {settled = true; rejectResult(error); throw error}
     finally {
-      if (!settled) result.reject(Object.assign(new Error('the stream was closed before its result'), {name:'HooksError'}))
+      if (!settled) rejectResult(Object.assign(new Error('the stream was closed before its result'), {name:'HooksError'}))
     }
   })()
   const finish = iterator.return.bind(iterator)
   return Object.defineProperties(iterator, {
-    result: {value:result.promise, enumerable:true},
+    result: {get: getResult, enumerable:true},
     return: {value:(value: unknown) => {
       if (!settled && !closing) {
         try {closing = Promise.resolve(pull('return', value))}
@@ -64,10 +90,38 @@ export function createModHookStream(
   pull: (method: 'next' | 'return' | 'throw', value: unknown) => Promise<IteratorResult<unknown, unknown>>,
   signal?: AbortSignal,
 ): ModHookStream {
-  const result = Promise.withResolvers<unknown>()
-  const canceled = Promise.withResolvers<never>()
-  void result.promise.catch(() => {})
-  void canceled.promise.catch(() => {})
+  let resultDeferred: Deferred<unknown> | undefined
+  let outcome: { ok: true; value: unknown } | { ok: false; error: unknown } | undefined
+  const resolveResult = (value: unknown) => {
+    if (outcome) return
+    outcome = { ok: true, value }
+    resultDeferred?.resolve(value)
+  }
+  const rejectResult = (error: unknown) => {
+    if (outcome) return
+    outcome = { ok: false, error }
+    resultDeferred?.reject(error)
+  }
+  const getResult = () => {
+    if (!resultDeferred) {
+      resultDeferred = Promise.withResolvers<unknown>()
+      void resultDeferred.promise.catch(() => {})
+      const settledOutcome = outcome
+      if (settledOutcome) {
+        if (settledOutcome.ok === false) resultDeferred.reject(settledOutcome.error)
+        else resultDeferred.resolve(settledOutcome.value)
+      }
+    }
+    return resultDeferred.promise
+  }
+  let activePulls = 0
+  let canceledError: { error: unknown } | undefined
+  let canceledDeferred: Deferred<never> | undefined
+  const rejectCanceled = (error: unknown) => {
+    if (canceledError) return
+    canceledError = { error }
+    if (activePulls > 0 && canceledDeferred) canceledDeferred.reject(error)
+  }
   let closed = false
   let queue = Promise.resolve()
   const finish = () => {
@@ -78,9 +132,9 @@ export function createModHookStream(
   const cancel = (error: unknown, value: unknown) => {
     if (closing) return closing
     if (closed) return Promise.resolve({ done: true as const, value })
-    result.reject(error)
+    rejectResult(error)
     finish()
-    canceled.reject(error)
+    rejectCanceled(error)
     // Publish teardown before calling pull: cancellation may synchronously reenter.
     const completion = Promise.withResolvers<IteratorResult<unknown, unknown>>()
     closing = completion.promise
@@ -99,11 +153,19 @@ export function createModHookStream(
         if (method === 'throw') throw value
         return { done: true as const, value: undefined }
       }
+      if (canceledError) {
+        rejectResult(canceledError.error)
+        finish()
+        throw canceledError.error
+      }
+      activePulls++
+      canceledDeferred ??= Promise.withResolvers<never>()
       try {
-        const item = await Promise.race([pull(method, value), canceled.promise])
-        if (item.done) { result.resolve(item.value); finish() }
+        const item = await Promise.race([pull(method, value), canceledDeferred.promise])
+        if (item.done) { resolveResult(item.value); finish() }
         return item
-      } catch (error) { result.reject(error); finish(); throw error }
+      } catch (error) { rejectResult(error); finish(); throw error }
+      finally { activePulls-- }
     })
     queue = pending.then(() => {}, () => {})
     return pending
@@ -112,7 +174,7 @@ export function createModHookStream(
     next: (value?: unknown) => run('next', value),
     return: (value: unknown) => run('return', value),
     throw: (error: unknown) => run('throw', error),
-    result: result.promise,
+    get result() { return getResult() },
     [Symbol.asyncIterator]() { return this },
   } as ModHookStream
   signal?.addEventListener('abort', abort, { once: true })
@@ -128,8 +190,8 @@ export type ModWireValue =
   | { type: 'regexp'; source: string; flags: string }
   | { type: 'object'; entries: [string, ModWireValue][] }
   | { type: 'engine'; id: number; value: ModWireValue }
-  | { type: 'function'; id: number }
-  | { type: 'host-function'; id: number; mutableResult?: true; storeMethod?: 'get' | 'set' | 'delete'; stateMethod?: 'get' | 'set'; stream?: boolean; streamLifetime?: 'environment'; modelMethod?: 'complete' | 'fork' | 'classify'; signalOption?: 'agent.call'; wasmMethod?: 'compile' }
+  | { type: 'function'; id: number; stream?: true; takesSignal?: true }
+  | { type: 'host-function'; id: number; mutableResult?: true; storeMethod?: 'get' | 'set' | 'delete'; stateMethod?: 'get' | 'set'; stream?: boolean; streamLifetime?: 'environment'; modelMethod?: 'complete' | 'stream' | 'fork' | 'classify'; httpStream?: true; waitUntil?: true; signalOption?: string; wasmMethod?: 'compile' }
   | { type: 'host-stream'; id: number; streamLifetime?: 'environment' }
   | { type: 'stream'; invocation: number }
   | { type: 'clock'; now: number; wait: number; cancel: number; run: number }
@@ -165,6 +227,7 @@ export type ModWorkerRequest =
       drawing?: number
       callbackDrawing?: number
       stream?: boolean
+      callSignal?: true
       callers?: number[]
       next?: {
         call: number
@@ -216,6 +279,12 @@ export type ModWorkerReply =
   | { type: 'settled'; id: number }
   | { type: 'async-error'; environment: number; error: string }
   | { type: 'console-error'; environment: number; text: string }
+  | {
+      type: 'dynamic-register'
+      environment: number
+      registration: Omit<ModRegistration, 'matcher'> & { matcher?: ModWireValue; catchId?: number }
+    }
+  | { type: 'dynamic-register-catch'; environment: number; id: number; catchId: number }
   | {
       type: 'result'
       id: number

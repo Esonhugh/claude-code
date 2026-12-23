@@ -19,6 +19,7 @@ import { getCwd } from './cwd.js'
 import { randomUUID } from 'crypto'
 import { formatShellPrefixCommand } from './bash/shellPrefix.js'
 import {
+  deduplicateHookEnvFile,
   getHookEnvFilePath,
   invalidateSessionEnvCache,
 } from './sessionEnvironment.js'
@@ -42,6 +43,7 @@ import {
   getOriginalCwd,
   getMainThreadAgentType,
   getPromptId,
+  getSdkBetas,
   getSessionCronTasks,
 } from '../bootstrap/state.js'
 import { isBackgroundTask } from '../tasks/types.js'
@@ -98,6 +100,7 @@ import type {
   PostModelSwitchHookInput,
   DirectoryAddedHookInput,
   MessageDisplayHookInput,
+  InterruptHookInput,
   PreToolUseHookInput,
   SessionStartHookInput,
   SessionEndHookInput,
@@ -113,6 +116,7 @@ import type {
   CwdChangedHookInput,
   FileChangedHookInput,
   InstructionsLoadedHookInput,
+  UserPromptSubmitAttachment,
   UserPromptSubmitHookInput,
   UserPromptExpansionHookInput,
   PostToolBatchHookInput,
@@ -164,7 +168,6 @@ import { SUMMARY_TAG, TASK_NOTIFICATION_TAG } from '../constants/xml.js'
 import {
   escapeSystemReminderTags,
   extractTextContent,
-  getLastAssistantMessage,
   wrapInSystemReminder,
 } from './messages.js'
 import {
@@ -197,6 +200,9 @@ import {
   resolveAppliedEffort,
 } from './effort.js'
 import { getMainLoopModel } from './model/model.js'
+import { getContextWindowForModel } from './context.js'
+import { mcpInfoFromString } from '../services/mcp/mcpStringUtils.js'
+import { writeToStderr } from './process.js'
 import { errorMessage, getErrnoCode, isAbortError } from './errors.js'
 import { getProjectTempDir } from './permissions/filesystem.js'
 import { validateUuid } from './uuid.js'
@@ -415,7 +421,139 @@ const EFFORT_HOOK_EVENTS: ReadonlySet<string> = new Set([
   'SubagentStop',
   'StopFailure',
   'InstructionsLoaded',
+  'Interrupt',
 ])
+
+// Official 2.1.345: Tool, Permission, Stop, and Interrupt hooks carry `model`
+// and `context_window.context_window_size`.
+const MODEL_CONTEXT_HOOK_EVENTS: ReadonlySet<string> = new Set([
+  'PreToolUse',
+  'PostToolUse',
+  'PostToolUseFailure',
+  'PostToolBatch',
+  'PermissionRequest',
+  'PermissionDenied',
+  'Stop',
+  'SubagentStop',
+  'StopFailure',
+  'Interrupt',
+])
+
+const BUILT_IN_MCP_SERVER_NAMES: ReadonlySet<string> = new Set([
+  'claude-in-chrome',
+  'computer-use',
+  'ide',
+])
+
+/**
+ * Official 2.1.337: MCP-related hooks carry `built_in: boolean` indicating
+ * whether the MCP server is built into Claude Code.
+ */
+export function isBuiltInMcpServerForHook(
+  serverName: string,
+  appState: AppState | undefined,
+): boolean {
+  if (BUILT_IN_MCP_SERVER_NAMES.has(serverName)) return true
+  const client = appState?.mcp?.clients?.find(c => c.name === serverName)
+  if (
+    client &&
+    'config' in client &&
+    client.config &&
+    typeof client.config === 'object' &&
+    'type' in client.config &&
+    (client.config.type === 'sse-ide' || client.config.type === 'ws-ide')
+  ) {
+    return true
+  }
+  return false
+}
+
+function enrichHookInputForDispatch<T extends HookInput>(
+  hookInput: T,
+  appState: AppState | undefined,
+  explicitModel: string | undefined,
+  effortLevel: string | undefined,
+): T {
+  const hookEvent = hookInput.hook_event_name
+  const additions: Record<string, unknown> = {}
+  if (effortLevel) {
+    additions.effort = { level: effortLevel }
+  }
+  if (MODEL_CONTEXT_HOOK_EVENTS.has(hookEvent)) {
+    const resolvedModel =
+      ('model' in hookInput && typeof hookInput.model === 'string' && hookInput.model) ||
+      explicitModel ||
+      getMainLoopModel()
+    additions.model = resolvedModel
+    additions.context_window = {
+      context_window_size: getContextWindowForModel(
+        resolvedModel,
+        getSdkBetas(),
+      ),
+    }
+  }
+  if (
+    (hookEvent === 'Elicitation' || hookEvent === 'ElicitationResult') &&
+    hookInput.built_in === undefined
+  ) {
+    additions.built_in = isBuiltInMcpServerForHook(
+      hookInput.mcp_server_name,
+      appState,
+    )
+  } else if (
+    (hookEvent === 'PreToolUse' ||
+      hookEvent === 'PostToolUse' ||
+      hookEvent === 'PostToolUseFailure' ||
+      hookEvent === 'PermissionRequest' ||
+      hookEvent === 'PermissionDenied') &&
+    hookInput.built_in === undefined
+  ) {
+    const mcpInfo = mcpInfoFromString(hookInput.tool_name)
+    if (mcpInfo) {
+      additions.built_in = isBuiltInMcpServerForHook(
+        mcpInfo.serverName,
+        appState,
+      )
+    }
+  } else if (hookEvent === 'PostToolBatch') {
+    let anyMcp = false
+    const enrichedCalls = hookInput.tool_calls.map(call => {
+      if (call.built_in !== undefined) return call
+      const mcpInfo = mcpInfoFromString(call.tool_name)
+      if (!mcpInfo) return call
+      anyMcp = true
+      return {
+        ...call,
+        built_in: isBuiltInMcpServerForHook(mcpInfo.serverName, appState),
+      }
+    })
+    if (anyMcp) {
+      additions.tool_calls = enrichedCalls
+    }
+  }
+  return Object.keys(additions).length > 0
+    ? ({ ...hookInput, ...additions } as T)
+    : hookInput
+}
+
+/**
+ * Official 2.1.348: in `claude -p` (non-interactive mode), emit a warning on
+ * stderr when a managed (`policySettings`) hook cannot run, times out, or
+ * returns invalid JSON while execution continues.
+ */
+function warnManagedHookContinueInPrintMode(
+  hookSource: string | undefined,
+  hookName: string,
+  hookLabel: string,
+  detail: string,
+): void {
+  if (hookSource !== 'policySettings' || !getIsNonInteractiveSession()) {
+    return
+  }
+  writeToStderr(
+    `Warning: Managed ${hookName} hook (${hookLabel}) ${detail}; continuing execution.\n`,
+  )
+}
 
 /**
  * The effort level hooks see as `effort.level` and `$CLAUDE_EFFORT`: what the
@@ -947,6 +1085,7 @@ function processHookJSONOutput({
       case 'PostToolUseFailure':
       case 'Stop':
       case 'SubagentStop':
+      case 'Interrupt':
         result.additionalContext = json.hookSpecificOutput.additionalContext
         break
       case 'PermissionDenied':
@@ -1800,6 +1939,9 @@ async function execCommandHook(
     ])
     // Ensure all queued prompt responses have been sent
     await promptChain
+    if (envVars.CLAUDE_ENV_FILE) {
+      await deduplicateHookEnvFile(envVars.CLAUDE_ENV_FILE)
+    }
     diagExitCode = result.status
     diagAborted = result.aborted ?? false
     return result
@@ -1891,6 +2033,7 @@ const EXACT_LIST_MATCHER_EVENTS = new Set<string>([
   'ConfigChange',
   'InstructionsLoaded',
   'DirectoryAdded',
+  'Interrupt',
 ])
 
 // apply_patch asks once for the whole patch, so permission hooks and `if`
@@ -2261,6 +2404,9 @@ export async function getMatchingHooks(
         matchQuery = hookInput.to_model
         break
       case 'DirectoryAdded':
+        matchQuery = hookInput.source
+        break
+      case 'Interrupt':
         matchQuery = hookInput.source
         break
       case 'UserPromptExpansion':
@@ -2845,6 +2991,12 @@ async function* executeHooks({
     appState,
     toolUseContext?.options?.mainLoopModel,
   )
+  const enrichedHookInput = enrichHookInputForDispatch(
+    hookInput,
+    appState,
+    toolUseContext?.options?.mainLoopModel,
+    effortLevel,
+  )
 
   // Lazy-once stringify of hookInput. Shared across all command/prompt/agent/http
   // hooks in this batch (hookInput is never mutated). Callback/function hooks
@@ -2860,9 +3012,7 @@ async function* executeHooks({
     try {
       return (jsonInputResult = {
         ok: true,
-        value: jsonStringify(
-          effortLevel ? { ...hookInput, effort: { level: effortLevel } } : hookInput,
-        ),
+        value: jsonStringify(enrichedHookInput),
       })
     } catch (error) {
       logError(
@@ -2874,7 +3024,7 @@ async function* executeHooks({
 
   // Run all hooks in parallel with individual timeouts
   const hookPromises = matchingHooks.map(async function* (
-    { hook, pluginRoot, pluginId, skillRoot },
+    { hook, pluginRoot, pluginId, skillRoot, hookSource },
     hookIndex,
   ): AsyncGenerator<HookResult> {
     if (hook.type === 'callback') {
@@ -2888,7 +3038,7 @@ async function* executeHooks({
           toolUseID,
           hook,
           hookEvent,
-          hookInput,
+          hookInput: enrichedHookInput,
           signal: abortSignal,
           hookIndex,
           toolUseContext,
@@ -3277,6 +3427,14 @@ async function* executeHooks({
       }
 
       if (result.aborted) {
+        if (!signal?.aborted) {
+          warnManagedHookContinueInPrintMode(
+            hookSource,
+            hookName,
+            hookCommand,
+            `timed out after ${commandTimeoutMs}ms`,
+          )
+        }
         emitHookResponse({
           hookId,
           hookName,
@@ -3332,6 +3490,12 @@ async function* executeHooks({
       )
 
       if (validationError) {
+        warnManagedHookContinueInPrintMode(
+          hookSource,
+          hookName,
+          hookCommand,
+          `returned invalid JSON (${firstLineOf(validationError)})`,
+        )
         const stderr = withHookStderr(
           validationError,
           result.status,
@@ -3484,6 +3648,20 @@ async function* executeHooks({
 
       // Any other non-zero exit code is a non-critical error that should just
       // be shown to the user.
+      const cannotRun =
+        result.status === 126 ||
+        result.status === 127 ||
+        result.stderr.startsWith(
+          'Error occurred while executing hook command:',
+        )
+      if (cannotRun) {
+        warnManagedHookContinueInPrintMode(
+          hookSource,
+          hookName,
+          hookCommand,
+          `failed to run (${firstLineOf(result.stderr.trim() || `exit code ${result.status}`)})`,
+        )
+      }
       emitHookResponse({
         hookId,
         hookName,
@@ -3523,6 +3701,12 @@ async function* executeHooks({
 
       const errorMessage =
         error instanceof Error ? error.message : String(error)
+      warnManagedHookContinueInPrintMode(
+        hookSource,
+        hookName,
+        hookCommand,
+        `failed to run (${firstLineOf(errorMessage)})`,
+      )
       if (hook.type === 'command' && !finishLogged) {
         logCommandHookFinished(
           hookName,
@@ -3980,13 +4164,17 @@ async function executeHooksOutsideREPL({
   }
 
   const effortLevel = getHookEffortLevel(hookEvent, appState, undefined)
+  const enrichedHookInput = enrichHookInputForDispatch(
+    hookInput,
+    appState,
+    undefined,
+    effortLevel,
+  )
 
   // Validate and stringify the hook input
   let jsonInput: string
   try {
-    jsonInput = jsonStringify(
-      effortLevel ? { ...hookInput, effort: { level: effortLevel } } : hookInput,
-    )
+    jsonInput = jsonStringify(enrichedHookInput)
   } catch (error) {
     logError(error)
     return []
@@ -3994,7 +4182,7 @@ async function executeHooksOutsideREPL({
 
   // Run all hooks in parallel with individual timeouts
   const hookPromises = matchingHooks.map(
-    async ({ hook, pluginRoot, pluginId }, hookIndex) => {
+    async ({ hook, pluginRoot, pluginId, hookSource }, hookIndex) => {
       // Handle callback hooks
       if (hook.type === 'callback') {
         const callbackTimeoutMs = hook.timeout ? hook.timeout * 1000 : timeoutMs
@@ -4006,7 +4194,7 @@ async function executeHooksOutsideREPL({
         try {
           const toolUseID = randomUUID()
           const json = await hook.callback(
-            hookInput,
+            enrichedHookInput,
             toolUseID,
             abortSignal,
             hookIndex,
@@ -4229,6 +4417,14 @@ async function executeHooksOutsideREPL({
         )
 
         if (result.aborted) {
+          if (!signal?.aborted) {
+            warnManagedHookContinueInPrintMode(
+              hookSource,
+              hookName,
+              hook.command,
+              `timed out after ${commandTimeoutMs}ms`,
+            )
+          }
           return {
             command: hook.command,
             succeeded: false,
@@ -4240,6 +4436,12 @@ async function executeHooksOutsideREPL({
         // Parse JSON for any messages to print out.
         const { json, validationError } = parseHookOutput(result.stdout)
         if (validationError) {
+          warnManagedHookContinueInPrintMode(
+            hookSource,
+            hookName,
+            hook.command,
+            `returned invalid JSON (${firstLineOf(validationError)})`,
+          )
           // Validation error is logged via logForDebugging and returned in output
           throw new Error(validationError)
         }
@@ -4274,6 +4476,21 @@ async function executeHooksOutsideREPL({
         const systemMessage =
           json && isSyncHookJSONOutput(json) ? json.systemMessage : undefined
 
+        const cannotRun =
+          result.status === 126 ||
+          result.status === 127 ||
+          result.stderr.startsWith(
+            'Error occurred while executing hook command:',
+          )
+        if (cannotRun) {
+          warnManagedHookContinueInPrintMode(
+            hookSource,
+            hookName,
+            hook.command,
+            `failed to run (${firstLineOf(result.stderr.trim() || `exit code ${result.status}`)})`,
+          )
+        }
+
         return {
           command: hook.command,
           succeeded: result.status === 0,
@@ -4288,6 +4505,14 @@ async function executeHooksOutsideREPL({
 
         const errorMessage =
           error instanceof Error ? error.message : String(error)
+        if (!errorMessage.startsWith('JSON validation failed')) {
+          warnManagedHookContinueInPrintMode(
+            hookSource,
+            hookName,
+            hook.command,
+            `failed to run (${firstLineOf(errorMessage)})`,
+          )
+        }
         logForDebugging(
           `${hookName} [${hook.command}] failed to run: ${errorMessage}`,
           { level: 'error' },
@@ -4649,6 +4874,49 @@ export async function executeStopFailureHooks(
  * @param messages Optional conversation history for prompt/function hooks
  * @returns Async generator that yields progress messages and blocking errors
  */
+/**
+ * Official 2.1.339: extract text only from the current turn's final assistant
+ * response (never crossing backwards past a `user` message or an earlier
+ * assistant response ID), so a turn ending without assistant text (e.g. only
+ * thinking or after tool results) sets `last_assistant_message: undefined`
+ * instead of leaking the previous turn's reply.
+ */
+export function extractCurrentTurnLastAssistantText(
+  messages: readonly Message[] | undefined,
+): string | undefined {
+  if (!messages || messages.length === 0) return undefined
+  let targetMessageId: string | undefined
+  const chunks: AssistantMessage[] = []
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i]!
+    if (msg.type === 'user') {
+      break
+    }
+    if (msg.type !== 'assistant') {
+      continue
+    }
+    const msgId = msg.message.id
+    if (chunks.length === 0) {
+      targetMessageId = msgId
+      chunks.push(msg)
+      continue
+    }
+    if (targetMessageId && msgId && msgId === targetMessageId) {
+      chunks.push(msg)
+      continue
+    }
+    break
+  }
+  if (chunks.length === 0) return undefined
+  chunks.reverse()
+  const parts: string[] = []
+  for (const chunk of chunks) {
+    const txt = extractTextContent(chunk.message.content, '\n').trim()
+    if (txt) parts.push(txt)
+  }
+  return parts.length > 0 ? parts.join('\n') : undefined
+}
+
 export async function* executeStopHooks(
   permissionMode?: string,
   signal?: AbortSignal,
@@ -4671,15 +4939,10 @@ export async function* executeStopHooks(
     return
   }
 
-  // Extract text content from the last assistant message so hooks can
-  // inspect the final response without reading the transcript file.
-  const lastAssistantMessage = messages
-    ? getLastAssistantMessage(messages)
-    : undefined
-  const lastAssistantText = lastAssistantMessage
-    ? extractTextContent(lastAssistantMessage.message.content, '\n').trim() ||
-      undefined
-    : undefined
+  // Extract text content from the current turn's final assistant response only
+  // (official 2.1.339: do not leak an earlier turn's text when this turn ended
+  // without assistant text).
+  const lastAssistantText = extractCurrentTurnLastAssistantText(messages)
 
   const pendingWork = getStopHookPendingWork(appState)
   const hookInput: StopHookInput | SubagentStopHookInput = subagentId
@@ -4896,6 +5159,7 @@ export async function* executeUserPromptSubmitHooks(
     toolInputSummary?: string | null,
   ) => (request: PromptRequest) => Promise<PromptResponse>,
   sourceScope?: HookSourceScope,
+  attachments?: UserPromptSubmitAttachment[],
 ): AsyncGenerator<AggregatedHookResult> {
   const appState = toolUseContext.getAppState()
   const sessionId = toolUseContext.agentId ?? getSessionId()
@@ -4908,6 +5172,7 @@ export async function* executeUserPromptSubmitHooks(
     hook_event_name: 'UserPromptSubmit',
     prompt,
     session_title: getCurrentSessionTitle(getSessionId()),
+    ...(attachments && attachments.length > 0 ? { attachments } : {}),
   }
 
   yield* executeHooks({
@@ -5827,6 +6092,82 @@ function parseElicitationHookOutput(
   } catch {
     return {}
   }
+}
+
+export function classifyInterruptSource(
+  abortReason: unknown,
+): InterruptHookInput['source'] {
+  if (typeof abortReason === 'string') {
+    if (
+      abortReason === 'peer' ||
+      abortReason.startsWith('peer:') ||
+      abortReason.includes('cross-session')
+    ) {
+      return 'peer'
+    }
+    if (
+      abortReason === 'turn-abort' ||
+      abortReason === 'background' ||
+      abortReason === 'timeout' ||
+      abortReason === 'system' ||
+      abortReason.startsWith('system:')
+    ) {
+      return 'system'
+    }
+  }
+  return 'user'
+}
+
+/**
+ * Official 2.1.335: fire top-level `Interrupt` hooks when an active turn is
+ * interrupted. Uses a fresh timeout signal rather than the already-aborted turn
+ * signal so configured hooks can observe the interrupt cleanly.
+ */
+export async function executeInterruptHooks({
+  abortReason,
+  source,
+  duringToolUse,
+  permissionMode,
+  toolUseContext,
+  timeoutMs = TOOL_HOOK_EXECUTION_TIMEOUT_MS,
+}: {
+  abortReason?: unknown
+  source?: InterruptHookInput['source']
+  duringToolUse?: boolean
+  permissionMode?: string
+  toolUseContext?: ToolUseContext
+  timeoutMs?: number
+}): Promise<void> {
+  const appState = toolUseContext?.getAppState()
+  const sessionId = getSessionId()
+  if (!hasHookForEvent('Interrupt', appState, sessionId)) {
+    return
+  }
+  const resolvedSource = source ?? classifyInterruptSource(abortReason)
+  const reasonStr =
+    typeof abortReason === 'string' && abortReason
+      ? abortReason
+      : abortReason instanceof Error && abortReason.message
+        ? abortReason.message
+        : undefined
+  const hookInput: InterruptHookInput = {
+    ...createBaseHookInput(
+      permissionMode ?? appState?.toolPermissionContext?.mode,
+      sessionId,
+      toolUseContext,
+    ),
+    hook_event_name: 'Interrupt',
+    source: resolvedSource,
+    ...(reasonStr ? { reason: reasonStr } : {}),
+    ...(duringToolUse !== undefined ? { during_tool_use: duringToolUse } : {}),
+  }
+
+  await executeHooksOutsideREPL({
+    getAppState: toolUseContext?.getAppState,
+    hookInput,
+    matchQuery: resolvedSource,
+    timeoutMs,
+  })
 }
 
 export async function executeElicitationHooks({

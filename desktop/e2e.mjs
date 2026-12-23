@@ -1,19 +1,20 @@
 // End-to-end check of the app on this machine, run by CI after staging the
 // sidecar: `bun run e2e` (under xvfb-run on Linux). Exits 1 on the first failure.
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { app, BrowserWindow, dialog, nativeTheme, shell } from 'electron'
 
-const home = mkdtempSync(join(tmpdir(), 'claude-desktop-e2e-'))
+const canonPath = p => (realpathSync.native ?? realpathSync)(p)
+const home = canonPath(mkdtempSync(join(tmpdir(), 'claude-desktop-e2e-')))
 process.env.CLAUDE_CONFIG_DIR = join(home, 'config')
 app.setPath('userData', join(home, 'electron'))
 
 const serverLog = []
 const log = console.log
 console.log = (...args) => {
-  serverLog.push(args.join(' '))
+  serverLog.push(...args.join(' ').split(/\r?\n/))
   log(...args)
 }
 const consoleErrors = []
@@ -394,6 +395,298 @@ async function run() {
   )
   hostile.close()
   log('ok   posts from a previewed site are refused')
+
+  // End-to-end UI & sidecar regression suite for #1770, #1771, #1772, and #1773.
+  const samePath = (a, b) => {
+    if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false
+    const ca = canonPath(a)
+    const cb = canonPath(b)
+    return process.platform === 'win32' ? ca.toLowerCase() === cb.toLowerCase() : ca === cb
+  }
+  const rawWorkspaceDir = join(home, 'config', 'web', 'workspace')
+  mkdirSync(rawWorkspaceDir, { recursive: true })
+  const workspaceDir = canonPath(rawWorkspaceDir)
+  const mp4File = join(workspaceDir, 'demo.mp4')
+  const mp3File = join(workspaceDir, 'song.mp3')
+  const svgFile = join(workspaceDir, 'chart.svg')
+  const mp4Bytes = Buffer.alloc(4096, 0)
+  mp4Bytes.writeUInt32BE(24, 0)
+  mp4Bytes.write('ftypisom', 4)
+  writeFileSync(mp4File, mp4Bytes)
+  const realMp4File = canonPath(mp4File)
+  writeFileSync(mp3File, Buffer.from('49443303000000000000fffb906400000000', 'hex'))
+  writeFileSync(
+    svgFile,
+    '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect width="200" height="100" fill="#2563eb"/></svg>',
+  )
+
+  const openPathCalls = []
+  const showItemCalls = []
+  const origOpenPath = shell.openPath
+  const origShowItem = shell.showItemInFolder
+  shell.openPath = async target => {
+    openPathCalls.push(target)
+    return ''
+  }
+  shell.showItemInFolder = target => {
+    showItemCalls.push(target)
+  }
+
+  let browserProbeReport = null
+  const browserTarget = createServer((req, res) => {
+    if (req.url?.startsWith('/report?')) {
+      browserProbeReport = Object.fromEntries(new URL(req.url, 'http://127.0.0.1').searchParams)
+      res.setHeader('content-type', 'text/plain').end('ok')
+      return
+    }
+    res.setHeader('content-type', 'text/html').end(`<!doctype html><title>Builtin E2E</title><script>
+      (async () => {
+        const bridge = typeof window.claudeDesktop
+        let appFetch = 'blocked'
+        try {
+          const r = await fetch('claude-app://app/api/account')
+          appFetch = 'status:' + r.status
+        } catch {
+          appFetch = 'blocked'
+        }
+        await fetch('/report?bridge=' + encodeURIComponent(bridge) + '&appFetch=' + encodeURIComponent(appFetch))
+      })()
+    </script>`)
+  })
+  await new Promise(resolve => browserTarget.listen(0, '127.0.0.1', resolve))
+
+  try {
+    // Configure dummy key so signedOut=false (enables Preview comment pinning) and open a workspace session in the UI.
+    const uiSession = await page(`(async () => {
+      await fetch('/api/account/api-key', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ provider: 'anthropic', key: 'sk-ant-e2e-regression-key' }),
+      })
+      const r = await fetch('/api/sessions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ cwd: ${JSON.stringify(workspaceDir)}, trust: true }),
+      })
+      return r.json()
+    })()`)
+    const sid = uiSession.session_id
+    if (!sid) throw new Error(`failed to create workspace session: ${JSON.stringify(uiSession)}`)
+
+    // 1. #1770: First-open media streaming over --stdio has explicit Content-Length on 206 Range and foreground openLocal works on first click.
+    const mediaProbe = await page(`(async () => {
+      const r = await fetch('/api/files/' + encodeURIComponent(${JSON.stringify(sid)}) + '?path=' + encodeURIComponent(${JSON.stringify(realMp4File)}), {
+        headers: { Range: 'bytes=0-1023' },
+      })
+      const errOpen = await window.claudeDesktop.openLocal(${JSON.stringify(sid)}, ${JSON.stringify(realMp4File)}, false)
+      const errReveal = await window.claudeDesktop.openLocal(${JSON.stringify(sid)}, ${JSON.stringify(realMp4File)}, true)
+      return {
+        status: r.status,
+        contentLength: r.headers.get('content-length'),
+        contentRange: r.headers.get('content-range'),
+        bytes: (await r.arrayBuffer()).byteLength,
+        errOpen,
+        errReveal,
+      }
+    })()`)
+    if (
+      mediaProbe.status !== 206 ||
+      mediaProbe.contentLength !== '1024' ||
+      mediaProbe.contentRange !== 'bytes 0-1023/4096' ||
+      mediaProbe.bytes !== 1024 ||
+      mediaProbe.errOpen !== null ||
+      mediaProbe.errReveal !== null ||
+      !samePath(openPathCalls[0], realMp4File) ||
+      !samePath(showItemCalls[0], realMp4File)
+    ) {
+      throw new Error(`#1770 media stdio/openLocal failed: ${JSON.stringify({ mediaProbe, openPathCalls, showItemCalls, realMp4File })}`)
+    }
+
+    // Navigate the live UI to the session and open the Workspace tab in the right sidebar.
+    win.setSize(1360, 900)
+    await page(`location.hash = '#s=' + ${JSON.stringify(sid)}; location.reload()`)
+    await until('session UI and right sidebar tabs rendered', () =>
+      page(`Boolean(document.querySelector('#chat-details') && document.querySelector('.side-tabs-bar'))`),
+    )
+    await until('signed-in state active in UI', () => page(`!document.getElementById('gate')`))
+    await until('Workspace tab selected and file buttons listed', () =>
+      page(`(() => {
+        const wsTab = document.getElementById('chat-details-workspace')
+        if (wsTab && wsTab.getAttribute('aria-selected') !== 'true') wsTab.click()
+        return document.querySelectorAll('.workspace-file-btn').length >= 3
+      })()`),
+    )
+
+    // Click demo.mp4 and song.mp3 on the VERY FIRST click from WorkspaceFiles -> built-in video & audio players render immediately.
+    await page(`Array.from(document.querySelectorAll('.workspace-file-btn')).find(b => b.textContent?.includes('demo.mp4'))?.click()`)
+    await until('first-click built-in <video> preview', () =>
+      page(`Boolean(document.querySelector('.preview video.preview-video[controls]'))`),
+    )
+    await page(`Array.from(document.querySelectorAll('.workspace-file-btn')).find(b => b.textContent?.includes('song.mp3'))?.click()`)
+    await until('first-click built-in <audio> preview', () =>
+      page(`Boolean(document.querySelector('.preview audio.preview-audio[controls]'))`),
+    )
+    log('ok   #1770 first-click video/mp3 built-in preview, --stdio Content-Length Range streaming, and openLocal verified')
+
+    // 2. #1771: Open chart.svg (200x100) -> 1:1 non-stretched size, wheel zoom, corner handle drag resize, left-drag pan (no pin), right-click pin.
+    await page(`Array.from(document.querySelectorAll('.workspace-file-btn')).find(b => b.textContent?.includes('chart.svg'))?.click()`)
+    await until('chart.svg loaded in ImageViewer at 200x100 natural dimensions', () =>
+      page(`Boolean(document.querySelector('.preview .img-dims')?.textContent === '200×100')`),
+    )
+    const imageInteraction = await page(`(async () => {
+      const stage = document.querySelector('.preview .img-viewer-stage')
+      const canvas = document.querySelector('.preview .img-viewer-canvas')
+      const pinnable = document.querySelector('.preview .pinnable.context-pin')
+      const seHandle = document.querySelector('.preview .img-resize-handle[data-handle="se"]')
+      if (!stage || !canvas || !pinnable || !seHandle) return { err: 'missing ImageViewer elements' }
+
+      // (a) Initial 200x100 image is NOT stretched to 100% panel width
+      const initRect = canvas.getBoundingClientRect()
+
+      // (b) Wheel zoom in increases scale above 100%
+      stage.dispatchEvent(new WheelEvent('wheel', {
+        deltaY: -240,
+        clientX: initRect.left + initRect.width / 2,
+        clientY: initRect.top + initRect.height / 2,
+        bubbles: true,
+        cancelable: true,
+      }))
+      await new Promise(r => setTimeout(r, 30))
+      const wheelRect = canvas.getBoundingClientRect()
+
+      // Reset back to 1:1 (200x100)
+      Array.from(document.querySelectorAll('.preview .img-viewer-bar button')).find(b => b.textContent === '1:1')?.click()
+      await new Promise(r => setTimeout(r, 30))
+      const beforeResize = canvas.getBoundingClientRect()
+
+      // (c) Drag bottom-right ('se') resize handle by (+100, +50) -> scales to 300x150 while top-left ('nw') stays anchored
+      seHandle.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 11, button: 0, clientX: beforeResize.right, clientY: beforeResize.bottom, bubbles: true }))
+      stage.dispatchEvent(new PointerEvent('pointermove', { pointerId: 11, button: 0, clientX: beforeResize.right + 100, clientY: beforeResize.bottom + 50, bubbles: true }))
+      stage.dispatchEvent(new PointerEvent('pointerup', { pointerId: 11, button: 0, clientX: beforeResize.right + 100, clientY: beforeResize.bottom + 50, bubbles: true }))
+      await new Promise(r => setTimeout(r, 30))
+      const afterResize = canvas.getBoundingClientRect()
+
+      // (d) Left-click and left-drag pan moves canvas and NEVER opens .cpin-box
+      const panStartX = afterResize.left + 60
+      const panStartY = afterResize.top + 40
+      pinnable.dispatchEvent(new MouseEvent('click', { button: 0, clientX: panStartX, clientY: panStartY, bubbles: true }))
+      stage.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 12, button: 0, clientX: panStartX, clientY: panStartY, bubbles: true }))
+      stage.dispatchEvent(new PointerEvent('pointermove', { pointerId: 12, button: 0, clientX: panStartX + 35, clientY: panStartY + 20, bubbles: true }))
+      stage.dispatchEvent(new PointerEvent('pointerup', { pointerId: 12, button: 0, clientX: panStartX + 35, clientY: panStartY + 20, bubbles: true }))
+      await new Promise(r => setTimeout(r, 30))
+      const afterPan = canvas.getBoundingClientRect()
+      const pinsAfterLeftClickAndDrag = document.querySelectorAll('.preview .cpin-box').length
+
+      // (e) Right-click (contextmenu) on .pinnable places pin at exact spot
+      const pinX = afterPan.left + afterPan.width * 0.25
+      const pinY = afterPan.top + afterPan.height * 0.5
+      pinnable.dispatchEvent(new MouseEvent('contextmenu', { button: 2, clientX: pinX, clientY: pinY, bubbles: true, cancelable: true }))
+      await new Promise(r => setTimeout(r, 30))
+      const cpin = document.querySelector('.preview .cpin')?.getBoundingClientRect()
+      const hasCommentBox = Boolean(document.querySelector('.preview .cpin-box textarea'))
+
+      return {
+        initW: Math.round(initRect.width),
+        initH: Math.round(initRect.height),
+        wheelW: Math.round(wheelRect.width),
+        nwDrift: Math.hypot(afterResize.left - beforeResize.left, afterResize.top - beforeResize.top),
+        resizedW: Math.round(afterResize.width),
+        resizedH: Math.round(afterResize.height),
+        panDx: Math.round(afterPan.left - afterResize.left),
+        panDy: Math.round(afterPan.top - afterResize.top),
+        pinsAfterLeftClickAndDrag,
+        hasCommentBox,
+        pinDrift: cpin ? Math.hypot(cpin.left + cpin.width / 2 - pinX, cpin.top + cpin.height / 2 - pinY) : 999,
+      }
+    })()`)
+    if (
+      imageInteraction.err ||
+      Math.abs(imageInteraction.initW - 200) > 1 ||
+      Math.abs(imageInteraction.initH - 100) > 1 ||
+      !(imageInteraction.wheelW > 220) ||
+      !(imageInteraction.nwDrift < 2.5) ||
+      Math.abs(imageInteraction.resizedW - 300) > 1 ||
+      Math.abs(imageInteraction.resizedH - 150) > 1 ||
+      Math.abs(imageInteraction.panDx - 35) > 1 ||
+      Math.abs(imageInteraction.panDy - 20) > 1 ||
+      imageInteraction.pinsAfterLeftClickAndDrag !== 0 ||
+      !imageInteraction.hasCommentBox ||
+      !(imageInteraction.pinDrift < 2.5)
+    ) {
+      throw new Error(`#1771 ImageViewer interaction regression: ${JSON.stringify(imageInteraction)}`)
+    }
+    // Close preview so right sidebar and WebContentsView are unobstructed
+    await page(`document.querySelector('.preview .preview-bar button:last-of-type')?.click()`)
+    await until('preview closed', () => page(`!document.querySelector('.preview')`))
+    log('ok   #1771 ImageViewer 1:1 sizing, wheel zoom, corner handle resize, left-drag pan, and right-click-only pinning verified')
+
+    // 3. #1772: Open Built-in Browser tab from right sidebar '+' NewTabPicker and navigate to local HTTP server.
+    const hostPort = `127.0.0.1:${browserTarget.address().port}`
+    await page(`document.querySelector('.side-tabs-bar .tab-add')?.click()`)
+    await until('NewTabPicker open for Browser', () => page(`Boolean(document.querySelector('.nt-pane'))`))
+    await page(`Array.from(document.querySelectorAll('.nt-item')).find(b => /Browser|浏览器|瀏覽器/.test(b.textContent || ''))?.click()`)
+    await until('BuiltinBrowser mounted in right sidebar', () => page(`Boolean(document.querySelector('.builtin-browser-url'))`))
+    await page(`(() => {
+      const input = document.querySelector('.builtin-browser-url')
+      const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')
+      desc.set.call(input, ${JSON.stringify(hostPort)})
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      document.querySelector('.builtin-browser-bar').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })()`)
+    await until('isolated builtin browser page probe via right-sidebar Browser tab', () => browserProbeReport !== null, 10_000)
+    if (browserProbeReport.bridge !== 'undefined' || browserProbeReport.appFetch !== 'blocked') {
+      throw new Error(`#1772 builtin browser isolation broken: ${JSON.stringify(browserProbeReport)}`)
+    }
+    const unsafeRejected = await page(`window.claudeDesktop.browser.navigate('e2e-unsafe', 'claude-app://app/api/account')`)
+    if (unsafeRejected !== false) throw new Error(`#1772 unsafe scheme was not rejected: ${unsafeRejected}`)
+    log('ok   #1772 right-sidebar Built-in Browser tab navigation and WebContentsView isolation verified')
+
+    // 4. #1773: Open Terminal tab from right sidebar '+' NewTabPicker and verify native keystrokes & paste produce zero double input.
+    await page(`document.querySelector('.side-tabs-bar .tab-add')?.click()`)
+    await until('NewTabPicker open for Terminal', () => page(`Boolean(document.querySelector('.nt-pane'))`))
+    await page(`Array.from(document.querySelectorAll('.nt-item')).find(b => b.querySelector('.nt-ico')?.textContent === '>_')?.click()`)
+    await until('WebTerminal active and textarea enabled', () =>
+      page(`(() => {
+        const ta = document.querySelector('textarea.web-term-ime')
+        if (!ta || ta.disabled) return false
+        ta.focus()
+        return document.activeElement === ta
+      })()`),
+    )
+    await delay(process.platform === 'win32' ? 1500 : 350)
+    win.focus()
+    win.webContents.focus()
+    await page(`document.querySelector('textarea.web-term-ime')?.focus()`)
+    for (const ch of 'echo k73ok') {
+      win.webContents.sendInputEvent({ type: 'keyDown', keyCode: ch })
+      win.webContents.sendInputEvent({ type: 'char', keyCode: ch })
+      win.webContents.sendInputEvent({ type: 'keyUp', keyCode: ch })
+    }
+    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' })
+    win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' })
+
+    await until('native keystrokes executed echo once in PTY', () =>
+      page(`(document.querySelector('.web-term-screen')?.textContent || '').includes('k73ok')`),
+    )
+    await page(`(() => {
+      const ta = document.querySelector('textarea.web-term-ime')
+      const dt = new DataTransfer()
+      dt.setData('text/plain', 'echo p73ok\\r')
+      ta.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))
+    })()`)
+    await until('bubbling paste executed echo once in PTY', () =>
+      page(`(document.querySelector('.web-term-screen')?.textContent || '').includes('p73ok')`),
+    )
+    const termText = await page(`document.querySelector('.web-term-screen')?.textContent || ''`)
+    if (/eecchhoo|kk7733ookk|echo p73ok[\s\S]*echo p73ok/.test(termText)) {
+      throw new Error(`#1773 terminal double-input detected in screen:\n${termText}`)
+    }
+    log('ok   #1773 right-sidebar WebTerminal native keystrokes and paste have zero double input')
+  } finally {
+    shell.openPath = origOpenPath
+    shell.showItemInFolder = origShowItem
+    browserTarget.close()
+  }
 }
 
 app.whenReady().then(() =>

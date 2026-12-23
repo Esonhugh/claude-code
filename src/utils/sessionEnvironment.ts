@@ -52,6 +52,62 @@ export async function clearCwdEnvFiles(): Promise<void> {
   }
 }
 
+const MULTILINE_SHELL_CONSTRUCT_RE =
+  /(?:^|[ \t;&|])(?:if|then|else|elif|fi|for|while|until|do|done|case|esac|function)\b|<<|[{}]|\\[ \t]*$/m
+
+/**
+ * Official 2.1.347: SessionStart hooks commonly append `export VAR=val >> "$CLAUDE_ENV_FILE"`,
+ * which would otherwise duplicate identical lines across `--resume` and `/compact`.
+ * Deduplicate identical non-empty lines (keeping the last occurrence so sequential
+ * overrides like `export X=1; export X=2; export X=1` preserve exact shell evaluation
+ * semantics) whenever the file contains flat single-line statements.
+ */
+export function deduplicateEnvScriptLines(content: string): string {
+  if (!content.trim() || MULTILINE_SHELL_CONSTRUCT_RE.test(content)) {
+    return content
+  }
+  const lines = content.split('\n')
+  const lastIndexByLine = new Map<string, number>()
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i]!.trim()
+    if (!trimmed || trimmed.startsWith('#')) continue
+    lastIndexByLine.set(trimmed, i)
+  }
+  if (lastIndexByLine.size === 0) return content
+  const kept: string[] = []
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i]!
+    const trimmed = raw.trim()
+    if (!trimmed || trimmed.startsWith('#')) {
+      kept.push(raw)
+      continue
+    }
+    if (lastIndexByLine.get(trimmed) === i) {
+      kept.push(raw)
+    }
+  }
+  return kept.join('\n')
+}
+
+export async function deduplicateHookEnvFile(filePath: string): Promise<void> {
+  try {
+    const raw = await readFile(filePath, 'utf8')
+    const deduped = deduplicateEnvScriptLines(raw)
+    if (deduped !== raw) {
+      await writeFile(filePath, deduped, 'utf8')
+    }
+  } catch (e: unknown) {
+    const code = getErrnoCode(e)
+    if (code !== 'ENOENT') {
+      logForDebugging(
+        `Failed to deduplicate hook env file ${filePath}: ${errorMessage(e)}`,
+      )
+    }
+  } finally {
+    invalidateSessionEnvCache()
+  }
+}
+
 export function invalidateSessionEnvCache(): void {
   logForDebugging('Invalidating session environment cache')
   sessionEnvScript = undefined
@@ -136,7 +192,7 @@ export async function getSessionEnvironmentScript(): Promise<string | null> {
     return sessionEnvScript
   }
 
-  sessionEnvScript = scripts.join('\n')
+  sessionEnvScript = deduplicateEnvScriptLines(scripts.join('\n'))
   logForDebugging(
     `Session environment script ready (${sessionEnvScript.length} chars total)`,
   )

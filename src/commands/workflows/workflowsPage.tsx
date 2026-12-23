@@ -14,6 +14,8 @@ import {
   pauseWorkflowTask,
   retryWorkflowAgent,
   skipWorkflowAgent,
+  workflowResumeCall,
+  type LocalWorkflowTaskState,
 } from '../../tasks/LocalWorkflowTask/LocalWorkflowTask.js'
 import type { TaskState } from '../../tasks/types.js'
 import { defaultDynamicWorkflowName } from '../../tools/WorkflowTool/saveDynamicWorkflow.js'
@@ -34,6 +36,7 @@ import {
   workflowDialogDismissedMessage,
 } from './workflowsMessages.js'
 import {
+  canResumeWorkflowTask,
   completedCount,
   formatWorkflowEmptyState,
   getWorkflowPageItems,
@@ -148,6 +151,19 @@ export function WorkflowsPage({ onComplete }: Props): React.ReactNode {
     }
   }, [selectedIndex, persistedLoaded, viewState, workflowItems])
 
+  const resumeWorkflow = useCallback((task: LocalWorkflowTaskState) => {
+    const resumeCall = workflowResumeCall(task)
+    if (!resumeCall) return
+    const label = task.workflowName ?? task.description.replace(/^Workflow:\s*/i, '')
+    onComplete(`Resuming workflow: ${label}`, {
+      display: 'system',
+      shouldQuery: true,
+      metaMessages: [
+        `The user resumed workflow "${label}" from /workflows. Resume it from its saved journal without re-running completed agents by calling: ${resumeCall}`,
+      ],
+    })
+  }, [onComplete])
+
   const handleKeyDown = useCallback((e: { key: string; ctrl?: boolean; meta?: boolean; preventDefault: () => void }) => {
     if (e.ctrl || e.meta) return
     if (viewState.mode !== 'list') return
@@ -155,11 +171,17 @@ export function WorkflowsPage({ onComplete }: Props): React.ReactNode {
     if (e.key === 'x' && selected?.source === 'live' && selected.status === 'running') {
       e.preventDefault()
       killWorkflowTask(selected.id, setAppState)
+    } else if (e.key === 'p' && selected?.source === 'live' && selected.status === 'running') {
+      e.preventDefault()
+      pauseWorkflowTask(selected.id, setAppState)
+    } else if (e.key === 'p' && selected && canResumeWorkflowTask(selected.task)) {
+      e.preventDefault()
+      resumeWorkflow(selected.task)
     } else if (e.key === 's' && selected?.task.runScriptSnapshot) {
       e.preventDefault()
       setViewState({ mode: 'save', taskId: selected.id })
     }
-  }, [viewState.mode, workflowItems, selectedIndex, setAppState])
+  }, [viewState.mode, workflowItems, selectedIndex, setAppState, resumeWorkflow])
 
   const onSaved = useCallback((message: string) => {
     onComplete(message, { display: 'system' })
@@ -197,7 +219,14 @@ export function WorkflowsPage({ onComplete }: Props): React.ReactNode {
   if (viewState.mode === 'detail') {
     const item = workflowItems.find(candidate => candidate.id === viewState.taskId)
     if (item?.source === 'persisted') {
-      return <WorkflowDetailDialog workflow={item.task} onBack={goBackToList} onSaved={onSaved} />
+      return (
+        <WorkflowDetailDialog
+          workflow={item.task}
+          onResume={canResumeWorkflowTask(item.task) ? () => resumeWorkflow(item.task) : undefined}
+          onBack={goBackToList}
+          onSaved={onSaved}
+        />
+      )
     }
     const task = item?.task
     if (task) {
@@ -222,6 +251,11 @@ export function WorkflowsPage({ onComplete }: Props): React.ReactNode {
           onPause={
             task.status === 'running'
               ? () => pauseWorkflowTask(task.id, setAppState)
+              : undefined
+          }
+          onResume={
+            canResumeWorkflowTask(task)
+              ? () => resumeWorkflow(task)
               : undefined
           }
           onBack={goBackToList}
@@ -255,6 +289,14 @@ export function WorkflowsPage({ onComplete }: Props): React.ReactNode {
             {workflowItems[selectedIndex]?.source === 'live' &&
               workflowItems[selectedIndex]?.status === 'running' && (
               <KeyboardShortcutHint shortcut="x" action="stop" />
+            )}
+            {workflowItems[selectedIndex]?.source === 'live' &&
+              workflowItems[selectedIndex]?.status === 'running' && (
+              <KeyboardShortcutHint shortcut="p" action="pause" />
+            )}
+            {workflowItems[selectedIndex] &&
+              canResumeWorkflowTask(workflowItems[selectedIndex]!.task) && (
+              <KeyboardShortcutHint shortcut="p" action="resume" />
             )}
             {workflowItems[selectedIndex]?.task.runScriptSnapshot && (
               <KeyboardShortcutHint shortcut="s" action="save" />

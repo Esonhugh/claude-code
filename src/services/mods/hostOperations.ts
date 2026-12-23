@@ -7,7 +7,7 @@ import { lock } from '../../utils/lockfile.js'
 import { getPluginsDirectory, pluginDataDirPath } from '../../utils/plugins/pluginDirectories.js'
 import { atomicWriteToZipCache } from '../../utils/plugins/zipCache.js'
 import { appendFileSync, constants } from 'node:fs'
-import { lstat, mkdir, open, readdir, readlink, stat, utimes, writeFile } from 'node:fs/promises'
+import { access, lstat, mkdir, open, readdir, readlink, rename, rmdir, stat, unlink, utimes, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import treeKill from 'tree-kill'
 import { execFileNoThrowWithCwd } from '../../utils/execFileNoThrow.js'
@@ -81,6 +81,8 @@ export type ModHttpInit = {
   body?: string
   auth?: string
   socketPath?: string
+  timeoutMs?: number
+  redirect?: 'follow' | 'manual'
 }
 export type ModHttpResponse = { status: number; ok: boolean; headers: Record<string, string>; text: string }
 export type ModHttpServices = {
@@ -155,6 +157,45 @@ export type FsStat = {
   mtimeMs: number
   isLink: boolean
   realPath?: string
+  version?: number
+}
+
+export type StoreCondition = { ifVersion: number }
+export type StoreSetResult = { isSet: boolean; version: number }
+export type StoreDeleteResult = { isDeleted: boolean; version: number }
+export type StoreRead = { value: unknown; version: number }
+
+export function decodeModFsBase64(base64: string): Buffer {
+  if (typeof base64 !== 'string') throw new TypeError('base64 must be a string')
+  if (base64 === '') return Buffer.alloc(0)
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(base64) || base64.length % 4 === 1) {
+    throw new TypeError('Invalid base64 bytes')
+  }
+  return Buffer.from(base64, 'base64')
+}
+
+function versionFromBigStat(entry: { mode: bigint; size: bigint; mtimeNs: bigint }): number {
+  const modeType = entry.mode & BigInt(constants.S_IFMT)
+  const digest = createHash('sha256').update(`${modeType}:${entry.size}:${entry.mtimeNs}`).digest()
+  return digest.readUIntBE(0, 6) + 1
+}
+
+// Intra-session tracking of active writes on resolved paths so concurrent plain writes
+// take turns and `fs.rename(from, to)` rejects with `EBUSY` while a write holds `from`.
+const activeFsWrites = new Map<string, Promise<unknown>>()
+
+async function withFsWriteSlot<T>(target: string, run: () => Promise<T>): Promise<T> {
+  const prior = activeFsWrites.get(target)
+  const gate = Promise.withResolvers<void>()
+  const current = (prior ?? Promise.resolve()).catch(() => {}).then(() => gate.promise)
+  activeFsWrites.set(target, current)
+  try {
+    if (prior) await prior.catch(() => {})
+    return await run()
+  } finally {
+    gate.resolve()
+    if (activeFsWrites.get(target) === current) activeFsWrites.delete(target)
+  }
 }
 
 function kind(entry: {
@@ -347,11 +388,97 @@ export function createModHostOperations({
     }
   }, { once: true })
   const storePath = () => join(getPluginsDirectory(), 'store', storeFileName(storageId))
+  const storeVersionsPath = () => join(getPluginsDirectory(), 'store-versions', storeFileName(storageId))
   // Where this fork kept the store before it used the official location.
   const legacyStorePath = () =>
     join(pluginDataDirPath(storageId), `mod-store-${createHash('sha256').update(storageId).digest('hex')}.json`)
   const storeError = (message: string, code?: string) =>
     Object.assign(new Error(message), { name: 'HooksError', ...(code !== undefined && { code }) })
+
+  type StoreVersionsMeta = { nextVersion: number; keys: Record<string, { version: number; hash: string }> }
+  const hashJson = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 16)
+
+  async function readStoreVersions(): Promise<{ exists: boolean; meta: StoreVersionsMeta }> {
+    const vPath = storeVersionsPath()
+    let text: string
+    try {
+      text = await readText(vPath, signal, Infinity)
+    } catch (error) {
+      signal.throwIfAborted()
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        return { exists: false, meta: { nextVersion: 0, keys: Object.create(null) as StoreVersionsMeta['keys'] } }
+      }
+      throw error
+    }
+    try {
+      const parsed = JSON.parse(text) as Partial<StoreVersionsMeta>
+      if (parsed && typeof parsed === 'object' && typeof parsed.nextVersion === 'number' && parsed.keys && typeof parsed.keys === 'object') {
+        const keys = Object.assign(Object.create(null), parsed.keys) as StoreVersionsMeta['keys']
+        return { exists: true, meta: { nextVersion: parsed.nextVersion, keys } }
+      }
+    } catch { /* rebuild if corrupted sidecar */ }
+    return { exists: false, meta: { nextVersion: 0, keys: Object.create(null) as StoreVersionsMeta['keys'] } }
+  }
+
+  async function writeStoreVersions(meta: StoreVersionsMeta): Promise<void> {
+    const vPath = storeVersionsPath()
+    await mkdir(dirname(vPath), { recursive: true, mode: 0o700 })
+    await atomicWriteToZipCache(vPath, `${JSON.stringify(meta)}\n`, 0o600)
+  }
+
+  async function withStoreLock<T>(path: string, run: () => Promise<T>): Promise<T> {
+    signal.throwIfAborted()
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 })
+    let release: (() => Promise<void>) | undefined
+    const deadline = Date.now() + 30_000
+    while (!release) {
+      signal.throwIfAborted()
+      try {
+        release = await lock(path, { realpath: false, retries: 0 })
+      } catch (error) {
+        if (
+          (error as NodeJS.ErrnoException).code !== 'ELOCKED' ||
+          Date.now() >= deadline
+        )
+          throw error
+        await delay(10, undefined, { signal })
+      }
+    }
+    try {
+      signal.throwIfAborted()
+      return await run()
+    } finally {
+      await release()
+    }
+  }
+
+  async function withFsCasLock<T>(target: string, opSignal: AbortSignal, run: () => Promise<T>): Promise<T> {
+    opSignal.throwIfAborted()
+    const lockDir = join(getPluginsDirectory(), 'fs-locks')
+    await mkdir(lockDir, { recursive: true, mode: 0o700 })
+    const lockPath = join(lockDir, `${createHash('sha256').update(target).digest('hex')}.target`)
+    let release: (() => Promise<void>) | undefined
+    const deadline = Date.now() + 15_000
+    while (!release) {
+      opSignal.throwIfAborted()
+      try {
+        release = await lock(lockPath, { realpath: false, retries: 0 })
+      } catch (error) {
+        if (
+          (error as NodeJS.ErrnoException).code !== 'ELOCKED' ||
+          Date.now() >= deadline
+        )
+          throw error
+        await delay(10, undefined, { signal: opSignal })
+      }
+    }
+    try {
+      opSignal.throwIfAborted()
+      return await run()
+    } finally {
+      await release()
+    }
+  }
 
   /** The text of a store file, or undefined when there is none. Official reads it whole: indentation can make a store within the limit many times larger on disk. */
   async function readStoreFile(path: string): Promise<string | undefined> {
@@ -401,40 +528,12 @@ export function createModHostOperations({
     return Object.fromEntries(entries)
   }
 
-  async function updateStore(
-    change: (data: Record<string, unknown>) => Record<string, unknown> | undefined,
-  ): Promise<void> {
+  async function writeStoreData(path: string, data: Record<string, unknown>): Promise<void> {
+    const size = JSON.stringify(data).length
+    if (size > MAX_STORE_CHARACTERS)
+      throw storeError(`${storageId}: $.store.set: the store would be ${size} characters, over the ${MAX_STORE_CHARACTERS} limit`)
     signal.throwIfAborted()
-    const path = storePath()
-    await mkdir(dirname(path), { recursive: true, mode: 0o700 })
-    let release: (() => Promise<void>) | undefined
-    const deadline = Date.now() + 30_000
-    // Hold the lock across read, mutation and atomic replacement, not only the write.
-    while (!release) {
-      signal.throwIfAborted()
-      try {
-        release = await lock(path, { realpath: false, retries: 0 })
-      } catch (error) {
-        if (
-          (error as NodeJS.ErrnoException).code !== 'ELOCKED' ||
-          Date.now() >= deadline
-        )
-          throw error
-        await delay(10, undefined, { signal })
-      }
-    }
-    try {
-      signal.throwIfAborted()
-      const data = change(await readStore(path))
-      if (!data) return
-      const size = JSON.stringify(data).length
-      if (size > MAX_STORE_CHARACTERS)
-        throw storeError(`${storageId}: $.store.set: the store would be ${size} characters, over the ${MAX_STORE_CHARACTERS} limit`)
-      signal.throwIfAborted()
-      await atomicWriteToZipCache(path, `${JSON.stringify(data, null, 2)}\n`, 0o600)
-    } finally {
-      await release()
-    }
+    await atomicWriteToZipCache(path, `${JSON.stringify(data, null, 2)}\n`, 0o600)
   }
 
   // Official wording: every failure names the plugin and the call.
@@ -593,6 +692,154 @@ export function createModHostOperations({
         signal.throwIfAborted()
         return result
       },
+      async *stream(
+        url: string,
+        init: ModHttpInit = {},
+        options: { as?: 'text' | 'bytes' } = {},
+        callSignal: AbortSignal = activationSignal,
+      ): AsyncGenerator<{ text: string } | { base64: string }, ModHttpResponse> {
+        const requestSignal = AbortSignal.any([activationSignal, callSignal])
+        requestSignal.throwIfAborted()
+        const as = options.as ?? 'text'
+        if (as !== 'text' && as !== 'bytes') {
+          throw new TypeError('http.stream options.as must be text or bytes')
+        }
+        const target = new URL(url)
+        if (target.protocol !== 'http:' && target.protocol !== 'https:') {
+          throw new Error(`http.stream: ${url} refused: takes an http or https URL`)
+        }
+        const headers = new Headers(init.headers)
+        if (init.auth !== undefined) {
+          const authorization = authorizations.get(init.auth)
+          if (!authorization || authorization.session !== sessionId())
+            throw new Error('Invalid or expired session authorization')
+          if (target.protocol !== 'https:' || target.hostname !== 'api.anthropic.com' || target.port || init.socketPath)
+            throw new Error('Session authorization requires a first-party HTTPS host')
+          const credential = await firstPartyCredential()
+          requestSignal.throwIfAborted()
+          if (
+            authorizations.get(init.auth) !== authorization ||
+            authorization.session !== sessionId() ||
+            !credential ||
+            credential.kind !== authorization.credential.kind ||
+            credential.secret !== authorization.credential.secret
+          ) {
+            authorizations.delete(init.auth)
+            throw new Error('Invalid or expired session authorization')
+          }
+          headers.delete('authorization')
+          headers.delete('x-api-key')
+          const { kind, secret } = authorization.credential
+          headers.set(kind === 'bearer' ? 'authorization' : 'x-api-key', kind === 'bearer' ? `Bearer ${secret}` : secret)
+        }
+        if (init.body !== undefined && init.body.length > MAX_BYTES) {
+          throw new Error(`http.stream: ${target.href} refused: a request body of ${init.body.length} characters is over the ${MAX_BYTES}-character limit`)
+        }
+
+        let timeoutTimer: ReturnType<typeof setTimeout> | undefined
+        const timeoutAbort = new AbortController()
+        if (init.timeoutMs !== undefined) {
+          if (typeof init.timeoutMs !== 'number' || !Number.isFinite(init.timeoutMs) || init.timeoutMs < 1) {
+            throw new TypeError('http.stream timeoutMs must be a positive number')
+          }
+          timeoutTimer = setTimeout(
+            () => timeoutAbort.abort(new Error(`http.stream timed out after ${init.timeoutMs}ms`)),
+            init.timeoutMs,
+          )
+          timeoutTimer.unref?.()
+        }
+        const effectiveSignal = AbortSignal.any([requestSignal, timeoutAbort.signal])
+
+        try {
+          let location = target
+          let method = (init.method ?? 'GET').toUpperCase()
+          let body = init.body
+          let isCredentialed = init.auth !== undefined
+          let response: Response
+          for (let redirects = 0; ; redirects++) {
+            if (isCredentialed && (location.protocol !== 'https:' || location.host !== target.host)) {
+              isCredentialed = false
+              headers.delete('authorization')
+              headers.delete('x-api-key')
+            }
+            response = await httpFetch(location.href, {
+              method,
+              headers,
+              body,
+              redirect: 'manual',
+              signal: effectiveSignal,
+              ...(init.socketPath !== undefined && { unix: init.socketPath }),
+            })
+            const next = response.headers.get('location')
+            if (!REDIRECT_STATUSES.includes(response.status) || next === null) break
+            await response.body?.cancel()
+            if (redirects + 1 > MAX_REDIRECTS)
+              throw new Error(`http.stream: more than ${MAX_REDIRECTS} redirects from ${url}`)
+            const previousOrigin = location.origin
+            location = new URL(next, location)
+            if (location.protocol !== 'http:' && location.protocol !== 'https:')
+              throw new Error(`http.stream: redirect to ${location.href} refused: takes an http or https URL`)
+            if (init.socketPath !== undefined && location.origin !== previousOrigin)
+              throw new Error(`http.stream: redirect to ${location.href} refused: a request over a Unix socket stays on ${previousOrigin}`)
+            if (response.status === 303 || ([301, 302].includes(response.status) && method === 'POST')) {
+              method = 'GET'
+              body = undefined
+            }
+            if (location.origin !== previousOrigin) {
+              const names: string[] = []
+              headers.forEach((_, name) => names.push(name))
+              for (const name of names) if (!CROSS_ORIGIN_HEADERS.includes(name)) headers.delete(name)
+            }
+          }
+
+          const length = Number(response.headers.get('content-length') ?? NaN)
+          if (method !== 'HEAD' && !EMPTY_BODY_STATUSES.includes(response.status) && Number.isFinite(length) && length > MAX_BYTES) {
+            await response.body?.cancel()
+            throw new Error(`http.stream: ${location.href} refused: body of ${length} bytes is over the ${MAX_BYTES}-byte limit`)
+          }
+          const responseHeaders: Record<string, string> = {}
+          response.headers.forEach((value, name) => { responseHeaders[name.toLowerCase()] = value })
+
+          if (response.body && method !== 'HEAD' && !EMPTY_BODY_STATUSES.includes(response.status)) {
+            const reader = response.body.getReader()
+            const decoder = as === 'text' ? new TextDecoder('utf-8') : undefined
+            let totalBytes = 0
+            try {
+              for (;;) {
+                effectiveSignal.throwIfAborted()
+                const { done, value } = await reader.read()
+                if (done) {
+                  if (decoder) {
+                    const tail = decoder.decode()
+                    if (tail) yield { text: tail }
+                  }
+                  break
+                }
+                if (!value || value.byteLength === 0) continue
+                totalBytes += value.byteLength
+                if (totalBytes > MAX_BYTES) {
+                  await reader.cancel().catch(() => {})
+                  throw new Error(`http.stream: ${location.href} refused: body exceeded ${MAX_BYTES}-byte limit`)
+                }
+                if (as === 'bytes') {
+                  yield { base64: Buffer.from(value).toString('base64') }
+                } else {
+                  const text = decoder!.decode(value, { stream: true })
+                  if (text) yield { text }
+                }
+              }
+            } finally {
+              await reader.cancel().catch(() => {})
+              reader.releaseLock()
+            }
+          }
+
+          effectiveSignal.throwIfAborted()
+          return { status: response.status, ok: response.ok, headers: responseHeaders, text: '' }
+        } finally {
+          if (timeoutTimer !== undefined) clearTimeout(timeoutTimer)
+        }
+      },
     },
     env: {
       async get(name: string): Promise<string | undefined> {
@@ -633,30 +880,552 @@ export function createModHostOperations({
       },
     },
     store: {
-      get: (key: string): Promise<unknown> =>
-        storeCall('get', key, async () => {
-          const data = await readStore(storePath())
-          return Object.hasOwn(data, key) ? data[key] : undefined
-        }),
+      get: ((key: string, options?: { isVersioned?: true }): Promise<unknown> => {
+        if (options !== undefined && (!options || typeof options !== 'object' || Array.isArray(options) || (options.isVersioned !== undefined && options.isVersioned !== true))) {
+          return Promise.reject(new TypeError('store.get options must be { isVersioned: true }'))
+        }
+        return storeCall('get', key, async () => {
+          const path = storePath()
+          if (options?.isVersioned !== true) {
+            const data = await readStore(path)
+            return Object.hasOwn(data, key) ? data[key] : undefined
+          }
+          return withStoreLock(path, async () => {
+            const data = await readStore(path)
+            if (!Object.hasOwn(data, key)) return { value: undefined, version: 0 }
+            const value = data[key]
+            const hash = hashJson(JSON.stringify(value))
+            const { meta } = await readStoreVersions()
+            const existing = meta.keys[key]
+            if (existing && existing.hash === hash && Number.isSafeInteger(existing.version) && existing.version > 0) {
+              return { value, version: existing.version }
+            }
+            // A versioned read may write to assign the key its version, so it checks store directory writability too.
+            await access(dirname(path), constants.W_OK)
+            const version = ++meta.nextVersion
+            meta.keys[key] = { version, hash }
+            await writeStoreVersions(meta)
+            return { value, version }
+          })
+        })
+      }) as {
+        (key: string): Promise<unknown>
+        (key: string, options: { isVersioned: true }): Promise<StoreRead>
+        (key: string, options?: { isVersioned?: true }): Promise<unknown>
+      },
       keys: (): Promise<string[]> =>
         storeCall('keys', undefined, async () => Object.keys(await readStore(storePath()))),
-      set: (key: string, value: unknown): Promise<void> =>
-        storeCall('set', key, async () => {
+      set: ((key: string, value: unknown, options?: StoreCondition): Promise<void | StoreSetResult> => {
+        if (options !== undefined && (!options || typeof options !== 'object' || Array.isArray(options) || !Number.isSafeInteger(options.ifVersion) || options.ifVersion < 0)) {
+          return Promise.reject(new TypeError('store.set options.ifVersion must be a non-negative safe integer'))
+        }
+        return storeCall('set', key, async () => {
           const text = JSON.stringify(value)
           if (text === undefined) throw new TypeError('value must be JSON data')
           const stored: unknown = JSON.parse(text)
-          await updateStore(data => ({ ...data, [key]: stored }))
-        }),
-      delete: (key: string): Promise<void> =>
-        storeCall('delete', key, () =>
-          updateStore(data => {
-            if (!Object.hasOwn(data, key)) return undefined
+          const path = storePath()
+          const ifVersion = options?.ifVersion
+          return withStoreLock(path, async () => {
+            const data = await readStore(path)
+            const { exists: hasVersions, meta } = await readStoreVersions()
+            if (ifVersion === undefined) {
+              await writeStoreData(path, { ...data, [key]: stored })
+              if (hasVersions) {
+                meta.keys[key] = { version: ++meta.nextVersion, hash: hashJson(JSON.stringify(stored)) }
+                await writeStoreVersions(meta)
+              }
+              return
+            }
+            let currentVersion = 0
+            let mintedCurrent = false
+            if (Object.hasOwn(data, key)) {
+              const currentHash = hashJson(JSON.stringify(data[key]))
+              const existing = meta.keys[key]
+              if (existing && existing.hash === currentHash && Number.isSafeInteger(existing.version) && existing.version > 0) {
+                currentVersion = existing.version
+              } else {
+                currentVersion = ++meta.nextVersion
+                meta.keys[key] = { version: currentVersion, hash: currentHash }
+                mintedCurrent = true
+              }
+            }
+            if (currentVersion !== ifVersion) {
+              if (mintedCurrent) await writeStoreVersions(meta)
+              return { isSet: false, version: currentVersion }
+            }
+            await writeStoreData(path, { ...data, [key]: stored })
+            const version = ++meta.nextVersion
+            meta.keys[key] = { version, hash: hashJson(JSON.stringify(stored)) }
+            await writeStoreVersions(meta)
+            return { isSet: true, version }
+          })
+        })
+      }) as {
+        (key: string, value: unknown): Promise<void>
+        (key: string, value: unknown, options: StoreCondition): Promise<StoreSetResult>
+        (key: string, value: unknown, options?: StoreCondition): Promise<void | StoreSetResult>
+      },
+      delete: ((key: string, options?: StoreCondition): Promise<void | StoreDeleteResult> => {
+        if (options !== undefined && (!options || typeof options !== 'object' || Array.isArray(options) || !Number.isSafeInteger(options.ifVersion) || options.ifVersion < 0)) {
+          return Promise.reject(new TypeError('store.delete options.ifVersion must be a non-negative safe integer'))
+        }
+        return storeCall('delete', key, async () => {
+          const path = storePath()
+          const ifVersion = options?.ifVersion
+          return withStoreLock(path, async () => {
+            const data = await readStore(path)
+            const { exists: hasVersions, meta } = await readStoreVersions()
+            if (ifVersion === undefined) {
+              if (!Object.hasOwn(data, key)) return
+              const { [key]: _removed, ...rest } = data
+              await writeStoreData(path, rest)
+              if (hasVersions && Object.hasOwn(meta.keys, key)) {
+                delete meta.keys[key]
+                await writeStoreVersions(meta)
+              }
+              return
+            }
+            if (!Object.hasOwn(data, key)) {
+              return { isDeleted: false, version: 0 }
+            }
+            const currentHash = hashJson(JSON.stringify(data[key]))
+            const existing = meta.keys[key]
+            let currentVersion: number
+            let mintedCurrent = false
+            if (existing && existing.hash === currentHash && Number.isSafeInteger(existing.version) && existing.version > 0) {
+              currentVersion = existing.version
+            } else {
+              currentVersion = ++meta.nextVersion
+              meta.keys[key] = { version: currentVersion, hash: currentHash }
+              mintedCurrent = true
+            }
+            if (currentVersion !== ifVersion) {
+              if (mintedCurrent) await writeStoreVersions(meta)
+              return { isDeleted: false, version: currentVersion }
+            }
             const { [key]: _removed, ...rest } = data
-            return rest
-          }),
-        ),
+            await writeStoreData(path, rest)
+            delete meta.keys[key]
+            await writeStoreVersions(meta)
+            return { isDeleted: true, version: 0 }
+          })
+        })
+      }) as {
+        (key: string): Promise<void>
+        (key: string, options: StoreCondition): Promise<StoreDeleteResult>
+        (key: string, options?: StoreCondition): Promise<void | StoreDeleteResult>
+      },
     },
-    process: {
+    process: (() => {
+      type HeldChildSubject = {
+        argv: readonly string[]
+        cwd: string
+        pid?: number
+      }
+      type HeldPiece =
+        | { stream: 'stdout' | 'stderr'; bytes: Buffer }
+        | { exit: ProcessSpawnResult }
+        | { failed: unknown }
+      type HeldChild = {
+        token: string
+        subject: HeldChildSubject
+        child: ReturnType<typeof spawn>
+        pieces: HeldPiece[]
+        queuedBytes: number
+        paused: boolean
+        ended: boolean
+        stdinEnded: boolean
+        pendingWrites: number
+        pendingWriteBytes: number
+        writeChain: Promise<void>
+        readers: Array<{
+          as: 'text' | 'bytes'
+          resolve: (piece: unknown) => void
+          reject: (err: unknown) => void
+        }>
+        stop: () => Promise<void>
+      }
+
+      const ALLOWED_CHILD_SIGNALS = new Set([
+        'SIGTERM',
+        'SIGKILL',
+        'SIGINT',
+        'SIGHUP',
+        'SIGQUIT',
+        'SIGUSR1',
+        'SIGUSR2',
+        'SIGSTOP',
+        'SIGCONT',
+        'SIGWINCH',
+      ])
+      const MAX_PENDING_SENDS = 256
+      const MAX_PENDING_SEND_BYTES = 16 * 1024 * 1024
+
+      const heldChildren = new Map<string, HeldChild>()
+      activationSignal.addEventListener(
+        'abort',
+        () => {
+          for (const [tok, entry] of [...heldChildren]) {
+            heldChildren.delete(tok)
+            while (entry.readers.length > 0) {
+              entry.readers.shift()?.reject(activationSignal.reason ?? new Error('Module environment unloaded'))
+            }
+            void entry.stop().catch(() => {})
+          }
+        },
+        { once: true },
+      )
+
+      function getHeldChild(token: unknown): HeldChild {
+        if (typeof token !== 'string' || !token) {
+          throw new TypeError('process child token must be a non-empty string')
+        }
+        const entry = heldChildren.get(token)
+        if (!entry) {
+          throw new Error(`Unknown or closed child process token "${token}"`)
+        }
+        return entry
+      }
+
+      function formatPiece(
+        piece: { stream: 'stdout' | 'stderr'; bytes: Buffer } | { exit: ProcessSpawnResult },
+        as: 'text' | 'bytes',
+      ) {
+        if ('exit' in piece) return { exit: piece.exit }
+        return as === 'bytes'
+          ? { stream: piece.stream, base64: piece.bytes.toString('base64') }
+          : { stream: piece.stream, text: piece.bytes.toString('utf8') }
+      }
+
+      return {
+      getHeldChildSubject(token: unknown): HeldChildSubject | undefined {
+        return typeof token === 'string' ? heldChildren.get(token)?.subject : undefined
+      },
+      async open(
+        request: Omit<ProcessSpawnRequest, 'input'>,
+        callSignal: AbortSignal = activationSignal,
+      ): Promise<{ token: string; pid?: number; subject: HeldChildSubject }> {
+        const effSignal = AbortSignal.any([activationSignal, callSignal])
+        effSignal.throwIfAborted()
+        validateModProcessSpawnRequest(request)
+        if ('input' in request && (request as ProcessSpawnRequest).input !== undefined) {
+          throw new TypeError('process.open does not take input; use process.send')
+        }
+        const resolvedCwd = request.cwd === undefined ? cwd() : resolve(cwd(), request.cwd)
+        const [command, ...args] = request.argv
+        const child = spawn(command!, args, {
+          cwd: resolvedCwd,
+          env: { ...process.env, ...request.env },
+          stdio: ['pipe', 'pipe', 'pipe'],
+          detached: process.platform !== 'win32',
+          windowsHide: true,
+        })
+        child.stdin?.on('error', () => {})
+
+        const token = `child_${randomUUID()}`
+        const subject: HeldChildSubject = Object.freeze({
+          argv: Object.freeze([...request.argv]),
+          cwd: resolvedCwd,
+          ...(child.pid !== undefined ? { pid: child.pid } : {}),
+        })
+
+        const closed = Promise.withResolvers<void>()
+        let stopping: Promise<void> | undefined
+        const pipes = [child.stdout!, child.stderr!]
+
+        const entry: HeldChild = {
+          token,
+          subject,
+          child,
+          pieces: [],
+          queuedBytes: 0,
+          paused: false,
+          ended: false,
+          stdinEnded: false,
+          pendingWrites: 0,
+          pendingWriteBytes: 0,
+          writeChain: Promise.resolve(),
+          readers: [],
+          stop: () =>
+            (stopping ??= (async () => {
+              if (!entry.ended && child.pid !== undefined) {
+                if (process.platform === 'win32') {
+                  await new Promise<void>((res, rej) =>
+                    treeKill(child.pid!, 'SIGKILL', err => (err ? rej(err) : res())),
+                  ).catch(() => {})
+                } else {
+                  try {
+                    process.kill(-child.pid, 'SIGTERM')
+                  } catch {
+                    // Ignore ESRCH
+                  }
+                  try {
+                    child.kill('SIGTERM')
+                  } catch {
+                    // Ignore ESRCH
+                  }
+                  let graceTimer: ReturnType<typeof setTimeout> | undefined
+                  try {
+                    const grace = new Promise<void>(res => {
+                      graceTimer = setTimeout(res, 1000)
+                      graceTimer.unref?.()
+                    })
+                    await Promise.race([closed.promise, grace])
+                  } finally {
+                    if (graceTimer !== undefined) clearTimeout(graceTimer)
+                  }
+                  if (!entry.ended) {
+                    try {
+                      process.kill(-child.pid, 'SIGKILL')
+                    } catch {
+                      // Ignore ESRCH
+                    }
+                    try {
+                      child.kill('SIGKILL')
+                    } catch {
+                      // Ignore ESRCH
+                    }
+                  }
+                }
+              }
+              child.stdin?.destroy()
+              for (const pipe of pipes) pipe.destroy()
+              await closed.promise
+            })()),
+        }
+
+        const setFlow = (resume: boolean) => {
+          entry.paused = !resume
+          for (const pipe of pipes) {
+            if (resume) pipe.resume()
+            else pipe.pause()
+          }
+        }
+
+        const deliverOrEnqueue = (piece: HeldPiece) => {
+          if (entry.readers.length > 0) {
+            const reader = entry.readers.shift()!
+            if ('failed' in piece) {
+              heldChildren.delete(token)
+              reader.reject(piece.failed)
+              while (entry.readers.length > 0) {
+                entry.readers.shift()?.reject(piece.failed)
+              }
+              return
+            }
+            if ('exit' in piece) {
+              heldChildren.delete(token)
+            }
+            reader.resolve(formatPiece(piece, reader.as))
+            return
+          }
+          entry.pieces.push(piece)
+          if (!('exit' in piece) && !('failed' in piece)) {
+            entry.queuedBytes += piece.bytes.byteLength
+            if (entry.queuedBytes > 1048576 && !entry.paused) setFlow(false)
+          }
+        }
+
+        for (const [index, pipe] of pipes.entries()) {
+          pipe.on('data', (chunk: Buffer | string) => {
+            const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8')
+            if (bytes.byteLength === 0) return
+            deliverOrEnqueue({
+              stream: index === 0 ? 'stdout' : 'stderr',
+              bytes,
+            })
+          })
+          pipe.once('error', () => {})
+        }
+
+        child.once('error', err => {
+          entry.ended = true
+          closed.resolve()
+          deliverOrEnqueue({ failed: err })
+        })
+        child.once('close', (code, sig) => {
+          entry.ended = true
+          closed.resolve()
+          deliverOrEnqueue({ exit: { code, signal: sig } })
+        })
+
+        heldChildren.set(token, entry)
+        return {
+          token,
+          ...(child.pid !== undefined ? { pid: child.pid } : {}),
+          subject,
+        }
+      },
+      async send(
+        args: { token: string; text?: string; base64?: string },
+        callSignal: AbortSignal = activationSignal,
+      ): Promise<void> {
+        const effSignal = AbortSignal.any([activationSignal, callSignal])
+        effSignal.throwIfAborted()
+        const entry = getHeldChild(args.token)
+        if (entry.stdinEnded || entry.ended || !entry.child.stdin || entry.child.stdin.destroyed) {
+          throw new Error(`Child process "${args.token}" stdin is closed`)
+        }
+        let bytes: Buffer
+        if (args.base64 !== undefined) {
+          bytes = decodeModFsBase64(args.base64)
+        } else if (typeof args.text === 'string') {
+          bytes = Buffer.from(args.text, 'utf8')
+        } else {
+          throw new TypeError('process.send requires text or base64')
+        }
+        if (bytes.byteLength > MAX_BYTES) {
+          throw new Error(`process.send payload (${bytes.byteLength} bytes) exceeds 4 MiB limit`)
+        }
+        if (
+          entry.pendingWrites + 1 > MAX_PENDING_SENDS ||
+          entry.pendingWriteBytes + bytes.byteLength > MAX_PENDING_SEND_BYTES
+        ) {
+          throw new Error('process.send queue limit exceeded (256 writes or 16 MiB waiting)')
+        }
+        entry.pendingWrites += 1
+        entry.pendingWriteBytes += bytes.byteLength
+        const writeTask = entry.writeChain.then(
+          () =>
+            new Promise<void>((res, rej) => {
+              if (effSignal.aborted) {
+                rej(effSignal.reason ?? new Error('Aborted'))
+                return
+              }
+              if (!entry.child.stdin || entry.child.stdin.destroyed || entry.stdinEnded) {
+                rej(new Error(`Child process "${args.token}" stdin is closed`))
+                return
+              }
+              entry.child.stdin.write(bytes, err => {
+                if (err) rej(err)
+                else res()
+              })
+            }),
+        )
+        entry.writeChain = writeTask.catch(() => {})
+        try {
+          await writeTask
+        } finally {
+          entry.pendingWrites -= 1
+          entry.pendingWriteBytes -= bytes.byteLength
+        }
+      },
+      async end(
+        args: { token: string },
+        callSignal: AbortSignal = activationSignal,
+      ): Promise<void> {
+        const effSignal = AbortSignal.any([activationSignal, callSignal])
+        effSignal.throwIfAborted()
+        const entry = getHeldChild(args.token)
+        entry.stdinEnded = true
+        await entry.writeChain
+        if (entry.child.stdin && !entry.child.stdin.destroyed) {
+          await new Promise<void>(res => {
+            entry.child.stdin!.end(() => res())
+          })
+        }
+      },
+      async read(
+        args: { token: string; as?: 'text' | 'bytes' },
+        callSignal: AbortSignal = activationSignal,
+      ): Promise<unknown> {
+        const effSignal = AbortSignal.any([activationSignal, callSignal])
+        effSignal.throwIfAborted()
+        const as = args.as ?? 'text'
+        if (as !== 'text' && as !== 'bytes') {
+          throw new TypeError('process.read as must be "text" or "bytes"')
+        }
+        const entry = getHeldChild(args.token)
+        if (entry.pieces.length > 0) {
+          const next = entry.pieces.shift()!
+          if ('failed' in next) {
+            heldChildren.delete(args.token)
+            throw next.failed
+          }
+          if ('exit' in next) {
+            heldChildren.delete(args.token)
+            return { exit: next.exit }
+          }
+          entry.queuedBytes -= next.bytes.byteLength
+          if (entry.paused && entry.queuedBytes <= 1048576) {
+            entry.paused = false
+            entry.child.stdout?.resume()
+            entry.child.stderr?.resume()
+          }
+          return formatPiece(next, as)
+        }
+
+        return new Promise((res, rej) => {
+          const waiter = {
+            as,
+            resolve: (piece: unknown) => {
+              effSignal.removeEventListener('abort', onAbort)
+              res(piece)
+            },
+            reject: (err: unknown) => {
+              effSignal.removeEventListener('abort', onAbort)
+              rej(err)
+            },
+          }
+          const onAbort = () => {
+            const idx = entry.readers.indexOf(waiter)
+            if (idx !== -1) entry.readers.splice(idx, 1)
+            rej(effSignal.reason ?? new Error('Aborted'))
+          }
+          effSignal.addEventListener('abort', onAbort, { once: true })
+          entry.readers.push(waiter)
+        })
+      },
+      async signal(
+        args: {
+          token: string
+          signal: string
+          to?: 'child' | 'group'
+        },
+        callSignal: AbortSignal = activationSignal,
+      ): Promise<void> {
+        const effSignal = AbortSignal.any([activationSignal, callSignal])
+        effSignal.throwIfAborted()
+        if (!ALLOWED_CHILD_SIGNALS.has(args.signal)) {
+          throw new TypeError(`Invalid process.signal "${String(args.signal)}"`)
+        }
+        const to = args.to ?? 'child'
+        if (to !== 'child' && to !== 'group') {
+          throw new TypeError('process.signal to must be "child" or "group"')
+        }
+        const entry = getHeldChild(args.token)
+        if (entry.ended || entry.child.exitCode !== null || entry.child.signalCode !== null || entry.child.pid === undefined) {
+          throw new Error(`Child process "${args.token}" has already exited`)
+        }
+        if (process.platform === 'win32') {
+          if (to === 'group' && args.signal !== 'SIGTERM' && args.signal !== 'SIGKILL') {
+            throw new Error(`process.signal group only supports SIGTERM or SIGKILL on Windows`)
+          }
+          if (to === 'group') {
+            await new Promise<void>((res, rej) =>
+              treeKill(entry.child.pid!, args.signal, err => (err ? rej(err) : res())),
+            )
+            return
+          }
+          entry.child.kill(args.signal as NodeJS.Signals)
+          return
+        }
+        const targetPid = to === 'group' ? -entry.child.pid : entry.child.pid
+        process.kill(targetPid, args.signal as NodeJS.Signals)
+      },
+      async close(
+        args: { token: string },
+        callSignal: AbortSignal = activationSignal,
+      ): Promise<void> {
+        const effSignal = AbortSignal.any([activationSignal, callSignal])
+        effSignal.throwIfAborted()
+        const entry = getHeldChild(args.token)
+        heldChildren.delete(args.token)
+        while (entry.readers.length > 0) {
+          entry.readers.shift()?.reject(new Error(`Child process "${args.token}" closed`))
+        }
+        await entry.stop()
+      },
       async *spawn(request: ProcessSpawnRequest, signal: AbortSignal = activationSignal): AsyncGenerator<ProcessSpawnChunk, ProcessSpawnResult> {
         signal = AbortSignal.any([activationSignal, signal])
         signal.throwIfAborted()
@@ -1031,7 +1800,8 @@ export function createModHostOperations({
           child.stdin.end(init.stdin)
         })
       },
-    },
+      }
+    })(),
     fs: {
       read,
       async ancestors(
@@ -1127,16 +1897,225 @@ export function createModHostOperations({
         signal.throwIfAborted()
         return result
       },
-      async write(path: string, text: string, signal: AbortSignal = activationSignal): Promise<void> {
-        signal.throwIfAborted()
+      write: (async (
+        path: string,
+        data: string | FsBytes,
+        optionsOrSignal?: StoreCondition | AbortSignal,
+        explicitSignal?: AbortSignal,
+      ): Promise<void | StoreSetResult> => {
+        const isSignalArg = optionsOrSignal !== undefined && typeof optionsOrSignal === 'object' && optionsOrSignal !== null && 'aborted' in optionsOrSignal
+        const options = isSignalArg ? undefined : (optionsOrSignal as StoreCondition | undefined)
+        const opSignal = isSignalArg ? (optionsOrSignal as AbortSignal) : (explicitSignal ?? activationSignal)
+        opSignal.throwIfAborted()
         const target = resolvePath(path)
-        if (typeof text !== 'string')
-          throw new TypeError('text must be a string')
-        if (Buffer.byteLength(text, 'utf8') > MAX_BYTES)
+        let bytes: Buffer
+        if (typeof data === 'string') {
+          bytes = Buffer.from(data, 'utf8')
+        } else if (data && typeof data === 'object' && !Array.isArray(data) && typeof (data as FsBytes).base64 === 'string') {
+          bytes = decodeModFsBase64((data as FsBytes).base64)
+        } else {
+          throw new TypeError('data must be a string or { base64 }')
+        }
+        if (bytes.byteLength > MAX_BYTES)
           throw new RangeError('Write exceeds 4 MiB')
-        await mkdir(dirname(target), { recursive: true })
-        signal.throwIfAborted()
-        await writeFile(target, text, { encoding: 'utf8', signal })
+        if (options !== undefined && (!options || typeof options !== 'object' || Array.isArray(options) || !Number.isSafeInteger(options.ifVersion) || options.ifVersion < 0)) {
+          throw new TypeError('fs.write options.ifVersion must be a non-negative safe integer')
+        }
+        const ifVersion = options?.ifVersion
+        return withFsWriteSlot(target, async () => {
+          if (ifVersion === undefined) {
+            await mkdir(dirname(target), { recursive: true })
+            opSignal.throwIfAborted()
+            await writeFile(target, bytes, { signal: opSignal })
+            return
+          }
+          return withFsCasLock(target, opSignal, async () => {
+            let existing: Awaited<ReturnType<typeof lstat>> & { mode: bigint; size: bigint; mtimeNs: bigint } | undefined
+            try {
+              existing = await lstat(target, { bigint: true }) as Awaited<ReturnType<typeof lstat>> & { mode: bigint; size: bigint; mtimeNs: bigint }
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+            }
+            opSignal.throwIfAborted()
+            if (existing) {
+              if (existing.isSymbolicLink()) {
+                throw Object.assign(new Error(`ELOOP: symbolic link not followed, open '${target}'`), { code: 'ELOOP' })
+              }
+              if (existing.isDirectory()) {
+                throw Object.assign(new Error(`EISDIR: illegal operation on a directory, open '${target}'`), { code: 'EISDIR' })
+              }
+            }
+            const currentVersion = existing ? versionFromBigStat(existing) : 0
+            if (currentVersion !== ifVersion) {
+              return { isSet: false, version: currentVersion }
+            }
+            if (ifVersion === 0) {
+              await mkdir(dirname(target), { recursive: true })
+              opSignal.throwIfAborted()
+              let handle: Awaited<ReturnType<typeof open>>
+              try {
+                handle = await open(target, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600)
+              } catch (error) {
+                if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+                  const raced = await lstat(target, { bigint: true }) as { mode: bigint; size: bigint; mtimeNs: bigint }
+                  return { isSet: false, version: versionFromBigStat(raced) }
+                }
+                throw error
+              }
+              try {
+                await handle.writeFile(bytes, { signal: opSignal })
+              } finally {
+                await handle.close()
+              }
+              const created = await lstat(target, { bigint: true }) as { mode: bigint; size: bigint; mtimeNs: bigint }
+              return { isSet: true, version: versionFromBigStat(created) }
+            }
+            const noFollow = (constants as { O_NOFOLLOW?: number }).O_NOFOLLOW ?? 0
+            const handle = await open(target, constants.O_WRONLY | constants.O_TRUNC | noFollow)
+            try {
+              await handle.writeFile(bytes, { signal: opSignal })
+            } finally {
+              await handle.close()
+            }
+            let updated = await lstat(target, { bigint: true }) as { mode: bigint; size: bigint; mtimeNs: bigint; mtimeMs: bigint }
+            let newVersion = versionFromBigStat(updated)
+            if (newVersion === currentVersion) {
+              const bumped = new Date(Number(updated.mtimeMs) + 2)
+              await utimes(target, bumped, bumped)
+              updated = await lstat(target, { bigint: true }) as { mode: bigint; size: bigint; mtimeNs: bigint; mtimeMs: bigint }
+              newVersion = versionFromBigStat(updated)
+            }
+            return { isSet: true, version: newVersion }
+          })
+        })
+      }) as {
+        (path: string, data: string | FsBytes, signal?: AbortSignal): Promise<void>
+        (path: string, data: string | FsBytes, options: StoreCondition, signal?: AbortSignal): Promise<StoreSetResult>
+        (path: string, data: string | FsBytes, options?: StoreCondition, signal?: AbortSignal): Promise<void | StoreSetResult>
+      },
+      remove: (async (
+        path: string,
+        optionsOrSignal?: StoreCondition | AbortSignal,
+        explicitSignal?: AbortSignal,
+      ): Promise<void | StoreDeleteResult> => {
+        const isSignalArg = optionsOrSignal !== undefined && typeof optionsOrSignal === 'object' && optionsOrSignal !== null && 'aborted' in optionsOrSignal
+        const options = isSignalArg ? undefined : (optionsOrSignal as StoreCondition | undefined)
+        const opSignal = isSignalArg ? (optionsOrSignal as AbortSignal) : (explicitSignal ?? activationSignal)
+        opSignal.throwIfAborted()
+        const target = resolvePath(path)
+        if (options !== undefined && (!options || typeof options !== 'object' || Array.isArray(options) || !Number.isSafeInteger(options.ifVersion) || options.ifVersion < 0)) {
+          throw new TypeError('fs.remove options.ifVersion must be a non-negative safe integer')
+        }
+        const ifVersion = options?.ifVersion
+        return withFsWriteSlot(target, async () => {
+          if (ifVersion === undefined) {
+            const entry = await lstat(target)
+            opSignal.throwIfAborted()
+            if (entry.isDirectory() && !entry.isSymbolicLink()) await rmdir(target)
+            else await unlink(target)
+            return
+          }
+          return withFsCasLock(target, opSignal, async () => {
+            let existing: Awaited<ReturnType<typeof lstat>> & { mode: bigint; size: bigint; mtimeNs: bigint } | undefined
+            try {
+              existing = await lstat(target, { bigint: true }) as Awaited<ReturnType<typeof lstat>> & { mode: bigint; size: bigint; mtimeNs: bigint }
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+            }
+            opSignal.throwIfAborted()
+            if (!existing) return { isDeleted: false, version: 0 }
+            const currentVersion = versionFromBigStat(existing)
+            if (currentVersion !== ifVersion) return { isDeleted: false, version: currentVersion }
+            if (existing.isDirectory() && !existing.isSymbolicLink()) await rmdir(target)
+            else await unlink(target)
+            return { isDeleted: true, version: 0 }
+          })
+        })
+      }) as {
+        (path: string, signal?: AbortSignal): Promise<void>
+        (path: string, options: StoreCondition, signal?: AbortSignal): Promise<StoreDeleteResult>
+        (path: string, options?: StoreCondition, signal?: AbortSignal): Promise<void | StoreDeleteResult>
+      },
+      async rename(from: string, to: string, opSignal: AbortSignal = activationSignal): Promise<void> {
+        opSignal.throwIfAborted()
+        const fromTarget = resolvePath(from)
+        const toTarget = resolvePath(to)
+        if (activeFsWrites.has(fromTarget)) {
+          throw Object.assign(new Error(`EBUSY: resource busy or locked, rename '${fromTarget}' -> '${toTarget}'`), { code: 'EBUSY' })
+        }
+        const fromEntry = await lstat(fromTarget)
+        opSignal.throwIfAborted()
+        if (fromEntry.isSymbolicLink() || !fromEntry.isFile()) {
+          const code = fromEntry.isDirectory() ? 'EISDIR' : 'EINVAL'
+          throw Object.assign(new Error(`${code}: fs.rename moves only a regular file, rename '${fromTarget}'`), { code })
+        }
+        let toEntry: Awaited<ReturnType<typeof lstat>> | undefined
+        try {
+          toEntry = await lstat(toTarget)
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+        }
+        opSignal.throwIfAborted()
+        if (toEntry && (toEntry.isSymbolicLink() || !toEntry.isFile())) {
+          const code = toEntry.isDirectory() ? 'EISDIR' : 'EINVAL'
+          throw Object.assign(new Error(`${code}: fs.rename replaces only a regular file, rename '${toTarget}'`), { code })
+        }
+        return withFsWriteSlot(toTarget, async () => {
+          await mkdir(dirname(toTarget), { recursive: true })
+          opSignal.throwIfAborted()
+          await rename(fromTarget, toTarget)
+        })
+      },
+      async copy(from: string, to: string, opSignal: AbortSignal = activationSignal): Promise<void> {
+        opSignal.throwIfAborted()
+        const fromTarget = resolvePath(from)
+        const toTarget = resolvePath(to)
+        const fromInfo = await stat(fromTarget)
+        opSignal.throwIfAborted()
+        if (!fromInfo.isFile()) {
+          const code = fromInfo.isDirectory() ? 'EISDIR' : 'EINVAL'
+          throw Object.assign(new Error(`${code}: fs.copy copies only a regular file, copy '${fromTarget}'`), { code })
+        }
+        let toEntry: Awaited<ReturnType<typeof lstat>> | undefined
+        try {
+          toEntry = await lstat(toTarget)
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+        }
+        opSignal.throwIfAborted()
+        if (toEntry && (toEntry.isDirectory() || toEntry.isSymbolicLink())) {
+          const code = toEntry.isDirectory() ? 'EISDIR' : 'ELOOP'
+          throw Object.assign(new Error(`${code}: fs.copy cannot overwrite directory or symbolic link '${toTarget}'`), { code })
+        }
+        return withFsWriteSlot(toTarget, async () => {
+          await mkdir(dirname(toTarget), { recursive: true })
+          opSignal.throwIfAborted()
+          if (fromTarget === toTarget) return
+          const noFollow = (constants as { O_NOFOLLOW?: number }).O_NOFOLLOW ?? 0
+          const src = await open(fromTarget, constants.O_RDONLY)
+          try {
+            const dst = await open(toTarget, constants.O_CREAT | constants.O_TRUNC | constants.O_WRONLY | noFollow, 0o600)
+            try {
+              const buffer = Buffer.allocUnsafe(64 * 1024)
+              for (;;) {
+                opSignal.throwIfAborted()
+                const { bytesRead } = await src.read(buffer, 0, buffer.byteLength, null)
+                if (bytesRead === 0) break
+                opSignal.throwIfAborted()
+                let written = 0
+                while (written < bytesRead) {
+                  const res = await dst.write(buffer, written, bytesRead - written)
+                  written += res.bytesWritten
+                }
+              }
+            } finally {
+              await dst.close()
+            }
+          } finally {
+            await src.close()
+          }
+          await utimes(toTarget, fromInfo.atime, fromInfo.mtime)
+        })
       },
       async list(path = '.', signal: AbortSignal = activationSignal): Promise<FsEntry[]> {
         signal.throwIfAborted()
@@ -1177,7 +2156,10 @@ export function createModHostOperations({
             typeof options.resolve !== 'boolean')
           throw new TypeError('fs.stat options.resolve must be a boolean')
         const target = resolvePath(path)
-        const entry = await lstat(target)
+        const [entry, bigEntry] = await Promise.all([
+          lstat(target),
+          lstat(target, { bigint: true }) as Promise<{ mode: bigint; size: bigint; mtimeNs: bigint }>,
+        ])
         signal.throwIfAborted()
         const isLink = entry.isSymbolicLink()
         let info = entry
@@ -1192,7 +2174,13 @@ export function createModHostOperations({
           }
           signal.throwIfAborted()
         }
-        const result: FsStat = { kind: kind(info), size: info.size, mtimeMs: info.mtimeMs, isLink }
+        const result: FsStat = {
+          kind: kind(info),
+          size: info.size,
+          mtimeMs: info.mtimeMs,
+          isLink,
+          version: versionFromBigStat(bigEntry),
+        }
         if (options.resolve && canResolve) {
           try {
             result.realPath = await resolveRealPath(target, signal)

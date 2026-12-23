@@ -6,6 +6,7 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react'
@@ -151,6 +152,81 @@ export function renderTerminalRows(screen: Screen, showCursor: boolean): ReactNo
   return rows
 }
 
+/**
+ * Deduplicates keyboard, IME composition (`input` before or after `compositionend`),
+ * and clipboard paste events so each user input reaches the PTY strictly once.
+ */
+export function createTerminalInputHandlers(
+  send: (data: string) => void,
+  getInput?: () => { value: string } | null,
+) {
+  let composing = false
+  let justComposedText: string | null = null
+  let resetTimer: ReturnType<typeof setTimeout> | undefined
+
+  const clearComposedGuard = () => {
+    justComposedText = null
+    if (resetTimer !== undefined) {
+      clearTimeout(resetTimer)
+      resetTimer = undefined
+    }
+  }
+
+  return {
+    onKeyDown(e: ReactKeyboardEvent<HTMLTextAreaElement>) {
+      if (e.nativeEvent.isComposing || composing || e.keyCode === 229) return
+      clearComposedGuard()
+      const data = keyToAnsi(e)
+      if (data === undefined) return
+      e.preventDefault()
+      e.currentTarget.value = ''
+      send(data)
+    },
+    onChange(e: ChangeEvent<HTMLTextAreaElement>) {
+      if (composing) return
+      const val = e.currentTarget.value
+      if (justComposedText !== null) {
+        const duplicate = val === justComposedText
+        clearComposedGuard()
+        if (duplicate) {
+          e.currentTarget.value = ''
+          return
+        }
+      }
+      if (!val) return
+      e.currentTarget.value = ''
+      send(val)
+    },
+    onCompositionStart() {
+      clearComposedGuard()
+      composing = true
+    },
+    onCompositionEnd(e: ReactCompositionEvent<HTMLTextAreaElement>) {
+      composing = false
+      const val = e.data || e.currentTarget.value
+      e.currentTarget.value = ''
+      if (val) {
+        justComposedText = val
+        resetTimer = setTimeout(clearComposedGuard, 0)
+        send(val)
+      }
+    },
+    onPaste(e: ReactClipboardEvent<HTMLElement>) {
+      const text = e.clipboardData.getData('text')
+      if (!text) return
+      e.preventDefault()
+      e.stopPropagation()
+      const box = getInput?.()
+      if (box) box.value = ''
+      clearComposedGuard()
+      send(text)
+    },
+    dispose() {
+      clearComposedGuard()
+    },
+  }
+}
+
 /** Interactive shell terminal panel backed by `/api/terminals`. */
 export function WebTerminal({
   active,
@@ -167,7 +243,6 @@ export function WebTerminal({
 }) {
   const inputRef = useRef<HTMLTextAreaElement | null>(null)
   const screenRef = useRef<HTMLPreElement | null>(null)
-  const composingRef = useRef(false)
   const grid = useGrid(screenRef)
   const gridRef = useRef(grid)
   gridRef.current = grid
@@ -222,17 +297,19 @@ export function WebTerminal({
     }
   }, [hasOpened, sessionId, projectId, cwd, restartKey])
 
-  const timersRef = useRef<ReturnType<typeof setTimeout>[]>([])
+  const timersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set())
   useEffect(() => {
+    const timers = timersRef.current
     return () => {
-      for (const timer of timersRef.current) clearTimeout(timer)
-      timersRef.current = []
+      for (const timer of timers) clearTimeout(timer)
+      timers.clear()
     }
   }, [])
 
   const refreshSoon = useCallback((id: string) => {
     for (const delay of [35, 110]) {
       const timer = setTimeout(() => {
+        timersRef.current.delete(timer)
         if (termIdRef.current !== id) return
         void readWebTerminal(id).then(
           res => {
@@ -241,7 +318,7 @@ export function WebTerminal({
           () => {},
         )
       }, delay)
-      timersRef.current.push(timer)
+      timersRef.current.add(timer)
     }
   }, [])
 
@@ -353,35 +430,13 @@ export function WebTerminal({
     inputRef.current?.focus({ preventScroll: true })
   }
 
-  const onKeyDown = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.nativeEvent.isComposing || composingRef.current || e.keyCode === 229) return
-    const data = keyToAnsi(e)
-    if (data === undefined) return
-    e.preventDefault()
-    sendInput({ data })
-  }
-
-  const onChange = (e: ChangeEvent<HTMLTextAreaElement>) => {
-    if (composingRef.current) return
-    const val = e.currentTarget.value
-    if (!val) return
-    e.currentTarget.value = ''
-    sendInput({ data: val })
-  }
-
-  const onCompositionEnd = (e: ReactCompositionEvent<HTMLTextAreaElement>) => {
-    composingRef.current = false
-    const val = e.data || e.currentTarget.value
-    e.currentTarget.value = ''
-    if (val) sendInput({ data: val })
-  }
-
-  const onPaste = (e: ReactClipboardEvent<HTMLElement>) => {
-    const text = e.clipboardData.getData('text')
-    if (!text) return
-    e.preventDefault()
-    sendInput({ data: text })
-  }
+  const sendInputRef = useRef(sendInput)
+  sendInputRef.current = sendInput
+  const inputHandlers = useMemo(
+    () => createTerminalInputHandlers(data => sendInputRef.current({ data }), () => inputRef.current),
+    [],
+  )
+  useEffect(() => () => inputHandlers.dispose(), [inputHandlers])
 
   const screen = snap ? parseScreen({ screen: snap.screen }) : undefined
 
@@ -419,7 +474,7 @@ export function WebTerminal({
         </button>
       </div>
       {error && <div className="mod-note">{error}</div>}
-      <div className={`web-term-wrap${focused ? ' focused' : ''}`} onClick={focusInput} onPaste={onPaste}>
+      <div className={`web-term-wrap${focused ? ' focused' : ''}`} onClick={focusInput} onPaste={inputHandlers.onPaste}>
         <textarea
           ref={inputRef}
           className="web-term-ime"
@@ -431,13 +486,10 @@ export function WebTerminal({
           disabled={!!termId && !running}
           onFocus={() => setFocused(true)}
           onBlur={() => setFocused(false)}
-          onKeyDown={onKeyDown}
-          onChange={onChange}
-          onCompositionStart={() => {
-            composingRef.current = true
-          }}
-          onCompositionEnd={onCompositionEnd}
-          onPaste={onPaste}
+          onKeyDown={inputHandlers.onKeyDown}
+          onChange={inputHandlers.onChange}
+          onCompositionStart={inputHandlers.onCompositionStart}
+          onCompositionEnd={inputHandlers.onCompositionEnd}
         />
         <pre ref={screenRef} className="screen web-term-screen" aria-label={t('sideUserTerminal')}>
           {screen ? renderTerminalRows(screen, running) : !snap && <span className="f90">{t('loading')}</span>}

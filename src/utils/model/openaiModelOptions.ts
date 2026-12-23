@@ -10,6 +10,8 @@ import {
   getApiKeyFromApiKeyHelper,
   getApiKeyFromApiKeyHelperCached,
   getConfiguredApiKeyHelper,
+  getConfiguredCustomHeadersHelper,
+  getCustomHeadersFromHelper,
   getOpenAIAuthInfo,
   isClaudeAISubscriber,
 } from '../auth.js'
@@ -427,6 +429,9 @@ export async function fetchGatewayModels(): Promise<void> {
   const isTrusted = checkHasTrustDialogAccepted()
   if (!process.env.ANTHROPIC_AUTH_TOKEN && getConfiguredApiKeyHelper() && isTrusted) {
     await getApiKeyFromApiKeyHelper(getIsNonInteractiveSession())
+  }
+  if (getConfiguredCustomHeadersHelper()) {
+    await getCustomHeadersFromHelper(getIsNonInteractiveSession())
   }
   const credential = getGatewayCredential()
   if (!credential) {

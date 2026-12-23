@@ -27,7 +27,6 @@ import {
 import { OAUTH_BETA_HEADER } from '../constants/oauth.js'
 import { shouldOfferToolChangeBetas } from './advisorToolChanges.js'
 import { isClaudeAISubscriber } from './auth.js'
-import { isApproveForMeAvailable } from './permissions/approveForMe.js'
 import { has1mContext } from './context.js'
 import { isEnvDefinedFalsy, isEnvTruthy } from './envUtils.js'
 import { getCanonicalName, isModelOlderThan } from './model/model.js'
@@ -203,11 +202,12 @@ export function modelSupportsStructuredOutputs(model: string): boolean {
 export function modelSupportsAutoMode(model: string): boolean {
   if (feature('TRANSCRIPT_CLASSIFIER')) {
     // userType() is always 'external' in this fork, so the ant-only paths below never run.
-    // OpenAI mode reviews with the ChatGPT login ("Approve for me"); every other provider
+    // OpenAI mode supports auto mode for both ChatGPT OAuth ("Approve for me") and OpenAI
+    // API key / compatible gateways (mirroring Anthropic API key); every other provider
     // follows official 2.1.292: models older than claude-opus-4-6 are out, and third-party
     // providers also leave out the 4-6 models and Haiku.
     if (!isAnt()) {
-      if (getAPIProvider() === 'openai') return isApproveForMeAvailable()
+      if (getAPIProvider() === 'openai') return true
       if (getAPIProvider() === 'gemini') {
         const normalized = model.replace(/^models\//i, '').toLowerCase()
         return !/^gemini-(?:1\.|2\.0)/i.test(normalized)

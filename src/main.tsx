@@ -348,7 +348,6 @@ import { validateUuid } from './utils/uuid.js'
 // Plugin startup checks are now handled non-blockingly in REPL.tsx
 
 import { registerMcpAddCommand } from 'src/commands/mcp/addCommand.js'
-import { registerMcpXaaIdpCommand } from 'src/commands/mcp/xaaIdpCommand.js'
 import { logPermissionContextForAnts } from 'src/services/internalLogging.js'
 import { fetchClaudeAIMcpConfigsIfEligible } from 'src/services/mcp/claudeai.js'
 import { clearServerCache } from 'src/services/mcp/client.js'
@@ -367,7 +366,6 @@ import {
   excludeResourcesByServer,
   mcpToolKey,
 } from 'src/services/mcp/utils.js'
-import { isXaaEnabled } from 'src/services/mcp/xaaIdpLogin.js'
 import { getRelevantTips } from 'src/services/tips/tipRegistry.js'
 import { logContextMetrics } from 'src/utils/api.js'
 import {
@@ -376,6 +374,7 @@ import {
 } from 'src/utils/claudeInChrome/common.js'
 import { registerCleanup } from 'src/utils/cleanupRegistry.js'
 import { eagerParseCliFlag } from 'src/utils/cliArgs.js'
+import { expandTilde } from 'src/utils/path.js'
 import { createEmptyAttributionState } from 'src/utils/commitAttribution.js'
 import {
   countConcurrentSessions,
@@ -822,10 +821,11 @@ function loadSettingsFromFlag(settingsFile: string): void {
       })
       writeFileSync_DEPRECATED(settingsPath, trimmedSettings, 'utf8')
     } else {
-      // It's a file path - resolve and validate by attempting to read
+      // It's a file path - expand leading ~ (e.g. --settings=~/settings.json)
+      // and validate by attempting to read
       const { resolvedPath: resolvedSettingsPath } = safeResolvePath(
         getFsImplementation(),
-        resolve(settingsFile),
+        resolve(expandTilde(settingsFile)),
       )
       try {
         readFileSync(resolvedSettingsPath, 'utf8')
@@ -869,7 +869,8 @@ function loadManagedSettingsFromFlag(managedSettings: string): void {
 }
 
 function loadProjectConfigRootFromFlag(dir: string): void {
-  if (!isAbsolute(dir)) {
+  const expandedDir = expandTilde(dir)
+  if (!isAbsolute(expandedDir)) {
     process.stderr.write(
       chalk.red('Error: --project-config-root must be an absolute local path\n'),
     )
@@ -877,7 +878,7 @@ function loadProjectConfigRootFromFlag(dir: string): void {
   }
   let root: string
   try {
-    root = realpathSync(dir)
+    root = realpathSync(expandedDir)
     if (!statSync(root).isDirectory()) throw new Error('not a directory')
   } catch {
     process.stderr.write(
@@ -2373,8 +2374,8 @@ async function run(): Promise<CommanderCommand> {
       // Handle system prompt options
       let systemPrompt = options.systemPrompt
       if (options.systemPromptFile) {
+        const filePath = resolve(expandTilde(options.systemPromptFile))
         try {
-          const filePath = resolve(options.systemPromptFile)
           const fromFile = readFileSync(filePath, 'utf8')
           // Both given: the file comes first, then --system-prompt.
           systemPrompt = !options.systemPrompt
@@ -2387,7 +2388,7 @@ async function run(): Promise<CommanderCommand> {
           if (code === 'ENOENT') {
             process.stderr.write(
               chalk.red(
-                `Error: System prompt file not found: ${resolve(options.systemPromptFile)}\n`,
+                `Error: System prompt file not found: ${filePath}\n`,
               ),
             )
             process.exit(1)
@@ -2413,15 +2414,15 @@ async function run(): Promise<CommanderCommand> {
           process.exit(1)
         }
 
+        const filePath = resolve(expandTilde(options.appendSystemPromptFile))
         try {
-          const filePath = resolve(options.appendSystemPromptFile)
           appendSystemPrompt = readFileSync(filePath, 'utf8')
         } catch (error) {
           const code = getErrnoCode(error)
           if (code === 'ENOENT') {
             process.stderr.write(
               chalk.red(
-                `Error: Append system prompt file not found: ${resolve(options.appendSystemPromptFile)}\n`,
+                `Error: Append system prompt file not found: ${filePath}\n`,
               ),
             )
             process.exit(1)
@@ -2536,8 +2537,8 @@ async function run(): Promise<CommanderCommand> {
               errors = result.errors
             }
           } else {
-            // Try as file path
-            const configPath = resolve(configItem)
+            // Try as file path (expand ~ for --mcp-config=~/mcp.json)
+            const configPath = resolve(expandTilde(configItem))
             const result = parseMcpConfigFromFilePath({
               filePath: configPath,
               expandVars: true,
@@ -5997,10 +5998,6 @@ async function run(): Promise<CommanderCommand> {
 
   // Register the mcp add subcommand (extracted for testability)
   registerMcpAddCommand(mcp)
-
-  if (isXaaEnabled()) {
-    registerMcpXaaIdpCommand(mcp)
-  }
 
   mcp
     .command('remove <name>')

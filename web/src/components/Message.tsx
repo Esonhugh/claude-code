@@ -9,6 +9,10 @@ import {
   teamColor,
   teammateEvent,
 } from '../agents'
+import {
+  normalizeCommandMarkdown,
+  parseCommandOutput,
+} from '../commandOutput'
 import { type DiffRow, patchFiles, toolDiff } from '../diff'
 import { baseName, splitMentions, tilde } from '../files'
 import type { MessageKey } from '../i18n'
@@ -20,7 +24,393 @@ import { stripAnsi, toolMessage, toolSummary } from '../tools'
 import { firstPreviewUrl, WebPreviewContext } from '../webPreview'
 import type { Control } from './extShared'
 import { McpApp } from './McpApp'
-import { modColor, ModSite } from './Mods'
+import { modColor, ModSite, useModComponentActive } from './Mods'
+
+function LocalCommandBody({
+  command,
+  text,
+  files,
+  t,
+}: {
+  command?: string
+  text: string
+  files: { open?: (path: string) => void; base?: string }
+  t: (key: MessageKey, vars?: Record<string, string>) => string
+}) {
+  const parsed = parseCommandOutput(text, command)
+  if (parsed?.kind === 'list-agents') {
+    return (
+      <div className="cmd-card" data-cmd="list-agents">
+        {parsed.self && (
+          <div className="cmd-self">
+            <span className="cmd-self-k">{t('cmdAgentsThisSession')}</span>
+            <code className="cmd-code">{parsed.self.name}</code>
+            <span className="cmd-ref">[{parsed.self.ref}]</span>
+            <span className="cmd-note">· {t('cmdAgentsThisSessionHint')}</span>
+          </div>
+        )}
+        {parsed.sections.map((section, idx) => {
+          const sectionTitle =
+            section.kind === 'subagents'
+              ? t('cmdAgentsSubagents')
+              : section.kind === 'teammates'
+                ? t('cmdAgentsTeammates')
+                : t('cmdAgentsPeers')
+          return (
+            <div key={idx} className="cmd-sec">
+              <div className="cmd-head">
+                <span className="cmd-title">
+                  {sectionTitle}
+                  <span className="cmd-count">{section.count}</span>
+                </span>
+              </div>
+              <div className="cmd-table-wrap">
+                <table className="cmd-table">
+                  <thead>
+                    <tr>
+                      <th>{t('cmdColStatus')}</th>
+                      <th>{section.kind === 'peers' ? t('cmdColSession') : t('cmdColName')}</th>
+                      <th>{section.kind === 'peers' ? t('cmdColDirectory') : t('cmdColType')}</th>
+                      <th className="num">{t('cmdColStarted')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {section.rows.map((row, r) => (
+                      <tr key={r}>
+                        <td className="nowrap">
+                          <span className={`cmd-pill ${row.tone}`}>{row.status}</span>
+                        </td>
+                        <td className="nowrap">
+                          {row.name ? <code className="cmd-code">{row.name}</code> : <span className="cmd-muted">—</span>}
+                        </td>
+                        {section.kind === 'peers' ? (
+                          <td className="path" title={row.detail}>
+                            {row.detail ? tilde(row.detail) : '—'}
+                          </td>
+                        ) : (
+                          <td>
+                            {row.detail ? <code className="cmd-code">{row.detail}</code> : <span className="cmd-muted">—</span>}
+                          </td>
+                        )}
+                        <td className="num">{row.started || '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {section.moreCount !== undefined && (
+                <div className="cmd-note">{t('cmdMoreNotShown', { n: String(section.moreCount) })}</div>
+              )}
+            </div>
+          )
+        })}
+        {parsed.emptyMessage && <div className="cmd-note">{parsed.emptyMessage}</div>}
+      </div>
+    )
+  }
+
+  if (parsed?.kind === 'skill-doctor') {
+    return (
+      <div className="cmd-card" data-cmd="skill-doctor">
+        <div className="cmd-head">
+          <span className="cmd-title">
+            {t('cmdSkillDoctorTitle')}
+            <span className="cmd-count">{parsed.rows.length}</span>
+          </span>
+        </div>
+        {parsed.rows.length === 0 ? (
+          <div className="cmd-note">{t('cmdSkillDoctorEmpty')}</div>
+        ) : (
+          <div className="cmd-table-wrap">
+            <table className="cmd-table">
+              <thead>
+                <tr>
+                  <th>{t('cmdColSkill')}</th>
+                  <th>{t('cmdColSource')}</th>
+                  <th className="num">{t('cmdColContext')}</th>
+                  <th className="num">{t('cmdColWeekTokens')}</th>
+                  <th className="num">{t('cmdColUses')}</th>
+                  <th className="num">{t('cmdColLastUsed')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {parsed.rows.map((row, r) => (
+                  <tr key={r}>
+                    <td className="nowrap">
+                      <code className="cmd-code">{row.name}</code>
+                    </td>
+                    <td className="nowrap cmd-muted">{row.source}</td>
+                    <td className="num">{row.context}</td>
+                    <td className="num">{row.weekTokens}</td>
+                    <td className="num">
+                      <span className={`cmd-pill ${row.unused ? 'warn' : 'ok'}`}>{row.uses}</span>
+                    </td>
+                    <td className="num cmd-muted">{row.lastUsed}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {parsed.legends.length > 0 && (
+          <div className="cmd-legends">
+            {parsed.legends.map((l, i) => (
+              <div key={i} className="cmd-note">
+                {l}
+              </div>
+            ))}
+          </div>
+        )}
+        {parsed.warnings.map((w, i) => (
+          <div key={i} className={`cmd-callout ${w.tone}`}>
+            {w.text}
+          </div>
+        ))}
+      </div>
+    )
+  }
+
+  if (parsed?.kind === 'cost') {
+    const hasWebSearch = parsed.models.some(m => m.webSearch !== undefined)
+    return (
+      <div className="cmd-card" data-cmd="cost">
+        {parsed.notice && <div className="cmd-note">{parsed.notice}</div>}
+        <div className="cmd-head">
+          <span className="cmd-title">{t('cmdCostTitle')}</span>
+        </div>
+        <div className="cmd-kv">
+          {parsed.summary.map((s, i) => (
+            <div key={i} className={`cmd-kv-item${s.wide ? ' wide' : ''}`}>
+              <span className="cmd-kv-k">{s.label}</span>
+              <span className="cmd-kv-v">{s.value}</span>
+            </div>
+          ))}
+        </div>
+        {parsed.models.length > 0 && (
+          <div className="cmd-sec">
+            <div className="cmd-head">
+              <span className="cmd-title">
+                {t('cmdCostByModel')}
+                <span className="cmd-count">{parsed.models.length}</span>
+              </span>
+            </div>
+            <div className="cmd-table-wrap">
+              <table className="cmd-table">
+                <thead>
+                  <tr>
+                    <th>{t('cmdColModel')}</th>
+                    <th className="num">{t('cmdColInput')}</th>
+                    <th className="num">{t('cmdColOutput')}</th>
+                    <th className="num">{t('cmdColCacheRead')}</th>
+                    <th className="num">{t('cmdColCacheWrite')}</th>
+                    {hasWebSearch && <th className="num">{t('cmdColWebSearch')}</th>}
+                    <th className="num">{t('cmdColCost')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {parsed.models.map((m, r) => (
+                    <tr key={r}>
+                      <td className="nowrap">
+                        <code className="cmd-code">{m.model}</code>
+                      </td>
+                      <td className="num">{m.input}</td>
+                      <td className="num">{m.output}</td>
+                      <td className="num">{m.cacheRead}</td>
+                      <td className="num">{m.cacheWrite}</td>
+                      {hasWebSearch && <td className="num">{m.webSearch ?? '—'}</td>}
+                      <td className="num">
+                        <strong>{m.cost}</strong>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  if (parsed?.kind === 'files') {
+    return (
+      <div className="cmd-card" data-cmd="files">
+        <div className="cmd-head">
+          <span className="cmd-title">
+            {t('cmdFilesTitle')}
+            <span className="cmd-count">{parsed.files.length}</span>
+          </span>
+        </div>
+        <div className="cmd-table-wrap">
+          <table className="cmd-table">
+            <thead>
+              <tr>
+                <th className="idx">#</th>
+                <th>{t('cmdColFile')}</th>
+                <th>{t('cmdColDirectory')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {parsed.files.map((f, i) => (
+                <tr key={i}>
+                  <td className="idx cmd-muted">{i + 1}</td>
+                  <td className="nowrap">
+                    {files.open ? (
+                      <button type="button" className="cmd-file-btn" onClick={() => files.open?.(f.path)}>
+                        <code className="cmd-code">{f.name}</code>
+                      </button>
+                    ) : (
+                      <code className="cmd-code">{f.name}</code>
+                    )}
+                  </td>
+                  <td className="path" title={f.dir}>
+                    {tilde(f.dir)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    )
+  }
+
+  if (parsed?.kind === 'config-usage') {
+    return (
+      <div className="cmd-card" data-cmd="config">
+        <div className="cmd-head">
+          <code className="cmd-code">{parsed.usage}</code>
+        </div>
+        <div className="cmd-table-wrap">
+          <table className="cmd-table">
+            <thead>
+              <tr>
+                <th>{t('cmdColKey')}</th>
+                <th>{t('cmdColValues')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {parsed.rows.map((r, i) => (
+                <tr key={i}>
+                  <td className="nowrap">
+                    <code className="cmd-code">{r.key}</code>
+                  </td>
+                  <td>
+                    <div className="cmd-chips">
+                      {r.values.map((v, j) => (
+                        <code key={j} className="cmd-code">
+                          {v}
+                        </code>
+                      ))}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    )
+  }
+
+  if (parsed?.kind === 'output-style') {
+    return (
+      <div className="cmd-card" data-cmd="output-style">
+        <div className="cmd-head">
+          <span className="cmd-title">{t('cmdOutputStyleTitle')}</span>
+          <span className="cmd-pill ok">{parsed.current}</span>
+        </div>
+        <div className="cmd-table-wrap">
+          <table className="cmd-table">
+            <thead>
+              <tr>
+                <th>{t('cmdColName')}</th>
+                <th>{t('cmdColStatus')}</th>
+                <th>{t('cmdColDescription')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {parsed.styles.map((s, i) => (
+                <tr key={i}>
+                  <td className="nowrap">
+                    <code className="cmd-code">{s.name}</code>
+                  </td>
+                  <td className="nowrap">
+                    {s.isCurrent ? (
+                      <span className="cmd-pill ok">{t('cmdOutputStyleCurrent')}</span>
+                    ) : (
+                      <span className="cmd-muted">—</span>
+                    )}
+                  </td>
+                  <td>{s.description ?? <span className="cmd-muted">—</span>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <div className="cmd-note">
+          <code className="cmd-code">{parsed.usage}</code>
+        </div>
+      </div>
+    )
+  }
+
+  if (parsed?.kind === 'reload-plugins') {
+    return (
+      <div className="cmd-card" data-cmd="reload-plugins">
+        <div className="cmd-head">
+          <span className="cmd-title">{t('cmdReloadedTitle')}</span>
+          {parsed.resolvedNote && <span className="cmd-pill ok">{parsed.resolvedNote}</span>}
+        </div>
+        <div className="cmd-kv cmd-kv-compact">
+          {parsed.items.map((it, i) => (
+            <div key={i} className="cmd-kv-item">
+              <span className="cmd-kv-v">{it.count}</span>
+              <span className="cmd-kv-k">{it.label}</span>
+            </div>
+          ))}
+        </div>
+        {parsed.plugins && parsed.plugins.length > 0 && (
+          <div className="cmd-chips">
+            {parsed.plugins.map((name, i) => (
+              <code key={i} className="cmd-code" title={name}>
+                {name}
+              </code>
+            ))}
+          </div>
+        )}
+        {parsed.warning && <div className="cmd-callout warn">{parsed.warning}</div>}
+      </div>
+    )
+  }
+
+  if (parsed?.kind === 'reload-skills') {
+    return (
+      <div className="cmd-card" data-cmd="reload-skills">
+        <div className="cmd-head">
+          <span className="cmd-title">{t('cmdReloadedSkillsTitle')}</span>
+        </div>
+        <div className="cmd-kv cmd-kv-compact">
+          {parsed.items.map((it, i) => (
+            <div key={i} className="cmd-kv-item">
+              <span className="cmd-kv-v">{it.count}</span>
+              <span className="cmd-kv-k">{it.label}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    )
+  }
+
+  const { markdown, card } = normalizeCommandMarkdown(text, command)
+  return (
+    <div className={`cmd-card${card ? '' : ' compact'}`} {...(command && { 'data-cmd': command })}>
+      <div className="md">
+        <Markdown filesBase={files.base} text={markdown} />
+      </div>
+    </div>
+  )
+}
 
 /** `claude-opus-5-5` → `Opus 5.5`; anything else is shown as is. */
 export function modelLabel(model: string | undefined): string | undefined {
@@ -346,11 +736,68 @@ function resultProps(block: Extract<Block, { kind: 'tool' }>) {
   return { tool_use_id: block.id, tool: block.name, output: block.result ?? '', isErrored: block.isError === true, isExpanded: true }
 }
 
-function ToolCard({ block, t, streaming }: { block: Extract<Block, { kind: 'tool' }>; t: T; streaming: boolean }) {
+const MAX_INLINE_TOOL_CHARS = 24_000
+
+function CappedPre({ className, text }: { className: string; text: string }) {
+  const [expanded, setExpanded] = useState(false)
+  if (expanded || text.length <= MAX_INLINE_TOOL_CHARS) {
+    return <pre className={className}>{text}</pre>
+  }
+  const hiddenKb = Math.max(1, Math.ceil((text.length - MAX_INLINE_TOOL_CHARS) / 1024))
+  return (
+    <>
+      <pre className={className}>{text.slice(0, MAX_INLINE_TOOL_CHARS)}…</pre>
+      <button type="button" className="chipbtn" onClick={() => setExpanded(true)}>
+        +{hiddenKb} KB
+      </button>
+    </>
+  )
+}
+
+function ToolCard({
+  block,
+  t,
+  streaming,
+  autoOpenDiffs = true,
+}: {
+  block: Extract<Block, { kind: 'tool' }>
+  t: T
+  streaming: boolean
+  autoOpenDiffs?: boolean
+}) {
   const files = useContext(FilesContext)
   const agents = useContext(AgentsContext)
   const web = useContext(WebPreviewContext)
   const chat = useContext(ChatContext)
+  const diff = useMemo(
+    () => (block.isError ? undefined : toolDiff(block.name, block.input, block.meta)),
+    [block.isError, block.name, block.input, block.meta],
+  )
+  const patched = useMemo(
+    () => (block.isError ? [] : patchFiles(block.name, block.meta)),
+    [block.isError, block.name, block.meta],
+  )
+  const input = useMemo(
+    () => (block.name === 'Bash' || block.name === 'Skill' ? parsedInput(block.input) : undefined),
+    [block.name, block.input],
+  )
+  const fields = input && typeof input === 'object' ? (input as Record<string, unknown>) : {}
+  const { command, description, ...bashOptions } = block.name === 'Bash' ? fields : {}
+  const { skill, args, ...skillOptions } = block.name === 'Skill' ? fields : {}
+  const bashInput = typeof command === 'string' && (description === undefined || typeof description === 'string')
+  const skillInput = typeof skill === 'string' && !!skill.trim() && (args === undefined || typeof args === 'string')
+  const extraInput = bashInput ? bashOptions : skillInput ? skillOptions : undefined
+  const formattedInput = useMemo(
+    () =>
+      !extraInput
+        ? prettyJson(block.input)
+        : Object.keys(extraInput).length > 0
+          ? JSON.stringify(extraInput, null, 2)
+          : '',
+    [extraInput, block.input],
+  )
+  const cleanResult = useMemo(() => (block.result !== undefined ? stripAnsi(block.result) : ''), [block.result])
+
   if (chat.openTmux && isTmuxTool(block.name)) {
     const { action, target, status, inputSummary } = tmuxCall(block)
     const summary = [action, target, inputSummary].filter(Boolean).join(' · ')
@@ -375,30 +822,21 @@ function ToolCard({ block, t, streaming }: { block: Extract<Block, { kind: 'tool
   const path = files.open && !block.isError ? toolFilePath(block.name, block.input) : undefined
   const webUrl =
     !path && block.result && web.target && web.open
-      ? firstPreviewUrl(stripAnsi(block.result), web.target)
+      ? firstPreviewUrl(cleanResult, web.target)
       : undefined
   const sentTo = block.name === 'SendMessage' && !block.isError ? agents.sentTo?.(block.input) : undefined
   const task = agents.byToolUse?.get(block.id) ?? sentTo
   const done = block.result !== undefined
-  const diff = block.isError ? undefined : toolDiff(block.name, block.input, block.meta)
-  const patched = block.isError ? [] : patchFiles(block.name, block.meta)
   const patchPath = (path: string) => (path.startsWith('/') || !files.cwd ? path : `${files.cwd}/${path}`)
   const message = toolMessage(block.name, block.input)
   const decision = chat.decisions?.[block.id]
-  const input = block.name === 'Bash' || block.name === 'Skill' ? parsedInput(block.input) : undefined
-  const fields = input && typeof input === 'object' ? input as Record<string, unknown> : {}
-  const { command, description, ...bashOptions } = block.name === 'Bash' ? fields : {}
-  const { skill, args, ...skillOptions } = block.name === 'Skill' ? fields : {}
-  const bashInput = typeof command === 'string' && (description === undefined || typeof description === 'string')
-  const skillInput = typeof skill === 'string' && !!skill.trim() && (args === undefined || typeof args === 'string')
   const bashDescription = bashInput ? description?.trim() : undefined
   const bashSummary = bashInput ? stripAnsi(command).split('\n').find(line => line.trim()) ?? '' : undefined
   const skillSummary = skillInput ? stripAnsi(`${skill} ${args ?? ''}`).replace(/\s+/g, ' ').trim() : undefined
-  const extraInput = bashInput ? bashOptions : skillInput ? skillOptions : undefined
   const card = (
     <details
       className={`toolcard${block.isError ? ' bad' : ''}`}
-      open={(diff && !diff.created) || patched.some(f => !f.diff.created) ? true : undefined}
+      open={autoOpenDiffs && ((diff && !diff.created) || patched.some(f => !f.diff.created)) ? true : undefined}
     >
       <summary>
         <span className="tname">{block.name}</span>
@@ -489,7 +927,7 @@ function ToolCard({ block, t, streaming }: { block: Extract<Block, { kind: 'tool
           <Markdown filesBase={files.base} text={message} />
           {done && (
             <ModSite component="ToolResult" id={block.id} props={resultProps(block)}>
-              {p => <div className="tlabel">{stripAnsi(String(p.output))}</div>}
+              {p => <div className="tlabel">{p.output === block.result ? cleanResult : stripAnsi(String(p.output))}</div>}
             </ModSite>
           )}
         </div>
@@ -521,7 +959,7 @@ function ToolCard({ block, t, streaming }: { block: Extract<Block, { kind: 'tool
           {(!extraInput || Object.keys(extraInput).length > 0) && (
             <>
               <div className="tlabel">{t('toolInput')}</div>
-              <pre className="tin">{extraInput ? JSON.stringify(extraInput, null, 2) : prettyJson(block.input)}</pre>
+              <CappedPre className="tin" text={formattedInput} />
             </>
           )}
           {done && (
@@ -529,7 +967,7 @@ function ToolCard({ block, t, streaming }: { block: Extract<Block, { kind: 'tool
               {p => (
                 <>
                   <div className="tlabel">{t('toolOutput')}</div>
-                  <pre className="tout">{stripAnsi(String(p.output))}</pre>
+                  <CappedPre className="tout" text={p.output === block.result ? cleanResult : stripAnsi(String(p.output))} />
                 </>
               )}
             </ModSite>
@@ -723,6 +1161,7 @@ function sameMessage(a: MessageProps, b: MessageProps): boolean {
 }
 
 const NO_USAGE: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+const NO_TOOL_MOD_PROPS: Record<string, unknown> = {}
 
 export const Message = memo(MessageView, sameMessage)
 
@@ -738,6 +1177,7 @@ function MessageView({
   who = 'Claude',
   taskCard,
   queued,
+  autoOpenDiffs = true,
 }: {
   item: Item
   /** Last API message id when consecutive assistant items were joined into one bubble. */
@@ -755,10 +1195,13 @@ function MessageView({
   taskCard?: (block: Extract<Block, { kind: 'tool' }>) => ReactNode
   /** Sent during a running turn and not yet seen by the model. */
   queued?: boolean
+  /** Auto-expand non-create file diffs only on recent turns so long chats stay fast. */
+  autoOpenDiffs?: boolean
 }) {
   const files = useContext(FilesContext)
   const { rewind, turn, openTmux } = useContext(ChatContext)
   const quote = useContext(QuoteContext)
+  const toolUseModActive = useModComponentActive('ToolUse')
   const [copied, setCopied] = useState(false)
   if (item.kind === 'user') {
     const asking = rewind?.target === item.id
@@ -929,21 +1372,23 @@ function MessageView({
         id={item.id}
         props={{ command: item.command ?? '', args: item.args ?? '', text: item.text, isErrored: item.isError === true }}
       >
-        {p => (
-          <div className={`msg local${item.isError ? ' err' : ''}`}>
-            <span className="rm" aria-hidden="true">
-              ⎿
-            </span>
-            {/* Like the TUI: stdout is Markdown (/release-notes), errors stay plain text. */}
-            {item.isError ? (
-              <span className="md">{stripAnsi(String(p.text))}</span>
-            ) : (
-              <div className="md">
-                <Markdown filesBase={files.base} text={stripAnsi(String(p.text))} />
-              </div>
-            )}
-          </div>
-        )}
+        {p => {
+          const errored = typeof p.isErrored === 'boolean' ? p.isErrored : Boolean(item.isError)
+          const rawText = stripAnsi(String(p.text))
+          const cmd = typeof p.command === 'string' && p.command ? p.command : item.command
+          return (
+            <div className={`msg local${errored ? ' err' : ''}`}>
+              {/* Errors stay plain text so placeholders and backticks survive; all immediate local command outputs render as cards without ⎿. */}
+              {errored ? (
+                <div className="cmd-card compact err" {...(cmd && { 'data-cmd': cmd })}>
+                  <span className="md">{rawText}</span>
+                </div>
+              ) : (
+                <LocalCommandBody command={cmd} text={rawText} files={files} t={t} />
+              )}
+            </div>
+          )
+        }}
       </ModSite>
     )
   }
@@ -1012,18 +1457,22 @@ function MessageView({
         key={i}
         component="ToolUse"
         id={block.id}
-        props={{
-          tool_use_id: block.id,
-          tool: block.name,
-          input: parsedInput(block.input),
-          isRunning: block.result === undefined && streaming,
-          isErrored: block.isError === true,
-          isInterrupted: block.result === undefined && !streaming,
-          isExpanded: false,
-          ...(block.result !== undefined && { output: block.result }),
-        }}
+        props={
+          toolUseModActive
+            ? {
+                tool_use_id: block.id,
+                tool: block.name,
+                input: parsedInput(block.input),
+                isRunning: block.result === undefined && streaming,
+                isErrored: block.isError === true,
+                isInterrupted: block.result === undefined && !streaming,
+                isExpanded: false,
+                ...(block.result !== undefined && { output: block.result }),
+              }
+            : NO_TOOL_MOD_PROPS
+        }
       >
-        {() => <ToolCard block={block} t={t} streaming={streaming} />}
+        {() => <ToolCard block={block} t={t} streaming={streaming} autoOpenDiffs={autoOpenDiffs} />}
       </ModSite>
     )
   }

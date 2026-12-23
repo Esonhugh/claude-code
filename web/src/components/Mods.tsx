@@ -1281,6 +1281,11 @@ type Drawn = { tree: Node; props: Record<string, unknown>; key: string; hashes?:
  * the page's row where the tree holds `engine`, drawn from the props the hooks passed on.
  * With no Mod on the component, or `off` (a reply still streaming), the page's row alone.
  */
+export function useModComponentActive(component: string, off?: boolean): boolean {
+  const sites = useContext(ModSitesContext)
+  return Boolean(sites && !off && sites.hooked[component] !== false)
+}
+
 export function ModSite({
   component,
   id,
@@ -1296,11 +1301,12 @@ export function ModSite({
 }) {
   const sites = useContext(ModSitesContext)
   const known = sites?.hooked[component]
-  const key = JSON.stringify(props)
+  const active = Boolean(sites && !off && known !== false)
+  const key = active ? JSON.stringify(props) : ''
   const seq = sites?.seq[`${component}:${id}`] ?? 0
   const [drawn, setDrawn] = useState<Drawn>()
   useEffect(() => {
-    if (!sites || off || known === false) return
+    if (!active || !sites) return
     if (known === undefined && !sites.claim(component)) return
     let live = true
     const ask = () =>

@@ -8,6 +8,7 @@ import {
 import {
   CMDSUB_PLACEHOLDER,
   containsAnyPlaceholder,
+  isDangerousStatementVariable,
   type SimpleCommand,
 } from '../../utils/bash/ast.js'
 import { tryParseShellCommand } from '../../utils/bash/shellQuote.js'
@@ -2027,6 +2028,90 @@ function expandHome(command: string): string {
   return out
 }
 
+const STANDALONE_LOCAL_ASSIGNMENT_TOKEN_RE =
+  /^([A-Za-z_][A-Za-z0-9_]*)=(?:'([^']*)'|"((?:[^"$`\\\n\r]|\\[^\n\r])*)"|([A-Za-z0-9_./:@,+=-]*))$/
+
+/**
+ * Extracts assigned variable names if `command` consists solely of one or more
+ * safe local shell variable assignments (`X=1`, `A=1 B="hello"`), with no
+ * command invocation, redirection, expansion, tilde, or exported/special shell
+ * variable mutation (official 2.1.352: `X=1; ls`).
+ */
+function extractSafeStandaloneLocalAssignments(
+  command: string,
+): string[] | null {
+  const trimmed = command.trim()
+  if (!trimmed || !trimmed.includes('=')) return null
+
+  // Tokenize respecting single and double quotes so `FOO="hello world"` works,
+  // while `FOO=1 ls` splits into `['FOO=1', 'ls']` and fails the `=` check.
+  const tokens: string[] = []
+  let current = ''
+  let inSingle = false
+  let inDouble = false
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i]!
+    if (inSingle) {
+      current += ch
+      if (ch === "'") inSingle = false
+      continue
+    }
+    if (inDouble) {
+      current += ch
+      if (ch === '\\' && i + 1 < trimmed.length) {
+        current += trimmed[++i]!
+        continue
+      }
+      if (ch === '"') inDouble = false
+      continue
+    }
+    if (ch === '\\') return null
+    if (ch === "'") {
+      inSingle = true
+      current += ch
+      continue
+    }
+    if (ch === '"') {
+      inDouble = true
+      current += ch
+      continue
+    }
+    if (ch === ' ' || ch === '\t') {
+      if (current) {
+        tokens.push(current)
+        current = ''
+      }
+      continue
+    }
+    current += ch
+  }
+  if (inSingle || inDouble) return null
+  if (current) tokens.push(current)
+  if (tokens.length === 0) return null
+
+  const names: string[] = []
+  for (const tok of tokens) {
+    const m = STANDALONE_LOCAL_ASSIGNMENT_TOKEN_RE.exec(tok)
+    if (!m) return null
+    const name = m[1]!
+    const unquotedVal = m[2] ?? m[3] ?? m[4] ?? ''
+    if (name === 'PS4' || isDangerousStatementVariable(name)) return null
+    // In bash, assigning to a variable that already carries the export
+    // attribute in process.env updates the exported environment passed to
+    // subsequent child commands (`PATH=/tmp; ls`). Allow only when the
+    // variable is not exported in process.env (genuinely local) or passes
+    // isSafeEnvAssignment (`TZ=UTC; date`).
+    if (
+      Object.hasOwn(process.env, name) &&
+      !isSafeEnvAssignment(name, unquotedVal)
+    ) {
+      return null
+    }
+    names.push(name)
+  }
+  return names
+}
+
 /**
  * Checks if a single command string is read-only based on READONLY_COMMAND_REGEXES.
  * Internal helper function that validates individual commands.
@@ -2035,6 +2120,10 @@ function expandHome(command: string): string {
  * @returns true if the command is read-only
  */
 function isCommandReadOnly(command: string): boolean {
+  if (extractSafeStandaloneLocalAssignments(command) !== null) {
+    return true
+  }
+
   // Handle common stderr-to-stdout redirection pattern
   // This handles both "command 2>&1" at the end of a full command
   // and "command 2>&1" as part of a pipeline component
@@ -2378,14 +2467,35 @@ export function checkReadOnlyConstraints(
   }
 
   // Check if all subcommands are read-only
-  const allSubcommandsReadOnly = splitCommand_DEPRECATED(command).every(
-    subcmd => {
-      if (bashCommandIsSafe_DEPRECATED(subcmd).behavior !== 'passthrough') {
-        return false
-      }
-      return isCommandReadOnly(subcmd)
-    },
-  )
+  const subcommands = splitCommand_DEPRECATED(command)
+  const assignedNames: string[] = []
+  const allSubcommandsReadOnly = subcommands.every(subcmd => {
+    if (bashCommandIsSafe_DEPRECATED(subcmd).behavior !== 'passthrough') {
+      return false
+    }
+    const localAssigns = extractSafeStandaloneLocalAssignments(subcmd)
+    if (localAssigns) {
+      assignedNames.push(...localAssigns)
+      return true
+    }
+    return isCommandReadOnly(subcmd)
+  })
+
+  // If a standalone assignment set VAR earlier in the compound command and a
+  // subcommand reads $VAR / ${VAR}, let the main permission flow handle it
+  // (matches usesAssignedValue in bashPermissions.ts).
+  if (
+    allSubcommandsReadOnly &&
+    assignedNames.some(name =>
+      new RegExp(`\\$(?:\\{${name}\\b|${name}\\b)`).test(input.command),
+    )
+  ) {
+    return {
+      behavior: 'passthrough',
+      message:
+        'Command reads a variable assigned earlier in the same command, requires further permission checks',
+    }
+  }
 
   if (allSubcommandsReadOnly) {
     return {

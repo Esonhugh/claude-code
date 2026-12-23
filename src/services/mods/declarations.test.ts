@@ -10,7 +10,7 @@ import { z } from 'zod/v4'
 import type { Tool } from '../../Tool.js'
 import { ensureModDeclarations, generateModDeclarationFiles } from './declarations.js'
 import { createModsRuntime } from './runtime.js'
-import officialDeclaration from '../../../assets/mods-2.1.329.d.ts.txt' with {type: 'text'}
+import officialDeclaration from '../../../assets/mods-2.1.352.d.ts.txt' with {type: 'text'}
 
 const repository = new URL('../../../', import.meta.url).pathname
 
@@ -626,15 +626,15 @@ describe('generated Mods declarations', () => {
     }
   })
 
-  test('are deterministic and version-bound with exactly the official 329 source', () => {
+  test('are deterministic and version-bound with exactly the official 352 source', () => {
     expect(generateModDeclarationFiles('1.2.3')).toEqual(generateModDeclarationFiles('1.2.3'))
     const text = source('1.2.3'), header = '// Written by Claude Code 1.2.3.\n'
     expect(text.startsWith(header)).toBe(true)
     const end = text.lastIndexOf('\n// Claude Code owned declaration sha256=')
     expect(end).toBeGreaterThan(header.length)
     // The original 45 KB subset omitted public names and browser APIs. Full
-    expect(createHash('sha256').update(text.slice(text.indexOf('// Claude Code function hooks:'), end)).digest('hex')).toBe('2844f0e5e0886272ad3736e5282d3c4a9f7a9296d0d7ccb823451aa9dbe7365b')
-    expect(createHash('sha256').update(source('1.2.4').slice(source('1.2.4').indexOf('// Claude Code function hooks:'), end)).digest('hex')).toBe('2844f0e5e0886272ad3736e5282d3c4a9f7a9296d0d7ccb823451aa9dbe7365b')
+    expect(createHash('sha256').update(text.slice(text.indexOf('// Claude Code function hooks:'), end)).digest('hex')).toBe('8c25fdc4e1563f3ef46b080dfcadac02bb4cf9f7a8a5d4b86e7c474a5c14ab3e')
+    expect(createHash('sha256').update(source('1.2.4').slice(source('1.2.4').indexOf('// Claude Code function hooks:'), end)).digest('hex')).toBe('8c25fdc4e1563f3ef46b080dfcadac02bb4cf9f7a8a5d4b86e7c474a5c14ab3e')
   })
 
   test('types register, state families, CAS, UI, usage, and the implemented testing expect', () => {

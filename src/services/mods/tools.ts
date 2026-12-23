@@ -18,7 +18,7 @@ export type ModToolSpec = {
 export type ModToolOwner = object
 
 export type ModTools = {
-  register(owner: ModToolOwner, spec: ModToolSpec): { tool: string }
+  register(owner: ModToolOwner, spec: ModToolSpec, onDispose?: (dispose: () => void) => void): { tool: string }
   validateCommit(
     owner: ModToolOwner,
     replacedOwner?: ModToolOwner,
@@ -220,7 +220,7 @@ export function createModTools({
 
   return {
     validateCommit,
-    register(owner, input) {
+    register(owner, input, onDispose) {
       validateOwner(owner)
       const spec = prepareSpec(input)
       const name = fullName(owner, spec.name)
@@ -231,6 +231,18 @@ export function createModTools({
         )
       const tool = projectTool(owner, spec, name)
       projectedTools.add(tool)
+      onDispose?.(() => {
+        const staged = candidates.get(owner)
+        if (staged?.get(name) === tool) {
+          staged.delete(name)
+          return
+        }
+        const current = active.get(name)
+        if (publishedOwners.has(owner) && current?.owner === owner && current.tool === tool) {
+          active.delete(name)
+          publish()
+        }
+      })
       if (publishedOwners.has(owner)) {
         const current = active.get(name)
         if (current && current.owner !== owner)

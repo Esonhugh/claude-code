@@ -1,4 +1,5 @@
 import { z } from 'zod/v4'
+import { DEFAULT_MAX_RESULT_SIZE_CHARS } from '../../constants/toolLimits.js'
 import { buildTool, type ToolDef } from '../../Tool.js'
 import { lazySchema } from '../../utils/lazySchema.js'
 import type { PermissionResult } from '../../utils/permissions/PermissionResult.js'
@@ -53,7 +54,7 @@ export const MCPTool = buildTool({
   },
   // Overridden in mcpClient.ts
   name: 'mcp',
-  maxResultSizeChars: 100_000,
+  maxResultSizeChars: DEFAULT_MAX_RESULT_SIZE_CHARS,
   // Overridden in mcpClient.ts
   async description() {
     return DESCRIPTION

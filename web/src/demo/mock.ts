@@ -268,17 +268,84 @@ class DemoSocket extends EventTarget {
       case 'get_settings':
         return ok({ effective: {}, applied: { model: MODELS[provider].model, effort: 'medium', autoCompactWindow: null } })
       case 'get_context_usage': {
-        const total = 18400 + this.turns * 9200
+        const msgTokens = 78_500 + this.turns * 16_400
+        const fixedTokens = 21_400
+        const total = fixedTokens + msgTokens
+        const max = 200_000
+        const threshold = 167_000
         return ok({
+          model: MODELS[provider].model,
           totalTokens: total,
-          maxTokens: 1_000_000,
-          percentage: Math.round((total / 1_000_000) * 100),
+          maxTokens: max,
+          percentage: Math.round((total / max) * 100),
           isAutoCompactEnabled: true,
+          autoCompactThreshold: threshold,
           categories: [
-            { id: 'systemPrompt', tokens: 9400 },
-            { id: 'systemTools', tokens: 6100 },
-            { id: 'messages', tokens: total - 15500 },
+            { id: 'system_prompt', name: 'System prompt', tokens: 2700, kind: 'used' },
+            { id: 'system_tools', name: 'System tools', tokens: 8100, kind: 'used' },
+            { id: 'mcp_tools', name: 'MCP tools', tokens: 4200, kind: 'used' },
+            { id: 'memory_files', name: 'Memory files', tokens: 950, kind: 'used' },
+            { id: 'skills', name: 'Skills', tokens: 3650, kind: 'used' },
+            { id: 'custom_agents', name: 'Custom agents', tokens: 1800, kind: 'used' },
+            { id: 'messages', name: 'Messages', tokens: msgTokens, kind: 'used' },
+            { id: 'free_space', name: 'Free space', tokens: Math.max(0, threshold - total), kind: 'free' },
+            { id: 'autocompact_buffer', name: 'Autocompact buffer', tokens: max - threshold, kind: 'buffer' },
           ],
+          systemPromptSections: [
+            { name: 'Core instructions', tokens: 1650 },
+            { name: 'Environment & safety', tokens: 1050 },
+          ],
+          systemTools: [
+            { name: 'Bash', tokens: 2450 },
+            { name: 'Agent', tokens: 2120 },
+            { name: 'Read', tokens: 1240 },
+            { name: 'Edit', tokens: 1190 },
+            { name: 'Grep', tokens: 1100 },
+          ],
+          mcpTools: [
+            { name: 'mcp__github__get_pull_request', serverName: 'github', tokens: 1620, isLoaded: true },
+            { name: 'mcp__github__list_issues', serverName: 'github', tokens: 1380, isLoaded: true },
+            { name: 'mcp__postgres__query', serverName: 'postgres', tokens: 1200, isLoaded: false },
+          ],
+          memoryFiles: [
+            { path: 'CLAUDE.md', type: 'Project', tokens: 620 },
+            { path: '~/.claude/CLAUDE.md', type: 'User', tokens: 330 },
+          ],
+          agents: [
+            { agentType: 'Explore', source: 'built-in', tokens: 920 },
+            { agentType: 'Plan', source: 'built-in', tokens: 880 },
+          ],
+          skills: {
+            totalSkills: 16,
+            includedSkills: 10,
+            tokens: 3650,
+            skillFrontmatter: [
+              { name: 'code-review', source: 'built-in', tokens: 980 },
+              { name: 'dataviz', source: 'built-in', tokens: 910 },
+              { name: 'security-review', source: 'plugin', tokens: 880 },
+              { name: 'simplify', source: 'built-in', tokens: 880 },
+            ],
+          },
+          messageBreakdown: {
+            userMessageTokens: Math.round(msgTokens * 0.09),
+            assistantMessageTokens: Math.round(msgTokens * 0.31),
+            toolCallTokens: Math.round(msgTokens * 0.17),
+            toolResultTokens: Math.round(msgTokens * 0.38),
+            attachmentTokens: Math.round(msgTokens * 0.05),
+            unattributedTokens: 0,
+            toolCallsByType: [
+              { name: 'Read', callTokens: 2100, resultTokens: Math.round(msgTokens * 0.22) },
+              { name: 'Bash', callTokens: 3400, resultTokens: Math.round(msgTokens * 0.11) },
+              { name: 'Grep', callTokens: 1200, resultTokens: Math.round(msgTokens * 0.05) },
+            ],
+            attachmentsByType: [{ name: 'system-reminder', tokens: Math.round(msgTokens * 0.05) }],
+          },
+          apiUsage: {
+            input_tokens: Math.round(total * 0.19),
+            output_tokens: 4850 + this.turns * 1640,
+            cache_creation_input_tokens: 6200,
+            cache_read_input_tokens: Math.round(total * 0.78),
+          },
         })
       }
       case 'get_usage':

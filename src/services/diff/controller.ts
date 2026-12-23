@@ -3,6 +3,7 @@ import { isDiffNoise } from './classify.js'
 import { logForDebugging } from '../../utils/debug.js'
 import type { Message } from '../../types/message.js'
 import type { DiffData } from '../../hooks/useDiffData.js'
+import type { VcsDiffResult } from '../mods/vcs.js'
 import {
   createGitDiffBackend,
   type DiffBaseMode,
@@ -13,9 +14,22 @@ import {
 
 export type DiffPreferences = { mode?: DiffBaseMode; open?: boolean }
 
+export type DiffRepoTab = {
+  label: string
+  path: string
+  vcs?: string
+}
+
 type Options = {
   isEnabled?: () => boolean
   cwd: string
+  repos?: readonly DiffRepoTab[]
+  vcsDiff?: (input: {
+    path: string
+    vcs: string
+    base: 'head' | 'default'
+    signal?: AbortSignal
+  }) => Promise<VcsDiffResult>
   notify?: (message: string) => void
   record?: (event: string) => void
   sessionStartMs?: number
@@ -34,9 +48,11 @@ export type DiffViewState = {
   source: number | null
   showNoise: boolean
   showPreSession: boolean
+  repos: readonly DiffRepoTab[]
+  activeRepoIndex: number
 }
 
-function initialState(): DiffViewState {
+function initialState(repos: readonly DiffRepoTab[] = [], activeRepoIndex = 0): DiffViewState {
   return {
     mode: 'session',
     data: { stats: null, files: [], hunks: new Map(), loading: true },
@@ -45,14 +61,46 @@ function initialState(): DiffViewState {
     source: null,
     showNoise: false,
     showPreSession: false,
+    repos,
+    activeRepoIndex: repos.length > 0 ? Math.min(Math.max(0, activeRepoIndex), repos.length - 1) : 0,
   }
+}
+
+export function parseUnifiedPatchHunks(patch: string | undefined): StructuredPatchHunk[] {
+  if (!patch) return []
+  const hunks: StructuredPatchHunk[] = []
+  let current: StructuredPatchHunk | undefined
+  for (const rawLine of patch.split('\n')) {
+    const header = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(rawLine)
+    if (header) {
+      current = {
+        oldStart: Number.parseInt(header[1]!, 10),
+        oldLines: header[2] !== undefined ? Number.parseInt(header[2], 10) : 1,
+        newStart: Number.parseInt(header[3]!, 10),
+        newLines: header[4] !== undefined ? Number.parseInt(header[4], 10) : 1,
+        lines: [],
+      }
+      hunks.push(current)
+      continue
+    }
+    if (
+      current &&
+      (rawLine.startsWith('+') ||
+        rawLine.startsWith('-') ||
+        rawLine.startsWith(' ') ||
+        rawLine.startsWith('\\'))
+    ) {
+      current.lines.push(rawLine)
+    }
+  }
+  return hunks
 }
 
 type ArmedAsk = { path: string; text: string }
 
 export class DiffController {
   private enabled = true
-  private state: DiffViewState = initialState()
+  private state: DiffViewState
   private listeners = new Set<() => void>()
   private armed: ArmedAsk | null = null
   private carrying: ArmedAsk | null = null
@@ -94,6 +142,7 @@ export class DiffController {
 
   constructor(private readonly options: Options) {
     this.sessionStartMs = options.sessionStartMs ?? Date.now()
+    this.state = initialState(options.repos ?? [], 0)
   }
 
   private isEnabled(): boolean {
@@ -123,7 +172,62 @@ export class DiffController {
   }
 
   get cwd(): string {
-    return this.options.cwd
+    return this.state.repos[this.state.activeRepoIndex]?.path ?? this.options.cwd
+  }
+
+  async setRepos(repos: readonly DiffRepoTab[]): Promise<void> {
+    if (!this.isEnabled()) return
+    const prevRepo = this.state.repos[this.state.activeRepoIndex]
+    const preservedIdx = prevRepo ? repos.findIndex(r => r.path === prevRepo.path) : -1
+    const nextIdx = preservedIdx >= 0 ? preservedIdx : 0
+    const nextRepo = repos[nextIdx]
+    const repoChanged = (prevRepo?.path ?? this.options.cwd) !== (nextRepo?.path ?? this.options.cwd) ||
+      prevRepo?.vcs !== nextRepo?.vcs
+    if (repoChanged) {
+      this.baseRevision++
+      this.backend = undefined
+      this.current = undefined
+      this.root = undefined
+      this.armed = null
+      this.update({
+        repos,
+        activeRepoIndex: nextIdx,
+        armedPath: null,
+        selectedPath: null,
+        source: null,
+        data: { stats: null, files: [], hunks: new Map(), loading: true },
+      })
+      await this.refresh()
+      return
+    }
+    this.update({ repos, activeRepoIndex: nextIdx })
+  }
+
+  async selectRepo(index: number): Promise<void> {
+    if (!this.isEnabled() || this.state.repos.length === 0) return
+    const clamped = Math.min(Math.max(0, index), this.state.repos.length - 1)
+    if (clamped === this.state.activeRepoIndex) return
+    this.record(`repo ${this.state.repos[clamped]?.label ?? clamped}`)
+    this.baseRevision++
+    this.backend = undefined
+    this.current = undefined
+    this.root = undefined
+    this.armed = null
+    this.update({
+      activeRepoIndex: clamped,
+      armedPath: null,
+      selectedPath: null,
+      source: null,
+      data: { stats: null, files: [], hunks: new Map(), loading: true },
+    })
+    await this.refresh()
+  }
+
+  async cycleRepo(delta = 1): Promise<void> {
+    const len = this.state.repos.length
+    if (!this.isEnabled() || len <= 1) return
+    const next = (((this.state.activeRepoIndex + delta) % len) + len) % len
+    await this.selectRepo(next)
   }
 
   getSnapshot = (): DiffViewState => this.state
@@ -197,12 +301,85 @@ export class DiffController {
     if (!this.isEnabled()) return
     const epoch = this.epoch
     const signal = this.abortController.signal
+    const activeRepo = this.state.repos[this.state.activeRepoIndex]
+    const activeCwd = activeRepo?.path ?? this.options.cwd
     this.update({
       data: { ...this.state.data, loading: this.state.data.stats === null },
     })
     try {
+      if (this.options.vcsDiff && activeRepo?.vcs && activeRepo.vcs !== 'git') {
+        const baseRevision = this.baseRevision
+        const vcsBase: 'head' | 'default' = this.state.mode === 'branch' ? 'default' : 'head'
+        const vcsRes = await this.options.vcsDiff({
+          path: activeCwd,
+          vcs: activeRepo.vcs,
+          base: vcsBase,
+          signal,
+        })
+        if (epoch !== this.epoch || baseRevision !== this.baseRevision || !this.isEnabled()) return
+        if ('unknown' in vcsRes) {
+          this.update({
+            data: vcsRes.unknown === null
+              ? {
+                  stats: null,
+                  files: [],
+                  hunks: new Map(),
+                  loading: false,
+                  outcome: 'no-repository',
+                }
+              : {
+                  ...this.state.data,
+                  loading: false,
+                  outcome: 'unavailable',
+                  error: vcsRes.unknown,
+                },
+          })
+          return
+        }
+        const stats = vcsRes.files.reduce(
+          (acc, f) => ({
+            filesCount: acc.filesCount + 1,
+            linesAdded: acc.linesAdded + f.added,
+            linesRemoved: acc.linesRemoved + f.removed,
+          }),
+          { filesCount: 0, linesAdded: 0, linesRemoved: 0 },
+        )
+        const hunksMap = new Map<string, StructuredPatchHunk[]>()
+        const mappedFiles = vcsRes.files.map(f => {
+          const parsedHunks = parseUnifiedPatchHunks(f.patch)
+          hunksMap.set(f.path, parsedHunks)
+          return {
+            path: f.path,
+            linesAdded: f.added,
+            linesRemoved: f.removed,
+            isBinary: f.isBinary,
+            isUntracked: f.isUntracked,
+            isPreSession: false,
+            isNoise: isDiffNoise(f.path),
+            isLargeFile: false,
+            isTruncated: false,
+            bodyState: (f.isBinary
+              ? 'binary'
+              : parsedHunks.length > 0
+                ? 'ready'
+                : 'no-body') as DiffBody['status'],
+          }
+        })
+        this.current = undefined
+        this.update({
+          data: {
+            stats,
+            files: mappedFiles,
+            hunks: hunksMap,
+            loading: false,
+            outcome: 'data',
+            baseLabel: vcsBase === 'default' ? `vs ${vcsRes.base}` : `${activeRepo.vcs} diff ${vcsRes.base}`,
+          },
+        })
+        return
+      }
       this.backend ??= (this.options.createBackend ?? createGitDiffBackend)({
-        cwd: this.options.cwd,
+        cwd: activeCwd,
         sessionStartMs: this.sessionStartMs,
         signal,
       })

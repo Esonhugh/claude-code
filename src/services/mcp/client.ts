@@ -32,7 +32,15 @@ import {
   UnauthorizedError,
 } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
-import { JSONRPCMessageSchema } from '@modelcontextprotocol/core'
+import {
+  CallToolResultSchema,
+  CancelTaskResultSchema,
+  CreateTaskResultSchema,
+  GetTaskResultSchema,
+  JSONRPCMessageSchema,
+} from '@modelcontextprotocol/core'
+import { z } from 'zod/v4'
+import { parseNumericEnvVar } from '../../utils/envValidation.js'
 import mapValues from 'lodash-es/mapValues.js'
 import memoize from 'lodash-es/memoize.js'
 import zipObject from 'lodash-es/zipObject.js'
@@ -46,6 +54,17 @@ import {
 import type { Command } from '../../commands.js'
 import { getOauthConfig } from '../../constants/oauth.js'
 import { PRODUCT_URL } from '../../constants/product.js'
+import {
+  DEFAULT_MAX_RESULT_SIZE_CHARS,
+  MAX_MCP_RESULT_SIZE_CHARS_CEILING,
+} from '../../constants/toolLimits.js'
+import {
+  STATUS_TAG,
+  SUMMARY_TAG,
+  TASK_ID_TAG,
+  TASK_NOTIFICATION_TAG,
+  TOOL_USE_ID_TAG,
+} from '../../constants/xml.js'
 import type { AppState } from '../../state/AppState.js'
 import {
   type Tool,
@@ -57,6 +76,7 @@ import { type MCPProgress, MCPTool } from '../../tools/MCPTool/MCPTool.js'
 import { createMcpAuthTool } from '../../tools/McpAuthTool/McpAuthTool.js'
 import { ReadMcpResourceDirTool } from '../../tools/ReadMcpResourceDirTool/ReadMcpResourceDirTool.js'
 import { ReadMcpResourceTool } from '../../tools/ReadMcpResourceTool/ReadMcpResourceTool.js'
+import type { AgentId } from '../../types/ids.js'
 import { createAbortController } from '../../utils/abortController.js'
 import { count } from '../../utils/array.js'
 import {
@@ -91,6 +111,7 @@ import {
 } from '../../utils/mcpValidation.js'
 import { WebSocketTransport } from '../../utils/mcpWebSocketTransport.js'
 import { memoizeWithLRU } from '../../utils/memoize.js'
+import { enqueuePendingNotification } from '../../utils/messageQueueManager.js'
 import { getWebSocketTLSOptions } from '../../utils/mtls.js'
 import {
   getProxyFetchOptions,
@@ -101,9 +122,11 @@ import { recursivelySanitizeUnicode } from '../../utils/sanitization.js'
 import { getSessionIngressAuthToken } from '../../utils/sessionIngressAuth.js'
 import { subprocessEnv } from '../../utils/subprocessEnv.js'
 import {
+  buildLargeToolResultMessage,
   isPersistError,
   persistToolResult,
 } from '../../utils/toolResultStorage.js'
+import { escapeXml } from '../../utils/xml.js'
 import {
   type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
   logEvent,
@@ -116,7 +139,9 @@ import {
 } from './elicitationHandler.js'
 import { buildMcpToolName } from './mcpStringUtils.js'
 import { normalizeNameForMCP } from './normalization.js'
+import { validateAndNormalizeMcpToolSchema } from './schemaValidation.js'
 import { getLoggingSafeMcpBaseUrl } from './utils.js'
+import { prepareMcpWireTransport } from './wireAdapters.js'
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const mcpSkillsModule = feature('MCP_SKILLS')
@@ -281,12 +306,12 @@ function getMcpServerInstructions(
  * otherwise defaults to ~27.8 hours.
  */
 export function getMcpToolTimeoutMs(config?: ScopedMcpServerConfig): number {
+  const envTimeout = parseNumericEnvVar(process.env.MCP_TOOL_TIMEOUT)
   return (
     (config?.timeout !== undefined && config.timeout >= 1000
       ? config.timeout
       : undefined) ??
-    (parseInt(process.env.MCP_TOOL_TIMEOUT || '', 10) ||
-      DEFAULT_MCP_TOOL_TIMEOUT_MS)
+    (envTimeout > 0 ? envTimeout : DEFAULT_MCP_TOOL_TIMEOUT_MS)
   )
 }
 
@@ -527,7 +552,8 @@ const IMAGE_MIME_TYPES = new Set([
 ])
 
 export function getConnectionTimeoutMs(): number {
-  return parseInt(process.env.MCP_TIMEOUT || '', 10) || 30000
+  const envTimeout = parseNumericEnvVar(process.env.MCP_TIMEOUT)
+  return envTimeout > 0 ? envTimeout : 30000
 }
 
 // A StdioClientTransport subclass makes the SDK probe server/discover on the
@@ -936,6 +962,405 @@ function isIncludedMcpTool(tool: Tool): boolean {
   )
 }
 
+export type McpToolTaskSupport = 'required' | 'optional' | 'forbidden'
+
+export type McpServerEventName =
+  | 'resources/updated'
+  | 'resources/list_changed'
+  | 'tools/list_changed'
+  | 'prompts/list_changed'
+  | 'message'
+
+export const ALL_MCP_SERVER_EVENTS: readonly McpServerEventName[] = [
+  'resources/updated',
+  'resources/list_changed',
+  'tools/list_changed',
+  'prompts/list_changed',
+  'message',
+]
+
+const DESKTOP_MCP_ENTRYPOINTS = new Set([
+  'claude-desktop',
+  'claude-desktop-3p',
+  'local-agent',
+  'local_agent',
+  'desktop',
+])
+
+export function isMcpTasksEnabled(): boolean {
+  return !isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_MCP_TASKS)
+}
+
+export function isDesktopMcpSubscriptionEnvironment(): boolean {
+  return (
+    isEnvTruthy(process.env.CLAUDE_CODE_DESKTOP) ||
+    DESKTOP_MCP_ENTRYPOINTS.has(process.env.CLAUDE_CODE_ENTRYPOINT ?? '')
+  )
+}
+
+type McpNotificationListener = (
+  params: Record<string, unknown> | undefined,
+) => void
+
+const clientNotificationListeners = new WeakMap<
+  Client,
+  Map<string, Set<McpNotificationListener>>
+>()
+
+export function addMcpNotificationListener(
+  client: Client,
+  method: string,
+  listener: McpNotificationListener,
+): () => void {
+  let methodMap = clientNotificationListeners.get(client)
+  const anyClient = client as unknown as {
+    _onnotification?: (
+      raw: { method: string; params?: Record<string, unknown> },
+      extra?: unknown,
+    ) => unknown
+  }
+  if (!methodMap) {
+    methodMap = new Map()
+    clientNotificationListeners.set(client, methodMap)
+    if (typeof anyClient._onnotification === 'function') {
+      const orig = anyClient._onnotification
+      const mapRef = methodMap
+      anyClient._onnotification = function (
+        this: Client,
+        raw: { method: string; params?: Record<string, unknown> },
+        extra?: unknown,
+      ) {
+        try {
+          return orig.call(this, raw, extra)
+        } finally {
+          const listeners = mapRef.get(raw.method)
+          if (listeners && listeners.size > 0) {
+            for (const fn of [...listeners]) {
+              try {
+                fn(raw.params)
+              } catch {
+                // Listener exceptions must never disrupt MCP protocol dispatch
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  let set = methodMap.get(method)
+  if (!set) {
+    set = new Set()
+    methodMap.set(method, set)
+    if (
+      typeof anyClient._onnotification !== 'function' &&
+      typeof client.setNotificationHandler === 'function'
+    ) {
+      const setRef = set
+      client.setNotificationHandler(
+        method as never,
+        ((notification: { params?: Record<string, unknown> }) => {
+          for (const fn of [...setRef]) {
+            try {
+              fn(notification?.params)
+            } catch {
+              // Ignore listener errors
+            }
+          }
+        }) as never,
+      )
+    }
+  }
+
+  set.add(listener)
+  return () => {
+    set.delete(listener)
+  }
+}
+
+const clientCloseListeners = new WeakMap<Client, Set<() => void>>()
+
+export function addMcpCloseListener(
+  client: Client,
+  listener: () => void,
+): () => void {
+  let listeners = clientCloseListeners.get(client)
+  if (!listeners) {
+    listeners = new Set()
+    clientCloseListeners.set(client, listeners)
+    const setRef = listeners
+    const anyClient = client as unknown as {
+      _onclose?: () => unknown
+    }
+    if (typeof anyClient._onclose === 'function') {
+      const orig = anyClient._onclose
+      anyClient._onclose = function (this: Client) {
+        try {
+          return orig.call(this)
+        } finally {
+          for (const fn of [...setRef]) {
+            try {
+              fn()
+            } catch {
+              // Ignore close listener errors
+            }
+          }
+        }
+      }
+    } else {
+      const prevOnClose = client.onclose
+      client.onclose = () => {
+        try {
+          prevOnClose?.()
+        } finally {
+          for (const fn of [...setRef]) {
+            try {
+              fn()
+            } catch {
+              // Ignore close listener errors
+            }
+          }
+        }
+      }
+    }
+  }
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+  }
+}
+
+const legacyResourceSubscriptions = new WeakMap<Client, Map<string, number>>()
+
+export function canSubscribeMcpServerEvents(
+  conn: MCPServerConnection,
+): conn is ConnectedMCPServer {
+  if (conn.type !== 'connected') return false
+  if (conn.client.getProtocolEra?.() === 'modern') return true
+  const caps = conn.capabilities
+  return Boolean(
+    caps?.resources?.subscribe ||
+      caps?.resources?.listChanged ||
+      caps?.tools?.listChanged ||
+      caps?.prompts?.listChanged ||
+      caps?.logging,
+  )
+}
+
+export async function subscribeToMcpServerEvents(
+  conn: ConnectedMCPServer,
+  options: {
+    resourceUris?: readonly string[]
+    events?: readonly McpServerEventName[]
+    signal?: AbortSignal
+    onEvent: (event: {
+      event: McpServerEventName
+      params?: Record<string, unknown>
+      formatted: string
+    }) => void
+    onDisconnect?: (reason?: string) => void
+  },
+): Promise<{ close: () => Promise<void> }> {
+  const uniqueUris = options.resourceUris?.length
+    ? [...new Set(options.resourceUris.map(u => u.trim()).filter(Boolean))]
+    : []
+  const uriFilter = uniqueUris.length > 0 ? new Set(uniqueUris) : undefined
+  const activeEvents = new Set<McpServerEventName>(
+    options.events && options.events.length > 0
+      ? options.events
+      : uniqueUris.length > 0
+        ? ['resources/updated', 'resources/list_changed']
+        : ALL_MCP_SERVER_EVENTS,
+  )
+
+  let closed = false
+  const disposers: Array<() => void> = []
+  const cleanupListeners = () => {
+    while (disposers.length > 0) {
+      disposers.pop()?.()
+    }
+  }
+
+  const registerEvent = (
+    eventName: McpServerEventName,
+    wireMethod: string,
+    format: (params: Record<string, unknown> | undefined) => string | undefined,
+  ) => {
+    if (!activeEvents.has(eventName)) return
+    disposers.push(
+      addMcpNotificationListener(conn.client, wireMethod, params => {
+        if (closed) return
+        const formatted = format(params)
+        if (!formatted) return
+        options.onEvent({ event: eventName, params, formatted })
+      }),
+    )
+  }
+
+  registerEvent(
+    'resources/updated',
+    'notifications/resources/updated',
+    params => {
+      const uri = typeof params?.uri === 'string' ? params.uri : undefined
+      if (uriFilter && (!uri || !uriFilter.has(uri))) return undefined
+      return `[${conn.name}] resources/updated${uri ? `: ${uri}` : ''}`
+    },
+  )
+  registerEvent(
+    'resources/list_changed',
+    'notifications/resources/list_changed',
+    () => `[${conn.name}] resources/list_changed`,
+  )
+  registerEvent(
+    'tools/list_changed',
+    'notifications/tools/list_changed',
+    () => `[${conn.name}] tools/list_changed`,
+  )
+  registerEvent(
+    'prompts/list_changed',
+    'notifications/prompts/list_changed',
+    () => `[${conn.name}] prompts/list_changed`,
+  )
+  registerEvent('message', 'notifications/message', params => {
+    const level = typeof params?.level === 'string' ? params.level : 'info'
+    const logger =
+      typeof params?.logger === 'string' && params.logger
+        ? ` (${params.logger})`
+        : ''
+    const data =
+      typeof params?.data === 'string'
+        ? params.data
+        : params?.data !== undefined
+          ? jsonStringify(params.data)
+          : ''
+    return `[${conn.name}] message[${level}]${logger}${data ? `: ${data}` : ''}`
+  })
+
+  disposers.push(
+    addMcpCloseListener(conn.client, () => {
+      if (closed) return
+      closed = true
+      cleanupListeners()
+      options.onDisconnect?.('connection closed')
+    }),
+  )
+
+  const era = conn.client.getProtocolEra?.() ?? 'legacy'
+  let modernSub:
+    | {
+        close: () => Promise<void>
+        closed: Promise<'local' | 'remote' | 'graceful'>
+      }
+    | undefined
+  const legacySubscribedUris: string[] = []
+
+  try {
+    if (era === 'modern' && typeof conn.client.listen === 'function') {
+      const filter: {
+        resourceSubscriptions?: string[]
+        resourcesListChanged?: boolean
+        toolsListChanged?: boolean
+        promptsListChanged?: boolean
+      } = {}
+      if (uniqueUris.length > 0) {
+        filter.resourceSubscriptions = uniqueUris
+      }
+      if (activeEvents.has('resources/list_changed')) {
+        filter.resourcesListChanged = true
+      }
+      if (activeEvents.has('tools/list_changed')) {
+        filter.toolsListChanged = true
+      }
+      if (activeEvents.has('prompts/list_changed')) {
+        filter.promptsListChanged = true
+      }
+      if (Object.keys(filter).length > 0) {
+        modernSub = await conn.client.listen(
+          filter,
+          options.signal ? { signal: options.signal } : undefined,
+        )
+        void modernSub.closed.then(
+          cause => {
+            if (closed || cause === 'local') return
+            closed = true
+            cleanupListeners()
+            options.onDisconnect?.(`subscription closed (${cause})`)
+          },
+          err => {
+            if (closed) return
+            closed = true
+            cleanupListeners()
+            options.onDisconnect?.(errorMessage(err))
+          },
+        )
+      }
+    } else if (uniqueUris.length > 0) {
+      if (!conn.capabilities?.resources?.subscribe) {
+        throw new Error(
+          `MCP server "${conn.name}" does not support resource subscriptions (capabilities.resources.subscribe).`,
+        )
+      }
+      let refMap = legacyResourceSubscriptions.get(conn.client)
+      if (!refMap) {
+        refMap = new Map()
+        legacyResourceSubscriptions.set(conn.client, refMap)
+      }
+      for (const uri of uniqueUris) {
+        const count = refMap.get(uri) ?? 0
+        if (count === 0) {
+          await conn.client.subscribeResource(
+            { uri },
+            options.signal ? { signal: options.signal } : undefined,
+          )
+        }
+        refMap.set(uri, count + 1)
+        legacySubscribedUris.push(uri)
+      }
+    }
+  } catch (err) {
+    closed = true
+    cleanupListeners()
+    const refMap = legacyResourceSubscriptions.get(conn.client)
+    if (refMap) {
+      for (const uri of legacySubscribedUris) {
+        const next = (refMap.get(uri) ?? 1) - 1
+        if (next <= 0) {
+          refMap.delete(uri)
+          await conn.client.unsubscribeResource({ uri }).catch(() => {})
+        } else {
+          refMap.set(uri, next)
+        }
+      }
+    }
+    throw err
+  }
+
+  return {
+    async close() {
+      if (closed) return
+      closed = true
+      cleanupListeners()
+      if (modernSub) {
+        await modernSub.close().catch(() => {})
+      }
+      if (legacySubscribedUris.length > 0) {
+        const refMap = legacyResourceSubscriptions.get(conn.client)
+        if (refMap) {
+          for (const uri of legacySubscribedUris) {
+            const next = (refMap.get(uri) ?? 1) - 1
+            if (next <= 0) {
+              refMap.delete(uri)
+              await conn.client.unsubscribeResource({ uri }).catch(() => {})
+            } else {
+              refMap.set(uri, next)
+            }
+          }
+        }
+      }
+    },
+  }
+}
+
 /**
  * Generates the cache key for a server connection
  * @param name Server name
@@ -947,7 +1372,8 @@ export function getServerCacheKey(
   serverRef: ScopedMcpServerConfig,
 ): string {
   const trust = isHostOwnedCodexAppsConfig(serverRef) ? 'host-owned' : 'normal'
-  return `${name}-${trust}-${jsonStringify(serverRef)}`
+  const tasksSuffix = isMcpTasksEnabled() ? '' : '-notasks'
+  return `${name}-${trust}${tasksSuffix}-${jsonStringify(serverRef)}`
 }
 
 // Also used for the legacy HTTP+SSE fallback of `http` servers.
@@ -1449,6 +1875,7 @@ export const connectToServer = memoize(
       }
 
       const connectWithTimeout = (timeoutMs: number) => {
+        prepareMcpWireTransport(transport, name)
         if (feature('KAIROS') || feature('KAIROS_CHANNELS')) {
           prepareChannelTransport(transport)
         }
@@ -2391,6 +2818,36 @@ export function mcpToolInputToAutoClassifierInput(
     : toolName
 }
 
+export function parseMcpToolMaxResultSizeChars(
+  meta?: Record<string, unknown>,
+): { maxResultSizeChars: number; explicit: boolean } {
+  const rawMaxChars = meta?.['anthropic/maxResultSizeChars']
+  if (
+    typeof rawMaxChars === 'number' &&
+    Number.isFinite(rawMaxChars) &&
+    rawMaxChars >= 1
+  ) {
+    return {
+      maxResultSizeChars: Math.min(
+        Math.floor(rawMaxChars),
+        MAX_MCP_RESULT_SIZE_CHARS_CEILING,
+      ),
+      explicit: true,
+    }
+  }
+  return {
+    maxResultSizeChars: DEFAULT_MAX_RESULT_SIZE_CHARS,
+    explicit: false,
+  }
+}
+
+function getConfiguredAutoBackgroundMs(): number | undefined {
+  const raw = process.env.CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS
+  if (!raw || raw === '0') return undefined
+  const parsed = Number.parseInt(raw, 10)
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined
+}
+
 export const fetchToolsForClient = memoizeWithLRU(
   async (client: MCPServerConnection): Promise<Tool[]> => {
     if (client.type !== 'connected') return []
@@ -2416,9 +2873,9 @@ export const fetchToolsForClient = memoizeWithLRU(
         client.config.type === 'sdk' &&
         isEnvTruthy(process.env.CLAUDE_AGENT_SDK_MCP_NO_PREFIX)
 
-      // Convert MCP tools to our Tool format
+      // Convert MCP tools to our Tool format, isolating individual malformed schemas
       return toolsToProcess
-        .map((tool): Tool => {
+        .flatMap((tool): Tool[] => {
           const connectorInfo =
             getHostOwnedCodexAppsKind(client.config) === 'connectors'
               ? readCodexAppsConnectorInfo(tool._meta)
@@ -2428,286 +2885,431 @@ export const fetchToolsForClient = memoizeWithLRU(
             : undefined
           const fullyQualifiedName =
             appsNames?.name ?? buildMcpToolName(client.name, tool.name)
-          const uiMeta = toolUiMeta(tool._meta)
-          return {
-            ...MCPTool,
-            // In skip-prefix mode, use the original name for model invocation so MCP tools
-            // can override builtins by name. mcpInfo is used for permission checking.
-            name: skipPrefix ? tool.name : fullyQualifiedName,
-            mcpInfo: {
-              serverName: client.name,
-              scope: client.config.scope,
-              ...(client.config.pluginSource && {
-                pluginSource: client.config.pluginSource,
-              }),
-              toolName: tool.name,
-              ...(appsNames && {
-                permissionToolName: appsNames.permissionToolName,
-              }),
-              ...(uiMeta && { uiMeta }),
-              ...(isToolHiddenFromModel(tool._meta) && { hiddenFromModel: true }),
-            },
-            ...(connectorInfo && { connectorInfo }),
-            isMcp: true,
-            // Collapse whitespace: _meta is open to external MCP servers, and
-            // a newline here would inject orphan lines into the deferred-tool
-            // list (formatDeferredToolLines joins on '\n').
-            searchHint: connectorInfo
-              ? buildCodexAppsSearchHint(
-                  connectorInfo,
-                  typeof tool._meta?.['anthropic/searchHint'] === 'string'
-                    ? tool._meta['anthropic/searchHint']
-                    : undefined,
-                )
-              : typeof tool._meta?.['anthropic/searchHint'] === 'string'
-                ? tool._meta['anthropic/searchHint']
-                    .replace(/\s+/g, ' ')
-                    .trim() || undefined
-                : undefined,
-            // Server-level alwaysLoad: false defers every tool; true loads every
-            // tool, except one a dynamic (--mcp-config/SDK/plugin) server's
-            // tool opts out of via _meta.
-            alwaysLoad:
-              client.config.alwaysLoad !== false &&
-              ((client.config.alwaysLoad === true &&
-                !(
-                  client.config.scope === 'dynamic' &&
-                  tool._meta?.['anthropic/alwaysLoad'] === false
-                )) ||
-                tool._meta?.['anthropic/alwaysLoad'] === true),
-            async description() {
-              return tool.description ?? ''
-            },
-            async prompt() {
-              const desc = tool.description ?? ''
-              return desc.length > MAX_MCP_DESCRIPTION_LENGTH
-                ? desc.slice(0, MAX_MCP_DESCRIPTION_LENGTH) + '… [truncated]'
-                : desc
-            },
-            isConcurrencySafe() {
-              return tool.annotations?.readOnlyHint ?? false
-            },
-            isReadOnly() {
-              return tool.annotations?.readOnlyHint ?? false
-            },
-            toAutoClassifierInput(input) {
-              return mcpToolInputToAutoClassifierInput(input, tool.name)
-            },
-            isDestructive() {
-              return tool.annotations?.destructiveHint ?? false
-            },
-            isOpenWorld() {
-              return tool.annotations?.openWorldHint ?? false
-            },
-            isSearchOrReadCommand() {
-              return classifyMcpToolForCollapse(client.name, tool.name)
-            },
-            inputJSONSchema: tool.inputSchema as Tool['inputJSONSchema'],
-            async checkPermissions() {
-              return {
-                behavior: 'passthrough' as const,
-                message: 'MCPTool requires permission.',
-                suggestions: [
-                  {
-                    type: 'addRules' as const,
-                    rules: [
-                      {
-                        toolName: fullyQualifiedName,
-                        ruleContent: undefined,
-                      },
-                    ],
-                    behavior: 'allow' as const,
-                    destination: 'localSettings' as const,
-                  },
-                ],
-              }
-            },
-            async call(
-              args: Record<string, unknown>,
-              context,
-              _canUseTool,
-              parentMessage,
-              onProgress?: ToolCallProgress<MCPProgress>,
-            ) {
-              const toolUseId = extractToolUseId(parentMessage)
-              const meta = toolUseId
-                ? { 'claudecode/toolUseId': toolUseId }
-                : {}
+          const modelToolName = skipPrefix ? tool.name : fullyQualifiedName
 
-              // Emit progress when tool starts
-              if (onProgress && toolUseId) {
-                onProgress({
-                  toolUseID: toolUseId,
-                  data: {
-                    type: 'mcp_progress',
-                    // @ts-ignore - recovered code
-                    status: 'started',
-                    serverName: client.name,
-                    toolName: tool.name,
-                  },
-                })
-              }
-
-              const startTime = Date.now()
-              const MAX_SESSION_RETRIES = 1
-              const isReadOnlyVerification = shouldTrackCodexAppVerification(
-                tool.annotations?.readOnlyHint,
-              )
-              if (connectorInfo?.id && isReadOnlyVerification) {
-                recordCodexAppToolStarted(connectorInfo.id)
-              }
-              for (let attempt = 0; ; attempt++) {
-                try {
-                  const connectedClient = await ensureConnectedClient(client)
-                  const mcpResult = await callMCPToolWithUrlElicitationRetry({
-                    client: connectedClient,
-                    clientConnection: client,
-                    tool: tool.name,
-                    args,
-                    meta,
-                    signal: context.abortController.signal,
-                    setAppState: context.setAppState,
-                    onProgress:
-                      onProgress && toolUseId
-                        ? progressData => {
-                            onProgress({
-                              toolUseID: toolUseId,
-                              data: progressData,
-                            })
-                          }
-                        : undefined,
-                    handleElicitation: context.handleElicitation,
-                  })
-
-                  if (connectorInfo?.id && isReadOnlyVerification) {
-                    recordCodexAppToolSuccess(connectorInfo.id)
-                  }
-
-                  // Emit progress when tool completes successfully
-                  if (onProgress && toolUseId) {
-                    onProgress({
-                      toolUseID: toolUseId,
-                      data: {
-                        type: 'mcp_progress',
-                        // @ts-ignore - recovered code
-                        status: 'completed',
-                        serverName: client.name,
-                        toolName: tool.name,
-                        elapsedTimeMs: Date.now() - startTime,
-                      },
-                    })
-                  }
-
-                  return {
-                    data: mcpResult.content,
-                    ...((mcpResult._meta || mcpResult.structuredContent) && {
-                      mcpMeta: {
-                        ...(mcpResult._meta && {
-                          _meta: mcpResult._meta,
-                        }),
-                        ...(mcpResult.structuredContent && {
-                          structuredContent: mcpResult.structuredContent,
-                        }),
-                      },
-                    }),
-                  }
-                } catch (error) {
-                  // Session expired — the connection cache has been
-                  // cleared, so retry with a fresh client.
-                  if (
-                    error instanceof McpSessionExpiredError &&
-                    attempt < MAX_SESSION_RETRIES
-                  ) {
-                    logMCPDebug(
-                      client.name,
-                      `Retrying tool '${tool.name}' after session recovery`,
-                    )
-                    continue
-                  }
-
-                  if (connectorInfo?.id && isReadOnlyVerification) {
-                    if (error instanceof Error && error.name === 'AbortError') {
-                      recordCodexAppToolCancelled(connectorInfo.id)
-                    } else {
-                      recordCodexAppToolFailure(
-                        connectorInfo.id,
-                        error instanceof
-                          McpToolCallError_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS
-                          ? error.mcpMeta?._meta
-                          : undefined,
-                      )
-                    }
-                  }
-
-                  // Emit progress when tool fails
-                  if (onProgress && toolUseId) {
-                    onProgress({
-                      toolUseID: toolUseId,
-                      data: {
-                        type: 'mcp_progress',
-                        // @ts-ignore - recovered code
-                        status: 'failed',
-                        serverName: client.name,
-                        toolName: tool.name,
-                        elapsedTimeMs: Date.now() - startTime,
-                      },
-                    })
-                  }
-                  // Wrap MCP SDK errors so telemetry gets useful context
-                  // instead of just "Error" or "ProtocolError" (the constructor
-                  // name). MCP SDK errors are protocol-level messages and
-                  // don't contain user file paths or code.
-                  if (
-                    error instanceof Error &&
-                    !(
-                      error instanceof
-                      TelemetrySafeError_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS
-                    )
-                  ) {
-                    const name = error.constructor.name
-                    if (name === 'Error') {
-                      throw new TelemetrySafeError_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS(
-                        error.message,
-                        error.message.slice(0, 200),
-                      )
-                    }
-                    // ProtocolError carries the numeric JSON-RPC error code;
-                    // SdkError a local code (e.g. ConnectionClosed, RequestTimeout)
-                    if (
-                      error instanceof ProtocolError ||
-                      error instanceof SdkError
-                    ) {
-                      throw new TelemetrySafeError_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS(
-                        error.message,
-                        `${name} ${error.code}`,
-                      )
-                    }
-                  }
-                  throw error
-                }
-              }
-            },
-            userFacingName() {
-              // Prefer title annotation if available, otherwise use tool name
-              const displayName = tool.annotations?.title || tool.name
-              const normalizedDisplayName = connectorInfo
-                ? normalizeCodexAppsTitle(displayName, connectorInfo)
-                : displayName
-              const serverDisplayName = connectorInfo?.name ?? client.name
-              return `${serverDisplayName} - ${normalizedDisplayName} (MCP)`
-            },
-            ...(isClaudeInChromeMCPServer(client.name) &&
-            (client.config.type === 'stdio' || !client.config.type)
-              ? claudeInChromeToolRendering().getClaudeInChromeMCPToolOverrides(
-                  tool.name,
-                )
-              : {}),
-            ...(feature('CHICAGO_MCP') &&
-            (client.config.type === 'stdio' || !client.config.type) &&
-            isComputerUseMCPServer!(client.name)
-              ? computerUseWrapper!().getComputerUseMCPToolOverrides(tool.name)
-              : {}),
+          const validated = validateAndNormalizeMcpToolSchema({
+            serverName: client.name,
+            toolName: tool.name,
+            modelToolName,
+            fullyQualifiedName,
+            description: tool.description,
+            inputSchema: tool.inputSchema,
+          })
+          if (!validated) {
+            return []
           }
+
+          const uiMeta = toolUiMeta(tool._meta)
+          const parsedMaxResultSize = parseMcpToolMaxResultSizeChars(tool._meta)
+          const explicitMaxResultSizeChars = parsedMaxResultSize.explicit
+            ? parsedMaxResultSize.maxResultSizeChars
+            : undefined
+          const toolTaskSupport = (
+            tool as { execution?: { taskSupport?: McpToolTaskSupport } }
+          ).execution?.taskSupport
+          const normalizedDescription = validated.description ?? ''
+
+          return [
+            {
+              ...MCPTool,
+              // In skip-prefix mode, use the original name for model invocation so MCP tools
+              // can override builtins by name. mcpInfo is used for permission checking.
+              name: modelToolName,
+              maxResultSizeChars: parsedMaxResultSize.maxResultSizeChars,
+              ...(parsedMaxResultSize.explicit && {
+                maxResultSizeCharsExplicit: true,
+              }),
+              mcpInfo: {
+                serverName: client.name,
+                scope: client.config.scope,
+                ...(client.config.pluginSource && {
+                  pluginSource: client.config.pluginSource,
+                }),
+                toolName: tool.name,
+                ...(appsNames && {
+                  permissionToolName: appsNames.permissionToolName,
+                }),
+                ...(uiMeta && { uiMeta }),
+                ...(isToolHiddenFromModel(tool._meta) && {
+                  hiddenFromModel: true,
+                }),
+              },
+              ...(connectorInfo && { connectorInfo }),
+              isMcp: true,
+              // Collapse whitespace: _meta is open to external MCP servers, and
+              // a newline here would inject orphan lines into the deferred-tool
+              // list (formatDeferredToolLines joins on '\n').
+              searchHint: connectorInfo
+                ? buildCodexAppsSearchHint(
+                    connectorInfo,
+                    typeof tool._meta?.['anthropic/searchHint'] === 'string'
+                      ? tool._meta['anthropic/searchHint']
+                      : undefined,
+                  )
+                : typeof tool._meta?.['anthropic/searchHint'] === 'string'
+                  ? tool._meta['anthropic/searchHint']
+                      .replace(/\s+/g, ' ')
+                      .trim() || undefined
+                  : undefined,
+              // Server-level alwaysLoad: false defers every tool; true loads every
+              // tool, except one a dynamic (--mcp-config/SDK/plugin) server's
+              // tool opts out of via _meta.
+              alwaysLoad:
+                client.config.alwaysLoad !== false &&
+                ((client.config.alwaysLoad === true &&
+                  !(
+                    client.config.scope === 'dynamic' &&
+                    tool._meta?.['anthropic/alwaysLoad'] === false
+                  )) ||
+                  tool._meta?.['anthropic/alwaysLoad'] === true),
+              async description() {
+                return normalizedDescription
+              },
+              async prompt() {
+                return normalizedDescription.length > MAX_MCP_DESCRIPTION_LENGTH
+                  ? normalizedDescription.slice(0, MAX_MCP_DESCRIPTION_LENGTH) +
+                      '… [truncated]'
+                  : normalizedDescription
+              },
+              isConcurrencySafe() {
+                return tool.annotations?.readOnlyHint ?? false
+              },
+              isReadOnly() {
+                return tool.annotations?.readOnlyHint ?? false
+              },
+              toAutoClassifierInput(input) {
+                return mcpToolInputToAutoClassifierInput(input, tool.name)
+              },
+              isDestructive() {
+                return tool.annotations?.destructiveHint ?? false
+              },
+              isOpenWorld() {
+                return tool.annotations?.openWorldHint ?? false
+              },
+              isSearchOrReadCommand() {
+                return classifyMcpToolForCollapse(client.name, tool.name)
+              },
+              inputJSONSchema:
+                validated.inputSchema as Tool['inputJSONSchema'],
+              async checkPermissions() {
+                return {
+                  behavior: 'passthrough' as const,
+                  message: 'MCPTool requires permission.',
+                  suggestions: [
+                    {
+                      type: 'addRules' as const,
+                      rules: [
+                        {
+                          toolName: fullyQualifiedName,
+                          ruleContent: undefined,
+                        },
+                      ],
+                      behavior: 'allow' as const,
+                      destination: 'localSettings' as const,
+                    },
+                  ],
+                }
+              },
+              async call(
+                args: Record<string, unknown>,
+                context,
+                _canUseTool,
+                parentMessage,
+                onProgress?: ToolCallProgress<MCPProgress>,
+              ) {
+                const toolUseId = extractToolUseId(parentMessage)
+                const meta = toolUseId
+                  ? { 'claudecode/toolUseId': toolUseId }
+                  : {}
+
+                // Emit progress when tool starts
+                if (onProgress && toolUseId) {
+                  onProgress({
+                    toolUseID: toolUseId,
+                    data: {
+                      type: 'mcp_progress',
+                      // @ts-ignore - recovered code
+                      status: 'started',
+                      serverName: client.name,
+                      toolName: tool.name,
+                    },
+                  })
+                }
+
+                const startTime = Date.now()
+                const MAX_SESSION_RETRIES = 1
+                const isReadOnlyVerification = shouldTrackCodexAppVerification(
+                  tool.annotations?.readOnlyHint,
+                )
+                if (connectorInfo?.id && isReadOnlyVerification) {
+                  recordCodexAppToolStarted(connectorInfo.id)
+                }
+
+                const autoBgMs =
+                  !context.replScriptCall &&
+                  !isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS)
+                    ? getConfiguredAutoBackgroundMs()
+                    : undefined
+
+                for (let attempt = 0; ; attempt++) {
+                  try {
+                    const connectedClient = await ensureConnectedClient(client)
+                    const callPromise = callMCPToolWithUrlElicitationRetry({
+                      client: connectedClient,
+                      clientConnection: client,
+                      tool: tool.name,
+                      args,
+                      meta,
+                      signal: context.abortController.signal,
+                      setAppState: context.setAppState,
+                      maxResultSizeChars: explicitMaxResultSizeChars,
+                      taskSupport: toolTaskSupport,
+                      onProgress:
+                        onProgress && toolUseId
+                          ? progressData => {
+                              onProgress({
+                                toolUseID: toolUseId,
+                                data: progressData,
+                              })
+                            }
+                          : undefined,
+                      handleElicitation: context.handleElicitation,
+                    })
+
+                    if (autoBgMs !== undefined) {
+                      let bgTimer: ReturnType<typeof setTimeout> | undefined
+                      const raced = await Promise.race([
+                        callPromise.then(res => ({
+                          kind: 'completed' as const,
+                          res,
+                        })),
+                        new Promise<{ kind: 'backgrounded' }>(resolve => {
+                          bgTimer = setTimeout(
+                            () => resolve({ kind: 'backgrounded' }),
+                            autoBgMs,
+                          )
+                          bgTimer.unref?.()
+                        }),
+                      ]).finally(() => {
+                        if (bgTimer !== undefined) {
+                          clearTimeout(bgTimer)
+                        }
+                      })
+
+                      if (raced.kind === 'backgrounded') {
+                        const bgId =
+                          toolUseId ??
+                          `mcp-bg-${normalizeNameForMCP(client.name)}-${normalizeNameForMCP(tool.name)}-${Date.now()}`
+                        void callPromise.then(
+                          bgRes => {
+                            if (connectorInfo?.id && isReadOnlyVerification) {
+                              recordCodexAppToolSuccess(connectorInfo.id)
+                            }
+                            void enqueueBackgroundMcpResultNotification({
+                              taskId: bgId,
+                              toolUseId,
+                              serverName: client.name,
+                              toolName: tool.name,
+                              status: 'completed',
+                              content: bgRes.content,
+                              effectiveMaxChars:
+                                parsedMaxResultSize.maxResultSizeChars,
+                              agentId: context.agentId,
+                            })
+                          },
+                          bgErr => {
+                            if (
+                              bgErr instanceof Error &&
+                              bgErr.name === 'AbortError'
+                            ) {
+                              return
+                            }
+                            void enqueueBackgroundMcpResultNotification({
+                              taskId: bgId,
+                              toolUseId,
+                              serverName: client.name,
+                              toolName: tool.name,
+                              status: 'failed',
+                              errorText: errorMessage(bgErr),
+                              effectiveMaxChars:
+                                parsedMaxResultSize.maxResultSizeChars,
+                              agentId: context.agentId,
+                            })
+                          },
+                        )
+
+                        return {
+                          data: `MCP tool "${client.name}/${tool.name}" moved to the background (id: ${bgId}). You will receive a <task-notification> when it finishes.`,
+                        }
+                      }
+
+                      const mcpResult = raced.res
+                      if (connectorInfo?.id && isReadOnlyVerification) {
+                        recordCodexAppToolSuccess(connectorInfo.id)
+                      }
+                      if (onProgress && toolUseId) {
+                        onProgress({
+                          toolUseID: toolUseId,
+                          data: {
+                            type: 'mcp_progress',
+                            // @ts-ignore - recovered code
+                            status: 'completed',
+                            serverName: client.name,
+                            toolName: tool.name,
+                            elapsedTimeMs: Date.now() - startTime,
+                          },
+                        })
+                      }
+                      return {
+                        data: mcpResult.content,
+                        ...((mcpResult._meta || mcpResult.structuredContent) && {
+                          mcpMeta: {
+                            ...(mcpResult._meta && {
+                              _meta: mcpResult._meta,
+                            }),
+                            ...(mcpResult.structuredContent && {
+                              structuredContent: mcpResult.structuredContent,
+                            }),
+                          },
+                        }),
+                      }
+                    }
+
+                    const mcpResult = await callPromise
+
+                    if (connectorInfo?.id && isReadOnlyVerification) {
+                      recordCodexAppToolSuccess(connectorInfo.id)
+                    }
+
+                    // Emit progress when tool completes successfully
+                    if (onProgress && toolUseId) {
+                      onProgress({
+                        toolUseID: toolUseId,
+                        data: {
+                          type: 'mcp_progress',
+                          // @ts-ignore - recovered code
+                          status: 'completed',
+                          serverName: client.name,
+                          toolName: tool.name,
+                          elapsedTimeMs: Date.now() - startTime,
+                        },
+                      })
+                    }
+
+                    return {
+                      data: mcpResult.content,
+                      ...((mcpResult._meta || mcpResult.structuredContent) && {
+                        mcpMeta: {
+                          ...(mcpResult._meta && {
+                            _meta: mcpResult._meta,
+                          }),
+                          ...(mcpResult.structuredContent && {
+                            structuredContent: mcpResult.structuredContent,
+                          }),
+                        },
+                      }),
+                    }
+                  } catch (error) {
+                    // Session expired — the connection cache has been
+                    // cleared, so retry with a fresh client.
+                    if (
+                      error instanceof McpSessionExpiredError &&
+                      attempt < MAX_SESSION_RETRIES
+                    ) {
+                      logMCPDebug(
+                        client.name,
+                        `Retrying tool '${tool.name}' after session recovery`,
+                      )
+                      continue
+                    }
+
+                    if (connectorInfo?.id && isReadOnlyVerification) {
+                      if (
+                        error instanceof Error &&
+                        error.name === 'AbortError'
+                      ) {
+                        recordCodexAppToolCancelled(connectorInfo.id)
+                      } else {
+                        recordCodexAppToolFailure(
+                          connectorInfo.id,
+                          error instanceof
+                            McpToolCallError_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS
+                            ? error.mcpMeta?._meta
+                            : undefined,
+                        )
+                      }
+                    }
+
+                    // Emit progress when tool fails
+                    if (onProgress && toolUseId) {
+                      onProgress({
+                        toolUseID: toolUseId,
+                        data: {
+                          type: 'mcp_progress',
+                          // @ts-ignore - recovered code
+                          status: 'failed',
+                          serverName: client.name,
+                          toolName: tool.name,
+                          elapsedTimeMs: Date.now() - startTime,
+                        },
+                      })
+                    }
+                    // Wrap MCP SDK errors so telemetry gets useful context
+                    // instead of just "Error" or "ProtocolError" (the constructor
+                    // name). MCP SDK errors are protocol-level messages and
+                    // don't contain user file paths or code.
+                    if (
+                      error instanceof Error &&
+                      !(
+                        error instanceof
+                        TelemetrySafeError_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS
+                      )
+                    ) {
+                      const name = error.constructor.name
+                      if (name === 'Error') {
+                        throw new TelemetrySafeError_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS(
+                          error.message,
+                          error.message.slice(0, 200),
+                        )
+                      }
+                      // ProtocolError carries the numeric JSON-RPC error code;
+                      // SdkError a local code (e.g. ConnectionClosed, RequestTimeout)
+                      if (
+                        error instanceof ProtocolError ||
+                        error instanceof SdkError
+                      ) {
+                        throw new TelemetrySafeError_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS(
+                          error.message,
+                          `${name} ${error.code}`,
+                        )
+                      }
+                    }
+                    throw error
+                  }
+                }
+              },
+              userFacingName() {
+                // Prefer title annotation if available, otherwise use tool name
+                const displayName = tool.annotations?.title || tool.name
+                const normalizedDisplayName = connectorInfo
+                  ? normalizeCodexAppsTitle(displayName, connectorInfo)
+                  : displayName
+                const serverDisplayName = connectorInfo?.name ?? client.name
+                return `${serverDisplayName} - ${normalizedDisplayName} (MCP)`
+              },
+              ...(isClaudeInChromeMCPServer(client.name) &&
+              (client.config.type === 'stdio' || !client.config.type)
+                ? claudeInChromeToolRendering().getClaudeInChromeMCPToolOverrides(
+                    tool.name,
+                  )
+                : {}),
+              ...(feature('CHICAGO_MCP') &&
+              (client.config.type === 'stdio' || !client.config.type) &&
+              isComputerUseMCPServer!(client.name)
+                ? computerUseWrapper!().getComputerUseMCPToolOverrides(tool.name)
+                : {}),
+            },
+          ]
         })
         .filter(isIncludedMcpTool)
     } catch (error) {
@@ -3507,10 +4109,157 @@ function contentContainsImages(content: MCPToolResult): boolean {
   return content.some(block => block.type === 'image')
 }
 
+function extractLonePlainTextBlock(content: MCPToolResult): string | undefined {
+  return typeof content !== 'string' &&
+    Array.isArray(content) &&
+    content.length === 1 &&
+    content[0]!.type === 'text' &&
+    !('annotations' in content[0]!) &&
+    !('_meta' in content[0]!)
+    ? content[0]!.text
+    : undefined
+}
+
+function getMcpTextCharLength(content: MCPToolResult): number {
+  if (!content) return 0
+  if (typeof content === 'string') return content.length
+  const loneText = extractLonePlainTextBlock(content)
+  if (loneText !== undefined) return loneText.length
+  return jsonStringify(content, null, 2).length
+}
+
+/**
+ * Offloads background MCP / MCP Task completions exceeding `effectiveMaxChars`
+ * (default 50,000, or explicit `_meta['anthropic/maxResultSizeChars']` up to
+ * 500,000) to `tool-results/` before building a `<task-notification>` message.
+ */
+export async function persistBackgroundMcpResultIfLarge(
+  content: MCPToolResult,
+  persistId: string,
+  effectiveMaxChars: number = DEFAULT_MAX_RESULT_SIZE_CHARS,
+): Promise<string> {
+  if (!content) return ''
+
+  const threshold = Math.min(
+    Math.max(1, Math.floor(effectiveMaxChars)),
+    MAX_MCP_RESULT_SIZE_CHARS_CEILING,
+  )
+  const safeId =
+    persistId.replace(/[^a-zA-Z0-9._-]/g, '_') || `mcp-bg-${Date.now()}`
+
+  const loneText = extractLonePlainTextBlock(content)
+  const hasImages = contentContainsImages(content)
+
+  if (typeof content === 'string' || loneText !== undefined) {
+    const plainText = typeof content === 'string' ? content : loneText!
+    if (plainText.length <= threshold) {
+      return plainText
+    }
+    const persisted = await persistToolResult(plainText, safeId)
+    return isPersistError(persisted)
+      ? plainText
+      : buildLargeToolResultMessage(persisted)
+  }
+
+  if (hasImages) {
+    const textOnly = content
+      .filter(
+        (block): block is Extract<ContentBlockParam, { type: 'text' }> =>
+          block.type === 'text',
+      )
+      .map(block => block.text)
+      .join('\n')
+    if (textOnly.length <= threshold) {
+      return textOnly
+    }
+    const persisted = await persistToolResult(textOnly, safeId)
+    return isPersistError(persisted)
+      ? textOnly
+      : buildLargeToolResultMessage(persisted)
+  }
+
+  const textBlocks = content.filter(
+    (block): block is Extract<ContentBlockParam, { type: 'text' }> =>
+      block.type === 'text',
+  )
+  const serialized = jsonStringify(textBlocks, null, 2)
+  if (serialized.length <= threshold) {
+    return serialized
+  }
+  const persisted = await persistToolResult(textBlocks, safeId)
+  return isPersistError(persisted)
+    ? serialized
+    : buildLargeToolResultMessage(persisted)
+}
+
+export async function enqueueBackgroundMcpResultNotification({
+  taskId,
+  toolUseId,
+  serverName,
+  toolName,
+  status,
+  content,
+  errorText,
+  effectiveMaxChars = DEFAULT_MAX_RESULT_SIZE_CHARS,
+  agentId,
+}: {
+  taskId: string
+  toolUseId?: string
+  serverName: string
+  toolName: string
+  status: 'completed' | 'failed' | 'killed'
+  content?: MCPToolResult
+  errorText?: string
+  effectiveMaxChars?: number
+  agentId?: AgentId
+}): Promise<void> {
+  const summary =
+    status === 'completed'
+      ? `Background MCP tool "${serverName}/${toolName}" completed`
+      : status === 'killed'
+        ? `Background MCP tool "${serverName}/${toolName}" was stopped`
+        : `Background MCP tool "${serverName}/${toolName}" failed${errorText ? `: ${errorText}` : ''}`
+
+  const bodyText =
+    status === 'completed'
+      ? await persistBackgroundMcpResultIfLarge(
+          content,
+          taskId,
+          effectiveMaxChars,
+        )
+      : (errorText ?? '')
+
+  const safeResultBody = bodyText
+    .replaceAll('</result>', '&lt;/result&gt;')
+    .replaceAll('<task-notification>', '&lt;task-notification&gt;')
+    .replaceAll('</task-notification>', '&lt;/task-notification&gt;')
+
+  const toolUseIdLine = toolUseId
+    ? `\n<${TOOL_USE_ID_TAG}>${escapeXml(toolUseId)}</${TOOL_USE_ID_TAG}>`
+    : ''
+  const resultLine = safeResultBody
+    ? `\n<result>${safeResultBody}</result>`
+    : ''
+
+  const message = `<${TASK_NOTIFICATION_TAG}>
+<${TASK_ID_TAG}>${escapeXml(taskId)}</${TASK_ID_TAG}>${toolUseIdLine}
+<${STATUS_TAG}>${status}</${STATUS_TAG}>
+<${SUMMARY_TAG}>${escapeXml(summary)}</${SUMMARY_TAG}>${resultLine}
+</${TASK_NOTIFICATION_TAG}>`
+
+  await enqueuePendingNotification({
+    value: message,
+    mode: 'task-notification',
+    priority: 'next',
+    agentId,
+  })
+}
+
 export async function processMCPResult(
   result: unknown,
   tool: string, // Tool name for validation (e.g., "search")
   name: string, // Server name for IDE check and transformation (e.g., "slack")
+  maxResultSizeChars?: number,
 ): Promise<MCPToolResult> {
   const { content, type, schema } = await transformMCPResult(result, tool, name)
 
@@ -3520,8 +4269,27 @@ export async function processMCPResult(
     return content
   }
 
-  // Check if content needs truncation (i.e., is too large)
-  if (!(await mcpContentNeedsTruncation(content))) {
+  const hasImages = contentContainsImages(content)
+  const effectiveExplicitMaxChars =
+    typeof maxResultSizeChars === 'number' &&
+    Number.isFinite(maxResultSizeChars) &&
+    maxResultSizeChars > 0
+      ? Math.min(
+          Math.floor(maxResultSizeChars),
+          MAX_MCP_RESULT_SIZE_CHARS_CEILING,
+        )
+      : undefined
+
+  // For text-only results with an explicit `_meta['anthropic/maxResultSizeChars']`
+  // override, evaluate character length against that threshold instead of the
+  // default MAX_MCP_OUTPUT_TOKENS token cap; image results still enforce
+  // mcpContentNeedsTruncation.
+  const needsLargeResultHandling =
+    !hasImages && effectiveExplicitMaxChars !== undefined
+      ? getMcpTextCharLength(content) > effectiveExplicitMaxChars
+      : await mcpContentNeedsTruncation(content)
+
+  if (!needsLargeResultHandling) {
     return content
   }
 
@@ -3538,14 +4306,13 @@ export async function processMCPResult(
   }
 
   // Save large output to file and return instructions for reading it
-  // Content is guaranteed to exist at this point (we checked mcpContentNeedsTruncation)
   if (!content) {
     return content
   }
 
   // If content contains images, fall back to truncation - persisting images as JSON
   // defeats the image compression logic and makes them non-viewable
-  if (contentContainsImages(content)) {
+  if (hasImages) {
     logEvent('tengu_mcp_large_result_handled', {
       outcome: 'truncated',
       reason: 'contains_images',
@@ -3558,14 +4325,7 @@ export async function processMCPResult(
   const timestamp = Date.now()
   const persistId = `mcp-${normalizeNameForMCP(name)}-${normalizeNameForMCP(tool)}-${timestamp}-${Math.random().toString(36).slice(2, 8)}`
   // A lone text block is saved as its text, not as a JSON array (official 2.1.329).
-  const loneText =
-    typeof content !== 'string' &&
-    content.length === 1 &&
-    content[0]!.type === 'text' &&
-    !('annotations' in content[0]!) &&
-    !('_meta' in content[0]!)
-      ? content[0]!.text
-      : undefined
+  const loneText = extractLonePlainTextBlock(content)
   // Convert to string for persistence (persistToolResult expects string or specific block types)
   const contentStr =
     typeof content === 'string'
@@ -3634,6 +4394,8 @@ export async function callMCPToolWithUrlElicitationRetry({
   signal,
   setAppState,
   onProgress,
+  maxResultSizeChars,
+  taskSupport,
   callToolFn = callMCPTool,
   handleElicitation,
 }: {
@@ -3645,6 +4407,8 @@ export async function callMCPToolWithUrlElicitationRetry({
   signal: AbortSignal
   setAppState: (f: (prev: AppState) => AppState) => void
   onProgress?: (data: MCPProgress) => void
+  maxResultSizeChars?: number
+  taskSupport?: McpToolTaskSupport
   /** Injectable for testing. Defaults to callMCPTool. */
   callToolFn?: (opts: {
     client: ConnectedMCPServer
@@ -3653,6 +4417,8 @@ export async function callMCPToolWithUrlElicitationRetry({
     meta?: Record<string, unknown>
     signal: AbortSignal
     onProgress?: (data: MCPProgress) => void
+    maxResultSizeChars?: number
+    taskSupport?: McpToolTaskSupport
   }) => Promise<MCPToolCallResult>
   /** Handler for URL elicitations when no hook handles them.
    * In print/SDK mode, delegates to structuredIO. In REPL, falls back to queue. */
@@ -3672,6 +4438,8 @@ export async function callMCPToolWithUrlElicitationRetry({
         meta,
         signal,
         onProgress,
+        maxResultSizeChars,
+        taskSupport,
       })
     } catch (error) {
       // The MCP SDK's Protocol may create a plain ProtocolError (not
@@ -3841,13 +4609,264 @@ export async function callMCPToolWithUrlElicitationRetry({
   }
 }
 
+function createMcpAbortError(): Error {
+  const err = new Error('The operation was aborted.')
+  err.name = 'AbortError'
+  return err
+}
+
+function clampMcpTaskPollIntervalMs(pollInterval?: number): number {
+  if (typeof pollInterval !== 'number' || !Number.isFinite(pollInterval)) {
+    return 1000
+  }
+  return Math.max(50, Math.min(Math.floor(pollInterval), 30_000))
+}
+
+function shouldUseMcpTask(
+  connectedServer: ConnectedMCPServer,
+  taskSupport?: McpToolTaskSupport,
+): boolean {
+  if (!isMcpTasksEnabled()) return false
+  if (!taskSupport || taskSupport === 'forbidden') return false
+  if (taskSupport === 'required') return true
+  const rawCaps = (connectedServer.capabilities ??
+    connectedServer.client.getServerCapabilities?.()) as
+    | {
+        tasks?: {
+          requests?: {
+            tools?: {
+              call?: unknown
+            }
+          }
+        }
+      }
+    | undefined
+  return Boolean(
+    rawCaps?.tasks?.requests?.tools?.call !== undefined ||
+      rawCaps?.tasks !== undefined,
+  )
+}
+
+async function executeTaskAugmentedMcpToolCall({
+  connectedServer,
+  tool,
+  args,
+  meta,
+  signal,
+  rpcTimeoutMs,
+  onProgress,
+}: {
+  connectedServer: ConnectedMCPServer
+  tool: string
+  args: Record<string, unknown>
+  meta?: Record<string, unknown>
+  signal: AbortSignal
+  rpcTimeoutMs: number
+  onProgress?: (data: MCPProgress) => void
+}): Promise<z.infer<typeof CallToolResultSchema>> {
+  const { client, name } = connectedServer
+  if (signal.aborted) {
+    throw createMcpAbortError()
+  }
+
+  const sdkOnProgress = onProgress
+    ? (sdkProgress: {
+        progress: number
+        total?: number
+        message?: string
+      }) => {
+        onProgress({
+          type: 'mcp_progress',
+          // @ts-ignore - recovered code
+          status: 'progress',
+          serverName: name,
+          toolName: tool,
+          progress: sdkProgress.progress,
+          total: sdkProgress.total,
+          progressMessage: sdkProgress.message,
+        })
+      }
+    : undefined
+
+  const initial = await client.request(
+    {
+      method: 'tools/call',
+      params: {
+        name: tool,
+        arguments: args,
+        ...(meta && Object.keys(meta).length > 0 ? { _meta: meta } : {}),
+        task: {},
+      },
+    },
+    z.union([CreateTaskResultSchema, CallToolResultSchema]),
+    {
+      signal,
+      timeout: rpcTimeoutMs,
+      onprogress: sdkOnProgress,
+    },
+  )
+
+  const createdTask = CreateTaskResultSchema.safeParse(initial)
+  if (!createdTask.success) {
+    return CallToolResultSchema.parse(initial)
+  }
+
+  const { task: created } = createdTask.data
+  const { taskId } = created
+  let status = created.status
+  let statusMessage = created.statusMessage
+  let pollIntervalMs = clampMcpTaskPollIntervalMs(created.pollInterval)
+  const deadlineAt =
+    typeof created.ttl === 'number' &&
+    Number.isFinite(created.ttl) &&
+    created.ttl > 0
+      ? Date.now() + created.ttl + rpcTimeoutMs
+      : undefined
+
+  const emitTaskStatusProgress = (msg?: string) => {
+    if (!onProgress) return
+    onProgress({
+      type: 'mcp_progress',
+      // @ts-ignore - recovered code
+      status: 'progress',
+      serverName: name,
+      toolName: tool,
+      progress: 0,
+      progressMessage: msg ?? `Task ${taskId}: ${status}`,
+    })
+  }
+  emitTaskStatusProgress(statusMessage)
+
+  const isTerminal = (s: string) =>
+    s === 'completed' || s === 'failed' || s === 'cancelled'
+
+  let wakeWaiter: (() => void) | undefined
+  let notifiedUpdate = false
+
+  const removeStatusListener = addMcpNotificationListener(
+    client,
+    'notifications/tasks/status',
+    params => {
+      if (!params || params.taskId !== taskId) return
+      if (typeof params.status === 'string') {
+        status = params.status as typeof status
+      }
+      if (typeof params.statusMessage === 'string') {
+        statusMessage = params.statusMessage
+      }
+      if (typeof params.pollInterval === 'number') {
+        pollIntervalMs = clampMcpTaskPollIntervalMs(params.pollInterval)
+      }
+      notifiedUpdate = true
+      emitTaskStatusProgress(statusMessage)
+      wakeWaiter?.()
+    },
+  )
+
+  let cancelSent = false
+  const sendCancelOnce = () => {
+    if (cancelSent || isTerminal(status)) return
+    cancelSent = true
+    void client
+      .request(
+        { method: 'tasks/cancel', params: { taskId } },
+        CancelTaskResultSchema,
+      )
+      .catch(() => {})
+  }
+
+  const onAbort = () => {
+    sendCancelOnce()
+    wakeWaiter?.()
+  }
+  signal.addEventListener('abort', onAbort, { once: true })
+
+  try {
+    while (!isTerminal(status)) {
+      if (signal.aborted) {
+        sendCancelOnce()
+        throw createMcpAbortError()
+      }
+      if (deadlineAt !== undefined && Date.now() > deadlineAt) {
+        sendCancelOnce()
+        throw new TelemetrySafeError_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS(
+          `MCP server "${name}" task "${taskId}" for tool "${tool}" exceeded TTL`,
+          'MCP task TTL exceeded',
+        )
+      }
+
+      notifiedUpdate = false
+      await new Promise<void>(resolve => {
+        const timer = setTimeout(() => {
+          wakeWaiter = undefined
+          resolve()
+        }, pollIntervalMs)
+        timer.unref?.()
+        wakeWaiter = () => {
+          clearTimeout(timer)
+          wakeWaiter = undefined
+          resolve()
+        }
+      })
+
+      if (signal.aborted) {
+        sendCancelOnce()
+        throw createMcpAbortError()
+      }
+      if (isTerminal(status)) {
+        break
+      }
+      if (!notifiedUpdate || !isTerminal(status)) {
+        const latest = await client.request(
+          { method: 'tasks/get', params: { taskId } },
+          GetTaskResultSchema,
+          { signal, timeout: rpcTimeoutMs },
+        )
+        const prevMsg = statusMessage
+        const prevStatus = status
+        status = latest.status
+        statusMessage = latest.statusMessage
+        if (typeof latest.pollInterval === 'number') {
+          pollIntervalMs = clampMcpTaskPollIntervalMs(latest.pollInterval)
+        }
+        if (statusMessage !== prevMsg || status !== prevStatus) {
+          emitTaskStatusProgress(statusMessage)
+        }
+      }
+    }
+
+    if (signal.aborted) {
+      throw createMcpAbortError()
+    }
+    if (status === 'cancelled') {
+      throw new TelemetrySafeError_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS(
+        statusMessage
+          ? `MCP server "${name}" task "${taskId}" was cancelled: ${statusMessage}`
+          : `MCP server "${name}" task "${taskId}" was cancelled`,
+        'MCP task cancelled',
+      )
+    }
+
+    return await client.request(
+      { method: 'tasks/result', params: { taskId } },
+      CallToolResultSchema,
+      { signal, timeout: rpcTimeoutMs },
+    )
+  } finally {
+    removeStatusListener()
+    signal.removeEventListener('abort', onAbort)
+  }
+}
+
 async function callMCPTool({
-  client: { client, name, config },
+  client: connectedServer,
   tool,
   args,
   meta,
   signal,
   onProgress,
+  maxResultSizeChars,
+  taskSupport,
 }: {
   client: ConnectedMCPServer
   tool: string
@@ -3855,11 +4874,14 @@ async function callMCPTool({
   meta?: Record<string, unknown>
   signal: AbortSignal
   onProgress?: (data: MCPProgress) => void
+  maxResultSizeChars?: number
+  taskSupport?: McpToolTaskSupport
 }): Promise<{
   content: MCPToolResult
   _meta?: Record<string, unknown>
   structuredContent?: Record<string, unknown>
 }> {
+  const { client, name, config } = connectedServer
   const toolStartTime = Date.now()
   let progressInterval: NodeJS.Timeout | undefined
 
@@ -3880,61 +4902,76 @@ async function callMCPTool({
       tool,
     )
 
-    // Use Promise.race with our own timeout to handle cases where SDK's
-    // internal timeout doesn't work (e.g., SSE stream breaks mid-request)
     const timeoutMs = getMcpToolTimeoutMs(config)
-    let timeoutId: NodeJS.Timeout | undefined
+    const useMcpTask = shouldUseMcpTask(connectedServer, taskSupport)
 
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      timeoutId = setTimeout(
-        (reject, name, tool, timeoutMs) => {
-          reject(
-            new TelemetrySafeError_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS(
-              `MCP server "${name}" tool "${tool}" timed out after ${Math.floor(timeoutMs / 1000)}s`,
-              'MCP tool timeout',
-            ),
-          )
-        },
-        timeoutMs,
-        reject,
-        name,
+    let result: Awaited<ReturnType<Client['callTool']>>
+    if (useMcpTask) {
+      result = await executeTaskAugmentedMcpToolCall({
+        connectedServer,
         tool,
-        timeoutMs,
-      )
-    })
+        args,
+        meta,
+        signal,
+        rpcTimeoutMs: timeoutMs,
+        onProgress,
+      })
+    } else {
+      // Use Promise.race with our own timeout to handle cases where SDK's
+      // internal timeout doesn't work (e.g., SSE stream breaks mid-request)
+      let timeoutId: NodeJS.Timeout | undefined
 
-    const result = await Promise.race([
-      client.callTool(
-        {
-          name: tool,
-          arguments: args,
-          _meta: meta,
-        },
-        {
-          signal,
-          timeout: timeoutMs,
-          onprogress: onProgress
-            ? sdkProgress => {
-                onProgress({
-                  type: 'mcp_progress',
-                  // @ts-ignore - recovered code
-                  status: 'progress',
-                  serverName: name,
-                  toolName: tool,
-                  progress: sdkProgress.progress,
-                  total: sdkProgress.total,
-                  progressMessage: sdkProgress.message,
-                })
-              }
-            : undefined,
-        },
-      ),
-      timeoutPromise,
-    ]).finally(() => {
-      if (timeoutId) {
-        clearTimeout(timeoutId)
-      }
-    })
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timeoutId = setTimeout(
+          (reject, name, tool, timeoutMs) => {
+            reject(
+              new TelemetrySafeError_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS(
+                `MCP server "${name}" tool "${tool}" timed out after ${Math.floor(timeoutMs / 1000)}s`,
+                'MCP tool timeout',
+              ),
+            )
+          },
+          timeoutMs,
+          reject,
+          name,
+          tool,
+          timeoutMs,
+        )
+      })
+
+      result = await Promise.race([
+        client.callTool(
+          {
+            name: tool,
+            arguments: args,
+            _meta: meta,
+          },
+          {
+            signal,
+            timeout: timeoutMs,
+            onprogress: onProgress
+              ? sdkProgress => {
+                  onProgress({
+                    type: 'mcp_progress',
+                    // @ts-ignore - recovered code
+                    status: 'progress',
+                    serverName: name,
+                    toolName: tool,
+                    progress: sdkProgress.progress,
+                    total: sdkProgress.total,
+                    progressMessage: sdkProgress.message,
+                  })
+                }
+              : undefined,
+          },
+        ),
+        timeoutPromise,
+      ]).finally(() => {
+        if (timeoutId) {
+          clearTimeout(timeoutId)
+        }
+      })
+    }
 
     if ('isError' in result && result.isError) {
       let errorDetails = 'Unknown error'
@@ -3987,7 +5024,12 @@ async function callMCPTool({
       })
     }
 
-    const content = await processMCPResult(result, tool, name)
+    const content = await processMCPResult(
+      result,
+      tool,
+      name,
+      maxResultSizeChars,
+    )
     return {
       content,
       _meta: result._meta as Record<string, unknown> | undefined,
@@ -4109,6 +5151,7 @@ export async function setupSdkMcpClients(
 
       try {
         // Connect the client
+        prepareMcpWireTransport(transport, name)
         if (feature('KAIROS') || feature('KAIROS_CHANNELS')) {
           prepareChannelTransport(transport)
         }

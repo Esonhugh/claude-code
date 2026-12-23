@@ -1,7 +1,7 @@
 {
-  "name": "release-2.1.299-video",
+  "name": "release-2.1.301-video",
   "version": "1.0.0",
-  "description": "v2.1.299 dev branch release promo video",
+  "description": "v2.1.301 dev branch release promo video",
   "private": true,
   "license": "UNLICENSED",
   "engines": {
@@ -28,8 +28,8 @@
     "build": "remotion bundle",
     "audio": "bun ./scripts/make-audio.mjs",
     "fonts": "bash ./scripts/make-fonts.sh",
-    "render": "remotion render Release299 out/release-2.1.299.mp4 --crf=30",
-    "render:cover": "remotion still Release299Cover out/cover-2.1.299.png",
+    "render": "remotion render Release301 out/release-2.1.301.mp4 --crf=30",
+    "render:cover": "remotion still Release301Cover out/cover-2.1.301.png",
     "lint": "eslint src && tsc"
   },
   "allowScripts": {

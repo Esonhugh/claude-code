@@ -1,6 +1,7 @@
 import type { Database } from 'bun:sqlite'
 import { readdir, readFile, realpath, rm, stat } from 'fs/promises'
 import { basename, dirname, join } from 'path'
+import { getClaudeConfigHomeDir } from '../utils/envUtils.js'
 import { listCandidates, parseSessionInfoFromLite } from '../utils/listSessionsImpl.js'
 import { isPeerPrompt } from '../utils/peerProtocol.js'
 import {
@@ -11,7 +12,15 @@ import {
   readSessionLite,
   resolveSessionFilePath,
 } from '../utils/sessionStoragePortable.js'
-import { coordinatorSessionIds, readFolders, readSessionMeta, type SessionMeta, touchFolders } from './projectsDb.js'
+import {
+  coordinatorSessionIds,
+  readAllSessionSSH,
+  readFolders,
+  readSessionMeta,
+  type SessionMeta,
+  touchFolders,
+} from './projectsDb.js'
+import { readSSHMirrorMtime, readSSHMirrorSummary } from './sshSessionBridge.js'
 
 /** One session row of `GET /api/sidebar`. */
 export type SidebarSession = {
@@ -20,6 +29,7 @@ export type SidebarSession = {
   /** Where `title` came from: a title (renamed or generated), the last message, or neither (the id). */
   label: 'title' | 'message' | 'id'
   cwd?: string
+  sshHost?: string
   lastModified: number
   pinnedAt?: number
   unread?: true
@@ -131,6 +141,7 @@ async function listTranscripts(limit: number, always: Set<string>): Promise<{ li
 }
 
 const FILE_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit'])
+const MAX_SCANNED_CACHE = 400
 const scanned = new Map<string, { key: string; files: string[] }>()
 
 /** Paths the session's file tools wrote, cached by transcript mtime and size. */
@@ -138,7 +149,11 @@ async function writtenFiles(t: Transcript): Promise<string[] | undefined> {
   if (t.size > SCAN_MAX_BYTES) return undefined
   const key = `${t.mtime}:${t.size}`
   const hit = scanned.get(t.filePath)
-  if (hit?.key === key) return hit.files
+  if (hit?.key === key) {
+    scanned.delete(t.filePath)
+    scanned.set(t.filePath, hit)
+    return hit.files
+  }
   const text = await readFile(t.filePath, 'utf8').catch(() => undefined)
   if (text === undefined) return undefined
   const files = new Set<string>()
@@ -158,8 +173,14 @@ async function writtenFiles(t: Transcript): Promise<string[] | undefined> {
       if (typeof path === 'string') files.add(path)
     }
   }
-  scanned.set(t.filePath, { key, files: [...files] })
-  return [...files]
+  const list = [...files]
+  scanned.delete(t.filePath)
+  if (scanned.size >= MAX_SCANNED_CACHE) {
+    const oldest = scanned.keys().next().value
+    if (oldest !== undefined) scanned.delete(oldest)
+  }
+  scanned.set(t.filePath, { key, files: list })
+  return list
 }
 
 async function newestMtime(paths: string[]): Promise<number> {
@@ -171,26 +192,31 @@ async function newestMtime(paths: string[]): Promise<number> {
  * The sidebar's sessions with their marks, and each folder's last change
  * (also cached in the `folders` table, which only ever moves forward).
  */
-export async function loadSidebar(db: Database, limit: number): Promise<SidebarData> {
+export async function loadSidebar(db: Database, limit: number, configDir?: string): Promise<SidebarData> {
   const meta = readSessionMeta(db)
+  const sshMap = readAllSessionSSH(db)
   const pinned = new Set([...meta].filter(([, m]) => m.pinnedAt !== null).map(([id]) => id))
   const coordinators = coordinatorSessionIds(db)
-  const { list: all, more } = await listTranscripts(limit, pinned)
+  const { list: all, more: localMore } = await listTranscripts(limit, pinned)
   const list = all.filter(t => !coordinators.has(t.id))
   const touched = new Map<string, number>()
   const touch = (cwd: string, at: number) => touched.set(cwd, Math.max(touched.get(cwd) ?? 0, at))
   const sessions: SidebarSession[] = []
+  const listedIds = new Set<string>()
   for (let i = 0; i < list.length; i += READ_BATCH) {
     const batch = list.slice(i, i + READ_BATCH)
     const files = await Promise.all(batch.map((t, j) => (i + j < SCAN_FILES ? writtenFiles(t) : undefined)))
     const fileTimes = await Promise.all(files.map(f => newestMtime(f ?? [])))
     batch.forEach((t, j) => {
+      listedIds.add(t.id)
       const m = meta.get(t.id)
-      if (t.cwd) touch(t.cwd, Math.max(t.mtime, fileTimes[j]!))
+      const ssh = sshMap.get(t.id)
+      if (t.cwd && !ssh) touch(t.cwd, Math.max(t.mtime, fileTimes[j]!))
       sessions.push({
         id: t.id,
         ...sessionTitle(t.id, t, m),
-        ...(t.cwd && { cwd: t.cwd }),
+        ...((ssh?.remoteCwd ?? t.cwd) && { cwd: ssh?.remoteCwd ?? t.cwd }),
+        ...(ssh && { sshHost: ssh.sshHost }),
         lastModified: t.mtime,
         ...(m?.pinnedAt != null && { pinnedAt: m.pinnedAt }),
         ...(m?.unread && { unread: true as const }),
@@ -200,10 +226,52 @@ export async function loadSidebar(db: Database, limit: number): Promise<SidebarD
       })
     })
   }
+  const resolvedConfigDir = configDir ?? getClaudeConfigHomeDir()
+  const sshEntries = [...sshMap.entries()].filter(([id]) => !listedIds.has(id) && !coordinators.has(id))
+  const sshById = new Map(sshEntries)
+  const SSH_BATCH = 8
+  if (sshEntries.length > 0) {
+    for (let i = 0; i < sshEntries.length; i += SSH_BATCH) {
+      const batch = sshEntries.slice(i, i + SSH_BATCH)
+      const mtimes = await Promise.all(
+        batch.map(([id, stored]) => readSSHMirrorMtime(resolvedConfigDir, id, stored)),
+      )
+      batch.forEach(([id, stored], idx) => {
+        const m = meta.get(id)
+        sessions.push({
+          id,
+          ...sessionTitle(id, {}, m),
+          ...(stored.remoteCwd && { cwd: stored.remoteCwd }),
+          sshHost: stored.sshHost,
+          lastModified: mtimes[idx]!,
+          ...(m?.pinnedAt != null && { pinnedAt: m.pinnedAt }),
+          ...(m?.unread && { unread: true as const }),
+          ...(m?.archivedAt != null && { archived: true as const }),
+          ...(m?.projectId != null && { projectId: m.projectId }),
+        })
+      })
+    }
+    sessions.sort((a, b) => b.lastModified - a.lastModified)
+  }
+  const trimmed = sessions.filter((s, idx) => idx < limit || pinned.has(s.id))
+  const needSummary = trimmed.filter(s => sshById.has(s.id) && !meta.get(s.id)?.title)
+  for (let i = 0; i < needSummary.length; i += SSH_BATCH) {
+    const batch = needSummary.slice(i, i + SSH_BATCH)
+    const summaries = await Promise.all(
+      batch.map(s => readSSHMirrorSummary(resolvedConfigDir, s.id, sshById.get(s.id)!)),
+    )
+    batch.forEach((s, idx) => {
+      const summary = summaries[idx]!
+      if (summary.lastPrompt) {
+        Object.assign(s, sessionTitle(s.id, { message: summary.lastPrompt }, meta.get(s.id)))
+      }
+    })
+  }
+  const more = localMore || trimmed.length < sessions.length
   touchFolders(db, touched)
   const stored = readFolders(db)
   return {
-    sessions,
+    sessions: trimmed,
     folders: Object.fromEntries([...touched.keys()].map(cwd => [cwd, stored.get(cwd) ?? touched.get(cwd)!])),
     more,
   }

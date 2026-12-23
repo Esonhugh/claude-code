@@ -131,6 +131,7 @@ Behaviour matches the official 2.1.303.
 - **危险的 allow 规则暂时失效。** 像 `Bash(python3:*)`、`Bash(sudo:*)` 这种等于「任何代码都能跑」的放行规则，以及 `Terminal`、`Monitor` 的放行规则，会绕过分类器，所以进入自动模式时先搁置，离开时还原。
 - **本地规则优先。** deny / ask 规则和受保护路径照常生效，剩下的才交给分类器。
 - **分类器出错会重试。** 每个模型最多重试 4 次；分类器在 Sonnet 5 或 Opus 4.8 上用官方的两阶段 `<severity>` 格式，其他模型用 `<block>` 格式。
+- **OpenAI API Key / 兼容网关与 Web/桌面端门禁（v2.1.301）：** `CLAUDE_CODE_USE_OPENAI=1` 下使用 `OPENAI_API_KEY` 或 OpenAI 兼容网关（`OPENAI_BASE_URL`）同样支持标准自动模式（包括 `--permission-mode auto` 与 `defaultMode: "auto"`）；分类器优先使用 `CLAUDE_CODE_AUTO_MODE_MODEL`，未设置时使用当前主模型，并在分类器不可用时保持 fail-closed（与 ChatGPT OAuth 专属的「Approve for me」区分）。`getModelInfos()` 显式输出 `supportsAutoMode`，Web 与桌面端在选中不支持自动模式的模型时会自动从菜单与 `Shift+Tab` 轮换中隐藏 `auto`。
 - **子代理** 在自动模式下用 `SubagentHandback` 交回结果，见 [agents.md](agents.md)。
 - **[Code Mode](code-mode.md)** 下，分类器在调用 `REPL` 时审一次整段脚本，脚本里的每次调用仍然逐次走权限判定。
 

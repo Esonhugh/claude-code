@@ -203,6 +203,7 @@ import type { CanUseToolFn } from 'src/hooks/useCanUseTool.js'
 import {
   hasPermissionsToUseTool,
   runPermissionRequestHooksForHeadlessAgent,
+  withXargsDirectExecutionHint,
 } from 'src/utils/permissions/permissions.js'
 import {
   type PermissionDecision,
@@ -4112,17 +4113,24 @@ function runHeadlessStreaming(
         } else if (message.request.subtype === 'get_context_usage') {
           try {
             const appState = getAppState()
-            const data = await collectContextData({
-              messages: mutableMessages,
-              getAppState,
-              options: {
-                mainLoopModel: getMainLoopModel(),
-                tools: buildAllTools(appState),
-                agentDefinitions: appState.agentDefinitions,
-                customSystemPrompt: options.systemPrompt,
-                appendSystemPrompt: options.appendSystemPrompt,
+            const data = await collectContextData(
+              {
+                messages: mutableMessages,
+                getAppState,
+                options: {
+                  mainLoopModel: getMainLoopModel(),
+                  tools: buildAllTools(appState),
+                  agentDefinitions: appState.agentDefinitions,
+                  customSystemPrompt: options.systemPrompt,
+                  appendSystemPrompt: options.appendSystemPrompt,
+                },
               },
-            })
+              {
+                includeDetails:
+                  (message.request as { include_details?: boolean })
+                    .include_details !== false,
+              },
+            )
             sendControlResponseSuccess(message, { ...data })
           } catch (error) {
             sendControlResponseError(message, errorMessage(error))
@@ -5291,6 +5299,28 @@ function runHeadlessStreaming(
             }
           }
 
+          // Explicitly sync appState.effortValue when effortLevel is supplied via
+          // apply_flag_settings (e.g. Web/Desktop effort menu). Relying solely on
+          // prev.settings.effortLevel !== newSettings.effortLevel in applySettingsChange
+          // skips updates when disk settings already held the requested level while
+          // AppState held a different --effort startup value.
+          // @ts-ignore - recovered code
+          if ('effortLevel' in incoming) {
+            // @ts-ignore - recovered code
+            if (incoming.effortLevel === null) {
+              setAppState(prev => ({
+                ...prev,
+                effortValue: getEffortForModel(getMainLoopModel()),
+              }))
+            } else {
+              // @ts-ignore - recovered code
+              const parsedEffort = parseEffortValue(incoming.effortLevel)
+              if (parsedEffort !== undefined) {
+                setAppState(prev => ({ ...prev, effortValue: parsedEffort }))
+              }
+            }
+          }
+
           // If the model changed, inject breadcrumbs so the model sees the
           // mid-conversation switch, and notify metadata listeners (CCR).
           const newModel = getMainLoopModel()
@@ -6231,7 +6261,7 @@ export function getCanUseToolFn(
           assistantMessage,
           toolUseId,
         ))
-      const final =
+      const hooked =
         decision.behavior === 'ask'
           ? ((await runPrintPermissionRequestHooks(
               tool,
@@ -6241,6 +6271,15 @@ export function getCanUseToolFn(
               decision,
             )) ?? decision)
           : decision
+      const final =
+        hooked.behavior === 'ask'
+          ? withXargsDirectExecutionHint(
+              hooked,
+              tool,
+              input,
+              toolUseContext.getAppState().toolPermissionContext,
+            )
+          : hooked
       // No prompt can be shown here, so an unanswered ask is refused too.
       structuredIO.emitPermissionDenied(
         tool.name,

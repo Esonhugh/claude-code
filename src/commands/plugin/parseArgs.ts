@@ -1,3 +1,4 @@
+import { isDirectPluginSourceInput } from '../../utils/plugins/directInstall.js'
 import {
   checkInstallFromSourceArgs,
   SLASH_INSTALL_FROM_SOURCE,
@@ -68,23 +69,16 @@ export function parsePluginArgs(args?: string): ParsedCommand {
         return { type: 'install' }
       }
 
+      // Check direct source formats (git@..., https://..., owner/repo, owner/repo@ref, ./path)
+      // BEFORE splitting on '@' so URLs and repo refs containing '@' stay intact.
+      if (isDirectPluginSourceInput(target)) {
+        return { type: 'install', marketplace: target }
+      }
+
       // Check if it's in format plugin@marketplace
       if (target.includes('@')) {
         const [plugin, marketplace] = target.split('@')
         return { type: 'install', plugin, marketplace }
-      }
-
-      // Check if the target looks like a marketplace (URL or path)
-      const isMarketplace =
-        target.startsWith('http://') ||
-        target.startsWith('https://') ||
-        target.startsWith('file://') ||
-        target.includes('/') ||
-        target.includes('\\')
-
-      if (isMarketplace) {
-        // This is a marketplace URL/path, no plugin specified
-        return { type: 'install', marketplace: target }
       }
 
       // Otherwise treat it as a plugin name

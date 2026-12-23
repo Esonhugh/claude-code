@@ -2,27 +2,31 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { type AgentTask, isFinished } from '../agents'
 import { getPeers, getUsage, type Peer } from '../api'
 import { type Groups, usedPanes } from '../background'
-import { sessionFiles, tilde } from '../files'
+import { type SessionFile, sessionFiles, tilde } from '../files'
 import { type Block, isCompactPending, type ModelOption, type ModPane, type Todo } from '../protocol'
 import type { SessionChat } from '../store'
 import { selectedTmuxTool, tmuxCall, type TmuxSelection } from '../tmux'
 import { type AgentInput, type AgentPick, AgentsTab, type AgentsView, agentTasks, WorkflowTab } from './Agents'
 import { BackgroundPane, type HostRequest, MonitorPane, TerminalsPane, useBackground } from './BackgroundPanes'
 import { shortTokens } from './Composer'
+import { ContextPane } from './ContextPane'
 import { type DetailTabItem, DetailTabs, useCompactDetailPanel } from './DetailTabs'
 import { MOD_CLIENT, ModPaneTab, ModsTab } from './Mods'
 import { modelName } from './Message'
 import { compactHint, formatElapsed, modeOf, type T } from './ui'
+import { BuiltinBrowser } from './BuiltinBrowser'
 import { FileIcon } from './FileIcon'
 import { WebTerminal } from './WebTerminal'
-import { WorkspaceFiles } from './WorkspaceFiles'
+import { WorkspaceFiles, workspaceActivityKey } from './WorkspaceFiles'
 
 export type SideTab =
   | 'status'
+  | 'context'
   | 'files'
   | 'workspace'
   | 'agents'
   | 'terminal'
+  | 'browser'
   | 'workflow'
   | 'terminals'
   | 'monitor'
@@ -297,6 +301,7 @@ function StatusPane({
   request,
   groups,
   onCompact,
+  onInspectContext,
 }: {
   t: T
   chat: SessionChat
@@ -308,6 +313,7 @@ function StatusPane({
   request?: (body: Json) => Promise<Json>
   groups: Groups
   onCompact?: () => void
+  onInspectContext?: () => void
 }) {
   const data = useStatusData(sessionId, chat.mode === 'live', chat.busy, request)
   // The socket lives only as long as the session process.
@@ -358,7 +364,7 @@ function StatusPane({
           <div className="bar">
             <i style={{ width: `${Math.min(100, pct ?? 0)}%` }} />
           </div>
-          {(context || suggestCompact) && (
+          {(context || suggestCompact || onInspectContext) && (
             <div className="st-compact">
               {context && (
                 <small>
@@ -367,10 +373,19 @@ function StatusPane({
                     : `${t('autoCompactLabel')} ${t('off')}`}
                 </small>
               )}
-              {suggestCompact && (
-                <button type="button" className="btn" disabled={isCompactPending(chat)} onClick={onCompact}>
-                  {t('compactNow')}
-                </button>
+              {(suggestCompact || onInspectContext) && (
+                <span className="st-compact-btns">
+                  {suggestCompact && (
+                    <button type="button" className="btn" disabled={isCompactPending(chat)} onClick={onCompact}>
+                      {t('compactNow')}
+                    </button>
+                  )}
+                  {onInspectContext && (
+                    <button type="button" className="btn" data-inspect-context onClick={onInspectContext}>
+                      {t('ctxAnalyzeBtn')}
+                    </button>
+                  )}
+                </span>
               )}
             </div>
           )}
@@ -508,16 +523,21 @@ const dirName = (path: string) => path.slice(0, Math.max(0, path.length - baseNa
 export function FilesPane({
   t,
   chat,
+  files: providedFiles,
   current,
   onOpen,
 }: {
   t: T
   chat: SessionChat
+  files?: SessionFile[]
   current?: string
   onOpen: (path: string) => void
 }) {
   const cwd = chat.cwd ?? chat.workDir
-  const files = useMemo(() => sessionFiles(chat.items, cwd), [chat.items, cwd])
+  const files = useMemo(
+    () => providedFiles ?? sessionFiles(chat.items, cwd),
+    [providedFiles, chat.items, cwd],
+  )
   if (!files.length) return <p className="note">{t('noFiles')}</p>
   return (
     <div className="filelist" style={{ maxHeight: 'none' }}>
@@ -642,6 +662,8 @@ export function SidePanel({
   tabRequest,
   setTab,
   workspaceTreeSupported,
+  previewOrigins,
+  fallbackCwd,
   sessionId,
   chat,
   title,
@@ -659,11 +681,13 @@ export function SidePanel({
   onRequest,
   onStatusRequest,
   onCompact,
+  onRefreshContext,
   todos = [],
   onModsRequest,
   onModCanvas,
   canvasMod,
   tmuxSelection,
+  sessionFileList,
   onCloseTmux,
   onClose,
 }: {
@@ -674,6 +698,8 @@ export function SidePanel({
   tabRequest?: number
   setTab: (tab: SideTab) => void
   workspaceTreeSupported?: boolean
+  previewOrigins?: readonly string[]
+  fallbackCwd?: string
   sessionId: string
   chat: SessionChat
   title: string
@@ -693,6 +719,7 @@ export function SidePanel({
   onStatusRequest?: HostRequest
   /** Sends `/compact`; Status shows the button once the context passes SUGGEST_COMPACT_PERCENT. */
   onCompact?: () => void
+  onRefreshContext?: () => void
   todos?: Todo[]
   onRequest: HostRequest
   /** The Mods remote UI requests (render, press…) of this session. */
@@ -701,10 +728,14 @@ export function SidePanel({
   /** The pane shown on the canvas now, drawn there instead of here. */
   canvasMod?: string
   tmuxSelection?: TmuxSelection
+  sessionFileList?: SessionFile[]
   onCloseTmux: () => void
   onClose: () => void
 }) {
-  const tmux = selectedTmuxTool(sessionId, chat.items, tmuxSelection)
+  const tmux = useMemo(
+    () => selectedTmuxTool(sessionId, chat.items, tmuxSelection),
+    [sessionId, chat.items, tmuxSelection],
+  )
   const compact = useCompactDetailPanel()
   const [tabStateBySession, setTabStateBySession] = useState<Record<string, { opened: string[]; closed: string[] }>>({})
   const lastReqRef = useRef<{ sessionId: string; req: number }>({ sessionId, req: tabRequest ?? 0 })
@@ -727,8 +758,13 @@ export function SidePanel({
     (requestedTab === 'workspace' && !workspaceTreeSupported) || (requestedTab.startsWith('mod:') && !modPane)
       ? 'status'
       : requestedTab
-  const chatCwd = chat.cwd ?? chat.workDir
-  const files = useMemo(() => sessionFiles(chat.items, chatCwd).length, [chat.items, chatCwd])
+  const chatCwd = chat.cwd ?? chat.workDir ?? fallbackCwd
+  const startupCwd = chat.workDir ?? chat.cwd ?? fallbackCwd
+  const resolvedFiles = useMemo(
+    () => sessionFileList ?? sessionFiles(chat.items, chatCwd),
+    [sessionFileList, chat.items, chatCwd],
+  )
+  const files = resolvedFiles.length
   const agents = Object.keys(agentTasks(chat.tasks)).length
   const bg = useBackground(sessionId, chat.tasks, ['terminals', 'monitor', 'bg'].includes(baseTab), onRequest)
   const { terminals, monitors, background } = bg.groups
@@ -744,6 +780,7 @@ export function SidePanel({
       ? [{ id: 'agents' as SideTab, label: t('pvTasks'), count: agents, pinned: true, closable: false, defaultOpen: true, icon: '◈' }]
       : []),
     { id: 'status', label: t('sideStatus'), closable: true, defaultOpen: true, icon: '◎' },
+    { id: 'context', label: t('sideContext'), closable: true, icon: '◔' },
     { id: 'files', label: t('sideFiles'), count: files, closable: true, defaultOpen: true, icon: '◫' },
     ...(workspaceTreeSupported
       ? [{ id: 'workspace' as SideTab, label: t('workspaceFilesTab'), closable: true, defaultOpen: true, icon: '⌗' }]
@@ -752,6 +789,7 @@ export function SidePanel({
       ? [{ id: 'agents' as SideTab, label: t('sideAgents'), count: agents, closable: true, defaultOpen: true, icon: '◈' }]
       : []),
     { id: 'terminal', label: t('sideUserTerminal'), closable: true, icon: '>_' },
+    { id: 'browser', label: t('sideBrowser'), closable: true, icon: '⊕' },
     { id: 'workflow', label: t('sideWorkflow'), closable: true, usedOpen: used.includes('workflow'), icon: '⇄' },
     { id: 'terminals', label: t('sideTerminals'), count: terminals.length, closable: true, usedOpen: used.includes('terminals'), icon: '▣' },
     { id: 'monitor', label: t('sideMonitor'), count: monitors.length, closable: true, usedOpen: used.includes('monitor'), icon: '◉' },
@@ -833,6 +871,7 @@ export function SidePanel({
   }))
   const openIds = new Set<string>(visibleTabs.map(x => x.id))
   const terminalOpen = visibleTabs.some(x => x.id === 'terminal')
+  const browserOpen = visibleTabs.some(x => x.id === 'browser')
   const workspaceOpen = visibleTabs.some(x => x.id === 'workspace')
 
   return (
@@ -879,14 +918,25 @@ export function SidePanel({
             request={onStatusRequest}
             groups={bg.groups}
             onCompact={onCompact}
+            onInspectContext={() => pickTab('context')}
           />
         )}
-        {tab === 'files' && <FilesPane t={t} chat={chat} current={currentFile} onOpen={onOpenFile} />}
+        {tab === 'context' && (
+          <ContextPane
+            t={t}
+            chat={chat}
+            models={models}
+            onRefresh={onRefreshContext}
+            onCompact={onCompact}
+          />
+        )}
+        {tab === 'files' && <FilesPane t={t} chat={chat} files={resolvedFiles} current={currentFile} onOpen={onOpenFile} />}
         {workspaceTreeSupported && workspaceOpen && (
           <WorkspaceFiles
             scope={{ kind: 'session', id: sessionId }}
             sessionMode={chat.mode}
-            cwd={chatCwd}
+            activityKey={workspaceActivityKey(chat)}
+            cwd={startupCwd}
             onOpenFile={onOpenFile}
             active={tab === 'workspace' && (compact ? open : desktopOpen)}
             t={t}
@@ -898,6 +948,16 @@ export function SidePanel({
               active={tab === 'terminal' && (compact ? open : desktopOpen)}
               sessionId={sessionId}
               cwd={chatCwd}
+              t={t}
+            />
+          </div>
+        )}
+        {browserOpen && (
+          <div className="builtin-browser-slot" hidden={tab !== 'browser'}>
+            <BuiltinBrowser
+              id={`side:${sessionId}`}
+              active={tab === 'browser' && (compact ? open : desktopOpen)}
+              previewOrigins={previewOrigins}
               t={t}
             />
           </div>

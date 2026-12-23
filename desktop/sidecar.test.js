@@ -132,4 +132,40 @@ describe('desktop sidecar relay', () => {
     expect(await open.next()).toMatchObject({ type: 'close', code: 1006 })
     expect(sidecar.fetch(new Request(`${APP_ORIGIN}/`))).rejects.toThrow('claude exited')
   })
+
+  it('handles mid-stream cancel and signal abort without throwing on closed stream controllers (#1770)', async () => {
+    const { sidecar } = start()
+    await sidecar.ready
+    const abort = new AbortController()
+    const res = await sidecar.fetch(new Request(`${APP_ORIGIN}/api/x`, { signal: abort.signal }))
+    expect(res.status).toBe(200)
+    await res.body.cancel()
+    expect(() => abort.abort()).not.toThrow()
+  })
+
+  it('preserves trailing newlines on single-line wsraw frames and falls back cleanly for multi-line wsmsg payloads (#1776)', async () => {
+    const { sidecar } = start()
+    await sidecar.ready
+    const sock = events(sidecar, '/ws')
+    expect(await sock.next()).toMatchObject({ type: 'open' })
+    expect(await sock.next()).toMatchObject({ type: 'message', data: 'hello session' })
+
+    const singleLineJson = '{"type":"assistant","text":"quote \\"and\\" colon : ok"}\n'
+    sock.channel.send(singleLineJson)
+    expect(await sock.next()).toEqual({
+      type: 'message',
+      data: `echo ${singleLineJson}`,
+      code: undefined,
+      reason: undefined,
+    })
+
+    const multiLine = 'line1\nline2\nline3'
+    sock.channel.send(multiLine)
+    expect(await sock.next()).toEqual({
+      type: 'message',
+      data: `echo ${multiLine}`,
+      code: undefined,
+      reason: undefined,
+    })
+  })
 })

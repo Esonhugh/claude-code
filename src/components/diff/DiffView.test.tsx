@@ -177,6 +177,8 @@ if (!process.env[childKey]) {
         source: null,
         showNoise: false,
         showPreSession: false,
+        repos: [],
+        activeRepoIndex: 0,
       }
       this.getSnapshot = () => this.snapshot
       this.subscribe = listener => {

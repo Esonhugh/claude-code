@@ -395,6 +395,7 @@ export async function runModToolCall({
           block,
           tool.name,
           tool.maxResultSizeChars,
+          tool.maxResultSizeCharsExplicit === true,
         )
         if (processed !== block) Object.assign(block, processed)
       }

@@ -45,6 +45,7 @@ import type { HistoryEntry, SessionChat } from '../store'
 import { toolMessage } from '../tools'
 import type { HostRequest } from './BackgroundPanes'
 import { AskDock, ChatComposer, chatTools, type ComposerTools, type MentionTarget } from './Composer'
+import { ContextPane } from './ContextPane'
 import { type DetailTabItem, DetailTabs, useCompactDetailPanel } from './DetailTabs'
 import { Dialog } from './Dialog'
 import { AgentConversation, joinTurns, Message, modelName, QuoteContext, QuoteOnSelect, replyPrompt, type SentMessage, useUnread } from './Message'
@@ -53,11 +54,12 @@ import { WORKER_MODELS } from './ProjectDialog'
 import { FilesPane, NewTabPicker } from './SidePanel'
 import { mergeSkills, useEnabledSkills } from './StartPage'
 import { followScroll, readStored, type T, writeStored } from './ui'
+import { BuiltinBrowser } from './BuiltinBrowser'
 import { WebTerminal } from './WebTerminal'
-import { WorkspaceFiles } from './WorkspaceFiles'
+import { WorkspaceFiles, workspaceActivityKey } from './WorkspaceFiles'
 
 type Show = 'chat' | 'tasks'
-type ProjectTab = 'tasks' | 'workspace' | 'files' | 'terminal' | 'mods' | `mod:${string}` | 'new'
+type ProjectTab = 'tasks' | 'context' | 'workspace' | 'files' | 'terminal' | 'browser' | 'mods' | `mod:${string}` | 'new'
 
 /** The width of the coordinator column, kept per browser. */
 const WIDTH_KEY = 'claude-web-pv-width'
@@ -531,6 +533,7 @@ export function ProjectView({
   project,
   chat,
   workspaceTreeSupported,
+  previewOrigins,
   models,
   menuButton,
   signedOut,
@@ -564,11 +567,15 @@ export function ProjectView({
   onModsRequest,
   onModCanvas,
   canvasMod,
+  contextTabRequest,
+  onRefreshContext,
+  onCompact,
 }: {
   t: T
   project: Project
   chat: SessionChat
   workspaceTreeSupported?: boolean
+  previewOrigins?: readonly string[]
   models: ModelOption[]
   menuButton: ReactNode
   signedOut?: boolean
@@ -611,6 +618,9 @@ export function ProjectView({
   onModsRequest?: HostRequest
   onModCanvas?: (pane: ModPane) => void
   canvasMod?: string
+  contextTabRequest?: number
+  onRefreshContext?: () => void
+  onCompact?: () => void
 }) {
   const [show, setShow] = useState<Show>('chat')
   const [rightTab, setRightTab] = useState<ProjectTab>('tasks')
@@ -623,11 +633,13 @@ export function ProjectView({
   const fileCount = useMemo(() => sessionFiles(chat.items, chat.cwd ?? chat.workDir).length, [chat.items, chat.cwd, chat.workDir])
   const rawTabs: (DetailTabItem<ProjectTab> & { defaultOpen?: boolean; usedOpen?: boolean; icon: string })[] = [
     { id: 'tasks', label: t('pvTasks'), count: rows.length + moved.length, pinned: true, closable: false, defaultOpen: true, icon: '◈' },
+    { id: 'context', label: t('sideContext'), closable: true, icon: '◔' },
     ...(workspaceTreeSupported
       ? [{ id: 'workspace' as ProjectTab, label: t('workspaceFilesTab'), closable: true, defaultOpen: true, icon: '⌗' }]
       : []),
     { id: 'files', label: t('sideFiles'), count: fileCount, closable: true, icon: '◫' },
     { id: 'terminal', label: t('sideUserTerminal'), closable: true, icon: '>_' },
+    { id: 'browser', label: t('sideBrowser'), closable: true, icon: '⊕' },
     { id: 'mods', label: 'Mods', closable: true, usedOpen: modCount > 0, icon: '⧉' },
     ...chat.mods.panes.map(x => ({
       id: `mod:${x.id}` as ProjectTab,
@@ -665,6 +677,18 @@ export function ProjectView({
     }))
     setRightTab(tabId)
   }, [modTarget, chat.mods.panes])
+
+  const lastContextReqRef = useRef<number>(contextTabRequest ?? 0)
+  useEffect(() => {
+    const req = contextTabRequest ?? 0
+    if (!req || lastContextReqRef.current === req) return
+    lastContextReqRef.current = req
+    setTabState(cur => ({
+      opened: cur.opened.includes('context') ? cur.opened : [...cur.opened, 'context'],
+      closed: cur.closed.filter(x => x !== 'context'),
+    }))
+    setRightTab('context')
+  }, [contextTabRequest])
 
   const closeRightTab = (id: ProjectTab) => {
     if (id === 'tasks' || id === 'new') return
@@ -1477,11 +1501,22 @@ export function ProjectView({
                 <WorkspaceFiles
                   scope={workspaceTreeScope(project.id, uploadTo)}
                   sessionMode={chat.mode}
+                  activityKey={`${workspaceActivityKey(chat)}:${project.updated_at}:${moved.length}`}
+                  cwd={project.cwd ?? chat.workDir ?? chat.cwd}
                   onOpenFile={onOpenFile}
                   active={workspaceSelected && (!compact || show === 'tasks')}
                   t={t}
                 />
               </div>
+            )}
+            {tab === 'context' && (
+              <ContextPane
+                t={t}
+                chat={chat}
+                models={models}
+                onRefresh={onRefreshContext}
+                onCompact={onCompact}
+              />
             )}
             {tab === 'files' && <FilesPane t={t} chat={chat} onOpen={onOpenFile ?? (() => {})} />}
             {visibleTabs.some(x => x.id === 'terminal') && (
@@ -1490,6 +1525,16 @@ export function ProjectView({
                   active={tab === 'terminal' && (!compact || show === 'tasks')}
                   projectId={project.id}
                   cwd={project.cwd}
+                  t={t}
+                />
+              </div>
+            )}
+            {visibleTabs.some(x => x.id === 'browser') && (
+              <div className="builtin-browser-slot" hidden={tab !== 'browser'}>
+                <BuiltinBrowser
+                  id={`proj:${project.id}`}
+                  active={tab === 'browser' && (!compact || show === 'tasks')}
+                  previewOrigins={previewOrigins}
                   t={t}
                 />
               </div>

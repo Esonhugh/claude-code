@@ -28,9 +28,9 @@ test('pinned declaration source is the verified official 290 native asset', asyn
   expect(Buffer.byteLength(text)).toBe(600277)
 })
 
-test('generated public definitions preserve the current 329 baseline byte for byte', async () => {
-  const body = await readFile(new URL('../../../assets/mods-2.1.329.d.ts.txt', import.meta.url), 'utf8')
-  const currentHash = '2844f0e5e0886272ad3736e5282d3c4a9f7a9296d0d7ccb823451aa9dbe7365b'
+test('generated public definitions preserve the current 352 baseline byte for byte', async () => {
+  const body = await readFile(new URL('../../../assets/mods-2.1.352.d.ts.txt', import.meta.url), 'utf8')
+  const currentHash = '8c25fdc4e1563f3ef46b080dfcadac02bb4cf9f7a8a5d4b86e7c474a5c14ab3e'
   const output = generateModDeclarationFiles('2.1.280', []).find(file => file.path === 'claude-code/index.d.ts')!.text
   const start = output.indexOf('// Claude Code function hooks:')
   expect(start).toBeGreaterThanOrEqual(0)
@@ -44,13 +44,13 @@ test('all official public names and operation maps are available without widenin
   expect(ts.getPreEmitDiagnostics(program).map(error => ts.flattenDiagnosticMessageText(error.messageText, '\n'))).toEqual([])
   const module = checker.getAmbientModules().find(symbol => symbol.name === '"claude-code"')!
   const exports = checker.getExportsOfModule(module)
-  expect(exports).toHaveLength(686)
-  const counts = {EventOf: 161, ResultOf: 161, OpEventOf: 75, OpValueOf: 75, EventCalls: 11}
+  expect(exports).toHaveLength(767)
+  const counts = {EventOf: 185, ResultOf: 185, OpEventOf: 86, OpValueOf: 86, EventCalls: 12}
   for (const [name, count] of Object.entries(counts)) {
     const symbol = exports.find(symbol => symbol.name === name)!
     expect(checker.getPropertiesOfType(checker.getDeclaredTypeOfSymbol(symbol)), name).toHaveLength(count)
   }
-})
+}, 30_000)
 
 test('strict authors can use the new color, mention, ceiling and server-tool definitions', async () => {
   const author = `import type {Register, Color, ThemeKey, TurnStepServerToolUse, OpEventOf, OpValueOf, Args, ResultOf} from 'claude-code';
@@ -79,8 +79,8 @@ test('strict authors can use the new color, mention, ceiling and server-tool def
       on('prompt.mention',async($,e,next)=>next({...e,path:'/owned/other'}));
     };
     void[theme,color,server,copy,copied,mention,refusal];`
-  const canonical = await readFile(new URL('../../../assets/mods-2.1.329.d.ts.txt', import.meta.url), 'utf8')
+  const canonical = await readFile(new URL('../../../assets/mods-2.1.352.d.ts.txt', import.meta.url), 'utf8')
   expect(ts.getPreEmitDiagnostics(project(author, canonical)).map(error => ts.flattenDiagnosticMessageText(error.messageText, '\n'))).toEqual([])
   const program = project(author)
   expect(ts.getPreEmitDiagnostics(program).map(error => ts.flattenDiagnosticMessageText(error.messageText, '\n'))).toEqual([])
-})
+}, 30_000)

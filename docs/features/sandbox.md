@@ -115,6 +115,10 @@ sudo apt install bubblewrap socat
 | `network.allowedDomains` | 域名数组，支持 `*.example.com` | 允许直连的域名 |
 | `network.deniedDomains` | 域名数组 | 永远拒绝，即使也写在 `allowedDomains` 里；所有来源的设置都会合并 |
 | `network.strictAllowlist` | `true` | 不在允许列表的域名直接拒绝，不弹窗 |
+| `network.allowLocalPorts` | 端口数组（macOS） | 允许 macOS 沙箱内命令连接指定的 `localhost:<port>` 端口白名单（`2.1.352`） |
+| `allowNewRepositories` | `true` / `false`（macOS） | 开启后允许 macOS 沙箱内命令在项目目录内执行 `git clone` 或 `git init` 创建新仓库 |
+| `allowManagedExcludedCommandsOnly` | `true`（托管设置） | 仅允许托管设置中的 `excludedCommands` 生效，忽略其他来源 |
+| `credentials.preset` | `"default"` / `"none"` | 凭据保护预设：默认遮蔽本地 SSH / 云凭据（如 `~/.ssh`、`~/.aws`、`~/.okta`），Linux 沙箱写入被遮蔽目录时明确报错而非静默丢弃；设为 `"none"` 或经 `allowRead` 可按需放开 |
 | `credentials.envVars` | `[{ "name": "X", "mode": "deny" \| "mask" }]` | `deny`：沙箱里没有这个变量；`mask`：沙箱里是占位符，代理在发出请求时换回真值 |
 | `credentials.files` | `[{ "path": "~/.aws", "mode": "deny" \| "mask" }]` | 同上，作用于文件或目录；macOS 上 `mask` 等同 `deny` |
 | `allowNestedUserNamespaces` | `true` / `false`（默认） | 仅 Linux / WSL：允许沙箱里的命令自己建 user namespace，Chromium / Electron 的沙箱、嵌套 bubblewrap、`unshare` 需要它；**会移除代码执行隔离**，见下文 |
@@ -155,7 +159,7 @@ sudo apt install bubblewrap socat
 ## 和其他功能的关系
 
 - [Terminal 工具](terminal-tool.md) 新开的终端也在沙箱里跑（规则同 Bash，包括 `excludedCommands` 与 `dangerouslyDisableSandbox`），但不享受 auto-allow，按平时的权限规则确认。
-- [Monitor 工具](monitor-tool.md) 的命令在沙箱里跑，但不享受 auto-allow，按平时的 Bash 权限规则确认。
+- [Monitor 工具](monitor-tool.md) 的命令在沙箱里跑；开启 `sandbox.autoAllowBashIfSandboxed` 后，沙箱内 `Monitor` 复用 `Bash` 权限规则自动放行而不再逐次弹窗（`2.1.349`）。沙箱内 Node `fetch`/`https` 无法直连已放行域名时会提示使用 `NODE_USE_ENV_PROXY=1`，且在 auto-allow 下自动放行该环境变量（`2.1.352`）。
 - [自动模式](auto-mode.md) 下，auto-allow 的命令仍然先经过 deny / ask 规则。
 - 完整权限规则见 [permissions.md](permissions.md)。
 

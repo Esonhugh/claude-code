@@ -56,13 +56,17 @@ export function getGeminiApiBaseURL(baseUrlOverride?: string): string {
   )
 }
 
+function isGeminiTunnelEnabled(): boolean {
+  return Boolean(process.env.CLAUDE_CODE_GEMINI_UNIX_SOCKET)
+}
+
 function buildGeminiHeaders(
   apiKey: string,
   extraHeaders?: Record<string, string>,
 ): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
-    'x-goog-api-key': apiKey,
+    ...(apiKey ? { 'x-goog-api-key': apiKey } : {}),
   }
   if (extraHeaders) {
     for (const [name, value] of Object.entries(extraHeaders)) {
@@ -719,6 +723,20 @@ export function anthropicMessagesToGeminiContents(
     }
   }
 
+  // Gemini 3/4 requires the first functionCall part in every model turn to
+  // carry a thoughtSignature (parallel sibling functionCalls in the same turn
+  // omit it). Real Gemini responses round-trip geminiThoughtSignature verbatim;
+  // for unsigned turns (cross-provider resumed history, credential rotation
+  // after stripSignatureBlocks, or synthetic virtual tool turns), backfill
+  // Google's documented validator-bypass sentinel on the first functionCall.
+  for (const turn of contents) {
+    if (turn.role !== 'model') continue
+    const firstFc = turn.parts.find(p => p.functionCall !== undefined)
+    if (firstFc && !firstFc.thoughtSignature) {
+      firstFc.thoughtSignature = 'skip_thought_signature_validator'
+    }
+  }
+
   return contents
 }
 
@@ -1253,7 +1271,7 @@ async function resolveExplicitCachedContent(params: {
 
   try {
     const resp = await params.fetchImpl(`${params.apiBase}/cachedContents`, {
-      ...getProxyFetchOptions(),
+      ...getProxyFetchOptions({ forGeminiAPI: true }),
       method: 'POST',
       headers: params.headers,
       body,
@@ -1396,7 +1414,7 @@ async function fetchGeminiWithRetry(
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
       const resp = await fetchImpl(url, {
-        ...getProxyFetchOptions(),
+        ...getProxyFetchOptions({ forGeminiAPI: true }),
         method: 'POST',
         headers,
         body,
@@ -1911,15 +1929,18 @@ export function createGeminiCompatClient(options: {
   fetchOverride?: typeof fetch
   sessionKey?: string
 }): Anthropic {
-  const apiBase = getGeminiApiBaseURL(options.baseUrl)
+  const tunnel = isGeminiTunnelEnabled()
+  const apiBase = tunnel
+    ? 'http://localhost'
+    : getGeminiApiBaseURL(options.baseUrl)
   const fetchImpl = options.fetchOverride ?? globalThis.fetch
   const customHeaders = getCustomHeaders()
-  const headers = buildGeminiHeaders(options.apiKey, {
+  const headers = buildGeminiHeaders(tunnel ? '' : options.apiKey, {
     ...options.defaultHeaders,
     ...customHeaders,
   })
 
-  logForDebugging(`[Gemini Compat] SSE client → ${apiBase}`)
+  logForDebugging(`[Gemini Compat] SSE client → ${apiBase} (tunnel=${tunnel})`)
 
   const wireRequestKey = options.sessionKey ?? apiBase
   const logWireRequest = (request: {
@@ -1964,7 +1985,7 @@ export function createGeminiCompatClient(options: {
         const resp = await fetchImpl(
           `${apiBase}/models/${encodeURIComponent(model)}:countTokens`,
           {
-            ...getProxyFetchOptions(),
+            ...getProxyFetchOptions({ forGeminiAPI: true }),
             method: 'POST',
             headers,
             body: JSON.stringify(countBody),

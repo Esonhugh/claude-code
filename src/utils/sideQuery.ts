@@ -23,12 +23,22 @@ import {
   configureEffortParams,
 } from '../services/api/claude.js'
 import { getAnthropicClient } from '../services/api/client.js'
+import {
+  EMPTY_USAGE,
+  logOTelApiRequestEvent,
+  type NonNullableUsage,
+} from '../services/api/logging.js'
 import { getModelBetas, modelSupportsStructuredOutputs } from './betas.js'
 import { computeFingerprint } from './fingerprint.js'
 import { getCanonicalName, isModelOlderThan, normalizeModelStringForAPI } from './model/model.js'
-import { getAPIProvider } from './model/providers.js'
+import { getAPIProvider, isFirstPartyAnthropicBaseUrl } from './model/providers.js'
+import { calculateUSDCost } from './modelCost.js'
 import { isClaudeAISubscriber } from './auth.js'
-import { requiresAlwaysOnAdaptiveThinking, rejectsDisabledThinking } from './thinking.js'
+import {
+  modelSupportsThinking,
+  rejectsDisabledThinking,
+  requiresAlwaysOnAdaptiveThinking,
+} from './thinking.js'
 
 type MessageParam = Anthropic.MessageParam
 type TextBlockParam = Anthropic.TextBlockParam
@@ -210,14 +220,31 @@ export async function sideQuery(opts: SideQueryOptions): Promise<BetaMessage> {
   }
 
   let thinkingConfig: BetaThinkingConfigParam | undefined
+  const isCustomNonClaudeGateway =
+    getAPIProvider() === 'firstParty' &&
+    !isFirstPartyAnthropicBaseUrl() &&
+    !/claude|opus|sonnet|haiku|fable|mythos/i.test(model)
+  const isForcedToolChoice =
+    tool_choice?.type === 'tool' || tool_choice?.type === 'any'
   if (thinking === false) {
     // Same as the main loop: models that reject disabled thinking, and
-    // always-on models, think adaptively.
-    thinkingConfig =
-      requiresAlwaysOnAdaptiveThinking(model) || rejectsDisabledThinking(model)
-        ? { type: 'adaptive' }
-        : { type: 'disabled' }
-  } else if (thinking !== undefined) {
+    // always-on models, think adaptively; models that do not accept a
+    // thinking parameter (e.g. Claude 3 or non-Claude gateway models used
+    // by WebFetch / hook_prompt) omit `thinking` altogether (official 2.1.352).
+    if (
+      !isForcedToolChoice &&
+      (requiresAlwaysOnAdaptiveThinking(model) || rejectsDisabledThinking(model))
+    ) {
+      thinkingConfig = { type: 'adaptive' }
+    } else if (!isCustomNonClaudeGateway && modelSupportsThinking(model)) {
+      thinkingConfig = { type: 'disabled' }
+    }
+  } else if (
+    thinking !== undefined &&
+    !isForcedToolChoice &&
+    !isCustomNonClaudeGateway &&
+    modelSupportsThinking(model)
+  ) {
     thinkingConfig = {
       type: 'enabled',
       budget_tokens: Math.min(thinking, max_tokens - 1),
@@ -251,6 +278,7 @@ export async function sideQuery(opts: SideQueryOptions): Promise<BetaMessage> {
   const requestId =
     (response as { _request_id?: string | null })._request_id ?? undefined
   const now = Date.now()
+  const durationMs = now - start
   const lastCompletion = getLastApiCompletionTimestamp()
   logEvent('tengu_api_success', {
     requestId:
@@ -264,9 +292,24 @@ export async function sideQuery(opts: SideQueryOptions): Promise<BetaMessage> {
     outputTokens: response.usage?.output_tokens,
     cachedInputTokens: response.usage?.cache_read_input_tokens ?? 0,
     uncachedInputTokens: response.usage?.cache_creation_input_tokens ?? 0,
-    durationMsIncludingRetries: now - start,
+    durationMsIncludingRetries: durationMs,
     timeSinceLastApiCallMs:
       lastCompletion !== null ? now - lastCompletion : undefined,
+  })
+  const sideUsage: NonNullableUsage = {
+    ...EMPTY_USAGE,
+    input_tokens: response.usage?.input_tokens ?? 0,
+    output_tokens: response.usage?.output_tokens ?? 0,
+    cache_read_input_tokens: response.usage?.cache_read_input_tokens ?? 0,
+    cache_creation_input_tokens: response.usage?.cache_creation_input_tokens ?? 0,
+  }
+  logOTelApiRequestEvent({
+    model: response.model || normalizedModel,
+    usage: sideUsage,
+    costUSD: calculateUSDCost(normalizedModel, sideUsage),
+    durationMs,
+    requestStatus: 'success',
+    querySource: opts.querySource,
   })
   setLastApiCompletionTimestamp(now)
 

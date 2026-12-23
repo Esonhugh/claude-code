@@ -46,6 +46,10 @@ import {
   isMcpServerDisabled,
   removeMcpConfig,
 } from '../../services/mcp/config.js'
+import {
+  redactMcpEnvValue,
+  redactMcpHeaderValue,
+} from '../../services/mcp/redact.js'
 import type {
   ConfigScope,
   McpHTTPServerConfig,
@@ -275,6 +279,9 @@ export async function mcpListHandler(): Promise<void> {
       } else if (server.type === 'http') {
         // biome-ignore lint/suspicious/noConsole:: intentional console output
         console.log(`${name}: ${server.url} (HTTP) - ${status}`)
+      } else if (server.type === 'ws') {
+        // biome-ignore lint/suspicious/noConsole:: intentional console output
+        console.log(`${name}: ${server.url} (WS) - ${status}`)
       } else if (server.type === 'claudeai-proxy') {
         // biome-ignore lint/suspicious/noConsole:: intentional console output
         console.log(`${name}: ${server.url} - ${status}`)
@@ -314,14 +321,17 @@ export async function mcpGetHandler(name: string): Promise<void> {
   logEvent('tengu_mcp_get', {
     name: name as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
   })
-  const server = getMcpConfigByName(name, {
-    includeUnapprovedProjectServers: true,
-  })
+  const server =
+    getMcpConfigByName(name, {
+      includeUnapprovedProjectServers: true,
+    }) ?? (await getAllMcpConfigs()).servers[name]
   if (!server) {
     return cliError(
       noServerNamed(name, Object.keys((await getAllMcpConfigs()).servers)),
     )
   }
+
+  const isPlugin = Boolean(server.pluginSource)
 
   // biome-ignore lint/suspicious/noConsole:: intentional console output
   console.log(`${name}:`)
@@ -359,7 +369,7 @@ export async function mcpGetHandler(name: string): Promise<void> {
       console.log('  Headers:')
       for (const [key, value] of Object.entries(server.headers)) {
         // biome-ignore lint/suspicious/noConsole:: intentional console output
-        console.log(`    ${key}: ${value}`)
+        console.log(`    ${key}: ${redactMcpHeaderValue(key, value)}`)
       }
     }
     if (server.oauth?.clientId || server.oauth?.callbackPort) {
@@ -384,7 +394,7 @@ export async function mcpGetHandler(name: string): Promise<void> {
       console.log('  Headers:')
       for (const [key, value] of Object.entries(server.headers)) {
         // biome-ignore lint/suspicious/noConsole:: intentional console output
-        console.log(`    ${key}: ${value}`)
+        console.log(`    ${key}: ${redactMcpHeaderValue(key, value)}`)
       }
     }
     if (server.oauth?.clientId || server.oauth?.callbackPort) {
@@ -399,20 +409,39 @@ export async function mcpGetHandler(name: string): Promise<void> {
       // biome-ignore lint/suspicious/noConsole:: intentional console output
       console.log(`  OAuth: ${parts.join(', ')}`)
     }
+  } else if (server.type === 'ws') {
+    // biome-ignore lint/suspicious/noConsole:: intentional console output
+    console.log(`  Type: ws`)
+    // biome-ignore lint/suspicious/noConsole:: intentional console output
+    console.log(`  URL: ${isPlugin ? 'ws' : server.url}`)
+    if (server.headers) {
+      // biome-ignore lint/suspicious/noConsole:: intentional console output
+      console.log('  Headers:')
+      for (const [key, value] of Object.entries(server.headers)) {
+        // biome-ignore lint/suspicious/noConsole:: intentional console output
+        console.log(`    ${key}: ${redactMcpHeaderValue(key, value, isPlugin)}`)
+      }
+    }
   } else if ('command' in server) {
     // biome-ignore lint/suspicious/noConsole:: intentional console output
     console.log(`  Type: stdio`)
     // biome-ignore lint/suspicious/noConsole:: intentional console output
-    console.log(`  Command: ${server.command}`)
-    const args = Array.isArray(server.args) ? server.args : []
-    // biome-ignore lint/suspicious/noConsole:: intentional console output
-    console.log(['  Args:', ...args].join(' '))
+    console.log(`  Command: ${isPlugin ? 'stdio' : server.command}`)
+    const args = isPlugin
+      ? []
+      : Array.isArray(server.args)
+        ? server.args
+        : []
+    if (!isPlugin) {
+      // biome-ignore lint/suspicious/noConsole:: intentional console output
+      console.log(['  Args:', ...args].join(' '))
+    }
     if (server.env) {
       // biome-ignore lint/suspicious/noConsole:: intentional console output
       console.log('  Environment:')
       for (const [key, value] of Object.entries(server.env)) {
         // biome-ignore lint/suspicious/noConsole:: intentional console output
-        console.log(`    ${key}=${value}`)
+        console.log(`    ${key}=${redactMcpEnvValue(key, value, isPlugin)}`)
       }
     }
   }

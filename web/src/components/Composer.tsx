@@ -74,7 +74,9 @@ export function effectiveEffort(
  * level when the model does not list it (a settings `effortLevel`), so the menu matches the chip.
  */
 export function effortChoices(model: string | undefined, models: ModelOption[], effort: string | undefined): string[] {
-  const listed = (modelOption(model, models) ?? models.find(m => m.value === 'default'))?.effortLevels
+  const opt = modelOption(model, models) ?? models.find(m => m.value === 'default')
+  if (opt?.supportsEffort === false) return effort ? [effort] : []
+  const listed = opt?.effortLevels
   const levels = listed?.length ? listed : FALLBACK_EFFORTS
   return effort && !levels.includes(effort) ? [...levels, effort] : levels
 }
@@ -316,23 +318,27 @@ export function ModelMenu({
           </button>
         </div>
       )}
-      {onEffort && (
+      {((onEffort && levels.length > 0) || (contextWindow && tiers.length > 1)) && (
         <div className="mm-effort">
-          <div className="mh">{t('effort')}</div>
-          <div className="seg" role="radiogroup" aria-label={t('effort')}>
-            {levels.map(level => (
-              <button
-                type="button"
-                role="radio"
-                key={level}
-                disabled={locked}
-                aria-checked={selectedEffort === level}
-                onClick={() => onEffort(level)}
-              >
-                {level}
-              </button>
-            ))}
-          </div>
+          {onEffort && levels.length > 0 && (
+            <>
+              <div className="mh">{t('effort')}</div>
+              <div className="seg" role="radiogroup" aria-label={t('effort')}>
+                {levels.map(level => (
+                  <button
+                    type="button"
+                    role="radio"
+                    key={level}
+                    disabled={locked}
+                    aria-checked={selectedEffort === level}
+                    onClick={() => onEffort(level)}
+                  >
+                    {level}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
           {contextWindow && tiers.length > 1 && (
             <>
               <div className="mh">{t('contextWindow')}</div>
@@ -381,6 +387,7 @@ export function ModeItems({
   t,
   mode,
   plan,
+  auto,
   onMode,
   close,
 }: {
@@ -388,12 +395,14 @@ export function ModeItems({
   mode: string
   /** Settings allow plan mode. */
   plan?: boolean
+  /** Selected model supports auto mode. */
+  auto?: boolean
   onMode: (mode: string) => void
   close: () => void
 }) {
   return (
     <>
-      {offeredModes(plan, mode).map(m => (
+      {offeredModes(plan, mode, auto).map(m => (
         <button
           type="button"
           role="menuitemradio"
@@ -1313,6 +1322,7 @@ export function ChatComposer({
   extra?: ReactNode
 }) {
   const { mode, model } = tools
+  const auto = (modelOption(model.model, model.models) ?? model.models.find(m => m.value === 'default'))?.supportsAutoMode !== false
   return (
     <InputBox
       {...box}
@@ -1323,10 +1333,10 @@ export function ChatComposer({
       apps={tools.apps}
       prompts={tools.prompts}
       history={tools.history}
-      onShiftTab={() => mode.onMode(nextMode(mode.mode, mode.plan))}
+      onShiftTab={() => mode.onMode(nextMode(mode.mode, mode.plan, auto))}
       crow={
         <>
-          <ModeButton t={box.t} mode={mode.mode} plan={mode.plan} onMode={mode.onMode} />
+          <ModeButton t={box.t} mode={mode.mode} plan={mode.plan} auto={auto} onMode={mode.onMode} />
           {extra}
           <FootMenu right label={box.t('model')} button={<span className="ml">{modelButtonLabel(model.model, model.effort, model.models, box.t)}</span>}>
             {close => <ModelMenu t={box.t} {...model} close={close} />}
@@ -1341,11 +1351,13 @@ export function ModeButton({
   t,
   mode,
   plan,
+  auto,
   onMode,
 }: {
   t: T
   mode: string
   plan?: boolean
+  auto?: boolean
   onMode: (mode: string) => void
 }) {
   const current = modeOf(mode)
@@ -1366,7 +1378,7 @@ export function ModeButton({
         </>
       }
     >
-      {close => <ModeItems t={t} mode={current.key} plan={plan} onMode={onMode} close={close} />}
+      {close => <ModeItems t={t} mode={current.key} plan={plan} auto={auto} onMode={onMode} close={close} />}
     </FootMenu>
   )
 }
@@ -2000,6 +2012,7 @@ export function ContextChip({
   onOpen,
   onCompact,
   compactDisabled,
+  onInspect,
 }: {
   t: T
   percent: number
@@ -2007,6 +2020,7 @@ export function ContextChip({
   onOpen: () => void
   onCompact?: () => void
   compactDisabled?: boolean
+  onInspect?: () => void
 }) {
   const [open, setOpen] = useState(false)
   const [pos, setPos] = useState<{ top: number; left: number }>()
@@ -2097,20 +2111,35 @@ export function ContextChip({
               </span>
             </>
           )}
-          {onCompact && (
-            <span className="cm-row" style={{ display: 'flex', gap: 8 }}>
-              <button
-                className="btn primary"
-                type="button"
-                id="do-compact"
-                disabled={compactDisabled}
-                onClick={() => {
-                  setOpen(false)
-                  onCompact()
-                }}
-              >
-                {t('compactNow')}
-              </button>
+          {(onCompact || onInspect) && (
+            <span className="cm-row" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              {onCompact && (
+                <button
+                  className="btn primary"
+                  type="button"
+                  id="do-compact"
+                  disabled={compactDisabled}
+                  onClick={() => {
+                    setOpen(false)
+                    onCompact()
+                  }}
+                >
+                  {t('compactNow')}
+                </button>
+              )}
+              {onInspect && (
+                <button
+                  className="btn"
+                  type="button"
+                  id="inspect-context"
+                  onClick={() => {
+                    setOpen(false)
+                    onInspect()
+                  }}
+                >
+                  {t('ctxAnalyzeBtn')}
+                </button>
+              )}
             </span>
           )}
         </div>
