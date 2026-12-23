@@ -342,4 +342,57 @@ describe('SSH mirror transcript storage', () => {
     await deleteSSHMirrorTranscript(configDir, sid)
     expect(await Bun.file(sshTranscriptFile(configDir, sid)).exists()).toBe(false)
   })
+
+  it('decodes multi-byte CJK and Emoji prompts without corruption when straddling the 64 KiB chunk boundary', async () => {
+    const configDir = makeTempDir()
+    const { mkdirSync, writeFileSync } = await import('node:fs')
+    const CHUNK = 64 * 1024
+
+    for (const [idx, prompt] of ['你好世界', '🚀发射测试'].entries()) {
+      const sid = `55555555-4444-4444-8444-44444444444${idx}`
+      const file = sshTranscriptFile(configDir, sid)
+      mkdirSync(join(file, '..'), { recursive: true })
+
+      const userLine = Buffer.from(
+        JSON.stringify({
+          type: 'user',
+          isReplay: true,
+          message: { role: 'user', content: prompt },
+        }) + '\n',
+        'utf8',
+      )
+      const promptStart = userLine.indexOf(Buffer.from(prompt, 'utf8'))
+      // Split the first multi-byte character right across the 64 KiB boundary from EOF.
+      const splitOffset = promptStart + 1
+      const bytesAfterSplitInUserLine = userLine.length - splitOffset
+      const fillerOverhead = Buffer.byteLength(
+        JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: '' }] } }) + '\n',
+        'utf8',
+      )
+      const fillerTextLen = CHUNK - bytesAfterSplitInUserLine - fillerOverhead
+      expect(fillerTextLen).toBeGreaterThan(0)
+      const fillerLine = Buffer.from(
+        JSON.stringify({
+          type: 'assistant',
+          message: { role: 'assistant', content: [{ type: 'text', text: 'x'.repeat(fillerTextLen) }] },
+        }) + '\n',
+        'utf8',
+      )
+      const headPad = Buffer.from(
+        JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'head' }] } }) + '\n',
+        'utf8',
+      )
+      const full = Buffer.concat([headPad, userLine, fillerLine])
+      // Verify the 64 KiB boundary from EOF lands strictly inside the first multi-byte char of prompt.
+      expect(full.length - CHUNK).toBe(headPad.length + splitOffset)
+      writeFileSync(file, full)
+
+      const summary = await readSSHMirrorSummary(configDir, sid, {
+        sshHost: 'orb',
+        remoteCwd: '/home/ubuntu',
+        updatedAt: 1000,
+      })
+      expect(summary.lastPrompt).toBe(prompt)
+    }
+  })
 })

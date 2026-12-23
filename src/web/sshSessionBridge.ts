@@ -452,7 +452,7 @@ async function readSSHMirrorLastPrompt(
     fh = await open(filePath, 'r')
     let pos = fileSize
     let totalRead = 0
-    let carry = ''
+    let carry: Buffer = Buffer.alloc(0)
     while (pos > 0 && totalRead < MIRROR_TAIL_MAX_BYTES) {
       const remainingBudget = MIRROR_TAIL_MAX_BYTES - totalRead
       const len = Math.min(MIRROR_TAIL_CHUNK_BYTES, pos, remainingBudget)
@@ -461,11 +461,25 @@ async function readSSHMirrorLastPrompt(
       const buf = Buffer.allocUnsafe(len)
       const { bytesRead } = await fh.read(buf, 0, len, pos)
       if (bytesRead <= 0) break
-      const chunk = buf.subarray(0, bytesRead).toString('utf8') + carry
-      const lines = chunk.split('\n')
-      // When not at byte 0, the first slice may be a partial line (or split UTF-8);
-      // carry it forward to prepend to the next earlier chunk.
-      carry = pos > 0 ? (lines.shift() ?? '') : ''
+      const slice = buf.subarray(0, bytesRead)
+      const combined = carry.length > 0 ? Buffer.concat([slice, carry]) : slice
+      let completeBytes: Buffer
+      if (pos > 0) {
+        const nl = combined.indexOf(0x0a)
+        if (nl === -1) {
+          // Entire combined buffer is part of a single line still extending earlier.
+          carry = combined
+          continue
+        }
+        // Keep the leading partial line as raw bytes so multi-byte UTF-8 sequences
+        // straddling the chunk boundary are never decoded separately.
+        carry = combined.subarray(0, nl)
+        completeBytes = combined.subarray(nl + 1)
+      } else {
+        carry = Buffer.alloc(0)
+        completeBytes = combined
+      }
+      const lines = completeBytes.toString('utf8').split('\n')
       for (let i = lines.length - 1; i >= 0; i--) {
         const line = lines[i]!
         if (!line.includes('"type":"user"')) continue
