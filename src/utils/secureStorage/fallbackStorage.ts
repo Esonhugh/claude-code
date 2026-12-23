@@ -21,6 +21,35 @@ export function createFallbackStorage(
       // @ts-ignore - recovered code
       return secondary.read() || {}
     },
+    readWithSource(): {
+      data: SecureStorageData | null
+      source: 'primary' | 'secondary' | 'none'
+      backendName: string
+    } {
+      // @ts-ignore - recovered code
+      const result = primary.read() as unknown as SecureStorageData | null | undefined
+      if (result !== null && result !== undefined) {
+        return {
+          data: result,
+          source: 'primary',
+          backendName: primary.name ?? 'primary',
+        }
+      }
+      // @ts-ignore - recovered code
+      const fallback = secondary.read() as unknown as SecureStorageData | null | undefined
+      if (fallback !== null && fallback !== undefined) {
+        return {
+          data: fallback,
+          source: 'secondary',
+          backendName: secondary.name ?? 'secondary',
+        }
+      }
+      return {
+        data: null,
+        source: 'none',
+        backendName: secondary.name ?? 'secondary',
+      }
+    },
     // @ts-ignore - recovered code
     async readAsync(): Promise<SecureStorageData | null> {
       // @ts-ignore - recovered code

@@ -4,8 +4,9 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, 
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { sanitizePath } from '../utils/sessionStoragePortable.js'
-import { openProjectsDb, patchSessionMeta, ProjectStore, readFolders } from './projectsDb.js'
+import { openProjectsDb, patchSessionMeta, ProjectStore, readFolders, writeSessionSSH } from './projectsDb.js'
 import { deleteTranscript, loadSidebar, sessionTitle } from './sidebar.js'
+import { sshTranscriptFile } from './sshSessionBridge.js'
 
 const id = (n: number) => `${String(n).repeat(8)}-2222-4333-8444-555555555555`
 let root = ''
@@ -122,6 +123,29 @@ describe('loadSidebar', () => {
     patchSessionMeta(db, id(1), { pinned: true })
     const data = await loadSidebar(db, 2)
     expect(data.sessions.map(s => s.id)).toEqual([id(4), id(3), id(1)])
+    expect(data.more).toBe(true)
+  })
+
+  it('paginates SSH mirrors by mtime before reading bounded tail summaries and preserves pinned SSH rows', async () => {
+    const cfg = join(root, 'config')
+    const writeMirror = (sid: string, prompt: string, mtime: number, padBytes = 0) => {
+      const file = sshTranscriptFile(cfg, sid)
+      mkdirSync(join(file, '..'), { recursive: true })
+      const padding = padBytes > 0 ? JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'x'.repeat(padBytes) }] } }) + '\n' : ''
+      const tail = JSON.stringify({ type: 'user', isReplay: true, message: { role: 'user', content: prompt } }) + '\n'
+      writeFileSync(file, padding + tail)
+      utimesSync(file, mtime / 1000, mtime / 1000)
+      writeSessionSSH(db, sid, 'devbox', '/srv/app', mtime)
+    }
+    writeMirror(id(1), 'oldest pinned ssh', 1_000_000)
+    writeMirror(id(2), 'middle ssh', 2_000_000)
+    writeMirror(id(3), 'newest huge ssh', 3_000_000, 300_000)
+    patchSessionMeta(db, id(1), { pinned: true })
+
+    const data = await loadSidebar(db, 1, cfg)
+    expect(data.sessions.map(s => s.id)).toEqual([id(3), id(1)])
+    expect(data.sessions[0]).toMatchObject({ title: 'newest huge ssh', label: 'message', sshHost: 'devbox' })
+    expect(data.sessions[1]).toMatchObject({ title: 'oldest pinned ssh', label: 'message', sshHost: 'devbox' })
     expect(data.more).toBe(true)
   })
 })

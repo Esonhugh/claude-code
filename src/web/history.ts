@@ -175,21 +175,40 @@ function trailingVisibleLeaf(
   messages: Map<UUID, TranscriptMessage>,
   leaf: TranscriptMessage,
 ): TranscriptMessage {
+  const memo = new Map<UUID, boolean>()
   const descendants: TranscriptMessage[] = []
   for (const m of messages.values()) {
     if (m.isSidechain || m.type === 'user' || m.type === 'assistant') continue
     if (!isVisible(m as Record<string, unknown>, false)) continue
-    const seen = new Set<UUID>([m.uuid])
+    const path: UUID[] = []
+    const visiting = new Set<UUID>([m.uuid])
     let cur = m.parentUuid ? messages.get(m.parentUuid) : undefined
-    while (cur && !seen.has(cur.uuid)) {
-      seen.add(cur.uuid)
+    let reached = false
+    while (cur) {
       if (cur.uuid === leaf.uuid) {
-        descendants.push(m)
+        reached = true
         break
       }
-      if (cur.type === 'user' || cur.type === 'assistant') break
+      if (cur.type === 'user' || cur.type === 'assistant') {
+        reached = false
+        break
+      }
+      const cached = memo.get(cur.uuid)
+      if (cached !== undefined) {
+        reached = cached
+        break
+      }
+      if (visiting.has(cur.uuid)) {
+        reached = false
+        break
+      }
+      visiting.add(cur.uuid)
+      path.push(cur.uuid)
       cur = cur.parentUuid ? messages.get(cur.parentUuid) : undefined
     }
+    memo.set(m.uuid, reached)
+    for (const id of path) memo.set(id, reached)
+    if (reached) descendants.push(m)
   }
   if (!descendants.length) return leaf
   const parents = new Set<UUID>()

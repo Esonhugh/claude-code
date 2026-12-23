@@ -1,7 +1,7 @@
 import type { ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { appendFileSync, existsSync, mkdirSync } from 'node:fs'
-import { readFile, rm, stat } from 'node:fs/promises'
+import { open, readFile, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import {
@@ -429,6 +429,65 @@ export async function readSSHMirrorSnippet(
   return ''
 }
 
+const MIRROR_TAIL_CHUNK_BYTES = 64 * 1024
+const MIRROR_TAIL_MAX_BYTES = 256 * 1024
+
+export async function readSSHMirrorMtime(
+  configDir: string,
+  sessionId: string,
+  stored: StoredSessionSSH,
+): Promise<number> {
+  const filePath = sshTranscriptFile(configDir, sessionId)
+  const st = await stat(filePath).catch(() => undefined)
+  return st ? Math.max(st.mtimeMs, stored.updatedAt) : stored.updatedAt
+}
+
+async function readSSHMirrorLastPrompt(
+  filePath: string,
+  fileSize: number,
+): Promise<string | undefined> {
+  if (fileSize <= 0) return undefined
+  let fh: Awaited<ReturnType<typeof open>> | undefined
+  try {
+    fh = await open(filePath, 'r')
+    let pos = fileSize
+    let totalRead = 0
+    let carry = ''
+    while (pos > 0 && totalRead < MIRROR_TAIL_MAX_BYTES) {
+      const remainingBudget = MIRROR_TAIL_MAX_BYTES - totalRead
+      const len = Math.min(MIRROR_TAIL_CHUNK_BYTES, pos, remainingBudget)
+      pos -= len
+      totalRead += len
+      const buf = Buffer.allocUnsafe(len)
+      const { bytesRead } = await fh.read(buf, 0, len, pos)
+      if (bytesRead <= 0) break
+      const chunk = buf.subarray(0, bytesRead).toString('utf8') + carry
+      const lines = chunk.split('\n')
+      // When not at byte 0, the first slice may be a partial line (or split UTF-8);
+      // carry it forward to prepend to the next earlier chunk.
+      carry = pos > 0 ? (lines.shift() ?? '') : ''
+      for (let i = lines.length - 1; i >= 0; i--) {
+        const line = lines[i]!
+        if (!line.includes('"type":"user"')) continue
+        try {
+          const parsed = JSON.parse(line) as Record<string, unknown>
+          if (parsed.isReplay === true) {
+            const text = extractPromptText(parsed)
+            if (text) return text.slice(0, 100)
+          }
+        } catch {
+          continue
+        }
+      }
+    }
+    return undefined
+  } catch {
+    return undefined
+  } finally {
+    await fh?.close().catch(() => {})
+  }
+}
+
 export async function readSSHMirrorSummary(
   configDir: string,
   sessionId: string,
@@ -439,27 +498,7 @@ export async function readSSHMirrorSummary(
 }> {
   const filePath = sshTranscriptFile(configDir, sessionId)
   const st = await stat(filePath).catch(() => undefined)
-  const raw = st ? await readFile(filePath, 'utf8').catch(() => undefined) : undefined
-  let lastPrompt: string | undefined
-  if (raw) {
-    const lines = raw.split('\n')
-    for (let i = lines.length - 1; i >= 0; i--) {
-      const line = lines[i]!
-      if (!line.includes('"type":"user"')) continue
-      try {
-        const parsed = JSON.parse(line) as Record<string, unknown>
-        if (parsed.isReplay === true) {
-          const text = extractPromptText(parsed)
-          if (text) {
-            lastPrompt = text.slice(0, 100)
-            break
-          }
-        }
-      } catch {
-        continue
-      }
-    }
-  }
+  const lastPrompt = st ? await readSSHMirrorLastPrompt(filePath, st.size) : undefined
   return {
     lastModified: st ? Math.max(st.mtimeMs, stored.updatedAt) : stored.updatedAt,
     ...(lastPrompt && { lastPrompt }),

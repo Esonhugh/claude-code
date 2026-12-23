@@ -283,6 +283,7 @@ export type DeletePluginOptionsResult = {
 
 export function deletePluginOptions(
   pluginId: string,
+  options?: { storage?: ReturnType<typeof getSecureStorage> },
 ): DeletePluginOptionsResult {
   // Settings side — also wipes the legacy mcpServers sub-key (same story:
   // orphaned on uninstall, never cleaned up before this PR).
@@ -320,12 +321,29 @@ export function deletePluginOptions(
   // Secure storage side — delete both the top-level pluginSecrets[pluginId]
   // and any per-server composite keys `${pluginId}/${server}`.
   try {
-    const storage = getSecureStorage()
-    // @ts-ignore - recovered code
-    const existing = storage.read()
+    const storage = options?.storage ?? getSecureStorage()
+    const detailed =
+      typeof storage.readWithSource === 'function'
+        ? (
+            storage.readWithSource as () => {
+              data: Record<string, unknown> | null
+              source: 'primary' | 'secondary' | 'none'
+              backendName: string
+            }
+          )()
+        : (() => {
+            // @ts-ignore - recovered code
+            const data = storage.read() as Record<string, unknown> | null
+            return {
+              data: data ?? null,
+              source: data != null ? ('primary' as const) : ('none' as const),
+              backendName: storage.name ?? '',
+            }
+          })()
+    const existing = detailed.data
     if (
       existing === null &&
-      storage.name === 'plaintext' &&
+      detailed.backendName === 'plaintext' &&
       existsSync(join(getClaudeConfigHomeDir(), '.credentials.json'))
     ) {
       secretsFailed = true

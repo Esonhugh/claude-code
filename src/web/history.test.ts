@@ -272,6 +272,46 @@ describe('web history', () => {
     })
   })
 
+  it('handles long trailing local_command chains with identical timestamps and unrelated cycles in linear time', async () => {
+    const cwd = join(root, 'project')
+    const file = join(root, 'config', 'projects', sanitizePath(cwd), `${ID}.jsonl`)
+    const u = (n: number) => `b0000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+    const sameTs = '2026-12-01T00:02:00.000Z'
+    const entries = [
+      line({
+        type: 'user',
+        uuid: u(1),
+        parentUuid: 'a0000000-0000-4000-8000-000000000005',
+        cwd,
+        timestamp: sameTs,
+        message: { role: 'user', content: '<command-name>/list-agents</command-name>' },
+      }),
+    ]
+    for (let i = 2; i <= 501; i++) {
+      entries.push(
+        line({
+          type: 'system',
+          subtype: 'local_command',
+          uuid: u(i),
+          parentUuid: u(i - 1),
+          cwd,
+          timestamp: sameTs,
+          content: `<local-command-stdout>out-${i}</local-command-stdout>`,
+        }),
+      )
+    }
+    // Unrelated 2-node cycle of system/local_command entries should not hang or hijack the leaf
+    entries.push(
+      line({ type: 'system', subtype: 'local_command', uuid: u(9001), parentUuid: u(9002), cwd, timestamp: '2026-01-01T00:05:00.000Z', content: '<local-command-stdout>cycle-a</local-command-stdout>' }),
+      line({ type: 'system', subtype: 'local_command', uuid: u(9002), parentUuid: u(9001), cwd, timestamp: '2026-01-01T00:05:00.000Z', content: '<local-command-stdout>cycle-b</local-command-stdout>' }),
+    )
+    writeFileSync(file, readFileSync(file, 'utf8') + entries.join('\n') + '\n')
+    const page = (await readTranscript(ID, undefined, 2))!
+    expect(page.messages).toHaveLength(2)
+    expect(page.messages[0]).toMatchObject({ message: { content: '<local-command-stdout>out-500</local-command-stdout>' } })
+    expect(page.messages[1]).toMatchObject({ message: { content: '<local-command-stdout>out-501</local-command-stdout>' } })
+  })
+
   it('gives a thinking entry the time since the entry before it, like the live stream measures', async () => {
     const file = join(root, 'config', 'projects', sanitizePath(join(root, 'project')), `${ID}.jsonl`)
     const cwd = join(root, 'project')

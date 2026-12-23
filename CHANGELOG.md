@@ -43,7 +43,7 @@
 - **Compaction 膨胀、Workflow 断点续跑与 `-p` 输出修复（#1779）**：修复超长会话多次压缩导致的 Transcript 膨胀；支持 `/workflows` 按 `p` 断点续跑且跳过已完成节点、停止 workflow 中单个运行中 agent；修复 `claude -p` 回复以 `thinking` 块结尾时结果为空或残缺。
 - **Web/桌面端 Effort 传播与同步修复（#1789）**：`SettingsSchema` 顶层 `effortLevel` 补充 `'none'` 防止 `apply_flag_settings` 静默丢弃；修复 `set_model` 后 UI 漂移与 `flagSettings` 优先级低于启动 `cliEffort` 的问题；修复磁盘设置已一致时 `effortValue` 未同步、`/effort` 未刷新 UI/SQLite、StartPage 默认值与 `supportsEffort: false` 模型仍显示 effort 选项组的问题。
 - **权限、沙箱、Hooks 与多端交互修复（#1750、#1765–#1767、#1774–#1775、#1777）**：修复 Gemini 并行 fork 子代理丢失完整回合内容与 `thoughtSignature`；修复 `Bash(rm *)` 等规则经 `xargs` 间接放行及 >10,000 字符 heredoc/引号误拦截；修复 Linux 沙箱写入被遮蔽目录静默成功；修复托管 `PreToolUse` `updatedInput` 额外字段拒调、`SessionStart` `CLAUDE_ENV_FILE` 重复追加、`Stop` hook 无文本回合误传旧消息；修复 Web/桌面端媒体预览、终端输入、工作区缓存失效及 Windows Desktop E2E 8.3 短路径断言。
-- **Web/桌面端发布前 QA 修复与 Code Mode 明确拒绝**：`claude web` 与 Electron 桌面端检测到 `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1` 时在启动入口、Session 创建与 Resume 链路显式拒绝并提示改用 CLI/TUI（并同步 `docs/features/code-mode.md`）；修复 Web 页面刷新后会话末尾 `system/local_command`（如 `/list-agents` 结构化卡片）因 `leafUuids` 回退至 `user`/`assistant` 而丢失的问题；同步 StartPage `ModelMenu` 勾选态与环境变量 `ANTHROPIC_MODEL`；修复 `desktop/e2e.mjs` 多行 stderr 分片断言。
+- **Web/桌面端发布前 QA 与审计修复及 Code Mode 明确拒绝**：`claude web` 与 Electron 桌面端检测到 `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1` 时在启动入口、Session 创建与 Resume 链路显式拒绝并提示改用 CLI/TUI（并同步 `docs/features/code-mode.md`）；修复 Web 页面刷新后会话末尾 `system/local_command`（如 `/list-agents` 结构化卡片）因 `leafUuids` 回退至 `user`/`assistant` 而丢失的问题，并记忆化父链回溯使长串本地命令保持 O(n)；修复 macOS 组合安全存储（`keychain-with-plaintext-fallback`）在主存储未命中且 `.credentials.json` 损坏时卸载插件未报告 `secretsFailed` 的问题；优化 SSH 侧栏先按元数据与 `mtime` 排序分页、再对存活条目做有界尾部读取；同步 StartPage `ModelMenu` 勾选态与环境变量 `ANTHROPIC_MODEL`；修复 `desktop/e2e.mjs` 多行 stderr 分片断言。
 
 #### 文档与工具
 
@@ -51,7 +51,7 @@
 
 ### 测试覆盖
 
-- 全部 25 个合入 PR（#1750–#1794）均在合入前通过完整 GitHub Actions CI（`lint`、`linux-sandbox-tests`、`unit-tests (1/5..5/5)`、`web-e2e`、`windows-e2e`、`macos-e2e`、`official`）；`v2.1.301` 发布准备分支实测 `make release-check`（含 `check:changelog 2.1.301`、`test:changelog`、`check-readme-test-paths`、`build:web`、`tsc --noEmit`、`check-mods-control-types`、`lint`、`audit:missing`、`cli.js --version`/`--help` 与 `check-web-size`）、Wiki 构建（`scripts/build-wiki.mjs`）及官网构建（`site/build.ts`）均全部通过。
+- `v2.1.301` 候选分支 PR #1797（涵盖 #1750–#1795 共 26 个合并提交）通过 GitHub Actions 全部 20 项远端检查（`lint`、`linux-sandbox-tests`、`unit-tests (1/5..5/5)`、`web-e2e`、`windows-e2e`、`macos-e2e`、`Package ubuntu-latest`/`ubuntu-24.04-arm`/`macos-latest`/`windows-latest`、`Build site`、`official` 等）；本地 `make release-check`（含 `check:changelog 2.1.301`、`test:changelog`、`check-readme-test-paths`、`build:web`、`tsc --noEmit`、`check-mods-control-types`、`lint`、`audit:missing`、`cli.js --version`/`--help` 与 `check-web-size`）、Desktop 单测（20/20）、Wiki 构建（52 页）及官网构建均通过。
 
 ## 2026-12-18 - v2.1.300 - Web 与桌面端可编辑侧栏标签、交互式 PTY 终端、交互式问答卡片与官方 Mods / Marketplace 兼容对齐
 

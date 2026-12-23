@@ -496,6 +496,111 @@ describe('#1759 Wave 2: deletePluginOptions cleanup warnings (2.1.346, 2.1.347)'
       chmodSync(roCredPath, 0o600)
     }
   })
+
+  test('distinguishes empty state, primary hit, and fallback read failure for plaintext and macOS composite storage', async () => {
+    const { deletePluginOptions } = await import('./pluginOptionsStorage.js')
+    const { createFallbackStorage } = await import(
+      '../secureStorage/fallbackStorage.js'
+    )
+    const { plainTextStorage } = await import(
+      '../secureStorage/plainTextStorage.js'
+    )
+    type Storage = Parameters<typeof createFallbackStorage>[0]
+
+    // 1. Normal empty state: no .credentials.json on disk -> no false positive on either backend
+    const emptyDir = await makeTempDir('cc-1759-cleanup-empty-')
+    setTestConfigDir(emptyDir)
+    resetSettingsCache()
+    const mockEmptyPrimary = {
+      name: 'keychain',
+      read: () => null,
+      readAsync: async () => null,
+      update: () => ({ success: false }),
+      delete: () => true,
+    } as unknown as Storage
+    const plain = plainTextStorage as unknown as Storage
+    const compositeEmpty = createFallbackStorage(mockEmptyPrimary, plain)
+    expect(
+      deletePluginOptions('demo@corp-mkt', { storage: plain }).secretsFailed,
+    ).toBe(false)
+    expect(
+      deletePluginOptions('demo@corp-mkt', { storage: compositeEmpty })
+        .secretsFailed,
+    ).toBe(false)
+
+    // 2. macOS composite backend: primary miss + corrupted .credentials.json -> reports failure
+    const corruptDir = await makeTempDir('cc-1759-cleanup-composite-corrupt-')
+    setTestConfigDir(corruptDir)
+    await writeFile(join(corruptDir, '.credentials.json'), '{ malformed json')
+    resetSettingsCache()
+    const corruptRes = deletePluginOptions('demo@corp-mkt', {
+      storage: compositeEmpty,
+    })
+    expect(corruptRes.secretsFailed).toBe(true)
+    expect(corruptRes.warning).toContain(
+      'Warning: could not delete saved secrets for demo@corp-mkt.',
+    )
+
+    // 3. macOS composite backend: primary hit succeeds and clears primary without false fallback warning
+    let primaryStore: Record<string, unknown> | null = {
+      pluginSecrets: {
+        'demo@corp-mkt': { token: 'primary-secret' },
+        'other@corp-mkt': { token: 'keep-me' },
+      },
+    }
+    const mockPopulatedPrimary = {
+      name: 'keychain',
+      read: () => primaryStore,
+      readAsync: async () => primaryStore,
+      update: (data: Record<string, unknown>) => {
+        primaryStore = data
+        return { success: true }
+      },
+      delete: () => {
+        primaryStore = null
+        return true
+      },
+    } as unknown as Storage
+    const compositeHit = createFallbackStorage(mockPopulatedPrimary, plain)
+    // Even with a stale corrupted .credentials.json on disk, primary hit succeeds
+    const hitRes = deletePluginOptions('demo@corp-mkt', {
+      storage: compositeHit,
+    })
+    expect(hitRes.secretsFailed).toBe(false)
+    expect(hitRes.warning).toBeUndefined()
+    expect(primaryStore).toEqual({
+      pluginSecrets: { 'other@corp-mkt': { token: 'keep-me' } },
+    })
+    // Repeated uninstall is idempotent
+    expect(
+      deletePluginOptions('demo@corp-mkt', { storage: compositeHit })
+        .secretsFailed,
+    ).toBe(false)
+
+    // 4. macOS composite backend: primary miss + valid .credentials.json -> deletes cleanly & idempotent
+    const validDir = await makeTempDir('cc-1759-cleanup-composite-valid-')
+    setTestConfigDir(validDir)
+    await writeFile(
+      join(validDir, '.credentials.json'),
+      JSON.stringify({
+        pluginSecrets: {
+          'demo@corp-mkt': { token: 'fallback-secret' },
+          'demo@corp-mkt/srv': { key: 'sub-secret' },
+        },
+      }),
+    )
+    resetSettingsCache()
+    const firstValid = deletePluginOptions('demo@corp-mkt', {
+      storage: compositeEmpty,
+    })
+    expect(firstValid.secretsFailed).toBe(false)
+    expect(firstValid.warning).toBeUndefined()
+    const secondValid = deletePluginOptions('demo@corp-mkt', {
+      storage: compositeEmpty,
+    })
+    expect(secondValid.secretsFailed).toBe(false)
+    expect(secondValid.warning).toBeUndefined()
+  })
 })
 
 describe('#1759 Wave 2: >64 KB frontmatter cap and /status diagnostics (2.1.340)', () => {

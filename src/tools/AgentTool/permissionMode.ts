@@ -143,4 +143,3 @@ export function buildSubagentAlwaysAllowRules(
   }
   return preservedBySource
 }
-

@@ -20,7 +20,7 @@ import {
   type SessionMeta,
   touchFolders,
 } from './projectsDb.js'
-import { readSSHMirrorSummary } from './sshSessionBridge.js'
+import { readSSHMirrorMtime, readSSHMirrorSummary } from './sshSessionBridge.js'
 
 /** One session row of `GET /api/sidebar`. */
 export type SidebarSession = {
@@ -228,28 +228,45 @@ export async function loadSidebar(db: Database, limit: number, configDir?: strin
   }
   const resolvedConfigDir = configDir ?? getClaudeConfigHomeDir()
   const sshEntries = [...sshMap.entries()].filter(([id]) => !listedIds.has(id) && !coordinators.has(id))
+  const sshById = new Map(sshEntries)
+  const SSH_BATCH = 8
   if (sshEntries.length > 0) {
-    const summaries = await Promise.all(
-      sshEntries.map(([id, stored]) => readSSHMirrorSummary(resolvedConfigDir, id, stored)),
-    )
-    sshEntries.forEach(([id, stored], idx) => {
-      const m = meta.get(id)
-      const summary = summaries[idx]!
-      sessions.push({
-        id,
-        ...sessionTitle(id, { message: summary.lastPrompt }, m),
-        ...(stored.remoteCwd && { cwd: stored.remoteCwd }),
-        sshHost: stored.sshHost,
-        lastModified: summary.lastModified,
-        ...(m?.pinnedAt != null && { pinnedAt: m.pinnedAt }),
-        ...(m?.unread && { unread: true as const }),
-        ...(m?.archivedAt != null && { archived: true as const }),
-        ...(m?.projectId != null && { projectId: m.projectId }),
+    for (let i = 0; i < sshEntries.length; i += SSH_BATCH) {
+      const batch = sshEntries.slice(i, i + SSH_BATCH)
+      const mtimes = await Promise.all(
+        batch.map(([id, stored]) => readSSHMirrorMtime(resolvedConfigDir, id, stored)),
+      )
+      batch.forEach(([id, stored], idx) => {
+        const m = meta.get(id)
+        sessions.push({
+          id,
+          ...sessionTitle(id, {}, m),
+          ...(stored.remoteCwd && { cwd: stored.remoteCwd }),
+          sshHost: stored.sshHost,
+          lastModified: mtimes[idx]!,
+          ...(m?.pinnedAt != null && { pinnedAt: m.pinnedAt }),
+          ...(m?.unread && { unread: true as const }),
+          ...(m?.archivedAt != null && { archived: true as const }),
+          ...(m?.projectId != null && { projectId: m.projectId }),
+        })
       })
-    })
+    }
     sessions.sort((a, b) => b.lastModified - a.lastModified)
   }
   const trimmed = sessions.filter((s, idx) => idx < limit || pinned.has(s.id))
+  const needSummary = trimmed.filter(s => sshById.has(s.id) && !meta.get(s.id)?.title)
+  for (let i = 0; i < needSummary.length; i += SSH_BATCH) {
+    const batch = needSummary.slice(i, i + SSH_BATCH)
+    const summaries = await Promise.all(
+      batch.map(s => readSSHMirrorSummary(resolvedConfigDir, s.id, sshById.get(s.id)!)),
+    )
+    batch.forEach((s, idx) => {
+      const summary = summaries[idx]!
+      if (summary.lastPrompt) {
+        Object.assign(s, sessionTitle(s.id, { message: summary.lastPrompt }, meta.get(s.id)))
+      }
+    })
+  }
   const more = localMore || trimmed.length < sessions.length
   touchFolders(db, touched)
   const stored = readFolders(db)
