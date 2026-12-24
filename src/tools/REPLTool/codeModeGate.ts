@@ -129,7 +129,6 @@ function decideCodeMode(): CodeModeState {
   if (
     process.env.CLAUDE_CODE_REMOTE ||
     process.env.ANTHROPIC_UNIX_SOCKET !== undefined ||
-    process.env.CLAUDE_CODE_SSH_PROXY_URL !== undefined ||
     process.env.CLAUDE_CODE_SSH_STDIO_PROXY === '1'
   ) return { enabled: false, reason: 'entrypoint' }
   if (process.env.CLAUDE_CODE_ENTRYPOINT !== 'cli' || getIsNonInteractiveSession() || getIsRemoteMode() || startup?.remote) return { enabled: false, reason: 'entrypoint' }

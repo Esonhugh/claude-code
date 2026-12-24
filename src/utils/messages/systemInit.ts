@@ -184,13 +184,7 @@ export function buildSystemInitMessage(inputs: SystemInitInputs): SDKMessage {
 // organizations, server tenants, workload identity and fetch-hooking mods have
 // nothing to check in this build.
 function isServedByAnthropic(): boolean | undefined {
-  if (
-    process.env.ANTHROPIC_UNIX_SOCKET ||
-    process.env.CLAUDE_CODE_SSH_PROXY_URL ||
-    process.env.CLAUDE_CODE_SSH_STDIO_PROXY === '1'
-  ) {
-    return undefined
-  }
+  if (process.env.ANTHROPIC_UNIX_SOCKET) return undefined
   if (getAPIProvider() !== 'firstParty') return false
   const baseUrl = process.env.ANTHROPIC_BASE_URL
   if (!baseUrl) return true

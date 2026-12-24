@@ -313,12 +313,6 @@ export function getProxyFetchOptions(opts?: {
   if (unixSocket && typeof Bun !== 'undefined') {
     return { ...base, unix: unixSocket }
   }
-  if (
-    process.env.CLAUDE_CODE_SSH_PROXY_URL &&
-    (opts?.forAnthropicAPI || opts?.forOpenAIAPI || opts?.forGeminiAPI)
-  ) {
-    return base
-  }
 
   const proxyUrl = getProxyUrl()
 

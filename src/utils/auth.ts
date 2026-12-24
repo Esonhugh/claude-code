@@ -121,8 +121,7 @@ export function isAnthropicAuthEnabled(): boolean {
   // "invalid x-api-key" from the API. See src/ssh/sshAuthProxy.ts.
   if (
     process.env.ANTHROPIC_UNIX_SOCKET ||
-    ((process.env.CLAUDE_CODE_SSH_PROXY_URL ||
-      process.env.CLAUDE_CODE_SSH_STDIO_PROXY === '1') &&
+    (process.env.CLAUDE_CODE_SSH_STDIO_PROXY === '1' &&
       process.env.CLAUDE_CODE_USE_OPENAI !== '1' &&
       process.env.CLAUDE_CODE_USE_GEMINI !== '1')
   ) {
@@ -2349,7 +2348,6 @@ export async function validateForceLoginOrg(): Promise<OrgValidationResult> {
   // endpoint. The local side already ran this check before establishing the session.
   if (
     process.env.ANTHROPIC_UNIX_SOCKET ||
-    process.env.CLAUDE_CODE_SSH_PROXY_URL ||
     process.env.CLAUDE_CODE_SSH_STDIO_PROXY === '1'
   ) {
     return { valid: true }

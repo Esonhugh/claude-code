@@ -42,10 +42,7 @@ function loadOpenAIAuthInfo(apiKey: string): OpenAIAuthInfo {
 }
 
 function isOpenAITunnelEnabled(): boolean {
-  return Boolean(
-    process.env.CLAUDE_CODE_OPENAI_UNIX_SOCKET ||
-      process.env.CLAUDE_CODE_SSH_PROXY_URL,
-  )
+  return Boolean(process.env.CLAUDE_CODE_OPENAI_UNIX_SOCKET)
 }
 
 function normalizeOpenAIBaseURL(baseURL: string): string {
@@ -1201,11 +1198,7 @@ export function createOpenAICompatClient(options: {
     typeof Bun === 'undefined'
       ? ((url, wsOptions) => new WebSocket(url, wsOptions))
       : undefined)
-  const baseURL = process.env.CLAUDE_CODE_SSH_PROXY_URL
-    ? process.env.CLAUDE_CODE_SSH_PROXY_URL.replace(/\/+$/, '')
-    : tunnel
-      ? 'http://localhost'
-      : getBaseURL(auth)
+  const baseURL = tunnel ? 'http://localhost' : getBaseURL(auth)
   const responsesURL = `${baseURL}/responses`
   const headers: Record<string, string> = {}
   new Headers(options.defaultHeaders).forEach((value, name) => {
@@ -1214,12 +1207,7 @@ export function createOpenAICompatClient(options: {
   })
   for (const [name, value] of Object.entries(
     tunnel
-      ? {
-          'Content-Type': 'application/json',
-          ...(process.env.CLAUDE_CODE_SSH_PROXY_TOKEN && {
-            'x-claude-ssh-proxy-token': process.env.CLAUDE_CODE_SSH_PROXY_TOKEN,
-          }),
-        }
+      ? { 'Content-Type': 'application/json' }
       : buildHeaders(auth),
   )) {
     headers[name.toLowerCase()] = value

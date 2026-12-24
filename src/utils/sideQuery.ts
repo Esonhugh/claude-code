@@ -182,7 +182,7 @@ export async function sideQuery(opts: SideQueryOptions): Promise<BetaMessage> {
   // Compute fingerprint for OAuth attribution
   const fingerprint = computeFingerprint(messageText, MACRO.VERSION)
   const attributionHeader = getAttributionHeader(fingerprint, forceAttributionHeader === true &&
-    getAPIProvider() === 'firstParty' && isClaudeAISubscriber() && !process.env.ANTHROPIC_UNIX_SOCKET && !process.env.CLAUDE_CODE_SSH_PROXY_URL)
+    getAPIProvider() === 'firstParty' && isClaudeAISubscriber() && !process.env.ANTHROPIC_UNIX_SOCKET)
 
   // Build system as array to keep attribution header in its own block
   // (prevents server-side parsing from including system content in cc_entrypoint)

@@ -193,11 +193,6 @@ export async function getAnthropicClient({
     600 * 1000,
     parsedStreamIdleTimeout > 0 ? parsedStreamIdleTimeout : 0,
   )
-  if (process.env.CLAUDE_CODE_SSH_PROXY_TOKEN) {
-    defaultHeaders['x-claude-ssh-proxy-token'] =
-      process.env.CLAUDE_CODE_SSH_PROXY_TOKEN
-  }
-
   const ARGS = {
     defaultHeaders,
     maxRetries,
@@ -212,8 +207,7 @@ export async function getAnthropicClient({
   }
   if (getAPIProvider() === 'openai') {
     const openAITunnel = Boolean(
-      process.env.CLAUDE_CODE_OPENAI_UNIX_SOCKET ||
-        process.env.CLAUDE_CODE_SSH_PROXY_URL,
+      process.env.CLAUDE_CODE_OPENAI_UNIX_SOCKET,
     )
     if (!openAITunnel) {
       logForDebugging('[API:auth] OpenAI OAuth token check starting')
@@ -221,7 +215,7 @@ export async function getAnthropicClient({
       logForDebugging('[API:auth] OpenAI OAuth token check complete')
     }
     const openaiKey = openAITunnel
-      ? process.env.CLAUDE_CODE_SSH_PROXY_TOKEN || 'ssh-openai-placeholder'
+      ? 'ssh-openai-placeholder'
       : getOpenAIApiKey()
     if (!openaiKey) {
       throw new Error(
@@ -241,10 +235,7 @@ export async function getAnthropicClient({
     })
   }
   if (getAPIProvider() === 'gemini') {
-    const geminiTunnel = Boolean(
-      process.env.CLAUDE_CODE_GEMINI_UNIX_SOCKET ||
-        process.env.CLAUDE_CODE_SSH_PROXY_URL,
-    )
+    const geminiTunnel = Boolean(process.env.CLAUDE_CODE_GEMINI_UNIX_SOCKET)
     const geminiAuth = geminiTunnel ? null : getGeminiAuthInfo()
     if (!geminiTunnel && !geminiAuth) {
       throw new Error(
@@ -254,9 +245,7 @@ export async function getAnthropicClient({
     }
     logForDebugging('[API:auth] Using Gemini-compatible client')
     return createGeminiCompatClient({
-      apiKey: geminiTunnel
-        ? process.env.CLAUDE_CODE_SSH_PROXY_TOKEN || 'ssh-gemini-placeholder'
-        : geminiAuth!.apiKey,
+      apiKey: geminiTunnel ? 'ssh-gemini-placeholder' : geminiAuth!.apiKey,
       baseUrl: geminiTunnel ? undefined : geminiAuth!.baseUrl,
       maxRetries,
       timeout: ARGS.timeout,

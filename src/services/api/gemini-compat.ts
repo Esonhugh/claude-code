@@ -57,10 +57,7 @@ export function getGeminiApiBaseURL(baseUrlOverride?: string): string {
 }
 
 function isGeminiTunnelEnabled(): boolean {
-  return Boolean(
-    process.env.CLAUDE_CODE_GEMINI_UNIX_SOCKET ||
-      process.env.CLAUDE_CODE_SSH_PROXY_URL,
-  )
+  return Boolean(process.env.CLAUDE_CODE_GEMINI_UNIX_SOCKET)
 }
 
 function buildGeminiHeaders(
@@ -1933,19 +1930,14 @@ export function createGeminiCompatClient(options: {
   sessionKey?: string
 }): Anthropic {
   const tunnel = isGeminiTunnelEnabled()
-  const apiBase = process.env.CLAUDE_CODE_SSH_PROXY_URL
-    ? process.env.CLAUDE_CODE_SSH_PROXY_URL.replace(/\/+$/, '')
-    : tunnel
-      ? 'http://localhost'
-      : getGeminiApiBaseURL(options.baseUrl)
+  const apiBase = tunnel
+    ? 'http://localhost'
+    : getGeminiApiBaseURL(options.baseUrl)
   const fetchImpl = options.fetchOverride ?? globalThis.fetch
   const customHeaders = getCustomHeaders()
   const headers = buildGeminiHeaders(tunnel ? '' : options.apiKey, {
     ...options.defaultHeaders,
     ...customHeaders,
-    ...(tunnel && process.env.CLAUDE_CODE_SSH_PROXY_TOKEN
-      ? { 'x-claude-ssh-proxy-token': process.env.CLAUDE_CODE_SSH_PROXY_TOKEN }
-      : {}),
   })
 
   logForDebugging(`[Gemini Compat] SSE client → ${apiBase} (tunnel=${tunnel})`)
