@@ -5,7 +5,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { brotliDecompressSync } from 'zlib'
 import { rm } from 'fs/promises'
 import { homedir } from 'os'
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path'
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'path'
 import { z } from 'zod/v4'
 import { checkoutNotice } from '../commands/fork/fork.js'
 import { addToHistory, getTimestampedHistory } from '../history.js'
@@ -377,30 +377,48 @@ const inputTerminalBodySchema = lazySchema(() =>
 // Decided by the served type: Bun maps more extensions to these than any list here (.shtml, .xht, .cjs, .ts…).
 const ACTIVE_TYPE = /html|xml|javascript|ecmascript/i
 
-// Bounds open-ended `Range: bytes=<start>-` media probes over the single shared
-// `--stdio` JSONL pipe so Chromium's initial header/moov seek never head-of-line blocks.
-const STDIO_OPEN_RANGE_BYTES = 2 * 1024 * 1024
+const MEDIA_CONTENT_TYPES: Record<string, string> = {
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
+  '.mov': 'video/mp4',
+  '.webm': 'video/webm',
+  '.ogv': 'video/ogg',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
+  '.flac': 'audio/flac',
+  '.ogg': 'audio/ogg',
+  '.oga': 'audio/ogg',
+  '.opus': 'audio/ogg',
+}
 
-function fileResponse(req: Request, path: string, download: boolean, stdio = false): Response {
+function fileContentType(path: string, detectedType: string): string {
+  const mediaType = MEDIA_CONTENT_TYPES[extname(path).toLowerCase()]
+  if (mediaType) return mediaType
+  return ACTIVE_TYPE.test(detectedType)
+    ? 'text/plain; charset=utf-8'
+    : detectedType || 'application/octet-stream'
+}
+
+function fileDisposition(path: string, download: boolean): string {
+  return `${download ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(basename(path))}`
+}
+
+function fileResponse(req: Request, path: string, download: boolean): Response {
   const file = Bun.file(path)
   const size = file.size
   const headOnly = req.method === 'HEAD'
-  const type = ACTIVE_TYPE.test(file.type)
-    ? 'text/plain; charset=utf-8'
-    : file.type || 'application/octet-stream'
+  const type = fileContentType(path, file.type)
   const headers: Record<string, string> = {
     'Content-Type': type,
     'Accept-Ranges': 'bytes',
-    'Content-Disposition': `${download ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(basename(path))}`,
+    'Content-Disposition': fileDisposition(path, download),
   }
   const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.get('range') ?? '')
   if (range && (range[1] || range[2])) {
     const start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]))
-    const rawEnd = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1
-    const end =
-      stdio && !download && range[1] && !range[2]
-        ? Math.min(start + STDIO_OPEN_RANGE_BYTES - 1, rawEnd)
-        : rawEnd
+    const end = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1
     if (start > end || start >= size) {
       return new Response(null, {
         status: 416,
@@ -1011,12 +1029,19 @@ export function startWebServer(
     }
     const file = await sessionFile(id, url.searchParams.get('path') ?? '')
     if (!file) return errorResponse(404, 'File not found')
-    const isStdio = Boolean(config.stdio)
-    if (!pdf) return fileResponse(req, file, url.searchParams.has('download'), isStdio)
-    const converted = await convertToPdf(file)
-    return converted
-      ? fileResponse(req, converted, false, isStdio)
-      : errorResponse(501, 'No converter available for this file')
+    const download = url.searchParams.has('download')
+    const target = pdf ? await convertToPdf(file) : file
+    if (!target) return errorResponse(501, 'No converter available for this file')
+    if (config.stdio && url.searchParams.get('resolve_only') === '1') {
+      const bunFile = Bun.file(target)
+      return Response.json({
+        file: target,
+        contentType: fileContentType(target, bunFile.type),
+        disposition: fileDisposition(target, !pdf && download),
+        size: bunFile.size,
+      })
+    }
+    return fileResponse(req, target, !pdf && download)
   }
 
   /** A 409 asking the page to confirm trust in `directory`, unless it is trusted (or now accepted). */

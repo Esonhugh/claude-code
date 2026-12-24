@@ -542,6 +542,7 @@ export function InputBox({
   targets,
   picked = [],
   onTarget,
+  targetMode = 'mention',
   quote,
   onQuote,
   decorations,
@@ -579,11 +580,13 @@ export function InputBox({
   history?: HistoryScope
   /** Replaces the chat placeholder (a project's coordinator and task boxes). */
   placeholder?: string
-  /** Tasks or agents an `@` can address; the picked ones get the message instead of this chat. */
+  /** Tasks or agents an `@` can reference (default `'mention'`) or address directly (`'forward'`). */
   targets?: MentionTarget[]
-  /** The picked recipients, in the order they were picked. */
+  /** The picked targets, in the order they were picked. */
   picked?: MentionTarget[]
   onTarget?: (picked: MentionTarget[]) => void
+  /** `'mention'` sends to this chat with `@` references; `'forward'` redirects to the picked target. */
+  targetMode?: 'mention' | 'forward'
   /** Text from the conversation this message replies to; sent ahead of the draft as a blockquote. */
   quote?: string
   onQuote?: (quote: string | undefined) => void
@@ -848,7 +851,9 @@ export function InputBox({
   const skillSet = new Set(skills)
   const palette = mentionCount > 0 ? (
     <div className="pop" id={paletteId} role="listbox" aria-label={t('completions')}>
-      {targetMatches.length > 0 && <div className="sec">{t('mentionTargets')}</div>}
+      {targetMatches.length > 0 && (
+        <div className="sec">{t(targetMode === 'forward' ? 'mentionTargets' : 'mentionTaskRefs')}</div>
+      )}
       {targetMatches.map((x, i) => (
         <button
           type="button"
@@ -1020,9 +1025,9 @@ export function InputBox({
           ? t('signInToSend')
           : start
             ? t('startPlaceholder')
-            : picked.length === 1
+            : targetMode === 'forward' && picked.length === 1
               ? t('messageTarget', { name: picked[0]!.name })
-              : picked.length > 1
+              : targetMode === 'forward' && picked.length > 1
                 ? t('messageTargets', { count: String(picked.length) })
                 : (placeholder ?? chatPlaceholder)
       }
@@ -1188,11 +1193,15 @@ export function InputBox({
           {picked.length > 0 && (
             <span className="to-chips">
               {picked.map(x => (
-                <span className="to-chip" key={x.id} title={x.name}>
+                <span
+                  className="to-chip"
+                  key={x.id}
+                  title={targetMode === 'forward' ? x.name : t('mentionTargetTip', { name: x.name })}
+                >
                   <span>@{x.name}</span>
                   <button
                     type="button"
-                    aria-label={t('clearTarget')}
+                    aria-label={targetMode === 'forward' ? t('clearTarget') : t('removeTargetRef', { name: x.name })}
                     onClick={() => onTarget?.(picked.filter(p => p.id !== x.id))}
                   >
                     ×
@@ -1213,8 +1222,19 @@ export function InputBox({
   )
 }
 
-/** A task or agent the composer's `@` can address. */
+/** A task or agent the composer's `@` can reference or address. */
 export type MentionTarget = { id: string; name: string; detail: string; tag: string }
+
+/** Formats picked `@` task/agent chips as inline references for the coordinator or main chat. */
+export function prependTargetMentions(
+  targets: readonly Pick<MentionTarget, 'name'>[],
+  text: string,
+): string {
+  if (!targets.length) return text
+  const prefix = targets.map(x => `@${x.name}`).join(' ')
+  if (!text) return prefix
+  return targets.length === 1 && !text.includes('\n') ? `${prefix} ${text}` : `${prefix}\n${text}`
+}
 
 /** Targets whose name or detail holds the query, name matches first. */
 /** The draft cut where Mods' decorations start and end; overlapping ones: the later wins. */

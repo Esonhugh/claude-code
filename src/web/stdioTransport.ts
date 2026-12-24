@@ -77,12 +77,23 @@ export function serveStdio<D>(
       const headers: HeaderList = []
       res.headers.forEach((value, key) => headers.push([key, value]))
       send({ t: 'res', id: frame.id, status: res.status, headers })
+      const STDIO_BODY_CHUNK_BYTES = 64 * 1024
       const reader = res.body?.getReader()
       while (reader && !abort.signal.aborted) {
         const { done, value } = await reader.read()
         if (done) break
-        if (!send({ t: 'body', id: frame.id, data: Buffer.from(value).toString('base64') })) {
-          await once(io.output, 'drain')
+        const buf = Buffer.from(value.buffer, value.byteOffset, value.byteLength)
+        for (let offset = 0; offset < buf.length && !abort.signal.aborted; offset += STDIO_BODY_CHUNK_BYTES) {
+          const slice =
+            offset === 0 && buf.length <= STDIO_BODY_CHUNK_BYTES
+              ? buf
+              : buf.subarray(offset, offset + STDIO_BODY_CHUNK_BYTES)
+          if (!send({ t: 'body', id: frame.id, data: slice.toString('base64') })) {
+            await once(io.output, 'drain')
+          } else if (offset + STDIO_BODY_CHUNK_BYTES < buf.length) {
+            // Yield so incoming cancel/API/WS frames interleave without waiting for a large file chunk.
+            await new Promise<void>(resolve => setImmediate(resolve))
+          }
         }
       }
       if (abort.signal.aborted) await reader?.cancel()

@@ -85,6 +85,7 @@ describe('MediaView (#1770)', () => {
     )
     expect(videoHtml).toContain('<video')
     expect(videoHtml).toContain('controls=""')
+    expect(videoHtml).toContain('playsInline=""')
     expect(videoHtml).toContain('src="/api/files/s1?path=%2Fw%2Fdemo.mp4"')
 
     const audioHtml = renderToStaticMarkup(
@@ -98,6 +99,11 @@ describe('MediaView (#1770)', () => {
     expect(audioHtml).toContain('<audio')
     expect(audioHtml).toContain('controls=""')
     expect(audioHtml).toContain('song.mp3')
+
+    const { readFileSync } = await import('node:fs')
+    const previewSrc = readFileSync(new URL('./Preview.tsx', import.meta.url), 'utf8')
+    expect(previewSrc).toContain("closest('input, textarea, select, video, audio, [contenteditable=\"true\"]')")
+    expect(previewSrc).toContain('videoWidth === 0 && e.currentTarget.videoHeight === 0')
   })
 })
 

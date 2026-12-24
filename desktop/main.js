@@ -8,6 +8,7 @@ import {
   buildPickDirectoryOptions,
   createExternalNavigationHandler,
   createFailOnce,
+  createLocalFileResponse,
   formatSidecarFailure,
 } from './shell.js'
 import { startSidecar } from './sidecar.js'
@@ -392,9 +393,32 @@ if (!app.requestSingleInstanceLock()) {
         }
       },
     })
-    protocol.handle(SCHEME, request =>
-      new URL(request.url).host === 'app' ? sidecar.fetch(request) : new Response(null, { status: 404 }),
-    )
+    const LOCAL_FILE_ROUTE = /^\/api\/files\/[^/]+(?:\/pdf)?$/
+    protocol.handle(SCHEME, async request => {
+      const url = new URL(request.url)
+      if (url.host !== 'app') return new Response(null, { status: 404 })
+      if (
+        (request.method === 'GET' || request.method === 'HEAD') &&
+        LOCAL_FILE_ROUTE.test(url.pathname) &&
+        url.searchParams.has('path') &&
+        !url.searchParams.has('resolve_only')
+      ) {
+        const resolveUrl = new URL(url.toString())
+        resolveUrl.searchParams.set('resolve_only', '1')
+        const resolvedRes = await sidecar.fetch(
+          new Request(resolveUrl.toString(), {
+            method: 'GET',
+            headers: { origin: APP_ORIGIN },
+          }),
+        )
+        if (!resolvedRes.ok) return resolvedRes
+        const resolved = await resolvedRes.json().catch(() => null)
+        if (resolved && typeof resolved.file === 'string' && resolved.file) {
+          return createLocalFileResponse(request, resolved)
+        }
+      }
+      return sidecar.fetch(request)
+    })
     try {
       await sidecar.ready
       sidecarReady = true

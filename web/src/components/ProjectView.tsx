@@ -496,6 +496,7 @@ function TaskPane({
           targets={targets}
           picked={picked}
           onTarget={onTarget}
+          targetMode="forward"
           quote={quote}
           onQuote={quoteHere}
           tools={{
@@ -583,7 +584,7 @@ export function ProjectView({
   setDraft: (v: string) => void
   files: File[]
   setFiles: (files: File[]) => void
-  onSend: () => void
+  onSend: (mentioned?: MentionTarget[]) => void
   onStop: () => void
   onFocus: () => void
   /** What the coordinator box's next message replies to; `onSend` sends it with the draft. */
@@ -731,7 +732,7 @@ export function ProjectView({
     [],
   )
   const [taskFiles, setTaskFiles] = useState<Record<string, File[]>>({})
-  // Who each task box's next message goes to, picked with `@`: the coordinator or other tasks.
+  // Who each task box's next message goes to, picked with `@`: the coordinator.
   const [taskTo, setTaskTo] = useState<Record<string, MentionTarget[]>>({})
   const [sentTo, setSentTo] = useState<Record<string, SentMessage[]>>({})
   const dropSent = useCallback(
@@ -741,7 +742,7 @@ export function ProjectView({
   )
   const [picks, setPicks] = useState<Record<string, { model?: string; effort?: string }>>({})
   const [taskNotice, setTaskNotice] = useState<string>()
-  // The tasks the coordinator box's next message goes to, picked with `@`.
+  // Tasks referenced with `@` in the coordinator box, sent to the coordinator with the message.
   const [toTasks, setToTasks] = useState<MentionTarget[]>([])
   const [followUntil, setFollowUntil] = useState(0)
   const [menu, setMenu] = useState<TaskMenu | null>(null)
@@ -1036,8 +1037,6 @@ export function ProjectView({
     setKeptWidth(clampWidth(current + (e.key === 'ArrowLeft' ? -24 : 24)))
   }
 
-  const boxRef = useRef({ draft, files })
-  boxRef.current = { draft, files }
   // Messages go out one at a time, in the order typed, even while an earlier one uploads.
   const delivering = useRef<Promise<unknown>>(Promise.resolve())
   const deliver = (task: ProjectTask, text: string, pending: File[], clear: () => void, restore: () => void) => {
@@ -1107,48 +1106,18 @@ export function ProjectView({
       setTaskNotice(err instanceof Error ? err.message : String(err))
     }
   }
-  /** The coordinator and the other messageable tasks, as `@` targets for a task's box. */
-  const targetsFor = (task: ProjectTask): MentionTarget[] => [
+  /** The coordinator as an `@` handoff target inside a worker task's box. */
+  const targetsFor = (_task: ProjectTask): MentionTarget[] => [
     { id: COORDINATOR, name: t('coordinatorName'), detail: t('coordinatorDetail'), tag: t('coordinatorTag') },
-    ...tasks
-      .filter(x => x.id !== task.id && canMessage(x))
-      .map(x => ({ id: x.id, name: x.title, detail: t(`taskState_${x.state}`), tag: t('targetTag') })),
   ]
   const pickedFor = (task: ProjectTask): MentionTarget[] => {
     const live = new Set(targetsFor(task).map(x => x.id))
     return (taskTo[task.id] ?? []).filter(x => live.has(x.id))
   }
-  const targets = tasks.filter(canMessage).map(x => ({ id: x.id, name: x.title, detail: t(`taskState_${x.state}`), tag: t('targetTag') }))
-  // Only picks that are still messageable; a task that ended drops off the row.
-  const picked = toTasks.filter(x => tasks.some(task => task.id === x.id && canMessage(task)))
-  const sendToTargets = async (to: ProjectTask[]) => {
-    const typed = draft.trim()
-    const pending = files
-    const sentTo = toTasks
-    if (!typed && !pending.length) return
-    const text = replyPrompt(quote, typed)
-    setDraft('')
-    setFiles([])
-    setToTasks([])
-    onQuote(undefined)
-    const restore = () => {
-      if (!boxRef.current.draft) setDraft(typed)
-      if (quote) onQuote(quote)
-      if (!boxRef.current.files.length) setFiles(pending)
-      setToTasks(x => (x.length ? x : sentTo))
-    }
-    // The first pick opens now: opening it after the deliveries would land on top of wherever
-    // the user has navigated while a slow send was still in flight.
-    if (to[0]) openTask(to[0].id)
-    // The same message to every pick, in the order picked.
-    for (const task of to) {
-      try {
-        await deliver(task, text, pending, () => {}, restore)
-      } catch (err) {
-        say(err instanceof Error ? err.message : String(err))
-      }
-    }
-  }
+  // Tasks referenced with `@` in the coordinator box are sent to the coordinator to coordinate,
+  // never auto-forwarded directly to workers.
+  const targets = tasks.map(x => ({ id: x.id, name: x.title, detail: t(`taskState_${x.state}`), tag: t('targetTag') }))
+  const picked = toTasks.filter(x => tasks.some(task => task.id === x.id))
 
   const ownApprovals = coordinatorApprovals(tasks, chat.approvals)
   const approval = ownApprovals[0]
@@ -1374,12 +1343,11 @@ export function ProjectView({
             draft={draft}
             setDraft={setDraft}
             onSend={() => {
-              if (picked.length) {
-                void sendToTargets(picked.map(x => tasks.find(task => task.id === x.id)!))
-                return
-              }
+              if (!draft.trim() && !files.length) return
+              const mentioned = picked
+              if (mentioned.length) setToTasks([])
               atBottom.current = true
-              onSend()
+              onSend(mentioned.length ? mentioned : undefined)
             }}
             onStop={onStop}
             onFocus={onFocus}

@@ -63,3 +63,15 @@ describe('task preview ownership', () => {
     expect(taskPreviewReducer(focused, { type: 'activate' })).toBeNull()
   })
 })
+
+describe('coordinator @task mentions', () => {
+  it('routes coordinator @task mentions to the coordinator instead of auto-forwarding to workers', async () => {
+    const projectViewSrc = await Bun.file(new URL('./ProjectView.tsx', import.meta.url)).text()
+    const appSrc = await Bun.file(new URL('../App.tsx', import.meta.url)).text()
+    expect(projectViewSrc).not.toContain('sendToTargets')
+    expect(projectViewSrc).toContain('onSend(mentioned.length ? mentioned : undefined)')
+    expect(projectViewSrc).toContain('targetMode="forward"')
+    expect(appSrc).toContain('prependTargetMentions(mentioned, text)')
+    expect(appSrc).not.toContain('sendToTask(id, x.id')
+  })
+})

@@ -407,13 +407,18 @@ async function run() {
   mkdirSync(rawWorkspaceDir, { recursive: true })
   const workspaceDir = canonPath(rawWorkspaceDir)
   const mp4File = join(workspaceDir, 'demo.mp4')
+  const movFile = join(workspaceDir, 'clip.mov')
   const mp3File = join(workspaceDir, 'song.mp3')
   const svgFile = join(workspaceDir, 'chart.svg')
-  const mp4Bytes = Buffer.alloc(4096, 0)
+  const mp4Size = 3 * 1024 * 1024
+  const mp4Bytes = Buffer.alloc(mp4Size, 0)
   mp4Bytes.writeUInt32BE(24, 0)
   mp4Bytes.write('ftypisom', 4)
+  mp4Bytes.write('SEEKOK', 2_621_440)
   writeFileSync(mp4File, mp4Bytes)
   const realMp4File = canonPath(mp4File)
+  writeFileSync(movFile, mp4Bytes.subarray(0, 4096))
+  const realMovFile = canonPath(movFile)
   writeFileSync(mp3File, Buffer.from('49443303000000000000fffb906400000000', 'hex'))
   writeFileSync(
     svgFile,
@@ -473,11 +478,17 @@ async function run() {
     const sid = uiSession.session_id
     if (!sid) throw new Error(`failed to create workspace session: ${JSON.stringify(uiSession)}`)
 
-    // 1. #1770: First-open media streaming over --stdio has explicit Content-Length on 206 Range and foreground openLocal works on first click.
+    // 1. #1770 & video seek fix: desktop local-file streaming serves uncapped >2 MiB Range requests,
+    // seeks past 2 MiB cleanly, normalizes .mov to video/mp4, and foreground openLocal works on first click.
     const mediaProbe = await page(`(async () => {
-      const r = await fetch('/api/files/' + encodeURIComponent(${JSON.stringify(sid)}) + '?path=' + encodeURIComponent(${JSON.stringify(realMp4File)}), {
-        headers: { Range: 'bytes=0-1023' },
-      })
+      const mp4Url = '/api/files/' + encodeURIComponent(${JSON.stringify(sid)}) + '?path=' + encodeURIComponent(${JSON.stringify(realMp4File)})
+      const movUrl = '/api/files/' + encodeURIComponent(${JSON.stringify(sid)}) + '?path=' + encodeURIComponent(${JSON.stringify(realMovFile)})
+      const r = await fetch(mp4Url, { headers: { Range: 'bytes=0-1023' } })
+      const rOpen = await fetch(mp4Url, { headers: { Range: 'bytes=0-' } })
+      const openBuf = await rOpen.arrayBuffer()
+      const rSeek = await fetch(mp4Url, { headers: { Range: 'bytes=2621440-2621445' } })
+      const seekText = await rSeek.text()
+      const rMov = await fetch(movUrl, { method: 'HEAD' })
       const errOpen = await window.claudeDesktop.openLocal(${JSON.stringify(sid)}, ${JSON.stringify(realMp4File)}, false)
       const errReveal = await window.claudeDesktop.openLocal(${JSON.stringify(sid)}, ${JSON.stringify(realMp4File)}, true)
       return {
@@ -485,6 +496,15 @@ async function run() {
         contentLength: r.headers.get('content-length'),
         contentRange: r.headers.get('content-range'),
         bytes: (await r.arrayBuffer()).byteLength,
+        openStatus: rOpen.status,
+        openLength: rOpen.headers.get('content-length'),
+        openRange: rOpen.headers.get('content-range'),
+        openBytes: openBuf.byteLength,
+        seekStatus: rSeek.status,
+        seekRange: rSeek.headers.get('content-range'),
+        seekText,
+        movStatus: rMov.status,
+        movType: rMov.headers.get('content-type'),
         errOpen,
         errReveal,
       }
@@ -492,8 +512,17 @@ async function run() {
     if (
       mediaProbe.status !== 206 ||
       mediaProbe.contentLength !== '1024' ||
-      mediaProbe.contentRange !== 'bytes 0-1023/4096' ||
+      mediaProbe.contentRange !== `bytes 0-1023/${mp4Size}` ||
       mediaProbe.bytes !== 1024 ||
+      mediaProbe.openStatus !== 206 ||
+      mediaProbe.openLength !== String(mp4Size) ||
+      mediaProbe.openRange !== `bytes 0-${mp4Size - 1}/${mp4Size}` ||
+      mediaProbe.openBytes !== mp4Size ||
+      mediaProbe.seekStatus !== 206 ||
+      mediaProbe.seekRange !== `bytes 2621440-2621445/${mp4Size}` ||
+      mediaProbe.seekText !== 'SEEKOK' ||
+      mediaProbe.movStatus !== 200 ||
+      mediaProbe.movType !== 'video/mp4' ||
       mediaProbe.errOpen !== null ||
       mediaProbe.errReveal !== null ||
       !samePath(openPathCalls[0], realMp4File) ||

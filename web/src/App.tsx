@@ -30,7 +30,16 @@ import {
 import { buildTeam, canChat, isFinished, taskName } from './agents'
 import { AccountCard, ApiKeyDialog, LoginGate, useAccount } from './components/Account'
 import { type AgentsView, agentTasks } from './components/Agents'
-import { AskDock, ChatComposer, chatTools, ContextChip, GoalMenu, type MentionTarget, Pins } from './components/Composer'
+import {
+  AskDock,
+  ChatComposer,
+  chatTools,
+  ContextChip,
+  GoalMenu,
+  type MentionTarget,
+  Pins,
+  prependTargetMentions,
+} from './components/Composer'
 import { Dialog } from './components/Dialog'
 import { AppDialog, type Motion, type Palette, type Theme } from './components/Dialogs'
 import type { ContextUsage } from './components/Settings'
@@ -1552,7 +1561,7 @@ export function App() {
 
   // A chat's messages go out one at a time, in the order typed, even while an earlier one uploads.
   const chatSends = useRef<Promise<void>>(Promise.resolve())
-  const sendInChat = async (now = false) => {
+  const sendInChat = async (now = false, extraTargets?: MentionTarget[]) => {
     const id = state.view
     const text = draft.trim()
     const pending = files
@@ -1564,42 +1573,23 @@ export function App() {
       await sendPrompt(id, text, {})
       return
     }
-    const picked = (agentTargets[id] ?? []).filter(x => chat.tasks[x.id])
+    const localPicked = (agentTargets[id] ?? []).filter(x => chat.tasks[x.id])
+    const mentioned = extraTargets?.length ? extraTargets : localPicked
     const replyTo = text.startsWith('/') ? undefined : quotes[id]
-    const prompt = replyPrompt(replyTo, text)
+    const prompt = replyPrompt(replyTo, prependTargetMentions(mentioned, text))
     setDrafts(d => ({ ...d, [id]: '' }))
     setAttachments(a => ({ ...a, [id]: [] }))
     if (replyTo) setQuotes(({ [id]: _, ...rest }) => rest)
-    if (picked.length) setAgentTargets(x => ({ ...x, [id]: [] }))
+    if (localPicked.length) setAgentTargets(x => ({ ...x, [id]: [] }))
     // A message that could not go out returns to an empty box.
     const restore = () => {
       if (replyTo) setQuotes(q => (q[id] ? q : { ...q, [id]: replyTo }))
-      setDrafts(d => (d[id] ? d : { ...d, [id]: text }))
+      setDrafts(d => (d[id] ? d : { ...d, [id]: extraTargets?.length ? prependTargetMentions(extraTargets, text) : text }))
       setAttachments(a => (a[id]?.length ? a : { ...a, [id]: pending }))
-      if (picked.length) setAgentTargets(x => (x[id]?.length ? x : { ...x, [id]: picked }))
+      if (localPicked.length) setAgentTargets(x => (x[id]?.length ? x : { ...x, [id]: localPicked }))
     }
     const run = chatSends.current.then(async () => {
       if (chat.mode !== 'live' && !(await resume(id))) return restore()
-      if (picked.length) {
-        let mentions: string[]
-        try {
-          mentions = await Promise.all(pending.map(async f => mentionPath((await uploadFile(id, f)).path)))
-        } catch (err) {
-          restore()
-          dispatch({ type: 'chat', id, action: { type: 'local', patch: { notice: err instanceof Error ? err.message : String(err) } } })
-          return
-        }
-        try {
-          // The same message to every picked agent, files uploaded once.
-          const message = [prompt, mentions.join(' ')].filter(Boolean).join('\n\n')
-          for (const x of picked) await sendToTask(id, x.id, message)
-          // The message shows in the agent's own conversation.
-          agentsValue.open(picked[0]!.id)
-        } catch (err) {
-          dispatch({ type: 'chat', id, action: { type: 'local', patch: { notice: err instanceof Error ? err.message : String(err) } } })
-        }
-        return
-      }
       let content: { text: string; images: string[] }
       try {
         content = await prepareContent(id, prompt, pending)
@@ -2305,7 +2295,7 @@ export function App() {
   const chatTasks = chat?.tasks
   const team = useMemo(() => (chatTasks && chatItems ? buildTeam(chatTasks, chatItems) : undefined), [chatTasks, chatItems])
   const currentTeamName = useMemo(() => (team && chatItems ? teamName(chatItems) : undefined), [team, chatItems])
-  const agentMentions: MentionTarget[] = chatAgents.filter(canChat).map(task => ({
+  const agentMentions: MentionTarget[] = chatAgents.map(task => ({
     id: task.id,
     name: team?.members.find(m => m.task.id === task.id)?.name ?? (task.description || taskName(task)),
     detail: task.status,
@@ -2972,7 +2962,7 @@ export function App() {
             setDraft={setDraft}
             files={files}
             setFiles={setFiles}
-            onSend={() => void sendInChat()}
+            onSend={mentioned => void sendInChat(false, mentioned)}
             onStop={() => stop(view)}
             onFocus={() => chat.mode === 'readonly' && void resume(view)}
             quote={quote}

@@ -402,6 +402,8 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
         } else if (coordinator && lastText.includes('DISPATCH_MULTI')) {
           blocks = [agent('MultiA', 'WORKER_MULTI_A run'), agent('MultiB', 'WORKER_MULTI_B run')]
           stop = 'tool_use'
+        } else if (coordinator && lastText.includes('MULTI_NOTE')) {
+          blocks = [{ type: 'text', text: `COORD_SAW_MULTI_MENTION:${lastText.includes('@MultiA') && lastText.includes('@MultiB')}` }]
         } else if (!coordinator && /WORKER_MULTI_[AB]/.test(allText)) {
           const name = allText.includes('WORKER_MULTI_A') ? 'MULTI_A' : 'MULTI_B'
           blocks = [{ type: 'text', text: lastText.includes('MULTI_NOTE') ? `${name}_SAW_NOTE` : `${name}_OUT` }]
@@ -3449,6 +3451,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await cardOf('MultiB').waitFor({ timeout: 60_000 })
 
       // Two @ picks make two chips; a picked target drops out of the menu.
+      // In the coordinator box, @ mentions reference tasks for the coordinator instead of auto-forwarding.
       await chatInput.fill('@MultiA')
       await chat.getByRole('option', { name: /MultiA/ }).first().click()
       await chatInput.fill('@Multi')
@@ -3457,16 +3460,21 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       expect(await chat.locator('.to-chip').count()).toBe(2)
       await chatInput.fill('MULTI_NOTE for both')
       await chatInput.press('Enter')
-      // Both picks got it; the chips are gone.
+      // The message goes to the coordinator with @MultiA @MultiB references; the chips clear and the sidebar stays put.
       expect(await chat.locator('.to-chip').count()).toBe(0)
-      await showing(side.getByText('MULTI_A_SAW_NOTE').waitFor({ timeout: 60_000 }), side)
-      await side.locator('.pv-crumb button').click()
-      await cardOf('MultiB').click()
-      await showing(side.locator('.msg.user', { hasText: 'MULTI_NOTE for both' }).first().waitFor({ timeout: 30_000 }), side)
-      await showing(side.getByText('MULTI_B_SAW_NOTE').waitFor({ timeout: 60_000 }), side)
+      await chat.locator('.msg.user', { hasText: /@MultiA\s+@MultiB[\s\S]*MULTI_NOTE for both/ }).first().waitFor({ timeout: 30_000 })
+      await chat.getByText('COORD_SAW_MULTI_MENTION:true').waitFor({ timeout: 60_000 })
+      expect(await side.locator('.pv-crumb').count()).toBe(0)
 
-      // A task box @s the coordinator: its message goes to the coordinator's chat.
+      // Open MultiB manually: it never received the coordinator's @ mention directly.
+      await cardOf('MultiB').click()
+      await showing(side.getByText('MULTI_B_OUT').waitFor({ timeout: 60_000 }), side)
+      expect(await side.getByText('MULTI_B_SAW_NOTE').count()).toBe(0)
+
+      // A task box @s the coordinator: its message goes to the coordinator's chat (and other workers aren't cross-forward targets).
       const taskInput = side.getByLabel('Message', { exact: true })
+      await taskInput.fill('@Multi')
+      expect(await side.getByRole('option', { name: /MultiA/ }).count()).toBe(0)
       await taskInput.fill('@Coord')
       await side.getByRole('option', { name: /Coordinator/ }).first().click()
       expect(await side.locator('.to-chip').count()).toBe(1)

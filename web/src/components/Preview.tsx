@@ -809,9 +809,15 @@ export function MediaView({
           key={url}
           className="preview-video"
           controls
+          playsInline
           preload="metadata"
           src={url}
           aria-label={name}
+          onLoadedMetadata={e => {
+            if (e.currentTarget.videoWidth === 0 && e.currentTarget.videoHeight === 0) {
+              setFailed(true)
+            }
+          }}
           onError={() => setFailed(true)}
         />
       ) : (
@@ -1590,7 +1596,7 @@ export function Preview({
       if (e.key === 'Escape') onClose()
       if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
       const target = e.target as HTMLElement | null
-      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return
+      if (target?.closest('input, textarea, select, video, audio, [contenteditable="true"]')) return
       const to = e.key === 'ArrowLeft' ? prev : e.key === 'ArrowRight' ? next : undefined
       if (to && onOpen) {
         e.preventDefault()

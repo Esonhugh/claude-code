@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import * as react from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { translate } from '../i18n'
-import { AskDock, buildAskQuestionPayload, contextWindowChoices, decoratedRuns, effectiveEffort, effortChoices, filterWebModels, formatWindow, InputBox, isValidCustomModel, matchApps, matchTargets, ModeButton, modelButtonLabel, ModelMenu, pinText, PlusMenu, resolveQuestionAnswer, shownModels } from './Composer'
+import { AskDock, buildAskQuestionPayload, contextWindowChoices, decoratedRuns, effectiveEffort, effortChoices, filterWebModels, formatWindow, InputBox, isValidCustomModel, matchApps, matchTargets, ModeButton, modelButtonLabel, ModelMenu, pinText, PlusMenu, prependTargetMentions, resolveQuestionAnswer, shownModels } from './Composer'
 import { nextMode, offeredModes, type T } from './ui'
 
 ;(globalThis as { React?: unknown }).React ??= react
@@ -124,6 +124,67 @@ describe('matchTargets', () => {
     expect(matchTargets(tasks, '').map(x => x.id)).toEqual(['a', 'b', 'c'])
     expect(matchTargets(tasks, 'safari').map(x => x.id)).toEqual(['a', 'b'])
     expect(matchTargets(tasks, 'zzz')).toEqual([])
+  })
+})
+
+describe('prependTargetMentions and InputBox targetMode', () => {
+  const targets = [
+    { id: 't1', name: 'Refactor API gateway', detail: 'Running', tag: 'task' },
+    { id: 't2', name: 'Run integration tests', detail: 'Done', tag: 'task' },
+  ]
+
+  it('formats inline @task references for the coordinator without losing text', () => {
+    expect(prependTargetMentions([], 'hello')).toBe('hello')
+    expect(prependTargetMentions([targets[0]!], 'check status')).toBe('@Refactor API gateway check status')
+    expect(prependTargetMentions([targets[0]!], 'line 1\nline 2')).toBe('@Refactor API gateway\nline 1\nline 2')
+    expect(prependTargetMentions(targets, 'summarize both')).toBe(
+      '@Refactor API gateway @Run integration tests\nsummarize both',
+    )
+    expect(prependTargetMentions([targets[0]!], '')).toBe('@Refactor API gateway')
+  })
+
+  it('keeps coordinator placeholder and reference tooltips in mention mode vs forwarding copy in forward mode', () => {
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'window')
+    try {
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        value: { matchMedia: () => ({ matches: false }) },
+      })
+      const baseProps = {
+        t,
+        busy: false,
+        draft: '',
+        setDraft: () => {},
+        onSend: () => {},
+        onStop: () => {},
+        files: [] as File[],
+        setFiles: () => {},
+        placeholder: 'Tell the coordinator what to do',
+        targets,
+        picked: [targets[0]!],
+        onTarget: () => {},
+      }
+      const mentionHtml = renderToStaticMarkup(react.createElement(InputBox, baseProps))
+      expect(mentionHtml).toContain('placeholder="Tell the coordinator what to do"')
+      expect(mentionHtml).toContain('title="Reference @Refactor API gateway (sent to coordinator)"')
+      expect(mentionHtml).toContain('aria-label="Remove @Refactor API gateway reference"')
+
+      const mentionZhHtml = renderToStaticMarkup(
+        react.createElement(InputBox, { ...baseProps, t: tZh, placeholder: '告诉协调者要做什么' }),
+      )
+      expect(mentionZhHtml).toContain('placeholder="告诉协调者要做什么"')
+      expect(mentionZhHtml).toContain('title="引用 @Refactor API gateway（发给协调者协调）"')
+
+      const forwardHtml = renderToStaticMarkup(
+        react.createElement(InputBox, { ...baseProps, targetMode: 'forward' }),
+      )
+      expect(forwardHtml).toContain('placeholder="Message Refactor API gateway"')
+      expect(forwardHtml).toContain('title="Refactor API gateway"')
+      expect(forwardHtml).toContain('aria-label="Send to this chat instead"')
+    } finally {
+      if (original) Object.defineProperty(globalThis, 'window', original)
+      else Reflect.deleteProperty(globalThis, 'window')
+    }
   })
 })
 

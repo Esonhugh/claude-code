@@ -2381,7 +2381,7 @@ describe('branch and background fork endpoint', () => {
     }
   })
 
-  it('includes Content-Length on 200/206 stdio media streams, chunks open-ended Ranges, and supports resolve_only open (#1770)', async () => {
+  it('includes Content-Length on 200/206 stdio media streams without 2 MiB truncation, normalizes media MIME, and supports resolve_only (#1770)', async () => {
     const c = stdioClient({ projectsDb: ':memory:' })
     const created = await c.request('POST', '/api/sessions', {
       headers: [['origin', c.origin]],
@@ -2391,7 +2391,7 @@ describe('branch and background fork endpoint', () => {
     const { session_id: sid } = JSON.parse(created.body) as { session_id: string }
 
     const mediaPath = join(c.r.workspace, 'clip.mp4')
-    // 3 MiB payload to verify 2 MiB open-ended Range chunking over stdio
+    // 3 MiB payload to verify open-ended Range is NOT truncated at 2 MiB
     const totalSize = 3 * 1024 * 1024
     const payload = Buffer.alloc(totalSize, 0x61)
     payload.write('ftypisom', 4)
@@ -2404,15 +2404,16 @@ describe('branch and background fork endpoint', () => {
     expect(new Map(headRes.headers).get('content-length')).toBe(String(totalSize))
     expect(headRes.body.length).toBe(0)
 
-    // 2. Open-ended Range `bytes=0-` over stdio returns a bounded 2 MiB 206 chunk with exact Content-Length
+    // 2. Open-ended Range `bytes=0-` over stdio returns full uncapped 206 range with exact Content-Length
+    //    so Electron's protocol.handle never treats a 2 MiB cutoff as premature EOF during seeking
     const openRange = await c.request('GET', `/api/files/${sid}?path=${encodeURIComponent(mediaPath)}`, {
       headers: [['range', 'bytes=0-']],
     })
     expect(openRange.status).toBe(206)
     const openHeaders = new Map(openRange.headers)
-    expect(openHeaders.get('content-length')).toBe(String(2 * 1024 * 1024))
-    expect(openHeaders.get('content-range')).toBe(`bytes 0-${2 * 1024 * 1024 - 1}/${totalSize}`)
-    expect(Buffer.byteLength(openRange.body)).toBe(2 * 1024 * 1024)
+    expect(openHeaders.get('content-length')).toBe(String(totalSize))
+    expect(openHeaders.get('content-range')).toBe(`bytes 0-${totalSize - 1}/${totalSize}`)
+    expect(Buffer.byteLength(openRange.body)).toBe(totalSize)
 
     // 3. Tail seek Range `bytes=<tail>-` reads the moov atom cleanly with exact Content-Length
     const tailStart = totalSize - 8
@@ -2424,6 +2425,29 @@ describe('branch and background fork endpoint', () => {
     expect(tailHeaders.get('content-length')).toBe('8')
     expect(tailHeaders.get('content-range')).toBe(`bytes ${tailStart}-${totalSize - 1}/${totalSize}`)
     expect(tailRange.body).toBe('moovTAIL')
+
+    // 3b. Desktop main-process file resolve_only returns authorized path and normalized Chromium MIME types
+    const movPath = join(c.r.workspace, 'recording.mov')
+    writeFileSync(movPath, Buffer.from('00000018ftypqt  '))
+    const aacPath = join(c.r.workspace, 'voice.aac')
+    writeFileSync(aacPath, Buffer.from('aac-bytes'))
+    const flacPath = join(c.r.workspace, 'lossless.flac')
+    writeFileSync(flacPath, Buffer.from('fLaC'))
+
+    const resolvedMov = await c.request(
+      'GET',
+      `/api/files/${sid}?path=${encodeURIComponent(movPath)}&resolve_only=1`,
+    )
+    expect(resolvedMov.status).toBe(200)
+    expect(JSON.parse(resolvedMov.body)).toMatchObject({
+      file: movPath,
+      contentType: 'video/mp4',
+      size: 16,
+    })
+    const aacHead = await c.request('HEAD', `/api/files/${sid}?path=${encodeURIComponent(aacPath)}`)
+    expect(new Map(aacHead.headers).get('content-type')).toBe('audio/aac')
+    const flacHead = await c.request('HEAD', `/api/files/${sid}?path=${encodeURIComponent(flacPath)}`)
+    expect(new Map(flacHead.headers).get('content-type')).toBe('audio/flac')
 
     // 4. Desktop main-process resolve_only open validates path allowlist and returns resolved target
     const resolvedOpen = await c.request('POST', `/api/sessions/${sid}/open`, {
@@ -2437,13 +2461,18 @@ describe('branch and background fork endpoint', () => {
       reveal: true,
     })
 
-    // Credential files remain blocked under resolve_only
+    // Credential files remain blocked under both resolve_only endpoints
     writeFileSync(join(c.r.workspace, '.env'), 'SECRET=1')
     const deniedEnv = await c.request('POST', `/api/sessions/${sid}/open`, {
       headers: [['origin', c.origin]],
       body: JSON.stringify({ path: join(c.r.workspace, '.env'), resolve_only: true }),
     })
     expect(deniedEnv.status).toBe(404)
+    const deniedFileResolve = await c.request(
+      'GET',
+      `/api/files/${sid}?path=${encodeURIComponent(join(c.r.workspace, '.env'))}&resolve_only=1`,
+    )
+    expect(deniedFileResolve.status).toBe(404)
 
     // 5. Cold project session (before any coordinator turn/transcript exists) serves media on the very first open (#1770)
     const projRes = await c.request('POST', '/api/projects', {
