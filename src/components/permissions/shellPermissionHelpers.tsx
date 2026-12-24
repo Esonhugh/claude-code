@@ -1,8 +1,22 @@
 import React, { type ReactNode } from 'react'
 import { getOriginalCwd } from '../../bootstrap/state.js'
-import { Text } from '../../ink.js'
+import { Box, Text } from '../../ink.js'
+import {
+  type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
+  logEvent,
+} from '../../services/analytics/index.js'
+import { sanitizeToolNameForAnalytics } from '../../services/analytics/metadata.js'
 import type { PermissionUpdate } from '../../utils/permissions/PermissionUpdateSchema.js'
+import { shouldShowAlwaysAllowOptions } from '../../utils/permissions/permissionsLoader.js'
 import { permissionRuleExtractPrefix } from '../../utils/permissions/shellRuleMatching.js'
+import {
+  type OptionWithDescription,
+  Select,
+} from '../CustomSelect/select.js'
+import { PermissionDecisionDebugInfo } from './PermissionDecisionDebugInfo.js'
+import type { ToolUseConfirm } from './PermissionRequest.js'
+import { PermissionRuleExplanation } from './PermissionRuleExplanation.js'
+import { logUnaryPermissionEvent } from './utils.js'
 
 function commandListDisplay(commands: string[]): ReactNode {
   switch (commands.length) {
@@ -202,4 +216,314 @@ export function generateShellSuggestionsLabel(
   }
 
   return null
+}
+
+export type CommonShellToolUseOption =
+  | 'yes'
+  | 'yes-apply-suggestions'
+  | 'yes-prefix-edited'
+  | 'no'
+
+/**
+ * Shared option builder for Bash and PowerShell permission dialogs.
+ */
+export function buildShellToolUseOptions<T extends string = CommonShellToolUseOption>({
+  shellToolName,
+  prefixPlaceholder,
+  commandTransform,
+  suggestions = [],
+  onRejectFeedbackChange,
+  onAcceptFeedbackChange,
+  yesInputMode = false,
+  noInputMode = false,
+  editablePrefix,
+  onEditablePrefixChange,
+  extraAlwaysAllowOptions,
+  extraOptionsBeforeNo,
+}: {
+  shellToolName: string
+  prefixPlaceholder: string
+  commandTransform?: (command: string) => string
+  suggestions?: PermissionUpdate[]
+  onRejectFeedbackChange: (value: string) => void
+  onAcceptFeedbackChange: (value: string) => void
+  yesInputMode?: boolean
+  noInputMode?: boolean
+  editablePrefix?: string
+  onEditablePrefixChange?: (value: string) => void
+  extraAlwaysAllowOptions?: (editablePrefixShown: boolean) => OptionWithDescription<T>[]
+  extraOptionsBeforeNo?: OptionWithDescription<T>[]
+}): OptionWithDescription<T>[] {
+  const options: OptionWithDescription<T>[] = []
+
+  if (yesInputMode) {
+    options.push({
+      type: 'input',
+      label: 'Yes',
+      value: 'yes' as T,
+      placeholder: 'and tell Claude what to do next',
+      onChange: onAcceptFeedbackChange,
+      allowEmptySubmitToCancel: true,
+    })
+  } else {
+    options.push({
+      label: 'Yes',
+      value: 'yes' as T,
+    })
+  }
+
+  // Only show "always allow" options when not restricted by allowManagedPermissionRulesOnly
+  if (shouldShowAlwaysAllowOptions()) {
+    const hasNonShellSuggestions = suggestions.some(
+      s =>
+        s.type === 'addDirectories' ||
+        (s.type === 'addRules' &&
+          s.rules?.some(r => r.toolName !== shellToolName)),
+    )
+    let editablePrefixShown = false
+    if (
+      editablePrefix !== undefined &&
+      onEditablePrefixChange &&
+      !hasNonShellSuggestions &&
+      suggestions.length > 0
+    ) {
+      editablePrefixShown = true
+      options.push({
+        type: 'input',
+        label: 'Yes, and don\u2019t ask again for',
+        value: 'yes-prefix-edited' as T,
+        placeholder: prefixPlaceholder,
+        initialValue: editablePrefix,
+        onChange: onEditablePrefixChange,
+        allowEmptySubmitToCancel: true,
+        showLabelWithValue: true,
+        labelValueSeparator: ': ',
+        resetCursorOnUpdate: true,
+      })
+    } else if (suggestions.length > 0) {
+      const label = generateShellSuggestionsLabel(
+        suggestions,
+        shellToolName,
+        commandTransform,
+      )
+      if (label) {
+        options.push({
+          label,
+          value: 'yes-apply-suggestions' as T,
+        })
+      }
+    }
+
+    if (extraAlwaysAllowOptions) {
+      options.push(...extraAlwaysAllowOptions(editablePrefixShown))
+    }
+  }
+
+  if (extraOptionsBeforeNo) {
+    options.push(...extraOptionsBeforeNo)
+  }
+
+  if (noInputMode) {
+    options.push({
+      type: 'input',
+      label: 'No',
+      value: 'no' as T,
+      placeholder: 'and tell Claude what to do differently',
+      onChange: onRejectFeedbackChange,
+      allowEmptySubmitToCancel: true,
+    })
+  } else {
+    options.push({
+      label: 'No',
+      value: 'no' as T,
+    })
+  }
+
+  return options
+}
+
+/**
+ * Handles the common shell permission selection actions (yes, yes-prefix-edited,
+ * yes-apply-suggestions, no) shared by Bash and PowerShell permission dialogs.
+ * Returns true if the selection was handled.
+ */
+export function handleCommonShellPermissionSelect({
+  value,
+  toolName,
+  toolUseConfirm,
+  editablePrefix,
+  acceptFeedback,
+  rejectFeedback,
+  yesFeedbackModeEntered,
+  noFeedbackModeEntered,
+  handleReject,
+  onDone,
+}: {
+  value: string
+  toolName: string
+  toolUseConfirm: ToolUseConfirm
+  editablePrefix: string | undefined
+  acceptFeedback: string
+  rejectFeedback: string
+  yesFeedbackModeEntered: boolean
+  noFeedbackModeEntered: boolean
+  handleReject: (feedback?: string) => void
+  onDone: () => void
+}): boolean {
+  const toolNameForAnalytics = sanitizeToolNameForAnalytics(
+    toolUseConfirm.tool.name,
+  ) as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS
+
+  switch (value) {
+    case 'yes-prefix-edited': {
+      const trimmedPrefix = (editablePrefix ?? '').trim()
+      logUnaryPermissionEvent('tool_use_single', toolUseConfirm, 'accept')
+      if (!trimmedPrefix) {
+        toolUseConfirm.onAllow(toolUseConfirm.input, [])
+      } else {
+        const prefixUpdates: PermissionUpdate[] = [
+          {
+            type: 'addRules',
+            rules: [{ toolName, ruleContent: trimmedPrefix }],
+            behavior: 'allow',
+            destination: 'localSettings',
+          },
+        ]
+        toolUseConfirm.onAllow(toolUseConfirm.input, prefixUpdates)
+      }
+      onDone()
+      return true
+    }
+    case 'yes': {
+      const trimmedFeedback = acceptFeedback.trim()
+      logUnaryPermissionEvent('tool_use_single', toolUseConfirm, 'accept')
+      logEvent('tengu_accept_submitted', {
+        toolName: toolNameForAnalytics,
+        isMcp: toolUseConfirm.tool.isMcp ?? false,
+        has_instructions: !!trimmedFeedback,
+        instructions_length: trimmedFeedback.length,
+        entered_feedback_mode: yesFeedbackModeEntered,
+      })
+      toolUseConfirm.onAllow(
+        toolUseConfirm.input,
+        [],
+        trimmedFeedback || undefined,
+      )
+      onDone()
+      return true
+    }
+    case 'yes-apply-suggestions': {
+      logUnaryPermissionEvent('tool_use_single', toolUseConfirm, 'accept')
+      const permissionUpdates =
+        'suggestions' in toolUseConfirm.permissionResult
+          ? shellSuggestionUpdates(
+              toolUseConfirm.permissionResult.suggestions || [],
+            )
+          : []
+      toolUseConfirm.onAllow(toolUseConfirm.input, permissionUpdates)
+      onDone()
+      return true
+    }
+    case 'no': {
+      const trimmedFeedback = rejectFeedback.trim()
+      logEvent('tengu_reject_submitted', {
+        toolName: toolNameForAnalytics,
+        isMcp: toolUseConfirm.tool.isMcp ?? false,
+        has_instructions: !!trimmedFeedback,
+        instructions_length: trimmedFeedback.length,
+        entered_feedback_mode: noFeedbackModeEntered,
+      })
+      handleReject(trimmedFeedback || undefined)
+      return true
+    }
+    default:
+      return false
+  }
+}
+
+export function ShellPermissionBody<T extends string>({
+  showPermissionDebug,
+  toolName,
+  toolUseConfirm,
+  debugEnabled,
+  destructiveWarning,
+  options,
+  isDisabled = false,
+  focusedOption,
+  yesInputMode,
+  noInputMode,
+  onSelect,
+  onCancel,
+  onFocus,
+  onInputModeToggle,
+}: {
+  showPermissionDebug: boolean
+  toolName: string
+  toolUseConfirm: ToolUseConfirm
+  debugEnabled: boolean
+  destructiveWarning: string | null
+  options: OptionWithDescription<T>[]
+  isDisabled?: boolean
+  focusedOption: string
+  yesInputMode: boolean
+  noInputMode: boolean
+  onSelect: (value: T) => void
+  onCancel: () => void
+  onFocus: (value: string) => void
+  onInputModeToggle: (value: string) => void
+}): ReactNode {
+  if (showPermissionDebug) {
+    return (
+      <>
+        <PermissionDecisionDebugInfo
+          permissionResult={toolUseConfirm.permissionResult}
+          toolName={toolName}
+        />
+        {debugEnabled && (
+          <Box justifyContent="flex-end" marginTop={1}>
+            <Text dimColor>Ctrl-D to hide debug info</Text>
+          </Box>
+        )}
+      </>
+    )
+  }
+
+  return (
+    <>
+      <Box flexDirection="column">
+        <PermissionRuleExplanation
+          permissionResult={toolUseConfirm.permissionResult}
+          toolType="command"
+        />
+        {destructiveWarning && (
+          <Box marginBottom={1}>
+            <Text color="warning" dimColor={isDisabled}>
+              {destructiveWarning}
+            </Text>
+          </Box>
+        )}
+        <Text dimColor={isDisabled}>Do you want to proceed?</Text>
+        <Select
+          options={
+            isDisabled ? options.map(o => ({ ...o, disabled: true })) : options
+          }
+          isDisabled={isDisabled}
+          inlineDescriptions
+          onChange={onSelect}
+          onCancel={onCancel}
+          onFocus={onFocus}
+          onInputModeToggle={onInputModeToggle}
+        />
+      </Box>
+      <Box justifyContent="space-between" marginTop={1}>
+        <Text dimColor>
+          Esc to cancel
+          {((focusedOption === 'yes' && !yesInputMode) ||
+            (focusedOption === 'no' && !noInputMode)) &&
+            ' · Tab to amend'}
+        </Text>
+        {debugEnabled && <Text dimColor>Ctrl+d to show debug info</Text>}
+      </Box>
+    </>
+  )
 }

@@ -6,7 +6,6 @@ import { diagnosticTracker } from '../../services/diagnosticTracking.js'
 import { clearDeliveredDiagnosticsForFile } from '../../services/lsp/LSPDiagnosticRegistry.js'
 import { getLspServerManager } from '../../services/lsp/manager.js'
 import { notifyVscodeFileUpdated } from '../../services/mcp/vscodeSdkMcp.js'
-import { checkTeamMemSecrets } from '../../services/teamMemorySync/teamMemSecretGuard.js'
 import type { ToolUseContext } from '../../Tool.js'
 import { buildTool, type ToolDef } from '../../Tool.js'
 import { logForDebugging } from '../../utils/debug.js'
@@ -218,8 +217,6 @@ export const ApplyPatchTool = buildTool({
     for (const file of plan.planned) {
       if (file.updated === null) continue
       const target = file.absoluteMovePath ?? file.absolutePath
-      const secretError = checkTeamMemSecrets(target, file.updated)
-      if (secretError) return { result: false, message: secretError, errorCode: 3 }
       const settingsError = validateInputForSettingsFileEdit(target, file.original, () => file.updated!)
       if (settingsError) return settingsError
     }

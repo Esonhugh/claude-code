@@ -1154,16 +1154,6 @@ export const SettingsSchema = lazySchema(() =>
         .enum(['latest', 'stable'])
         .optional()
         .describe('Release channel for auto-updates (latest or stable)'),
-      ...(feature('LODESTONE')
-        ? {
-            disableDeepLinkRegistration: z
-              .enum(['disable'])
-              .optional()
-              .describe(
-                'Prevent claude-cli:// protocol handler registration with the OS',
-              ),
-          }
-        : {}),
       minimumVersion: z
         .string()
         .optional()
@@ -1212,14 +1202,6 @@ export const SettingsSchema = lazySchema(() =>
                   'Set to -1 for indefinite sleep (waits for user input). ' +
                   'Useful for limiting idle time in remote/managed environments.',
               ),
-          }
-        : {}),
-      ...(feature('VOICE_MODE')
-        ? {
-            voiceEnabled: z
-              .boolean()
-              .optional()
-              .describe('Enable voice mode (hold-to-talk dictation)'),
           }
         : {}),
       ...(feature('KAIROS')

@@ -46,15 +46,6 @@ export async function dispatchFastPath(
     return true
   }
 
-  if (feature('CHICAGO_MCP') && args[0] === '--computer-use-mcp') {
-    profileCheckpoint('cli_computer_use_mcp_path')
-    const { runComputerUseMcpServer } = await import(
-      '../utils/computerUse/mcpServer.js'
-    )
-    await runComputerUseMcpServer()
-    return true
-  }
-
   if (
     feature('BRIDGE_MODE') &&
     (args[0] === 'remote-control' ||

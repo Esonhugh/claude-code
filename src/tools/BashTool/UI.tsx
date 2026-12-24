@@ -73,6 +73,31 @@ export function BackgroundHint({
   )
 }
 
+export function formatShellCommandForDisplay(
+  command: string,
+  verbose: boolean,
+): React.ReactNode {
+  if (!verbose) {
+    const lines = command.split('\n')
+    const needsLineTruncation = lines.length > MAX_COMMAND_DISPLAY_LINES
+    const needsCharTruncation = command.length > MAX_COMMAND_DISPLAY_CHARS
+
+    if (needsLineTruncation || needsCharTruncation) {
+      let truncated = needsLineTruncation
+        ? lines.slice(0, MAX_COMMAND_DISPLAY_LINES).join('\n')
+        : command
+
+      if (truncated.length > MAX_COMMAND_DISPLAY_CHARS) {
+        truncated = truncated.slice(0, MAX_COMMAND_DISPLAY_CHARS)
+      }
+
+      return <Text>{truncated.trim()}…</Text>
+    }
+  }
+
+  return command
+}
+
 export function renderToolUseMessage(
   input: Partial<BashToolInput>,
   { verbose, theme: _theme }: { verbose: boolean; theme: ResolvedTheme },
@@ -88,48 +113,32 @@ export function renderToolUseMessage(
     return verbose ? sedInfo.filePath : getDisplayPath(sedInfo.filePath)
   }
 
-  if (!verbose) {
-    const lines = command.split('\n')
-
-    if (isFullscreenEnvEnabled()) {
-      const label = extractBashCommentLabel(command)
-      if (label) {
-        return label.length > MAX_COMMAND_DISPLAY_CHARS
-          ? label.slice(0, MAX_COMMAND_DISPLAY_CHARS) + '…'
-          : label
-      }
-    }
-
-    const needsLineTruncation = lines.length > MAX_COMMAND_DISPLAY_LINES
-    const needsCharTruncation = command.length > MAX_COMMAND_DISPLAY_CHARS
-
-    if (needsLineTruncation || needsCharTruncation) {
-      let truncated = command
-
-      // First truncate by lines if needed
-      if (needsLineTruncation) {
-        truncated = lines.slice(0, MAX_COMMAND_DISPLAY_LINES).join('\n')
-      }
-
-      // Then truncate by chars if still too long
-      if (truncated.length > MAX_COMMAND_DISPLAY_CHARS) {
-        truncated = truncated.slice(0, MAX_COMMAND_DISPLAY_CHARS)
-      }
-
-      return <Text>{truncated.trim()}…</Text>
+  if (!verbose && isFullscreenEnvEnabled()) {
+    const label = extractBashCommentLabel(command)
+    if (label) {
+      return label.length > MAX_COMMAND_DISPLAY_CHARS
+        ? label.slice(0, MAX_COMMAND_DISPLAY_CHARS) + '…'
+        : label
     }
   }
 
-  return command
+  return formatShellCommandForDisplay(command, verbose)
+}
+
+type ShellProgressData = {
+  fullOutput: string
+  output: string
+  elapsedTimeSeconds?: number
+  totalLines?: number
+  totalBytes?: number
+  timeoutMs?: number
+  taskId?: string
 }
 
 export function renderToolUseProgressMessage(
-  progressMessagesForMessage: ProgressMessage<BashProgress>[],
+  progressMessagesForMessage: ProgressMessage<any>[],
   {
     verbose,
-    tools: _tools,
-    terminalSize: _terminalSize,
-    inProgressToolCallCount: _inProgressToolCallCount,
   }: {
     tools: Tool[]
     verbose: boolean
@@ -147,7 +156,7 @@ export function renderToolUseProgressMessage(
     )
   }
 
-  const data = lastProgress.data
+  const data = lastProgress.data as ShellProgressData
 
   return (
     <ShellProgressMessage
@@ -176,9 +185,6 @@ export function renderToolResultMessage(
   progressMessagesForMessage: ProgressMessage<BashProgress>[],
   {
     verbose,
-    theme: _theme,
-    tools: _tools,
-    style: _style,
   }: {
     verbose: boolean
     theme: ResolvedTheme
@@ -186,8 +192,7 @@ export function renderToolResultMessage(
     style?: 'condensed'
   },
 ): React.ReactNode {
-  const lastProgress = progressMessagesForMessage.at(-1)
-  const timeoutMs = lastProgress?.data?.timeoutMs
+  const timeoutMs = progressMessagesForMessage.at(-1)?.data?.timeoutMs
   return (
     <BashToolResultMessage
       content={content}
@@ -201,11 +206,9 @@ export function renderToolUseErrorMessage(
   result: ToolResultBlockParam['content'],
   {
     verbose,
-    progressMessagesForMessage: _progressMessagesForMessage,
-    tools: _tools,
   }: {
     verbose: boolean
-    progressMessagesForMessage: ProgressMessage<BashProgress>[]
+    progressMessagesForMessage: ProgressMessage<any>[]
     tools: Tool[]
   },
 ): React.ReactNode {

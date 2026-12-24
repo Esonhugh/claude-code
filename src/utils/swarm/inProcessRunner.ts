@@ -104,7 +104,13 @@ import {
   joinSystemPrompt,
   type SystemPrompt,
 } from '../systemPromptType.js'
-import { claimTask, listTasks, type Task, updateTask } from '../tasks.js'
+import {
+  claimTask,
+  findAvailableTask,
+  formatTaskAsPrompt,
+  listTasks,
+  updateTask,
+} from '../tasks.js'
 import type { TeammateContext } from '../teammateContext.js'
 import { runWithTeammateContext } from '../teammateContext.js'
 import { withoutCodeModeTools } from '../../tools/REPLTool/codeModeGate.js'
@@ -672,35 +678,6 @@ async function sendIdleNotification(
     agentColor,
     teamName,
   )
-}
-
-/**
- * Find an available task from the team's task list.
- * A task is available if it's pending, has no owner, and is not blocked.
- */
-function findAvailableTask(tasks: Task[]): Task | undefined {
-  const unresolvedTaskIds = new Set(
-    tasks.filter(t => t.status !== 'completed').map(t => t.id),
-  )
-
-  return tasks.find(task => {
-    if (task.status !== 'pending') return false
-    if (task.owner) return false
-    return task.blockedBy.every(id => !unresolvedTaskIds.has(id))
-  })
-}
-
-/**
- * Format a task as a prompt for the teammate to work on.
- */
-function formatTaskAsPrompt(task: Task): string {
-  let prompt = `Complete all open tasks. Start with task #${task.id}: \n\n ${task.subject}`
-
-  if (task.description) {
-    prompt += `\n\n${task.description}`
-  }
-
-  return prompt
 }
 
 /**

@@ -346,310 +346,13 @@ export function Select<T>({
     highlightedText: () => ({ bold: true }),
   }
 
-  if (layout === 'expanded') {
-    const maxIndexWidth = state.options.length.toString().length
+  const maxIndexWidth =
+    layout === 'expanded'
+      ? state.options.length.toString().length
+      : hideIndexes
+        ? 0
+        : state.options.length.toString().length
 
-    return (
-      <Box {...styles.container()}>
-        {state.visibleOptions.map((option, index) => {
-          const isFirstVisibleOption = option.index === state.visibleFromIndex
-          const isLastVisibleOption = option.index === state.visibleToIndex - 1
-          const areMoreOptionsBelow = state.visibleToIndex < options.length
-          const areMoreOptionsAbove = state.visibleFromIndex > 0
-
-          const i = state.visibleFromIndex + index + 1
-
-          const isFocused = !isDisabled && state.focusedValue === option.value
-          const isSelected = state.value === option.value
-
-          // Handle input type options
-          if (option.type === 'input') {
-            const inputValue = inputValues.has(option.value)
-              ? inputValues.get(option.value)!
-              : option.initialValue || ''
-
-            return (
-              <SelectInputOption
-                key={String(option.value)}
-                option={option}
-                isFocused={isFocused}
-                isSelected={isSelected}
-                shouldShowDownArrow={areMoreOptionsBelow && isLastVisibleOption}
-                shouldShowUpArrow={areMoreOptionsAbove && isFirstVisibleOption}
-                maxIndexWidth={maxIndexWidth}
-                index={i}
-                inputValue={inputValue}
-                onInputChange={value => {
-                  setInputValues(prev => {
-                    const next = new Map(prev)
-                    next.set(option.value, value)
-                    return next
-                  })
-                }}
-                onSubmit={(value: string) => {
-                  const hasImageAttachments =
-                    pastedContents &&
-                    Object.values(pastedContents).some(c => c.type === 'image')
-                  if (
-                    value.trim() ||
-                    hasImageAttachments ||
-                    option.allowEmptySubmitToCancel
-                  ) {
-                    onChange?.(option.value)
-                  } else {
-                    onCancel?.()
-                  }
-                }}
-                onExit={onCancel}
-                layout="expanded"
-                showLabel={inlineDescriptions}
-                onOpenEditor={onOpenEditor}
-                resetCursorOnUpdate={option.resetCursorOnUpdate}
-                onImagePaste={onImagePaste}
-                pastedContents={pastedContents}
-                onRemoveImage={onRemoveImage}
-                imagesSelected={imagesSelected}
-                selectedImageIndex={selectedImageIndex}
-                onImagesSelectedChange={setImagesSelected}
-                onSelectedImageIndexChange={setSelectedImageIndex}
-              />
-            )
-          }
-
-          // Handle text type options
-          let label: ReactNode = option.label
-
-          // Only apply highlight when label is a string
-          if (
-            typeof option.label === 'string' &&
-            highlightText &&
-            option.label.includes(highlightText)
-          ) {
-            const labelText = option.label
-            const index = labelText.indexOf(highlightText)
-
-            label = (
-              <>
-                {labelText.slice(0, index)}
-                <Text {...styles.highlightedText()}>{highlightText}</Text>
-                {labelText.slice(index + highlightText.length)}
-              </>
-            )
-          }
-
-          const isOptionDisabled = option.disabled === true
-          const optionColor = isOptionDisabled
-            ? undefined
-            : isSelected
-              ? 'success'
-              : isFocused
-                ? 'suggestion'
-                : undefined
-
-          return (
-            <Box
-              key={String(option.value)}
-              flexDirection="column"
-              flexShrink={0}
-            >
-              <SelectOption
-                isFocused={isFocused}
-                isSelected={isSelected}
-                shouldShowDownArrow={areMoreOptionsBelow && isLastVisibleOption}
-                shouldShowUpArrow={areMoreOptionsAbove && isFirstVisibleOption}
-              >
-                <Text dimColor={isOptionDisabled} color={optionColor}>
-                  {label}
-                </Text>
-              </SelectOption>
-              {option.description && (
-                <Box paddingLeft={2}>
-                  <Text
-                    dimColor={
-                      isOptionDisabled || option.dimDescription !== false
-                    }
-                    color={optionColor}
-                  >
-                    <Ansi>{option.description}</Ansi>
-                  </Text>
-                </Box>
-              )}
-              <Text> </Text>
-            </Box>
-          )
-        })}
-      </Box>
-    )
-  }
-
-  if (layout === 'compact-vertical') {
-    const maxIndexWidth = hideIndexes
-      ? 0
-      : state.options.length.toString().length
-
-    return (
-      <Box {...styles.container()}>
-        {state.visibleOptions.map((option, index) => {
-          const isFirstVisibleOption = option.index === state.visibleFromIndex
-          const isLastVisibleOption = option.index === state.visibleToIndex - 1
-          const areMoreOptionsBelow = state.visibleToIndex < options.length
-          const areMoreOptionsAbove = state.visibleFromIndex > 0
-
-          const i = state.visibleFromIndex + index + 1
-
-          const isFocused = !isDisabled && state.focusedValue === option.value
-          const isSelected = state.value === option.value
-
-          // Handle input type options
-          if (option.type === 'input') {
-            const inputValue = inputValues.has(option.value)
-              ? inputValues.get(option.value)!
-              : option.initialValue || ''
-
-            return (
-              <SelectInputOption
-                key={String(option.value)}
-                option={option}
-                isFocused={isFocused}
-                isSelected={isSelected}
-                shouldShowDownArrow={areMoreOptionsBelow && isLastVisibleOption}
-                shouldShowUpArrow={areMoreOptionsAbove && isFirstVisibleOption}
-                maxIndexWidth={maxIndexWidth}
-                index={i}
-                inputValue={inputValue}
-                onInputChange={value => {
-                  setInputValues(prev => {
-                    const next = new Map(prev)
-                    next.set(option.value, value)
-                    return next
-                  })
-                }}
-                onSubmit={(value: string) => {
-                  const hasImageAttachments =
-                    pastedContents &&
-                    Object.values(pastedContents).some(c => c.type === 'image')
-                  if (
-                    value.trim() ||
-                    hasImageAttachments ||
-                    option.allowEmptySubmitToCancel
-                  ) {
-                    onChange?.(option.value)
-                  } else {
-                    onCancel?.()
-                  }
-                }}
-                onExit={onCancel}
-                layout="compact"
-                showLabel={inlineDescriptions}
-                onOpenEditor={onOpenEditor}
-                resetCursorOnUpdate={option.resetCursorOnUpdate}
-                onImagePaste={onImagePaste}
-                pastedContents={pastedContents}
-                onRemoveImage={onRemoveImage}
-                imagesSelected={imagesSelected}
-                selectedImageIndex={selectedImageIndex}
-                onImagesSelectedChange={setImagesSelected}
-                onSelectedImageIndexChange={setSelectedImageIndex}
-              />
-            )
-          }
-
-          // Handle text type options
-          let label: ReactNode = option.label
-
-          // Only apply highlight when label is a string
-          if (
-            typeof option.label === 'string' &&
-            highlightText &&
-            option.label.includes(highlightText)
-          ) {
-            const labelText = option.label
-            const index = labelText.indexOf(highlightText)
-
-            label = (
-              <>
-                {labelText.slice(0, index)}
-                <Text {...styles.highlightedText()}>{highlightText}</Text>
-                {labelText.slice(index + highlightText.length)}
-              </>
-            )
-          }
-
-          const isOptionDisabled = option.disabled === true
-
-          return (
-            <Box
-              key={String(option.value)}
-              flexDirection="column"
-              flexShrink={0}
-            >
-              <SelectOption
-                isFocused={isFocused}
-                isSelected={isSelected}
-                shouldShowDownArrow={areMoreOptionsBelow && isLastVisibleOption}
-                shouldShowUpArrow={areMoreOptionsAbove && isFirstVisibleOption}
-              >
-                <>
-                  {!hideIndexes && (
-                    <Box flexShrink={0}>
-                      <Text dimColor>{`${i}.`.padEnd(maxIndexWidth + 1)}</Text>
-                    </Box>
-                  )}
-                  <Text
-                    dimColor={isOptionDisabled}
-                    color={
-                      isOptionDisabled
-                        ? undefined
-                        : isSelected
-                          ? 'success'
-                          : isFocused
-                            ? 'suggestion'
-                            : undefined
-                    }
-                  >
-                    {label}
-                  </Text>
-                </>
-              </SelectOption>
-              {option.description && (
-                <Box paddingLeft={hideIndexes ? 4 : maxIndexWidth + 4}>
-                  <Text
-                    dimColor={
-                      isOptionDisabled || option.dimDescription !== false
-                    }
-                    color={
-                      isOptionDisabled
-                        ? undefined
-                        : isSelected
-                          ? 'success'
-                          : isFocused
-                            ? 'suggestion'
-                            : undefined
-                    }
-                  >
-                    <Ansi>{option.description}</Ansi>
-                  </Text>
-                </Box>
-              )}
-            </Box>
-          )
-        })}
-      </Box>
-    )
-  }
-
-  const maxIndexWidth = hideIndexes ? 0 : state.options.length.toString().length
-
-  // Check if any visible options have descriptions (for two-column layout)
-  // Also check that there are NO input options, since they're not supported in two-column layout
-  // Skip two-column layout when inlineDescriptions is enabled
-  const hasInputOptions = state.visibleOptions.some(opt => opt.type === 'input')
-  const hasDescriptions =
-    !inlineDescriptions &&
-    !hasInputOptions &&
-    state.visibleOptions.some(opt => opt.description)
-
-  // Pre-compute option data for two-column layout
   const optionData = state.visibleOptions.map((option, index) => {
     const isFirstVisibleOption = option.index === state.visibleFromIndex
     const isLastVisibleOption = option.index === state.visibleToIndex - 1
@@ -659,6 +362,13 @@ export function Select<T>({
     const isFocused = !isDisabled && state.focusedValue === option.value
     const isSelected = state.value === option.value
     const isOptionDisabled = option.disabled === true
+    const optionColor: 'success' | 'suggestion' | undefined = isOptionDisabled
+      ? undefined
+      : isSelected
+        ? 'success'
+        : isFocused
+          ? 'suggestion'
+          : undefined
 
     let label: ReactNode = option.label
     if (
@@ -684,10 +394,152 @@ export function Select<T>({
       isFocused,
       isSelected,
       isOptionDisabled,
+      optionColor,
       shouldShowDownArrow: areMoreOptionsBelow && isLastVisibleOption,
       shouldShowUpArrow: areMoreOptionsAbove && isFirstVisibleOption,
     }
   })
+
+  const renderInputOption = (
+    data: (typeof optionData)[number],
+    inputLayout: 'compact' | 'expanded',
+  ): ReactNode => {
+    const { option } = data
+    if (option.type !== 'input') return null
+    const inputValue = inputValues.has(option.value)
+      ? inputValues.get(option.value)!
+      : option.initialValue || ''
+
+    return (
+      <SelectInputOption
+        key={String(option.value)}
+        option={option}
+        isFocused={data.isFocused}
+        isSelected={data.isSelected}
+        shouldShowDownArrow={data.shouldShowDownArrow}
+        shouldShowUpArrow={data.shouldShowUpArrow}
+        maxIndexWidth={maxIndexWidth}
+        index={data.index}
+        inputValue={inputValue}
+        onInputChange={value => {
+          setInputValues(prev => {
+            const next = new Map(prev)
+            next.set(option.value, value)
+            return next
+          })
+        }}
+        onSubmit={(value: string) => {
+          const hasImageAttachments =
+            pastedContents &&
+            Object.values(pastedContents).some(c => c.type === 'image')
+          if (
+            value.trim() ||
+            hasImageAttachments ||
+            option.allowEmptySubmitToCancel
+          ) {
+            onChange?.(option.value)
+          } else {
+            onCancel?.()
+          }
+        }}
+        onExit={onCancel}
+        layout={inputLayout}
+        showLabel={inlineDescriptions}
+        onOpenEditor={onOpenEditor}
+        resetCursorOnUpdate={option.resetCursorOnUpdate}
+        onImagePaste={onImagePaste}
+        pastedContents={pastedContents}
+        onRemoveImage={onRemoveImage}
+        imagesSelected={imagesSelected}
+        selectedImageIndex={selectedImageIndex}
+        onImagesSelectedChange={setImagesSelected}
+        onSelectedImageIndexChange={setSelectedImageIndex}
+      />
+    )
+  }
+
+  if (layout === 'expanded' || layout === 'compact-vertical') {
+    const isExpanded = layout === 'expanded'
+    return (
+      <Box {...styles.container()}>
+        {optionData.map(data => {
+          if (data.option.type === 'input') {
+            return renderInputOption(
+              data,
+              isExpanded ? 'expanded' : 'compact',
+            )
+          }
+
+          return (
+            <Box
+              key={String(data.option.value)}
+              flexDirection="column"
+              flexShrink={0}
+            >
+              <SelectOption
+                isFocused={data.isFocused}
+                isSelected={data.isSelected}
+                shouldShowDownArrow={data.shouldShowDownArrow}
+                shouldShowUpArrow={data.shouldShowUpArrow}
+              >
+                {isExpanded ? (
+                  <Text
+                    dimColor={data.isOptionDisabled}
+                    color={data.optionColor}
+                  >
+                    {data.label}
+                  </Text>
+                ) : (
+                  <>
+                    {!hideIndexes && (
+                      <Box flexShrink={0}>
+                        <Text dimColor>
+                          {`${data.index}.`.padEnd(maxIndexWidth + 1)}
+                        </Text>
+                      </Box>
+                    )}
+                    <Text
+                      dimColor={data.isOptionDisabled}
+                      color={data.optionColor}
+                    >
+                      {data.label}
+                    </Text>
+                  </>
+                )}
+              </SelectOption>
+              {data.option.description && (
+                <Box
+                  paddingLeft={
+                    isExpanded ? 2 : hideIndexes ? 4 : maxIndexWidth + 4
+                  }
+                >
+                  <Text
+                    dimColor={
+                      data.isOptionDisabled ||
+                      data.option.dimDescription !== false
+                    }
+                    color={data.optionColor}
+                  >
+                    <Ansi>{data.option.description}</Ansi>
+                  </Text>
+                </Box>
+              )}
+              {isExpanded && <Text> </Text>}
+            </Box>
+          )
+        })}
+      </Box>
+    )
+  }
+
+  // Check if any visible options have descriptions (for two-column layout)
+  // Also check that there are NO input options, since they're not supported in two-column layout
+  // Skip two-column layout when inlineDescriptions is enabled
+  const hasInputOptions = state.visibleOptions.some(opt => opt.type === 'input')
+  const hasDescriptions =
+    !inlineDescriptions &&
+    !hasInputOptions &&
+    state.visibleOptions.some(opt => opt.description)
 
   // Calculate max label width for alignment when descriptions exist
   if (hasDescriptions) {
@@ -702,7 +554,6 @@ export function Select<T>({
       <Box {...styles.container()}>
         {optionData.map(data => {
           if (data.option.type === 'input') {
-            // Input options not supported in two-column layout
             return null
           }
           const labelText = getTextContent(data.option.label)
@@ -729,18 +580,7 @@ export function Select<T>({
                   <Text> </Text>
                 )}
                 <Text> </Text>
-                <Text
-                  dimColor={data.isOptionDisabled}
-                  color={
-                    data.isOptionDisabled
-                      ? undefined
-                      : data.isSelected
-                        ? 'success'
-                        : data.isFocused
-                          ? 'suggestion'
-                          : undefined
-                  }
-                >
+                <Text dimColor={data.isOptionDisabled} color={data.optionColor}>
                   {!hideIndexes && (
                     <Text dimColor>
                       {`${data.index}.`.padEnd(maxIndexWidth + 2)}
@@ -751,7 +591,6 @@ export function Select<T>({
                 {data.isSelected && (
                   <Text color="success"> {figures.tick}</Text>
                 )}
-                {/* Padding to align descriptions */}
                 {padding > 0 && <Text>{' '.repeat(padding)}</Text>}
               </Box>
               {/* Description part */}
@@ -762,15 +601,7 @@ export function Select<T>({
                     data.isOptionDisabled ||
                     data.option.dimDescription !== false
                   }
-                  color={
-                    data.isOptionDisabled
-                      ? undefined
-                      : data.isSelected
-                        ? 'success'
-                        : data.isFocused
-                          ? 'suggestion'
-                          : undefined
-                  }
+                  color={data.optionColor}
                 >
                   <Ansi>{data.option.description || ' '}</Ansi>
                 </Text>
@@ -784,158 +615,53 @@ export function Select<T>({
 
   return (
     <Box {...styles.container()}>
-      {state.visibleOptions.map((option, index) => {
-        // Handle input type options
-        if (option.type === 'input') {
-          const inputValue = inputValues.has(option.value)
-            ? inputValues.get(option.value)!
-            : option.initialValue || ''
-
-          const isFirstVisibleOption = option.index === state.visibleFromIndex
-          const isLastVisibleOption = option.index === state.visibleToIndex - 1
-          const areMoreOptionsBelow = state.visibleToIndex < options.length
-          const areMoreOptionsAbove = state.visibleFromIndex > 0
-
-          const i = state.visibleFromIndex + index + 1
-
-          const isFocused = !isDisabled && state.focusedValue === option.value
-          const isSelected = state.value === option.value
-
-          return (
-            <SelectInputOption
-              key={String(option.value)}
-              option={option}
-              isFocused={isFocused}
-              isSelected={isSelected}
-              shouldShowDownArrow={areMoreOptionsBelow && isLastVisibleOption}
-              shouldShowUpArrow={areMoreOptionsAbove && isFirstVisibleOption}
-              maxIndexWidth={maxIndexWidth}
-              index={i}
-              inputValue={inputValue}
-              onInputChange={value => {
-                setInputValues(prev => {
-                  const next = new Map(prev)
-                  next.set(option.value, value)
-                  return next
-                })
-              }}
-              onSubmit={(value: string) => {
-                const hasImageAttachments =
-                  pastedContents &&
-                  Object.values(pastedContents).some(c => c.type === 'image')
-                if (
-                  value.trim() ||
-                  hasImageAttachments ||
-                  option.allowEmptySubmitToCancel
-                ) {
-                  onChange?.(option.value)
-                } else {
-                  onCancel?.()
-                }
-              }}
-              onExit={onCancel}
-              layout="compact"
-              showLabel={inlineDescriptions}
-              onOpenEditor={onOpenEditor}
-              resetCursorOnUpdate={option.resetCursorOnUpdate}
-              onImagePaste={onImagePaste}
-              pastedContents={pastedContents}
-              onRemoveImage={onRemoveImage}
-              imagesSelected={imagesSelected}
-              selectedImageIndex={selectedImageIndex}
-              onImagesSelectedChange={setImagesSelected}
-              onSelectedImageIndexChange={setSelectedImageIndex}
-            />
-          )
+      {optionData.map(data => {
+        if (data.option.type === 'input') {
+          return renderInputOption(data, 'compact')
         }
-
-        // Handle text type options
-        let label: ReactNode = option.label
-
-        // Only apply highlight when label is a string
-        if (
-          typeof option.label === 'string' &&
-          highlightText &&
-          option.label.includes(highlightText)
-        ) {
-          const labelText = option.label
-          const index = labelText.indexOf(highlightText)
-
-          label = (
-            <>
-              {labelText.slice(0, index)}
-              <Text {...styles.highlightedText()}>{highlightText}</Text>
-              {labelText.slice(index + highlightText.length)}
-            </>
-          )
-        }
-
-        const isFirstVisibleOption = option.index === state.visibleFromIndex
-        const isLastVisibleOption = option.index === state.visibleToIndex - 1
-        const areMoreOptionsBelow = state.visibleToIndex < options.length
-        const areMoreOptionsAbove = state.visibleFromIndex > 0
-
-        const i = state.visibleFromIndex + index + 1
-
-        const isFocused = !isDisabled && state.focusedValue === option.value
-        const isSelected = state.value === option.value
-        const isOptionDisabled = option.disabled === true
 
         return (
           <SelectOption
-            key={String(option.value)}
-            isFocused={isFocused}
-            isSelected={isSelected}
-            shouldShowDownArrow={areMoreOptionsBelow && isLastVisibleOption}
-            shouldShowUpArrow={areMoreOptionsAbove && isFirstVisibleOption}
+            key={String(data.option.value)}
+            isFocused={data.isFocused}
+            isSelected={data.isSelected}
+            shouldShowDownArrow={data.shouldShowDownArrow}
+            shouldShowUpArrow={data.shouldShowUpArrow}
           >
             <Box flexDirection="row" flexShrink={0}>
               {!hideIndexes && (
                 <Box flexShrink={0}>
-                  <Text dimColor>{`${i}.`.padEnd(maxIndexWidth + 2)}</Text>
+                  <Text dimColor>
+                    {`${data.index}.`.padEnd(maxIndexWidth + 2)}
+                  </Text>
                 </Box>
               )}
-              <Text
-                dimColor={isOptionDisabled}
-                color={
-                  isOptionDisabled
-                    ? undefined
-                    : isSelected
-                      ? 'success'
-                      : isFocused
-                        ? 'suggestion'
-                        : undefined
-                }
-              >
-                {label}
-                {inlineDescriptions && option.description && (
+              <Text dimColor={data.isOptionDisabled} color={data.optionColor}>
+                {data.label}
+                {inlineDescriptions && data.option.description && (
                   <Text
                     dimColor={
-                      isOptionDisabled || option.dimDescription !== false
+                      data.isOptionDisabled ||
+                      data.option.dimDescription !== false
                     }
                   >
                     {' '}
-                    {option.description}
+                    {data.option.description}
                   </Text>
                 )}
               </Text>
             </Box>
-            {!inlineDescriptions && option.description && (
+            {!inlineDescriptions && data.option.description && (
               <Box flexShrink={99} marginLeft={2}>
                 <Text
                   wrap="wrap-trim"
-                  dimColor={isOptionDisabled || option.dimDescription !== false}
-                  color={
-                    isOptionDisabled
-                      ? undefined
-                      : isSelected
-                        ? 'success'
-                        : isFocused
-                          ? 'suggestion'
-                          : undefined
+                  dimColor={
+                    data.isOptionDisabled ||
+                    data.option.dimDescription !== false
                   }
+                  color={data.optionColor}
                 >
-                  <Ansi>{option.description}</Ansi>
+                  <Ansi>{data.option.description}</Ansi>
                 </Text>
               </Box>
             )}

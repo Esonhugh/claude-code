@@ -160,7 +160,7 @@ async function remove(target: { file: string; keys: ConfigKey[] } | { path: stri
   }
 }
 
-async function confirm(question: string): Promise<boolean> {
+export async function confirmPrompt(question: string): Promise<boolean> {
   const rl = createInterface({ input: process.stdin, output: process.stdout })
   try {
     const answer = await rl.question(`${question} [y/N] `)
@@ -204,7 +204,7 @@ export async function resetIdentityHandler(options: ResetIdentityOptions): Promi
     out(`Dry run: ${plan.length} item(s) would be reset.`)
     process.exit(0)
   }
-  if (plan.length > 0 && !options.yes && !(await confirm(`Reset ${plan.length} item(s)?`))) {
+  if (plan.length > 0 && !options.yes && !(await confirmPrompt(`Reset ${plan.length} item(s)?`))) {
     exitWith('Aborted.', 1)
   }
 

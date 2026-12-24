@@ -75,21 +75,12 @@ import type {
 } from '../entrypoints/sdk/controlTypes.js'
 import type { PermissionMode } from '../utils/permissions/PermissionMode.js'
 import type { ModUiInboundEvent } from './modUiMessages.js'
-
-const ANTHROPIC_VERSION = '2023-06-01'
+import { oauthHeaders } from './codeSessionApi.js'
 
 // Telemetry discriminator for ws_connected. 'initial' is the default and
 // never passed to rebuildTransport (which can only be called post-init);
 // Exclude<> makes that constraint explicit at both signatures.
 type ConnectCause = 'initial' | 'proactive_refresh' | 'auth_401_recovery'
-
-function oauthHeaders(accessToken: string): Record<string, string> {
-  return {
-    Authorization: `Bearer ${accessToken}`,
-    'Content-Type': 'application/json',
-    'anthropic-version': ANTHROPIC_VERSION,
-  }
-}
 
 export type EnvLessBridgeParams = {
   baseUrl: string

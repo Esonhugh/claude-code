@@ -56,7 +56,7 @@ type OutputSchema = ReturnType<typeof outputSchema>
 
 export type Output = z.infer<OutputSchema>
 
-function webFetchToolInputToPermissionRuleContent(input: {
+export function webFetchToolInputToPermissionRuleContent(input: {
   [k: string]: unknown
 }): string {
   try {

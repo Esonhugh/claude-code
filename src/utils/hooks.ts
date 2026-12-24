@@ -5341,6 +5341,24 @@ export async function* executeSubagentStartHooks(
  * @param timeoutMs Optional timeout in milliseconds for hook execution
  * @returns Object with optional newCustomInstructions and userDisplayMessage
  */
+function formatOutsideReplDisplayMessages(
+  eventName: 'PreCompact' | 'PostCompact',
+  results: HookOutsideReplResult[],
+  treatBlockedAsFailure = false,
+): string | undefined {
+  const displayMessages = results.map(result => {
+    const succeeded = treatBlockedAsFailure
+      ? result.succeeded && !result.blocked
+      : result.succeeded
+    const status = succeeded ? 'completed successfully' : 'failed'
+    const output = result.output.trim()
+    return output
+      ? `${eventName} [${result.command}] ${status}: ${output}`
+      : `${eventName} [${result.command}] ${status}`
+  })
+  return displayMessages.length > 0 ? displayMessages.join('\n') : undefined
+}
+
 export async function executePreCompactHooks(
   compactData: {
     trigger: 'manual' | 'auto'
@@ -5382,36 +5400,15 @@ export async function executePreCompactHooks(
     )
     .map(result => result.output.trim())
 
-  // Build user display messages with command info
-  const displayMessages: string[] = []
-  for (const result of results) {
-    if (result.succeeded && !result.blocked) {
-      if (result.output.trim()) {
-        displayMessages.push(
-          `PreCompact [${result.command}] completed successfully: ${result.output.trim()}`,
-        )
-      } else {
-        displayMessages.push(
-          `PreCompact [${result.command}] completed successfully`,
-        )
-      }
-    } else {
-      if (result.output.trim()) {
-        displayMessages.push(
-          `PreCompact [${result.command}] failed: ${result.output.trim()}`,
-        )
-      } else {
-        displayMessages.push(`PreCompact [${result.command}] failed`)
-      }
-    }
-  }
-
   const blocked = results.filter(result => result.blocked)
   return {
     newCustomInstructions:
       successfulOutputs.length > 0 ? successfulOutputs.join('\n\n') : undefined,
-    userDisplayMessage:
-      displayMessages.length > 0 ? displayMessages.join('\n') : undefined,
+    userDisplayMessage: formatOutsideReplDisplayMessages(
+      'PreCompact',
+      results,
+      true,
+    ),
     ...(blocked.length > 0 && {
       blockedBy: blocked
         .map(result => {
@@ -5458,32 +5455,11 @@ export async function executePostCompactHooks(
     return {}
   }
 
-  const displayMessages: string[] = []
-  for (const result of results) {
-    if (result.succeeded) {
-      if (result.output.trim()) {
-        displayMessages.push(
-          `PostCompact [${result.command}] completed successfully: ${result.output.trim()}`,
-        )
-      } else {
-        displayMessages.push(
-          `PostCompact [${result.command}] completed successfully`,
-        )
-      }
-    } else {
-      if (result.output.trim()) {
-        displayMessages.push(
-          `PostCompact [${result.command}] failed: ${result.output.trim()}`,
-        )
-      } else {
-        displayMessages.push(`PostCompact [${result.command}] failed`)
-      }
-    }
-  }
-
   return {
-    userDisplayMessage:
-      displayMessages.length > 0 ? displayMessages.join('\n') : undefined,
+    userDisplayMessage: formatOutsideReplDisplayMessages(
+      'PostCompact',
+      results,
+    ),
   }
 }
 
@@ -6170,6 +6146,37 @@ export async function executeInterruptHooks({
   })
 }
 
+async function runElicitationHook(
+  hookInput: ElicitationHookInput | ElicitationResultHookInput,
+  serverName: string,
+  eventName: 'Elicitation' | 'ElicitationResult',
+  signal?: AbortSignal,
+  timeoutMs: number = TOOL_HOOK_EXECUTION_TIMEOUT_MS,
+): Promise<{
+  response?: ElicitationResponse
+  blockingError?: HookBlockingError
+}> {
+  const results = await executeHooksOutsideREPL({
+    hookInput,
+    matchQuery: serverName,
+    signal,
+    timeoutMs,
+  })
+
+  let response: ElicitationResponse | undefined
+  let blockingError: HookBlockingError | undefined
+  for (const result of results) {
+    const parsed = parseElicitationHookOutput(result, eventName)
+    if (parsed.blockingError) {
+      blockingError = parsed.blockingError
+    }
+    if (parsed.response) {
+      response = parsed.response
+    }
+  }
+  return { response, blockingError }
+}
+
 export async function executeElicitationHooks({
   serverName,
   message,
@@ -6202,31 +6209,20 @@ export async function executeElicitationHooks({
     requested_schema: requestedSchema,
   }
 
-  const results = await executeHooksOutsideREPL({
+  const elicitationResult = await runElicitationHook(
     hookInput,
-    matchQuery: serverName,
+    serverName,
+    'Elicitation',
     signal,
     timeoutMs,
-  })
-
-  let elicitationResponse: ElicitationResponse | undefined
-  let blockingError: HookBlockingError | undefined
-
-  for (const result of results) {
-    const parsed = parseElicitationHookOutput(result, 'Elicitation')
-    if (parsed.blockingError) {
-      blockingError = parsed.blockingError
-    }
-    if (parsed.response) {
-      elicitationResponse = parsed.response
-    }
-  }
+  )
   // Official 2.1.329 answers a hook's cancel with empty content.
-  if (elicitationResponse?.action === 'cancel') {
-    elicitationResponse = { action: 'cancel', content: {} }
-  }
+  const elicitationResponse =
+    elicitationResult.response?.action === 'cancel'
+      ? { action: 'cancel' as const, content: {} }
+      : elicitationResult.response
 
-  return { elicitationResponse, blockingError }
+  return { elicitationResponse, blockingError: elicitationResult.blockingError }
 }
 
 export async function executeElicitationResultHooks({
@@ -6258,27 +6254,41 @@ export async function executeElicitationResultHooks({
     content,
   }
 
-  const results = await executeHooksOutsideREPL({
-    hookInput,
-    matchQuery: serverName,
-    signal,
-    timeoutMs,
-  })
-
-  let elicitationResultResponse: ElicitationResponse | undefined
-  let blockingError: HookBlockingError | undefined
-
-  for (const result of results) {
-    const parsed = parseElicitationHookOutput(result, 'ElicitationResult')
-    if (parsed.blockingError) {
-      blockingError = parsed.blockingError
-    }
-    if (parsed.response) {
-      elicitationResultResponse = parsed.response
-    }
-  }
+  const { response: elicitationResultResponse, blockingError } =
+    await runElicitationHook(
+      hookInput,
+      serverName,
+      'ElicitationResult',
+      signal,
+      timeoutMs,
+    )
 
   return { elicitationResultResponse, blockingError }
+}
+
+function getConfiguredSettingsHookCommand<
+  K extends 'statusLine' | 'subagentStatusLine' | 'fileSuggestion',
+>(
+  settingKey: K,
+  skipLabel: string,
+): { type: 'command'; command: string } | undefined {
+  // Check if all hooks are disabled by managed settings
+  if (shouldDisableAllHooksIncludingManaged()) {
+    return undefined
+  }
+  // SECURITY: ALL hooks require workspace trust in interactive mode
+  if (shouldSkipHookDueToTrust()) {
+    logForDebugging(
+      `Skipping ${skipLabel} execution - workspace trust not accepted`,
+    )
+    return undefined
+  }
+  // When disableAllHooks is set in non-managed settings, only managed commands run
+  const settings = shouldAllowManagedHooksOnly()
+    ? getSettingsForSource('policySettings')
+    : getSettings_DEPRECATED()
+  const entry = settings?.[settingKey]
+  return entry && entry.type === 'command' ? entry : undefined
 }
 
 /**
@@ -6294,30 +6304,11 @@ export async function executeStatusLineCommand(
   timeoutMs: number = 5000, // Short timeout for status line
   logResult: boolean = false,
 ): Promise<string | undefined> {
-  // Check if all hooks (including statusLine) are disabled by managed settings
-  if (shouldDisableAllHooksIncludingManaged()) {
-    return undefined
-  }
-
-  // SECURITY: ALL hooks require workspace trust in interactive mode
-  // This centralized check prevents RCE vulnerabilities for all current and future hooks
-  if (shouldSkipHookDueToTrust()) {
-    logForDebugging(
-      `Skipping StatusLine command execution - workspace trust not accepted`,
-    )
-    return undefined
-  }
-
-  // When disableAllHooks is set in non-managed settings, only managed statusLine runs
-  // (non-managed settings cannot disable managed commands, but non-managed commands are disabled)
-  let statusLine
-  if (shouldAllowManagedHooksOnly()) {
-    statusLine = getSettingsForSource('policySettings')?.statusLine
-  } else {
-    statusLine = getSettings_DEPRECATED()?.statusLine
-  }
-
-  if (!statusLine || statusLine.type !== 'command') {
+  const statusLine = getConfiguredSettingsHookCommand(
+    'statusLine',
+    'StatusLine command',
+  )
+  if (!statusLine) {
     return undefined
   }
 
@@ -6325,14 +6316,11 @@ export async function executeStatusLineCommand(
   const abortSignal = signal || AbortSignal.timeout(timeoutMs)
 
   try {
-    // Convert status input to JSON
-    const jsonInput = jsonStringify(statusLineInput)
-
     const result = await execCommandHook(
       statusLine,
       'StatusLine',
       'statusLine',
-      jsonInput,
+      jsonStringify(statusLineInput),
       abortSignal,
       randomUUID(),
     )
@@ -6343,7 +6331,6 @@ export async function executeStatusLineCommand(
 
     // For successful hooks (exit code 0), use stdout
     if (result.status === 0) {
-      // Trim and split output into lines, then join with newlines
       const output = result.stdout
         .trim()
         .split('\n')
@@ -6394,17 +6381,11 @@ export async function executeSubagentStatusLineCommand(
   input: Record<string, unknown>,
   timeoutMs: number = 5000,
 ): Promise<SubagentStatusLineDecorations> {
-  if (shouldDisableAllHooksIncludingManaged()) return {}
-  if (shouldSkipHookDueToTrust()) {
-    logForDebugging(
-      'Skipping subagentStatusLine execution - workspace trust not accepted',
-    )
-    return {}
-  }
-  const subagentStatusLine = shouldAllowManagedHooksOnly()
-    ? getSettingsForSource('policySettings')?.subagentStatusLine
-    : getSettings_DEPRECATED()?.subagentStatusLine
-  if (subagentStatusLine?.type !== 'command') return {}
+  const subagentStatusLine = getConfiguredSettingsHookCommand(
+    'subagentStatusLine',
+    'subagentStatusLine',
+  )
+  if (!subagentStatusLine) return {}
 
   const result = await execCommandHook(
     subagentStatusLine,
@@ -6458,46 +6439,22 @@ export async function executeFileSuggestionCommand(
   signal?: AbortSignal,
   timeoutMs: number = 5000, // Short timeout for typeahead suggestions
 ): Promise<string[]> {
-  // Check if all hooks are disabled by managed settings
-  if (shouldDisableAllHooksIncludingManaged()) {
+  const fileSuggestion = getConfiguredSettingsHookCommand(
+    'fileSuggestion',
+    'FileSuggestion command',
+  )
+  if (!fileSuggestion) {
     return []
   }
 
-  // SECURITY: ALL hooks require workspace trust in interactive mode
-  // This centralized check prevents RCE vulnerabilities for all current and future hooks
-  if (shouldSkipHookDueToTrust()) {
-    logForDebugging(
-      `Skipping FileSuggestion command execution - workspace trust not accepted`,
-    )
-    return []
-  }
-
-  // When disableAllHooks is set in non-managed settings, only managed fileSuggestion runs
-  // (non-managed settings cannot disable managed commands, but non-managed commands are disabled)
-  let fileSuggestion
-  if (shouldAllowManagedHooksOnly()) {
-    fileSuggestion = getSettingsForSource('policySettings')?.fileSuggestion
-  } else {
-    fileSuggestion = getSettings_DEPRECATED()?.fileSuggestion
-  }
-
-  if (!fileSuggestion || fileSuggestion.type !== 'command') {
-    return []
-  }
-
-  // Use provided signal or create a default one
   const abortSignal = signal || AbortSignal.timeout(timeoutMs)
 
   try {
-    const jsonInput = jsonStringify(fileSuggestionInput)
-
-    const hook = { type: 'command' as const, command: fileSuggestion.command }
-
     const result = await execCommandHook(
-      hook,
+      { type: 'command' as const, command: fileSuggestion.command },
       'FileSuggestion',
       'FileSuggestion',
-      jsonInput,
+      jsonStringify(fileSuggestionInput),
       abortSignal,
       randomUUID(),
     )

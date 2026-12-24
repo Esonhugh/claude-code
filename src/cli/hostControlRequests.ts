@@ -1,7 +1,6 @@
 // Read-only control requests a host app (the VS Code extension, Desktop)
 // sends to draw its own /status, /usage, /memory, /skills, /hooks,
 // /permissions, /sandbox, /diff, /export and @-mention widgets.
-import { feature } from 'bun:bundle'
 import { existsSync } from 'fs'
 import { join } from 'path'
 import stripAnsi from 'strip-ansi'
@@ -84,11 +83,6 @@ import { renderToString } from '../utils/staticRender.js'
 import type { Diagnostic, Property } from '../utils/status.js'
 import { getTaskOutputPath } from '../utils/task/diskOutput.js'
 
-/* eslint-disable @typescript-eslint/no-require-imports */
-const teamMemPaths = feature('TEAMMEM')
-  ? (require('../memdir/teamMemPaths.js') as typeof import('../memdir/teamMemPaths.js'))
-  : null
-/* eslint-enable @typescript-eslint/no-require-imports */
 
 // Wide enough that no status value wraps.
 const STATUS_TEXT_COLUMNS = 400
@@ -341,9 +335,6 @@ export async function buildMemoryDialogResponse(appState: AppState) {
   const folders: { kind: 'auto' | 'team' | 'agent'; path: string; label: string; description: string }[] = []
   if (autoMemoryOn) {
     folders.push({ kind: 'auto', path: getAutoMemPath(), label: 'Open auto-memory folder', description: '' })
-    if (feature('TEAMMEM') && teamMemPaths!.isTeamMemoryEnabled()) {
-      folders.push({ kind: 'team', path: teamMemPaths!.getTeamMemPath(), label: 'Open team memory folder', description: '' })
-    }
     for (const agent of appState.agentDefinitions.activeAgents) {
       if (agent.memory) {
         folders.push({

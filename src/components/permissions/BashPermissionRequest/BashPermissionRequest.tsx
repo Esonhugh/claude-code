@@ -4,11 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Box, Text, useTheme } from '../../../ink.js'
 import { useKeybinding } from '../../../keybindings/useKeybinding.js'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../../../services/analytics/growthbook.js'
-import {
-  type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-  logEvent,
-} from '../../../services/analytics/index.js'
-import { sanitizeToolNameForAnalytics } from '../../../services/analytics/metadata.js'
+import { logEvent } from '../../../services/analytics/index.js'
 import { useAppState } from '../../../state/AppState.js'
 import { BashTool } from '../../../tools/BashTool/BashTool.js'
 import {
@@ -30,16 +26,16 @@ import { isAskRuleDecision } from '../../../utils/permissions/PermissionResult.j
 import { extractRules } from '../../../utils/permissions/PermissionUpdate.js'
 import type { PermissionUpdate } from '../../../utils/permissions/PermissionUpdateSchema.js'
 import { SandboxManager } from '../../../utils/sandbox/sandbox-adapter.js'
-import { Select } from '../../CustomSelect/select.js'
 import { ShimmerChar } from '../../Spinner/ShimmerChar.js'
 import { useShimmerAnimation } from '../../Spinner/useShimmerAnimation.js'
 import { type UnaryEvent, usePermissionRequestLogging } from '../hooks.js'
-import { PermissionDecisionDebugInfo } from '../PermissionDecisionDebugInfo.js'
 import { PermissionDialog } from '../PermissionDialog.js'
 import type { PermissionRequestProps } from '../PermissionRequest.js'
-import { PermissionRuleExplanation } from '../PermissionRuleExplanation.js'
 import { SedEditPermissionRequest } from '../SedEditPermissionRequest/SedEditPermissionRequest.js'
-import { shellSuggestionUpdates } from '../shellPermissionHelpers.js'
+import {
+  handleCommonShellPermissionSelect,
+  ShellPermissionBody,
+} from '../shellPermissionHelpers.js'
 import { useShellPermissionFeedback } from '../useShellPermissionFeedback.js'
 import { logUnaryPermissionEvent } from '../utils.js'
 import { bashToolUseOptions } from './bashToolUseOptions.js'
@@ -391,32 +387,20 @@ function BashPermissionRequestInner({
       option_index: optionIndex[value],
     })
 
-    const toolNameForAnalytics = sanitizeToolNameForAnalytics(
-      toolUseConfirm.tool.name,
-    ) as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS
-
-    if (value === 'yes-prefix-edited') {
-      const trimmedPrefix = (editablePrefix ?? '').trim()
-      logUnaryPermissionEvent('tool_use_single', toolUseConfirm, 'accept')
-      if (!trimmedPrefix) {
-        toolUseConfirm.onAllow(toolUseConfirm.input, [])
-      } else {
-        const prefixUpdates: PermissionUpdate[] = [
-          {
-            type: 'addRules',
-            rules: [
-              {
-                toolName: BashTool.name,
-                ruleContent: trimmedPrefix,
-              },
-            ],
-            behavior: 'allow',
-            destination: 'localSettings',
-          },
-        ]
-        toolUseConfirm.onAllow(toolUseConfirm.input, prefixUpdates)
-      }
-      onDone()
+    if (
+      handleCommonShellPermissionSelect({
+        value,
+        toolName: BashTool.name,
+        toolUseConfirm,
+        editablePrefix,
+        acceptFeedback,
+        rejectFeedback,
+        yesFeedbackModeEntered,
+        noFeedbackModeEntered,
+        handleReject,
+        onDone,
+      })
+    ) {
       return
     }
 
@@ -445,63 +429,12 @@ function BashPermissionRequestInner({
       return
     }
 
-    switch (value) {
-      case 'yes': {
-        const trimmedFeedback = acceptFeedback.trim()
-        logUnaryPermissionEvent('tool_use_single', toolUseConfirm, 'accept')
-        // Log accept submission with feedback context
-        logEvent('tengu_accept_submitted', {
-          toolName: toolNameForAnalytics,
-          isMcp: toolUseConfirm.tool.isMcp ?? false,
-          has_instructions: !!trimmedFeedback,
-          instructions_length: trimmedFeedback.length,
-          entered_feedback_mode: yesFeedbackModeEntered,
-        })
-        toolUseConfirm.onAllow(
-          toolUseConfirm.input,
-          [],
-          trimmedFeedback || undefined,
-        )
-        onDone()
-        break
-      }
-      case 'yes-apply-suggestions': {
-        logUnaryPermissionEvent('tool_use_single', toolUseConfirm, 'accept')
-        // Extract suggestions if present (works for both 'ask' and 'passthrough' behaviors)
-        const permissionUpdates =
-          'suggestions' in toolUseConfirm.permissionResult
-            ? shellSuggestionUpdates(
-                toolUseConfirm.permissionResult.suggestions || [],
-              )
-            : []
-        toolUseConfirm.onAllow(toolUseConfirm.input, permissionUpdates)
-        onDone()
-        break
-      }
-      case 'yes-enable-auto-mode': {
-        logUnaryPermissionEvent('tool_use_single', toolUseConfirm, 'accept')
-        toolUseConfirm.onAllow(toolUseConfirm.input, [
-          { type: 'setMode', mode: 'auto', destination: 'session' },
-        ])
-        onDone()
-        break
-      }
-      case 'no': {
-        const trimmedFeedback = rejectFeedback.trim()
-
-        // Log reject submission with feedback context
-        logEvent('tengu_reject_submitted', {
-          toolName: toolNameForAnalytics,
-          isMcp: toolUseConfirm.tool.isMcp ?? false,
-          has_instructions: !!trimmedFeedback,
-          instructions_length: trimmedFeedback.length,
-          entered_feedback_mode: noFeedbackModeEntered,
-        })
-
-        // Process rejection (with or without feedback)
-        handleReject(trimmedFeedback || undefined)
-        break
-      }
+    if (value === 'yes-enable-auto-mode') {
+      logUnaryPermissionEvent('tool_use_single', toolUseConfirm, 'accept')
+      toolUseConfirm.onAllow(toolUseConfirm.input, [
+        { type: 'setMode', mode: 'auto', destination: 'session' },
+      ])
+      onDone()
     }
   }
 
@@ -523,6 +456,10 @@ function BashPermissionRequestInner({
       <Text dimColor>Requires manual approval</Text>
     ) : undefined
   ) : undefined
+
+  const isClassifierAutoApproved = feature('BASH_CLASSIFIER')
+    ? !!toolUseConfirm.classifierAutoApproved
+    : false
 
   return (
     <PermissionDialog
@@ -563,81 +500,22 @@ function BashPermissionRequestInner({
         </Text>
       </Box>
       <Box flexDirection="column" paddingX={1}>
-        {showPermissionDebug ? (
-          <>
-            <PermissionDecisionDebugInfo
-              permissionResult={toolUseConfirm.permissionResult}
-              toolName="Bash"
-            />
-            {toolUseContext.options.debug && (
-              <Box justifyContent="flex-end" marginTop={1}>
-                <Text dimColor>Ctrl-D to hide debug info</Text>
-              </Box>
-            )}
-          </>
-        ) : (
-          <>
-            <Box flexDirection="column">
-              <PermissionRuleExplanation
-                permissionResult={toolUseConfirm.permissionResult}
-                toolType="command"
-              />
-              {destructiveWarning && (
-                <Box marginBottom={1}>
-                  <Text
-                    color="warning"
-                    dimColor={
-                      feature('BASH_CLASSIFIER')
-                        ? toolUseConfirm.classifierAutoApproved
-                        : false
-                    }
-                  >
-                    {destructiveWarning}
-                  </Text>
-                </Box>
-              )}
-              <Text
-                dimColor={
-                  feature('BASH_CLASSIFIER')
-                    ? toolUseConfirm.classifierAutoApproved
-                    : false
-                }
-              >
-                Do you want to proceed?
-              </Text>
-              <Select
-                options={
-                  feature('BASH_CLASSIFIER')
-                    ? toolUseConfirm.classifierAutoApproved
-                      ? options.map(o => ({ ...o, disabled: true }))
-                      : options
-                    : options
-                }
-                isDisabled={
-                  feature('BASH_CLASSIFIER')
-                    ? toolUseConfirm.classifierAutoApproved
-                    : false
-                }
-                inlineDescriptions
-                onChange={onSelect}
-                onCancel={() => handleReject()}
-                onFocus={handleFocus}
-                onInputModeToggle={handleInputModeToggle}
-              />
-            </Box>
-            <Box justifyContent="space-between" marginTop={1}>
-              <Text dimColor>
-                Esc to cancel
-                {((focusedOption === 'yes' && !yesInputMode) ||
-                  (focusedOption === 'no' && !noInputMode)) &&
-                  ' · Tab to amend'}
-              </Text>
-              {toolUseContext.options.debug && (
-                <Text dimColor>Ctrl+d to show debug info</Text>
-              )}
-            </Box>
-          </>
-        )}
+        <ShellPermissionBody
+          showPermissionDebug={showPermissionDebug}
+          toolName="Bash"
+          toolUseConfirm={toolUseConfirm}
+          debugEnabled={toolUseContext.options.debug}
+          destructiveWarning={destructiveWarning}
+          options={options}
+          isDisabled={isClassifierAutoApproved}
+          focusedOption={focusedOption}
+          yesInputMode={yesInputMode}
+          noInputMode={noInputMode}
+          onSelect={onSelect}
+          onCancel={() => handleReject()}
+          onFocus={handleFocus}
+          onInputModeToggle={handleInputModeToggle}
+        />
       </Box>
     </PermissionDialog>
   )

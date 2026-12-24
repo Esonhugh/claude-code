@@ -246,7 +246,6 @@ import {
 } from './utils/claudeInChrome/setup.js'
 import { getContextWindowForModel, parseCompactionWindow } from './utils/context.js'
 import { loadConversationForResume } from './utils/conversationRecovery.js'
-import { buildDeepLinkBanner } from './utils/deepLink/banner.js'
 import {
   hasNodeOption,
   isBareMode,
@@ -1063,41 +1062,6 @@ export async function main() {
         }
         process.argv = [process.argv[0]!, process.argv[1]!, ...stripped]
       }
-    }
-  }
-
-  // Handle deep link URIs early — this is invoked by the OS protocol handler
-  // and should bail out before full init since it only needs to parse the URI
-  // and open a terminal.
-  if (feature('LODESTONE')) {
-    const handleUriIdx = process.argv.indexOf('--handle-uri')
-    if (handleUriIdx !== -1 && process.argv[handleUriIdx + 1]) {
-      const { enableConfigs } = await import('./utils/config.js')
-      enableConfigs()
-      const uri = process.argv[handleUriIdx + 1]!
-      const { handleDeepLinkUri } = await import(
-        './utils/deepLink/protocolHandler.js'
-      )
-      const exitCode = await handleDeepLinkUri(uri)
-      process.exit(exitCode)
-    }
-
-    // macOS URL handler: when LaunchServices launches our .app bundle, the
-    // URL arrives via Apple Event (not argv). LaunchServices overwrites
-    // __CFBundleIdentifier to the launching bundle's ID, which is a precise
-    // positive signal — cheaper than importing and guessing with heuristics.
-    if (
-      process.platform === 'darwin' &&
-      process.env.__CFBundleIdentifier ===
-        'com.anthropic.claude-code-url-handler'
-    ) {
-      const { enableConfigs } = await import('./utils/config.js')
-      enableConfigs()
-      const { handleUrlSchemeLaunch } = await import(
-        './utils/deepLink/protocolHandler.js'
-      )
-      const urlSchemeResult = await handleUrlSchemeLaunch()
-      process.exit(urlSchemeResult ?? 1)
     }
   }
 
@@ -2612,12 +2576,6 @@ async function run(): Promise<CommanderCommand> {
           let reservedNameError: string | null = null
           if (nonSdkConfigNames.some(isClaudeInChromeMCPServer)) {
             reservedNameError = `Invalid MCP configuration: "${CLAUDE_IN_CHROME_MCP_SERVER_NAME}" is a reserved MCP name.`
-          } else if (feature('CHICAGO_MCP')) {
-            const { isComputerUseMCPServer, COMPUTER_USE_MCP_SERVER_NAME } =
-              await import('src/utils/computerUse/common.js')
-            if (nonSdkConfigNames.some(isComputerUseMCPServer)) {
-              reservedNameError = `Invalid MCP configuration: "${COMPUTER_USE_MCP_SERVER_NAME}" is a reserved MCP name.`
-            }
           }
           if (reservedNameError) {
             // stderr+exit(1) — a throw here becomes a silent unhandled
@@ -2755,34 +2713,6 @@ async function run(): Promise<CommanderCommand> {
       // import entirely. gates.js is light (type-only package import).
       //
       // Placed AFTER the enterprise-MCP-config check: that check rejects any
-      // dynamicMcpConfig entry with `type !== 'sdk'`, and our config is
-      // `type: 'stdio'`. An enterprise-config ant with the GB gate on would
-      // otherwise process.exit(1). Chrome has the same latent issue but has
-      // shipped without incident; chicago places itself correctly.
-      if (
-        feature('CHICAGO_MCP') &&
-        getPlatform() === 'macos' &&
-        !getIsNonInteractiveSession()
-      ) {
-        try {
-          const { getChicagoEnabled } = await import(
-            'src/utils/computerUse/gates.js'
-          )
-          if (getChicagoEnabled()) {
-            const { setupComputerUseMCP } = await import(
-              'src/utils/computerUse/setup.js'
-            )
-            const { mcpConfig, allowedTools: cuTools } = setupComputerUseMCP()
-            dynamicMcpConfig = { ...dynamicMcpConfig, ...mcpConfig }
-            allowedTools.push(...cuTools)
-          }
-        } catch (error) {
-          logForDebugging(
-            `[Computer Use MCP] Setup failed: ${errorMessage(error)}`,
-          )
-        }
-      }
-
       // Store additional directories for CLAUDE.md loading (controlled by env var)
       setAdditionalDirectoriesForClaudeMd(addDir)
 
@@ -5691,43 +5621,7 @@ async function run(): Promise<CommanderCommand> {
           )
         }
 
-        // If launched via a deep link, show a provenance banner so the user
-        // knows the session originated externally. Linux xdg-open and
-        // browsers with "always allow" set dispatch the link with no OS-level
-        // confirmation, so this is the only signal the user gets that the
-        // prompt — and the working directory / CLAUDE.md it implies — came
-        // from an external source rather than something they typed.
-        let deepLinkBanner: ReturnType<typeof createSystemMessage> | null = null
-        if (feature('LODESTONE')) {
-          if (options.deepLinkOrigin) {
-            logEvent('tengu_deep_link_opened', {
-              has_prefill: Boolean(options.prefill),
-              has_repo: Boolean(options.deepLinkRepo),
-            })
-            deepLinkBanner = createSystemMessage(
-              buildDeepLinkBanner({
-                cwd: getCwd(),
-                prefillLength: options.prefill?.length,
-                repo: options.deepLinkRepo,
-                lastFetch:
-                  options.deepLinkLastFetch !== undefined
-                    ? new Date(options.deepLinkLastFetch)
-                    : undefined,
-              }),
-              'warning',
-            )
-          } else if (options.prefill) {
-            deepLinkBanner = createSystemMessage(
-              'Launched with a pre-filled prompt — review it before pressing Enter.',
-              'warning',
-            )
-          }
-        }
-        const initialMessages = deepLinkBanner
-          ? [deepLinkBanner, ...hookMessages]
-          : hookMessages.length > 0
-            ? hookMessages
-            : undefined
+        const initialMessages = hookMessages.length > 0 ? hookMessages : undefined
 
         // Not awaited: the logo shows the token's plan until the usage reply lands.
         void prefetchChatGPTUtilization()?.catch(() => null)

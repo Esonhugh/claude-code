@@ -2,7 +2,13 @@ import { type FormEvent, useState } from 'react'
 import { createProject, NeedsTrustError, patchProject, type Project } from '../api'
 import { tilde } from '../files'
 import type { ModelOption } from '../protocol'
-import { effortChoices, isValidCustomModel, shownModels } from './Composer'
+import {
+  CustomModelInputRow,
+  effortChoices,
+  isValidCustomModel,
+  QuickCustomModelButton,
+  shownModels,
+} from './Composer'
 import { Dialog } from './Dialog'
 import { configSummary, useProfiles } from './SessionConfig'
 import { canPickDirectory, FootMenu, pickDirectory, type T } from './ui'
@@ -97,7 +103,6 @@ function WorkerModelMenu({
     isValidCustomModel(trimmedQuery) &&
     !models.some(m => m.value === trimmedQuery) &&
     workerModel !== trimmedQuery
-  const trimmedCustom = customModel.trim()
   const applyCustom = (value: string) => {
     if (!isValidCustomModel(value)) return
     onModel(value)
@@ -145,41 +150,19 @@ function WorkerModelMenu({
           ))
         )}
         {canQuickUseCustom && (
-          <button
-            type="button"
-            role="menuitemradio"
-            className="mm-custom-pick"
-            aria-checked="false"
-            onClick={() => applyCustom(trimmedQuery)}
-          >
-            <span className="mm-name">{t('useCustomModel', { model: trimmedQuery })}</span>
-          </button>
+          <QuickCustomModelButton
+            t={t}
+            query={trimmedQuery}
+            onApply={applyCustom}
+          />
         )}
       </div>
-      <div className="mm-custom">
-        <input
-          className="mm-custom-input"
-          placeholder={t('customModelPlaceholder')}
-          aria-label={t('customModel')}
-          autoComplete="off"
-          value={customModel}
-          onChange={e => setCustomModel(e.target.value)}
-          onKeyDown={e => {
-            if (e.key === 'Enter' && isValidCustomModel(trimmedCustom)) {
-              e.preventDefault()
-              applyCustom(trimmedCustom)
-            }
-          }}
-        />
-        <button
-          type="button"
-          className="mm-custom-btn"
-          disabled={!isValidCustomModel(trimmedCustom)}
-          onClick={() => applyCustom(trimmedCustom)}
-        >
-          {t('customModelUse')}
-        </button>
-      </div>
+      <CustomModelInputRow
+        t={t}
+        value={customModel}
+        onChange={setCustomModel}
+        onApply={applyCustom}
+      />
       <div className="mm-effort">
         <div className="mh">{t('effort')}</div>
         <div className="seg" role="radiogroup" aria-label={t('effort')}>

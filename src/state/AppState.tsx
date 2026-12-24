@@ -16,15 +16,6 @@ import {
 import { applySettingsChange } from '../utils/settings/applySettingsChange.js'
 import type { SettingSource } from '../utils/settings/constants.js'
 import { createStore } from './store.js'
-
-// DCE: voice context is ant-only. External builds get a passthrough.
-/* eslint-disable @typescript-eslint/no-require-imports */
-const VoiceProvider: (props: { children: React.ReactNode }) => React.ReactNode =
-  feature('VOICE_MODE')
-    ? require('../context/voice.js').VoiceProvider
-    : ({ children }) => children
-
-/* eslint-enable @typescript-eslint/no-require-imports */
 import {
   type AppState,
   type AppStateStore,
@@ -136,9 +127,7 @@ export function AppStateProvider({
   return (
     <HasAppStateContext.Provider value={true}>
       <AppStoreContext.Provider value={store}>
-        <MailboxProvider>
-          <VoiceProvider>{children}</VoiceProvider>
-        </MailboxProvider>
+        <MailboxProvider>{children}</MailboxProvider>
       </AppStoreContext.Provider>
     </HasAppStateContext.Provider>
   )

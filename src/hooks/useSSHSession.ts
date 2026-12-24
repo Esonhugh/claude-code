@@ -15,8 +15,9 @@ import type { ToolUseConfirm } from '../components/permissions/PermissionRequest
 import type { SpinnerMode } from '../components/Spinner/types.js'
 import type { RemoteFileSuggestionProvider } from './remoteFileSuggestions.js'
 import {
-  createSyntheticAssistantMessage,
-  createToolStub,
+  clearCompletedToolUseIdsFromSdkMessage,
+  createRemoteToolUseConfirm,
+  trackAssistantToolUseIds,
 } from '../remote/remotePermissionBridge.js'
 import {
   BoundedMessageUuidSet,
@@ -37,10 +38,8 @@ import type {
   RemoteShellCommandResult,
   Tool,
 } from '../Tool.js'
-import { findToolByName } from '../Tool.js'
 import type { Message as MessageType } from '../types/message.js'
 import type {
-  PermissionAskDecision,
   PermissionMode,
   PermissionModeChangeResult,
 } from '../types/permissions.js'
@@ -273,29 +272,10 @@ export function useSSHSession({
           }
         }
 
-        if (setInProgressToolUseIDs && sdkMessage.type === 'user') {
-          const content = (sdkMessage.message as { content?: unknown })?.content
-          if (Array.isArray(content)) {
-            const resultIds = content
-              .filter(
-                (block): block is { type: 'tool_result'; tool_use_id: string } =>
-                  typeof block === 'object' &&
-                  block !== null &&
-                  'type' in block &&
-                  block.type === 'tool_result' &&
-                  'tool_use_id' in block &&
-                  typeof block.tool_use_id === 'string',
-              )
-              .map(block => block.tool_use_id)
-            if (resultIds.length > 0) {
-              setInProgressToolUseIDs(prev => {
-                const next = new Set(prev)
-                for (const id of resultIds) next.delete(id)
-                return next.size === prev.size ? prev : next
-              })
-            }
-          }
-        }
+        clearCompletedToolUseIdsFromSdkMessage(
+          sdkMessage,
+          setInProgressToolUseIDs,
+        )
 
         if (
           sdkMessage.type === 'system' &&
@@ -321,21 +301,7 @@ export function useSSHSession({
           setStreamingToolUses?.(prev => (prev.length > 0 ? [] : prev))
           onStreamingText?.(() => null)
 
-          if (
-            setInProgressToolUseIDs &&
-            converted.message.type === 'assistant'
-          ) {
-            const toolUseIds = converted.message.message.content
-              .filter(block => block.type === 'tool_use')
-              .map(block => block.id)
-            if (toolUseIds.length > 0) {
-              setInProgressToolUseIDs(prev => {
-                const next = new Set(prev)
-                for (const id of toolUseIds) next.add(id)
-                return next.size === prev.size ? prev : next
-              })
-            }
-          }
+          trackAssistantToolUseIds(converted.message, setInProgressToolUseIDs)
 
           if (messageUuidCacheRef.current.remember(converted.message.uuid)) {
             setMessages(prev =>
@@ -367,70 +333,16 @@ export function useSSHSession({
           `[useSSHSession] permission request: ${request.tool_name}`,
         )
 
-        const tool =
-          findToolByName(toolsRef.current, request.tool_name) ??
-          createToolStub(request.tool_name)
-
-        const syntheticMessage = createSyntheticAssistantMessage(
+        const toolUseConfirm = createRemoteToolUseConfirm({
           request,
           requestId,
-        )
-
-        const permissionResult: PermissionAskDecision = {
-          behavior: 'ask',
-          message:
-            request.description ?? `${request.tool_name} requires permission`,
-          suggestions: request.permission_suggestions,
-          blockedPath: request.blocked_path,
-        }
-
-        const toolUseConfirm: ToolUseConfirm = {
-          assistantMessage: syntheticMessage,
-          tool,
-          description:
-            request.description ?? `${request.tool_name} requires permission`,
-          input: request.input,
-          toolUseContext: {} as ToolUseConfirm['toolUseContext'],
-          toolUseID: request.tool_use_id,
-          permissionResult,
-          permissionPromptStartTimeMs: Date.now(),
-          onUserInteraction() {},
-          onAbort() {
-            manager.respondToPermissionRequest(requestId, {
-              behavior: 'deny',
-              message: 'User aborted',
-            })
-            permissionToolUseIdsRef.current.delete(request.tool_use_id)
-            setToolUseConfirmQueue(q =>
-              q.filter(i => i.toolUseID !== request.tool_use_id),
-            )
-          },
-          onAllow(updatedInput, permissionUpdates) {
-            manager.respondToPermissionRequest(requestId, {
-              behavior: 'allow',
-              updatedInput,
-              ...(permissionUpdates.length > 0
-                ? { updatedPermissions: permissionUpdates }
-                : {}),
-            })
-            permissionToolUseIdsRef.current.delete(request.tool_use_id)
-            setToolUseConfirmQueue(q =>
-              q.filter(i => i.toolUseID !== request.tool_use_id),
-            )
-            setIsLoading(true)
-          },
-          onReject(feedback) {
-            manager.respondToPermissionRequest(requestId, {
-              behavior: 'deny',
-              message: feedback ?? 'User denied permission',
-            })
-            permissionToolUseIdsRef.current.delete(request.tool_use_id)
-            setToolUseConfirmQueue(q =>
-              q.filter(i => i.toolUseID !== request.tool_use_id),
-            )
-          },
-          async recheckPermission() {},
-        }
+          tools: toolsRef.current,
+          respond: (id, response) =>
+            manager.respondToPermissionRequest(id, response),
+          setToolUseConfirmQueue,
+          setIsLoading,
+          onResolved: toolUseId => permissionToolUseIdsRef.current.delete(toolUseId),
+        })
 
         permissionToolUseIdsRef.current.add(request.tool_use_id)
         setToolUseConfirmQueue(q => [...q, toolUseConfirm])

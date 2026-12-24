@@ -6,6 +6,7 @@ import type { FocusEvent } from '../../ink/events/focus-event.js'
 import type { KeyboardEvent } from '../../ink/events/keyboard-event.js'
 import type { Color, Styles } from '../../ink/styles.js'
 import { getTheme, type Theme } from '../../utils/theme.js'
+import { resolveColor } from './ThemedText.js'
 import { useTheme } from './ThemeProvider.js'
 
 // Color props that accept theme keys
@@ -46,28 +47,6 @@ export type Props = BaseStylesWithoutColors &
     onMouseEnter?: () => void
     onMouseLeave?: () => void
   }
-
-/**
- * Resolves a color value that may be a theme key to a raw Color.
- */
-function resolveColor(
-  color: keyof Theme | Color | undefined,
-  theme: Theme,
-): Color | undefined {
-  if (!color) return undefined
-  // Check if it's a raw color (starts with rgb(, #, ansi256(, or ansi:)
-  if (
-    color.startsWith('rgb(') ||
-    color.startsWith('#') ||
-    color.startsWith('ansi256(') ||
-    color.startsWith('ansi:')
-  ) {
-    return color as Color
-  }
-  // It's a theme key - resolve it. Own keys only, so an inherited name such as
-  // 'constructor' cannot resolve to a function.
-  return Object.hasOwn(theme, color) ? (theme[color as keyof Theme] as Color) : undefined
-}
 
 /**
  * Theme-aware Box component that resolves theme color keys to raw colors.
