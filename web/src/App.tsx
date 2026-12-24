@@ -619,22 +619,25 @@ export function App() {
   )
   const webPreviewValue = useMemo(() => {
     const target = (href: string) => previewTarget(href, { uiOrigin: location.origin, origins: info.previewOrigins })
+    // Only Desktop has an unrestricted isolated WebContentsView Built-in Browser.
+    // In Web mode, frameable loopback/--preview-origin links keep their inline `.link-preview` button
+    // opening the dedicated `<WebPreview>` frame, while external links open in a new browser tab.
     const browserCanOpen = (href: string) => {
-      if (isDesktopBrowser) {
-        try {
-          const u = new URL(href)
-          return (u.protocol === 'http:' || u.protocol === 'https:') && u.origin !== location.origin
-        } catch {
-          return false
-        }
+      if (!isDesktopBrowser) return false
+      try {
+        const u = new URL(href)
+        return (u.protocol === 'http:' || u.protocol === 'https:') && u.origin !== location.origin
+      } catch {
+        return false
       }
-      return Boolean(target(href))
     }
     return {
       target,
       open: (url: string) => {
         const href = target(url)
-        if (view && href) openInBrowser(href)
+        if (!view || !href) return
+        if (isDesktopBrowser) openInBrowser(href)
+        else setPreview({ sessionId: view, url: href })
       },
       label: t('preview'),
       openInBrowser: view ? openInBrowser : undefined,

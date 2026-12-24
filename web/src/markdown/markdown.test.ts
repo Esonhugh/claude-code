@@ -68,6 +68,8 @@ describe('Markdown', () => {
       target: (href: string) =>
         previewTarget(href, { uiOrigin: 'http://127.0.0.1:4000', origins: [] }),
       open: () => {},
+      openInBrowser: () => {},
+      browserCanOpen: () => false,
       label: 'Preview',
     }
     const out = renderToStaticMarkup(
