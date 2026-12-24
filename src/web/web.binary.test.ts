@@ -3471,17 +3471,18 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await showing(side.getByText('MULTI_B_OUT').waitFor({ timeout: 60_000 }), side)
       expect(await side.getByText('MULTI_B_SAW_NOTE').count()).toBe(0)
 
-      // A task box @s the coordinator: its message goes to the coordinator's chat (and other workers aren't cross-forward targets).
+      // A task box never forwards via @ (neither @Coordinator nor sibling workers); messages typed there stay in that task.
       const taskInput = side.getByLabel('Message', { exact: true })
       await taskInput.fill('@Multi')
       expect(await side.getByRole('option', { name: /MultiA/ }).count()).toBe(0)
       await taskInput.fill('@Coord')
-      await side.getByRole('option', { name: /Coordinator/ }).first().click()
-      expect(await side.locator('.to-chip').count()).toBe(1)
-      await taskInput.fill('TASK_NOTE from MultiB')
+      expect(await side.getByRole('option', { name: /Coordinator/ }).count()).toBe(0)
+      expect(await side.locator('.to-chip').count()).toBe(0)
+      await taskInput.fill('@Coordinator MULTI_NOTE inside MultiB')
       await taskInput.press('Enter')
-      await chat.locator('.msg.user', { hasText: 'TASK_NOTE from MultiB' }).first().waitFor({ timeout: 30_000 })
-      await chat.getByText('COORD_SAW_TASK_NOTE').waitFor({ timeout: 60_000 })
+      await showing(side.locator('.msg.user', { hasText: '@Coordinator MULTI_NOTE inside MultiB' }).first().waitFor({ timeout: 30_000 }), side)
+      await showing(side.getByText('MULTI_B_SAW_NOTE').waitFor({ timeout: 60_000 }), side)
+      expect(await chat.getByText('COORD_SAW_TASK_NOTE').count()).toBe(0)
       expect(errors).toEqual([])
       await page.evaluate(async () => {
         for (const s of (await (await fetch('/api/sessions')).json()) as { id: string }[]) {

@@ -356,9 +356,6 @@ function TaskPane({
   dropSent,
   onSend,
   onAnswer,
-  targets,
-  picked,
-  onTarget,
   quote,
   onQuote,
 }: {
@@ -389,10 +386,6 @@ function TaskPane({
   dropSent: (ids: string[]) => void
   onSend: () => void
   onAnswer: (approval: Approval, choice: ApprovalChoice, extra?: ApprovalExtra) => void
-  /** The coordinator and the other tasks this box's `@` can address. */
-  targets: MentionTarget[]
-  picked: MentionTarget[]
-  onTarget: (picked: MentionTarget[]) => void
   /** What this box's next message replies to. */
   quote?: string
   onQuote: (taskId: string, quote: string | undefined) => void
@@ -493,10 +486,6 @@ function TaskPane({
           files={files}
           setFiles={setFiles}
           placeholder={t(!open ? 'taskPhStopped' : live ? 'taskPhRunning' : 'taskPhEnded')}
-          targets={targets}
-          picked={picked}
-          onTarget={onTarget}
-          targetMode="forward"
           quote={quote}
           onQuote={quoteHere}
           tools={{
@@ -520,9 +509,6 @@ function TaskPane({
 }
 
 type TaskMenu = { task: ProjectTask; x: number; y: number }
-
-/** The `@` target id of the project's coordinator (task ids are agent ids). */
-const COORDINATOR = 'coordinator'
 
 /**
  * A project: its coordinator conversation in the middle, the tasks it
@@ -557,7 +543,6 @@ export function ProjectView({
   onSettings,
   onStopTask,
   onSendTask,
-  onSendCoordinator,
   onTasks,
   uploadTo,
   moved,
@@ -602,8 +587,6 @@ export function ProjectView({
   onStopTask: (taskId: string) => Promise<unknown>
   /** Resolves with the delivery (`queued`, `resumed`…); an ended task resumes on `model` and `effort`. */
   onSendTask: (taskId: string, text: string, pick: { model?: string; effort?: string }) => Promise<void>
-  /** Sends a prompt to the coordinator, for a task box that `@`s it. */
-  onSendCoordinator: (text: string) => Promise<void>
   /** The task rows as last fetched, for the sidebar's counts. */
   onTasks: (rows: ProjectTask[]) => void
   /** The coordinator's session id: task attachments are uploaded there. */
@@ -732,8 +715,6 @@ export function ProjectView({
     [],
   )
   const [taskFiles, setTaskFiles] = useState<Record<string, File[]>>({})
-  // Who each task box's next message goes to, picked with `@`: the coordinator.
-  const [taskTo, setTaskTo] = useState<Record<string, MentionTarget[]>>({})
   const [sentTo, setSentTo] = useState<Record<string, SentMessage[]>>({})
   const dropSent = useCallback(
     (ids: string[]) =>
@@ -1071,12 +1052,10 @@ export function ProjectView({
     if ((!typed && !pending.length) || !canMessage(task)) return
     const quote = taskQuotes[task.id]
     const text = replyPrompt(quote, typed)
-    const to = pickedFor(task)
     const clear = () => {
       setTaskDrafts(d => ({ ...d, [task.id]: '' }))
       setTaskQuote(task.id, undefined)
       setTaskFiles(f => ({ ...f, [task.id]: [] }))
-      setTaskTo(x => ({ ...x, [task.id]: [] }))
       setTaskNotice(undefined)
     }
     const restore = () => {
@@ -1084,35 +1063,12 @@ export function ProjectView({
       setTaskDrafts(d => ({ ...d, [task.id]: d[task.id] || typed }))
       if (quote) setTaskQuotes(q => (q[task.id] ? q : { ...q, [task.id]: quote }))
       setTaskFiles(f => ({ ...f, [task.id]: f[task.id]?.length ? f[task.id]! : pending }))
-      setTaskTo(x => ({ ...x, [task.id]: x[task.id]?.length ? x[task.id]! : to }))
     }
     try {
-      // No pick: the task's own box messages the task.
-      if (!to.length) {
-        await deliver(task, text, pending, clear, restore)
-        return
-      }
-      clear()
-      for (const x of to) {
-        if (x.id === COORDINATOR) {
-          const mentions = await Promise.all(pending.map(async f => mentionPath((await uploadFile(uploadTo, f)).path)))
-          await onSendCoordinator([text, mentions.join(' ')].filter(Boolean).join('\n\n'))
-          continue
-        }
-        const other = tasks.find(row => row.id === x.id)
-        if (other) await deliver(other, text, pending, () => {}, () => {})
-      }
+      await deliver(task, text, pending, clear, restore)
     } catch (err) {
       setTaskNotice(err instanceof Error ? err.message : String(err))
     }
-  }
-  /** The coordinator as an `@` handoff target inside a worker task's box. */
-  const targetsFor = (_task: ProjectTask): MentionTarget[] => [
-    { id: COORDINATOR, name: t('coordinatorName'), detail: t('coordinatorDetail'), tag: t('coordinatorTag') },
-  ]
-  const pickedFor = (task: ProjectTask): MentionTarget[] => {
-    const live = new Set(targetsFor(task).map(x => x.id))
-    return (taskTo[task.id] ?? []).filter(x => live.has(x.id))
   }
   // Tasks referenced with `@` in the coordinator box are sent to the coordinator to coordinate,
   // never auto-forwarded directly to workers.
@@ -1445,9 +1401,6 @@ export function ProjectView({
                 dropSent={dropSent}
                 onSend={() => void sendTask(open)}
                 onAnswer={onAnswer}
-                targets={targetsFor(open)}
-                picked={pickedFor(open)}
-                onTarget={x => setTaskTo(to => ({ ...to, [open.id]: x }))}
                 quote={taskQuotes[open.id]}
                 onQuote={setTaskQuote}
               />

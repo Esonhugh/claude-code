@@ -2981,7 +2981,6 @@ export function App() {
               if (chat.mode !== 'live' && !(await resume(view))) throw new Error(t('statusIdle'))
               return sendToTask(view, taskId, text, pick)
             }}
-            onSendCoordinator={text => sendPrompt(view, text)}
             onTasks={rows => countTasks(project.id, rows)}
             uploadTo={view}
             moved={state.history.filter(h => h.projectId === project.id)}

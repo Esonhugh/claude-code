@@ -143,7 +143,7 @@ describe('prependTargetMentions and InputBox targetMode', () => {
     expect(prependTargetMentions([targets[0]!], '')).toBe('@Refactor API gateway')
   })
 
-  it('keeps coordinator placeholder and reference tooltips in mention mode vs forwarding copy in forward mode', () => {
+  it('keeps the chat placeholder and reference tooltips when @task chips are picked', () => {
     const original = Object.getOwnPropertyDescriptor(globalThis, 'window')
     try {
       Object.defineProperty(globalThis, 'window', {
@@ -174,13 +174,6 @@ describe('prependTargetMentions and InputBox targetMode', () => {
       )
       expect(mentionZhHtml).toContain('placeholder="告诉协调者要做什么"')
       expect(mentionZhHtml).toContain('title="引用 @Refactor API gateway（发给协调者协调）"')
-
-      const forwardHtml = renderToStaticMarkup(
-        react.createElement(InputBox, { ...baseProps, targetMode: 'forward' }),
-      )
-      expect(forwardHtml).toContain('placeholder="Message Refactor API gateway"')
-      expect(forwardHtml).toContain('title="Refactor API gateway"')
-      expect(forwardHtml).toContain('aria-label="Send to this chat instead"')
     } finally {
       if (original) Object.defineProperty(globalThis, 'window', original)
       else Reflect.deleteProperty(globalThis, 'window')

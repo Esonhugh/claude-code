@@ -542,7 +542,6 @@ export function InputBox({
   targets,
   picked = [],
   onTarget,
-  targetMode = 'mention',
   quote,
   onQuote,
   decorations,
@@ -580,13 +579,11 @@ export function InputBox({
   history?: HistoryScope
   /** Replaces the chat placeholder (a project's coordinator and task boxes). */
   placeholder?: string
-  /** Tasks or agents an `@` can reference (default `'mention'`) or address directly (`'forward'`). */
+  /** Tasks or agents an `@` can reference in this chat. */
   targets?: MentionTarget[]
   /** The picked targets, in the order they were picked. */
   picked?: MentionTarget[]
   onTarget?: (picked: MentionTarget[]) => void
-  /** `'mention'` sends to this chat with `@` references; `'forward'` redirects to the picked target. */
-  targetMode?: 'mention' | 'forward'
   /** Text from the conversation this message replies to; sent ahead of the draft as a blockquote. */
   quote?: string
   onQuote?: (quote: string | undefined) => void
@@ -852,7 +849,7 @@ export function InputBox({
   const palette = mentionCount > 0 ? (
     <div className="pop" id={paletteId} role="listbox" aria-label={t('completions')}>
       {targetMatches.length > 0 && (
-        <div className="sec">{t(targetMode === 'forward' ? 'mentionTargets' : 'mentionTaskRefs')}</div>
+        <div className="sec">{t('mentionTaskRefs')}</div>
       )}
       {targetMatches.map((x, i) => (
         <button
@@ -1025,11 +1022,7 @@ export function InputBox({
           ? t('signInToSend')
           : start
             ? t('startPlaceholder')
-            : targetMode === 'forward' && picked.length === 1
-              ? t('messageTarget', { name: picked[0]!.name })
-              : targetMode === 'forward' && picked.length > 1
-                ? t('messageTargets', { count: String(picked.length) })
-                : (placeholder ?? chatPlaceholder)
+            : (placeholder ?? chatPlaceholder)
       }
       aria-label={t('message')}
       disabled={disabled}
@@ -1196,12 +1189,12 @@ export function InputBox({
                 <span
                   className="to-chip"
                   key={x.id}
-                  title={targetMode === 'forward' ? x.name : t('mentionTargetTip', { name: x.name })}
+                  title={t('mentionTargetTip', { name: x.name })}
                 >
                   <span>@{x.name}</span>
                   <button
                     type="button"
-                    aria-label={targetMode === 'forward' ? t('clearTarget') : t('removeTargetRef', { name: x.name })}
+                    aria-label={t('removeTargetRef', { name: x.name })}
                     onClick={() => onTarget?.(picked.filter(p => p.id !== x.id))}
                   >
                     ×
