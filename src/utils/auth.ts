@@ -119,7 +119,12 @@ export function isAnthropicAuthEnabled(): boolean {
   // ~/.claude settings (apiKeyHelper, settings.env.ANTHROPIC_API_KEY) MUST NOT
   // flip this — they'd cause a header mismatch with the proxy and a bogus
   // "invalid x-api-key" from the API. See src/ssh/sshAuthProxy.ts.
-  if (process.env.ANTHROPIC_UNIX_SOCKET) {
+  if (
+    process.env.ANTHROPIC_UNIX_SOCKET ||
+    (process.env.CLAUDE_CODE_SSH_STDIO_PROXY === '1' &&
+      process.env.CLAUDE_CODE_USE_OPENAI !== '1' &&
+      process.env.CLAUDE_CODE_USE_GEMINI !== '1')
+  ) {
     return !!process.env.CLAUDE_CODE_OAUTH_TOKEN
   }
 
@@ -2341,7 +2346,10 @@ export async function validateForceLoginOrg(): Promise<OrgValidationResult> {
   // `claude ssh` remote: real auth lives on the local machine and is injected
   // by the proxy. The placeholder token can't be validated against the profile
   // endpoint. The local side already ran this check before establishing the session.
-  if (process.env.ANTHROPIC_UNIX_SOCKET) {
+  if (
+    process.env.ANTHROPIC_UNIX_SOCKET ||
+    process.env.CLAUDE_CODE_SSH_STDIO_PROXY === '1'
+  ) {
     return { valid: true }
   }
 

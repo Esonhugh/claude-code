@@ -40,6 +40,7 @@ import {
 } from 'src/commands.js'
 import { createStreamlinedTransformer } from 'src/utils/streamlinedTransform.js'
 import { installStreamJsonStdoutGuard } from 'src/utils/streamJsonStdoutGuard.js'
+import { startRemoteStdioProxyBridge } from 'src/ssh/sshStdioTunnel.js'
 import type { ToolPermissionContext } from 'src/Tool.js'
 import {
   applyThinkingRequest,
@@ -863,7 +864,18 @@ export async function runHeadless(
     return
   }
 
-  const structuredIO = getStructuredIO(inputPrompt, options)
+  let effectiveInputPrompt = inputPrompt
+  if (
+    process.env.CLAUDE_CODE_SSH_STDIO_PROXY === '1' &&
+    options.outputFormat === 'stream-json' &&
+    typeof inputPrompt !== 'string'
+  ) {
+    installStreamJsonStdoutGuard()
+    const bridge = await startRemoteStdioProxyBridge(inputPrompt)
+    effectiveInputPrompt = bridge.input
+  }
+
+  const structuredIO = getStructuredIO(effectiveInputPrompt, options)
 
   // When emitting NDJSON for SDK clients, any stray write to stdout (debug
   // prints, dependency console.log, library banners) breaks the client's
