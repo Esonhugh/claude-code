@@ -61,9 +61,25 @@ export function firstPreviewUrl(
   return undefined
 }
 
-/** Lets messages offer "Preview" next to links the web preview can frame. */
+/** Lets messages offer rich link, built-in browser, file preview, and workspace locate actions. */
 export const WebPreviewContext = createContext<{
   target?: (href: string) => string | undefined
   open?: (url: string) => void
   label?: string
+  /** Opens an http(s) URL in the Built-in Browser (optionally forcing a new tab). */
+  openInBrowser?: (url: string, opts?: { newTab?: boolean }) => void
+  /** True when normal left-clicking `href` should open in the Built-in Browser. */
+  browserCanOpen?: (href: string) => boolean
+  /** Opens a local/workspace file in Preview, optionally jumping to `line`..`endLine`. */
+  openFile?: (path: string, line?: number, endLine?: number) => void
+  /** Locates and highlights a file in the right-hand Workspace tree (or Files list). */
+  revealInWorkspace?: (path: string) => void
+  /** Active session/project working directory used to resolve relative file links. */
+  cwd?: string
+  /** Known session files keyed by relative path and unambiguous basename -> full path. */
+  knownFiles?: ReadonlyMap<string, string>
+  /** Localized tooltips/labels for inline link actions. */
+  openInBrowserLabel?: string
+  revealInWorkspaceLabel?: string
+  openExternalLabel?: string
 }>({})

@@ -228,7 +228,7 @@ export function splitMentions(text: string): TextSegment[] {
   return out
 }
 
-export type SessionFile = { path: string; source: 'upload' | 'read' | 'edited' | 'written' }
+export type SessionFile = { path: string; source: 'mentioned' | 'upload' | 'read' | 'edited' | 'written' }
 
 const TOOL_SOURCE: Record<string, SessionFile['source']> = {
   Read: 'read',
@@ -237,7 +237,7 @@ const TOOL_SOURCE: Record<string, SessionFile['source']> = {
   NotebookEdit: 'edited',
   Write: 'written',
 }
-const RANK = { read: 0, upload: 1, edited: 2, written: 3 }
+const RANK: Record<SessionFile['source'], number> = { mentioned: 0, read: 1, upload: 2, edited: 3, written: 4 }
 
 function resolveSessionPath(path: string, cwd: string | undefined): string {
   if (!cwd || /^(\/|[A-Za-z]:[\\/])/.test(path)) return path
@@ -246,11 +246,111 @@ function resolveSessionPath(path: string, cwd: string | undefined): string {
   return base ? `${base}/${rel}` : rel
 }
 
+const MIME_PREFIX = /^(?:text|image|video|audio|application|font|multipart|model|message)\//i
+const KNOWN_BARE_NAMES = new Set(['Dockerfile', 'Makefile', 'Procfile', 'Vagrantfile', 'Gemfile', 'Rakefile', 'LICENSE', 'README'])
+
+function stripLineRef(raw: string): string {
+  const hash = /^(.*?)#L\d+(?:-L?\d+)?$/i.exec(raw)
+  if (hash) return hash[1]!
+  const colon = /^(.*?):\d+(?:-\d+)?(?::\d+)?$/.exec(raw)
+  if (colon && !/^[A-Za-z]$/.test(colon[1]!)) return colon[1]!
+  return raw
+}
+
 /**
- * Files a chat touched, newest first: uploads and @-mentions in user messages
- * and file tools in the transcript. A file keeps its strongest action.
+ * Extracts local file references mentioned in assistant Markdown replies (excluding fenced code blocks):
+ * `[label](file:///...)`, `[label](src/foo.ts#L10)`, and inline-code paths `` `src/foo/bar.ts` ``.
+ */
+export function extractMarkdownFiles(text: string): string[] {
+  if (!text) return []
+  // Strip fenced code blocks (```...``` or ~~~...~~~) so illustrative snippets don't pollute the Files tab.
+  const stripped = text.replace(/^(?:`{3,}|~{3,})[^\n]*\n[\s\S]*?^(?:`{3,}|~{3,})[ \t]*$/gm, '')
+  const found = new Set<string>()
+  const addCandidate = (raw: string, allowBareExt: boolean) => {
+    const trimmed = raw.trim()
+    if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('//') || /\s/.test(trimmed)) return
+    if (/^file:\/\//i.test(trimmed)) {
+      try {
+        const parsed = new URL(trimmed)
+        if (parsed.hostname && parsed.hostname.toLowerCase() !== 'localhost') return
+        let path = decodeURIComponent(parsed.pathname)
+        if (/^\/[A-Za-z]:[\\/]/.test(path)) path = path.slice(1)
+        if (path && !path.split(/[\\/]/).includes('..')) found.add(path)
+      } catch {
+        // Ignore malformed file URLs.
+      }
+      return
+    }
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed) || MIME_PREFIX.test(trimmed)) return
+    const target = stripLineRef(trimmed)
+    if (
+      !target ||
+      target.endsWith('/') ||
+      target.startsWith('/api/') ||
+      target.split(/[\\/]/).includes('..') ||
+      /^[a-zA-Z][a-zA-Z0-9+.-]+:/.test(target) ||
+      /^[a-zA-Z]:(?![\\/])/.test(target)
+    ) {
+      return
+    }
+    const isAbs = /^\/[^/]+\/[^/]+/.test(target) || /^[A-Za-z]:[\\/][^\\/]/.test(target)
+    const isRelPath = !target.startsWith('/') && /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+$/.test(target)
+    const base = target.split(/[\\/]/).at(-1) ?? ''
+    const validName = /\.[A-Za-z0-9]{1,12}$/.test(base) || KNOWN_BARE_NAMES.has(base)
+    if ((isAbs || isRelPath) && validName) {
+      found.add(target)
+    } else if (allowBareExt && /^[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,12}$/.test(target) && !target.startsWith('.')) {
+      found.add(target)
+    }
+  }
+
+  for (const m of stripped.matchAll(/\[[^\]\n]+\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)) {
+    addCandidate(m[1]!, true)
+  }
+  for (const m of stripped.matchAll(/`([^`\n]{3,260})`/g)) {
+    const code = m[1]!.trim()
+    if (/[\s$*?<>|'"()[\]{}=;,!]/.test(code) || code.startsWith('-')) continue
+    addCandidate(code, false)
+  }
+  return [...found]
+}
+
+/**
+ * Returns the workspace-relative POSIX path when `filePath` is strictly inside `cwd`,
+ * or undefined when `filePath` is outside `cwd` or `cwd` is unavailable.
+ */
+export function workspaceRelativePath(filePath: string, cwd: string | undefined): string | undefined {
+  if (!filePath || !cwd) return undefined
+  const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '')
+  const root = norm(cwd)
+  const target = norm(filePath)
+  if (!root) return undefined
+  if (!/^(\/|[A-Za-z]:\/)/.test(target)) {
+    const clean = target.replace(/^\.\/+/, '')
+    return clean && !clean.split('/').includes('..') ? clean : undefined
+  }
+  const win = /^[A-Za-z]:\//.test(root)
+  const rCmp = win ? root.toLowerCase() : root
+  const tCmp = win ? target.toLowerCase() : target
+  if (!tCmp.startsWith(`${rCmp}/`)) return undefined
+  const rel = target.slice(root.length + 1)
+  return rel && !rel.split('/').includes('..') ? rel : undefined
+}
+
+/** Ancestor directory paths for a workspace-relative file path (`a/b/c.ts` → `['a', 'a/b']`). */
+export function ancestorDirs(relPath: string): string[] {
+  const parts = relPath.split('/').filter(Boolean)
+  const out: string[] = []
+  for (let i = 1; i < parts.length; i++) out.push(parts.slice(0, i).join('/'))
+  return out
+}
+
+/**
+ * Files a chat touched or mentioned, newest first: uploads and @-mentions in user messages,
+ * file links/paths in assistant replies, and file tools in the transcript. A file keeps its strongest action.
  */
 const userMentionsCache = new WeakMap<Extract<Item, { kind: 'user' }>, SessionFile[]>()
+const assistantMentionsCache = new WeakMap<object, { text: string; files: string[] }>()
 const settledToolPathCache = new WeakMap<object, string | null>()
 
 export function sessionFiles(items: Item[], cwd?: string): SessionFile[] {
@@ -280,6 +380,15 @@ export function sessionFiles(items: Item[], cwd?: string): SessionFile[] {
     }
     if (item.kind !== 'assistant') continue
     for (const block of item.blocks) {
+      if (block?.kind === 'text' && block.text) {
+        let cached = assistantMentionsCache.get(block)
+        if (!cached || cached.text !== block.text) {
+          cached = { text: block.text, files: extractMarkdownFiles(block.text) }
+          assistantMentionsCache.set(block, cached)
+        }
+        for (const p of cached.files) add(p, 'mentioned')
+        continue
+      }
       const source = block?.kind === 'tool' ? TOOL_SOURCE[block.name] : undefined
       if (!source || block?.kind !== 'tool') continue
       // An edit awaiting approval, denied or failed has not changed the file.

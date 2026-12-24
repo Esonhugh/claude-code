@@ -54,7 +54,7 @@ import { WORKER_MODELS } from './ProjectDialog'
 import { FilesPane, NewTabPicker } from './SidePanel'
 import { mergeSkills, useEnabledSkills } from './StartPage'
 import { followScroll, readStored, type T, writeStored } from './ui'
-import { BuiltinBrowser } from './BuiltinBrowser'
+import { type BrowserOpenRequest, BuiltinBrowser } from './BuiltinBrowser'
 import { WebTerminal } from './WebTerminal'
 import { WorkspaceFiles, workspaceActivityKey } from './WorkspaceFiles'
 
@@ -552,6 +552,10 @@ export function ProjectView({
   onLoadEarlier,
   daybreak,
   onOpenFile,
+  onRevealInWorkspace,
+  workspaceReveal,
+  browserRequest,
+  panelTabRequest,
   onModsRequest,
   onModCanvas,
   canvasMod,
@@ -601,6 +605,10 @@ export function ProjectView({
   /** The Daybreak access program (account-wide), offered under a ChatGPT sign-in. */
   daybreak?: ComposerTools['model']['daybreak']
   onOpenFile?: (path: string) => void
+  onRevealInWorkspace?: (path: string) => void
+  workspaceReveal?: { path: string; seq: number }
+  browserRequest?: BrowserOpenRequest
+  panelTabRequest?: { tab: 'context' | 'workspace' | 'files' | 'browser'; seq: number }
   onModsRequest?: HostRequest
   onModCanvas?: (pane: ModPane) => void
   canvasMod?: string
@@ -675,6 +683,20 @@ export function ProjectView({
     }))
     setRightTab('context')
   }, [contextTabRequest])
+
+  const lastPanelTabReqRef = useRef<number>(panelTabRequest?.seq ?? 0)
+  useEffect(() => {
+    if (!panelTabRequest || !panelTabRequest.seq || lastPanelTabReqRef.current === panelTabRequest.seq) return
+    lastPanelTabReqRef.current = panelTabRequest.seq
+    const target: ProjectTab =
+      panelTabRequest.tab === 'workspace' && !workspaceTreeSupported ? 'files' : panelTabRequest.tab
+    setTabState(cur => ({
+      opened: cur.opened.includes(target) ? cur.opened : [...cur.opened, target],
+      closed: cur.closed.filter(x => x !== target),
+    }))
+    setRightTab(target)
+    if (compact) setShow('tasks')
+  }, [panelTabRequest, workspaceTreeSupported, compact])
 
   const closeRightTab = (id: ProjectTab) => {
     if (id === 'tasks' || id === 'new') return
@@ -1422,6 +1444,8 @@ export function ProjectView({
                   activityKey={`${workspaceActivityKey(chat)}:${project.updated_at}:${moved.length}`}
                   cwd={project.cwd ?? chat.workDir ?? chat.cwd}
                   onOpenFile={onOpenFile}
+                  revealPath={workspaceReveal?.path}
+                  revealSeq={workspaceReveal?.seq}
                   active={workspaceSelected && (!compact || show === 'tasks')}
                   t={t}
                 />
@@ -1436,7 +1460,14 @@ export function ProjectView({
                 onCompact={onCompact}
               />
             )}
-            {tab === 'files' && <FilesPane t={t} chat={chat} onOpen={onOpenFile ?? (() => {})} />}
+            {tab === 'files' && (
+              <FilesPane
+                t={t}
+                chat={chat}
+                onOpen={onOpenFile ?? (() => {})}
+                onRevealInWorkspace={onRevealInWorkspace}
+              />
+            )}
             {visibleTabs.some(x => x.id === 'terminal') && (
               <div className="web-term-slot" hidden={tab !== 'terminal'}>
                 <WebTerminal
@@ -1453,6 +1484,7 @@ export function ProjectView({
                   id={`proj:${project.id}`}
                   active={tab === 'browser' && (!compact || show === 'tasks')}
                   previewOrigins={previewOrigins}
+                  openRequest={browserRequest}
                   t={t}
                 />
               </div>

@@ -14,15 +14,17 @@ import {
   parseCommandOutput,
 } from '../commandOutput'
 import { type DiffRow, patchFiles, toolDiff } from '../diff'
-import { baseName, splitMentions, tilde } from '../files'
+import { baseName, splitMentions, tilde, workspaceRelativePath } from '../files'
 import type { MessageKey } from '../i18n'
 import { Markdown } from '../markdown/Markdown'
+import { GitHubIcon, LocateIcon, parseGitHubUrl, splitTextUrls } from '../markdown/richLinks'
 import { addUsage, type Block, type Decision, hookBlock, type Item, type ModelOption, type Usage, usageTotal } from '../protocol'
 import type { Source } from '../sources'
 import { isTmuxTool, tmuxCall } from '../tmux'
 import { stripAnsi, toolMessage, toolSummary } from '../tools'
 import { firstPreviewUrl, WebPreviewContext } from '../webPreview'
 import type { Control } from './extShared'
+import { FileIcon } from './FileIcon'
 import { McpApp } from './McpApp'
 import { modColor, ModSite, useModComponentActive } from './Mods'
 
@@ -456,12 +458,14 @@ export function modelName(model: string | undefined, models: ModelOption[]): str
 
 /** Lets messages open files in the artifact view of the current session. */
 export const FilesContext = createContext<{
-  open?: (path: string) => void
+  open?: (path: string, line?: number, endLine?: number) => void
   /** Opens a message's image in the artifact view; `target` names it in comments. */
   openImage?: (src: string, n: number, target: string, clickCount: number) => void
   base?: string
   /** Opens the side panel's Files tab. */
   showFiles?: () => void
+  /** Locates and highlights a file in the right-hand Workspace tree (or Files list). */
+  revealInWorkspace?: (path: string) => void
   cwd?: string
 }>({})
 
@@ -597,27 +601,142 @@ function toolFilePath(name: string, input: string): string | undefined {
   }
 }
 
-function UserText({ text: full }: { text: string }) {
+function renderInlineUrl(
+  url: string,
+  label: string | undefined,
+  key: string | number,
+  web: React.ContextType<typeof WebPreviewContext>,
+) {
+  const gh = parseGitHubUrl(url)
+  const openInBrowser = web.openInBrowser
+  const canOpenInBrowser = Boolean(openInBrowser && web.browserCanOpen?.(url))
+  const onBrowserClick = canOpenInBrowser
+    ? (e: React.MouseEvent<HTMLAnchorElement>) => {
+        if (e.metaKey || e.ctrlKey || e.altKey || e.button !== 0) return
+        e.preventDefault()
+        openInBrowser?.(url, { newTab: e.shiftKey })
+      }
+    : undefined
+  const extLabel = web.openExternalLabel ?? 'Open in browser'
+  const linkTitle =
+    canOpenInBrowser && web.openInBrowserLabel ? `${url} · ${web.openInBrowserLabel}` : url
+
+  if (gh) {
+    return (
+      <span key={key} className="gh-link-wrap">
+        <a
+          className={`gh-link gh-kind-${gh.kind}`}
+          href={url}
+          title={linkTitle}
+          target="_blank"
+          rel="noopener noreferrer nofollow"
+          onClick={onBrowserClick}
+        >
+          <GitHubIcon kind={gh.kind} size={14} />
+          {label ? (
+            <span className="gh-label">{label}</span>
+          ) : (
+            <>
+              <span className="gh-label">{gh.label}</span>
+              {gh.detail && <span className="gh-detail">{gh.detail}</span>}
+            </>
+          )}
+          {!canOpenInBrowser && (
+            <span className="gh-ext-glyph" aria-hidden="true">
+              ↗
+            </span>
+          )}
+        </a>
+        {canOpenInBrowser && (
+          <a
+            className="gh-ext"
+            href={url}
+            target="_blank"
+            rel="noopener noreferrer nofollow"
+            aria-label={extLabel}
+            title={extLabel}
+          >
+            ↗
+          </a>
+        )}
+      </span>
+    )
+  }
+
+  return (
+    <span key={key} className={canOpenInBrowser ? 'md-link-wrap' : undefined}>
+      <a
+        href={url}
+        title={linkTitle}
+        target="_blank"
+        rel="noopener noreferrer nofollow"
+        onClick={onBrowserClick}
+      >
+        {label ?? url}
+      </a>
+      {canOpenInBrowser && (
+        <a
+          className="md-ext"
+          href={url}
+          target="_blank"
+          rel="noopener noreferrer nofollow"
+          aria-label={extLabel}
+          title={extLabel}
+        >
+          ↗
+        </a>
+      )}
+    </span>
+  )
+}
+
+function UserText({ text: full, t }: { text: string; t: T }) {
   const files = useContext(FilesContext)
+  const web = useContext(WebPreviewContext)
   const { quote, rest: text } = splitQuote(full)
   return (
     <>
       {quote !== undefined && <span className="uquote">{quote}</span>}
-      {splitMentions(text).map((seg, i) =>
-        'path' in seg ? (
-          <button
-            type="button"
-            key={i}
-            className="file-chip"
-            title={seg.path}
-            onClick={() => files.open?.(seg.path)}
-          >
-            {baseName(seg.path)}
-          </button>
-        ) : (
-          <span key={i}>{seg.text}</span>
-        ),
-      )}
+      {splitMentions(text).map((seg, i) => {
+        if ('path' in seg) {
+          const canLocate = Boolean(files.revealInWorkspace && workspaceRelativePath(seg.path, files.cwd))
+          return (
+            <span key={i} className="file-chip-wrap">
+              <button
+                type="button"
+                className="file-chip"
+                title={seg.path}
+                onClick={() => files.open?.(seg.path)}
+              >
+                <FileIcon name={baseName(seg.path)} size={13} />
+                <span>{baseName(seg.path)}</span>
+              </button>
+              {canLocate && (
+                <button
+                  type="button"
+                  className="md-file-locate"
+                  aria-label={t('locateInWorkspace')}
+                  title={t('locateInWorkspace')}
+                  onClick={() => files.revealInWorkspace?.(seg.path)}
+                >
+                  <LocateIcon size={12} />
+                </button>
+              )}
+            </span>
+          )
+        }
+        return (
+          <Fragment key={i}>
+            {splitTextUrls(seg.text).map((part, j) =>
+              'url' in part ? (
+                renderInlineUrl(part.url, undefined, `${i}-${j}`, web)
+              ) : (
+                <span key={`${i}-${j}`}>{part.text}</span>
+              ),
+            )}
+          </Fragment>
+        )
+      })}
     </>
   )
 }
@@ -677,6 +796,7 @@ function DiffBody({
   const fold = diff.created && diff.rows.length > NEW_FILE_ROWS
   const shown = fold ? diff.rows.slice(0, NEW_FILE_ROWS) : diff.rows
   const rest = fold ? diff.rows.slice(NEW_FILE_ROWS) : []
+  const canLocate = Boolean(path && files.revealInWorkspace && workspaceRelativePath(path, files.cwd))
   return (
     <>
       <pre className="diffview" data-notr="">
@@ -711,6 +831,14 @@ function DiffBody({
                 <span>·</span>
                 <button type="button" className="linkbtn" onClick={files.showFiles}>
                   {t('viewInFiles')}
+                </button>
+              </>
+            )}
+            {canLocate && (
+              <>
+                <span>·</span>
+                <button type="button" className="linkbtn" onClick={() => files.revealInWorkspace?.(path)}>
+                  {t('locateInWorkspace')}
                 </button>
               </>
             )}
@@ -1199,6 +1327,7 @@ function MessageView({
   autoOpenDiffs?: boolean
 }) {
   const files = useContext(FilesContext)
+  const web = useContext(WebPreviewContext)
   const { rewind, turn, openTmux } = useContext(ChatContext)
   const quote = useContext(QuoteContext)
   const toolUseModActive = useModComponentActive('ToolUse')
@@ -1258,7 +1387,7 @@ function MessageView({
                     <img key={i} data-chat-image="" className="bubble-image" src={src} alt="" />
                   ),
                 )}
-                <UserText text={String(p.text)} />
+                <UserText text={String(p.text)} t={t} />
               </div>
             </div>
           )}
@@ -1605,13 +1734,19 @@ function MessageView({
         <div className="sources">
           <div>{t('sources')}</div>
           <ol>
-            {sources.map(source => (
-              <li key={source.url}>
-                <a href={source.url} target="_blank" rel="noopener noreferrer" title={source.url}>
-                  {source.title ?? new URL(source.url).hostname}
-                </a>
-              </li>
-            ))}
+            {sources.map(source => {
+              let fallbackLabel = source.url
+              try {
+                fallbackLabel = new URL(source.url).hostname
+              } catch {
+                // Keep raw URL string if malformed.
+              }
+              return (
+                <li key={source.url}>
+                  {renderInlineUrl(source.url, source.title ?? (parseGitHubUrl(source.url) ? undefined : fallbackLabel), source.url, web)}
+                </li>
+              )
+            })}
           </ol>
         </div>
       )}

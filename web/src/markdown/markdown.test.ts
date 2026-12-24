@@ -84,6 +84,65 @@ describe('Markdown', () => {
     expect(out).toContain('title="http://127.0.0.1:8080/"')
     expect(html('Open http://localhost:5173/')).not.toContain('link-preview')
   })
+
+  it('renders GitHub PR/Issue URLs with Octicon SVGs and compact labels, plus external action when built-in browser handles clicks', () => {
+    const bare = html(
+      'See https://github.com/Esonhugh/claude-code/pull/1801#issuecomment-8036970554 and [Issue 1800](https://github.com/Esonhugh/claude-code/issues/1800)',
+    )
+    expect(bare).toContain('class="gh-ico gh-pr"')
+    expect(bare).toContain('<span class="gh-label">claude-code#1801</span>')
+    expect(bare).toContain('<span class="gh-detail">Comment 8036970554</span>')
+    expect(bare).toContain('class="gh-ico gh-issue"')
+    expect(bare).toContain('<span class="gh-label">Issue 1800</span>')
+
+    const desktop = renderToStaticMarkup(
+      createElement(
+        WebPreviewContext.Provider,
+        {
+          value: {
+            openInBrowser: () => {},
+            browserCanOpen: () => true,
+            openInBrowserLabel: 'Open in built-in browser',
+            openExternalLabel: 'Open externally',
+          },
+        },
+        createElement(Markdown, { text: 'https://github.com/Esonhugh/claude-code/pull/1801' }),
+      ),
+    )
+    expect(desktop).toContain('class="gh-ext"')
+    expect(desktop).toContain('aria-label="Open externally"')
+  })
+
+  it('turns local file links and inline-code file paths into clickable file pills with Workspace locate buttons without nesting buttons', () => {
+    const knownFiles = new Map([['Composer.tsx', '/repo/web/src/components/Composer.tsx']])
+    const out = renderToStaticMarkup(
+      createElement(
+        WebPreviewContext.Provider,
+        {
+          value: {
+            openFile: () => {},
+            revealInWorkspace: () => {},
+            cwd: '/repo',
+            knownFiles,
+            revealInWorkspaceLabel: 'Locate in Workspace',
+          },
+        },
+        createElement(Markdown, {
+          text: 'Check [`Preview.tsx`](file:///repo/web/src/components/Preview.tsx#L10-L20), `web/src/App.tsx:42`, `Composer.tsx`, and keep `text/plain` plain.',
+        }),
+      ),
+    )
+    expect(out).toContain('data-file-path="/repo/web/src/components/Preview.tsx"')
+    expect(out).toContain('data-file-line="10"')
+    expect(out).toContain('L10–20')
+    expect(out).toContain('data-file-path="/repo/web/src/App.tsx"')
+    expect(out).toContain('data-file-line="42"')
+    expect(out).toContain('data-file-path="/repo/web/src/components/Composer.tsx"')
+    expect(out.match(/class="md-file-locate"/g)).toHaveLength(3)
+    expect(out).toContain('<code>text/plain</code>')
+    // Inline code inside a Markdown file link must never create nested <button> elements.
+    expect(out).not.toMatch(/<button[^>]*>[^<]*<button/)
+  })
 })
 
 describe('normalizeMathDelimiters', () => {

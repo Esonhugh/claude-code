@@ -59,6 +59,7 @@ import {
   ModView,
 } from './components/Mods'
 import { ImageViewer, Preview } from './components/Preview'
+import { type BrowserOpenRequest } from './components/BuiltinBrowser'
 import { ProjectDialog } from './components/ProjectDialog'
 import { SessionConfigDialog } from './components/SessionConfig'
 import { ProjectView } from './components/ProjectView'
@@ -69,7 +70,19 @@ import { ColumnDrag, type Columns, columnVars } from './components/ColumnDrag'
 import { FootMenu, followScroll, formatElapsed, readStored, scrollToEnd, type T, writeStored } from './components/ui'
 import { WebPreview } from './components/WebPreview'
 import { chatMarkdown, exportFileName } from './exportChat'
-import { baseName, dataUrlFile, filesBase, IMAGE_TYPES, mentionPath, readAsDataUrl, sessionFiles, setHome, tilde, uploadFile } from './files'
+import {
+  baseName,
+  dataUrlFile,
+  filesBase,
+  IMAGE_TYPES,
+  mentionPath,
+  readAsDataUrl,
+  sessionFiles,
+  setHome,
+  tilde,
+  uploadFile,
+  workspaceRelativePath,
+} from './files'
 import { initialLang, type Lang, saveLang, translate } from './i18n'
 import {
   type Approval,
@@ -111,7 +124,7 @@ const HISTORY_PAGE = 200
 const RECONNECT_WAITS = [500, 1000, 2000, 4000, 8000, 15000, 30000, 30000, 30000, 30000, 30000]
 /** What the middle column shows: a file or chat image, a web page, or a Mod's pane. */
 type Canvas =
-  | { sessionId: string; path: string; image?: { src: string; target: string } }
+  | { sessionId: string; path: string; line?: number; endLine?: number; lineSeq?: number; image?: { src: string; target: string } }
   | { sessionId: string; url: string }
   | { sessionId: string; mod: string }
 const MODELS_KEY = 'claude-web-models'
@@ -493,20 +506,88 @@ export function App() {
   const historyCwd = historyEntry?.cwd
   const chatSshHost = chat?.sshHost ?? historyEntry?.sshHost
   const chatCwd = chat?.cwd ?? chat?.workDir ?? project?.cwd ?? historyCwd
+  const [workspaceReveal, setWorkspaceReveal] = useState<{ sessionId: string; path: string; seq: number }>()
+  const [browserRequest, setBrowserRequest] = useState<(BrowserOpenRequest & { sessionId: string })>()
+  const [projectTabReq, setProjectTabReq] = useState<{ tab: 'context' | 'workspace' | 'files' | 'browser'; seq: number }>()
+
   const openFile = useCallback(
+    (path: string, line?: number, endLine?: number) => {
+      if (!view) return
+      const target =
+        /^(\/|[A-Za-z]:[\\/])/.test(path) || !chatCwd
+          ? path
+          : `${chatCwd.replace(/[\\/]+$/, '')}/${path.replace(/^\.\/+/, '')}`
+      setPreview(prev => ({
+        sessionId: view,
+        path: target,
+        ...(line && { line }),
+        ...(endLine && { endLine }),
+        ...(line && { lineSeq: (prev && 'lineSeq' in prev ? prev.lineSeq ?? 0 : 0) + 1 }),
+      }))
+      setSheetOpen(false)
+    },
+    [view, chatCwd],
+  )
+  const canUseWorkspaceTree = Boolean(info.workspaceTree && (inProject || !chatSshHost))
+  const revealInWorkspace = useCallback(
     (path: string) => {
       if (!view) return
       const target =
         /^(\/|[A-Za-z]:[\\/])/.test(path) || !chatCwd
           ? path
           : `${chatCwd.replace(/[\\/]+$/, '')}/${path.replace(/^\.\/+/, '')}`
-      setPreview({ sessionId: view, path: target })
-      setSheetOpen(false)
+      const rel = workspaceRelativePath(target, chatCwd)
+      const destTab: 'workspace' | 'files' = canUseWorkspaceTree && rel ? 'workspace' : 'files'
+      setPreview(undefined)
+      if (destTab === 'workspace') {
+        setWorkspaceReveal(prev => ({ sessionId: view, path: target, seq: (prev?.seq ?? 0) + 1 }))
+      }
+      if (inProject) {
+        setProjectTabReq(prev => ({ tab: destTab, seq: (prev?.seq ?? 0) + 1 }))
+      } else {
+        selectSideTab(destTab)
+        openPanel()
+      }
     },
-    [view, chatCwd],
+    [view, chatCwd, canUseWorkspaceTree, inProject, selectSideTab, openPanel],
   )
+  const isDesktopBrowser =
+    typeof window !== 'undefined' &&
+    Boolean((window as { claudeDesktop?: { browser?: unknown } }).claudeDesktop?.browser)
+  const openInBrowser = useCallback(
+    (url: string, opts?: { newTab?: boolean }) => {
+      if (!view) return
+      // Clear preview overlay so the native Electron WebContentsView is never obstructed.
+      setPreview(undefined)
+      setBrowserRequest(prev => ({ sessionId: view, url, newTab: opts?.newTab, seq: (prev?.seq ?? 0) + 1 }))
+      if (inProject) {
+        setProjectTabReq(prev => ({ tab: 'browser', seq: (prev?.seq ?? 0) + 1 }))
+      } else {
+        selectSideTab('browser')
+        openPanel()
+      }
+    },
+    [view, inProject, selectSideTab, openPanel],
+  )
+
   const chatItems = chat?.items
   const chatFiles = useMemo(() => (chatItems ? sessionFiles(chatItems, chatCwd) : []), [chatItems, chatCwd])
+  const knownFiles = useMemo(() => {
+    const map = new Map<string, string>()
+    const baseCounts = new Map<string, number>()
+    for (const f of chatFiles) {
+      const base = baseName(f.path)
+      baseCounts.set(base, (baseCounts.get(base) ?? 0) + 1)
+    }
+    for (const f of chatFiles) {
+      map.set(f.path, f.path)
+      const rel = workspaceRelativePath(f.path, chatCwd)
+      if (rel) map.set(rel, f.path)
+      const base = baseName(f.path)
+      if (baseCounts.get(base) === 1 && !map.has(base)) map.set(base, f.path)
+    }
+    return map
+  }, [chatFiles, chatCwd])
   const filesValue = useMemo(
     () =>
       view
@@ -523,25 +604,50 @@ export function App() {
             },
             base: filesBase(view),
             cwd: chatCwd,
+            revealInWorkspace,
             showFiles: () => {
-              selectSideTab('files')
-              openPanel()
+              if (inProject) {
+                setProjectTabReq(prev => ({ tab: 'files', seq: (prev?.seq ?? 0) + 1 }))
+              } else {
+                selectSideTab('files')
+                openPanel()
+              }
             },
           }
         : {},
-    [view, openFile, chatCwd, selectSideTab, openPanel, t, inProject],
+    [view, openFile, chatCwd, revealInWorkspace, selectSideTab, openPanel, t, inProject],
   )
   const webPreviewValue = useMemo(() => {
     const target = (href: string) => previewTarget(href, { uiOrigin: location.origin, origins: info.previewOrigins })
+    const browserCanOpen = (href: string) => {
+      if (isDesktopBrowser) {
+        try {
+          const u = new URL(href)
+          return (u.protocol === 'http:' || u.protocol === 'https:') && u.origin !== location.origin
+        } catch {
+          return false
+        }
+      }
+      return Boolean(target(href))
+    }
     return {
       target,
       open: (url: string) => {
         const href = target(url)
-        if (view && href) setPreview({ sessionId: view, url: href })
+        if (view && href) openInBrowser(href)
       },
       label: t('preview'),
+      openInBrowser: view ? openInBrowser : undefined,
+      browserCanOpen,
+      openFile: view ? openFile : undefined,
+      revealInWorkspace: view ? revealInWorkspace : undefined,
+      cwd: chatCwd,
+      knownFiles,
+      openInBrowserLabel: t('openInBrowser'),
+      revealInWorkspaceLabel: t('locateInWorkspace'),
+      openExternalLabel: t('openExternal'),
     }
-  }, [view, info.previewOrigins, t])
+  }, [view, info.previewOrigins, isDesktopBrowser, openInBrowser, openFile, revealInWorkspace, chatCwd, knownFiles, t])
   useEffect(() => {
     if (preview && !('mod' in preview)) setCanvasFile(f => ({ ...f, [preview.sessionId]: preview }))
   }, [preview])
@@ -2920,10 +3026,15 @@ export function App() {
               <Preview
                 sessionId={preview.sessionId}
                 path={preview.path}
+                line={preview.line}
+                endLine={preview.endLine}
+                lineSeq={preview.lineSeq}
+                cwd={chatCwd}
                 t={t}
                 onClose={() => closeCanvas(preview.sessionId, 'file')}
                 files={chatFiles}
                 onOpen={openFile}
+                onRevealInWorkspace={canUseWorkspaceTree ? revealInWorkspace : undefined}
                 onOpenLocal={
                   info.local && !chatSshHost
                     ? reveal => openOnMachine(preview.sessionId, preview.path, reveal)
@@ -2979,6 +3090,10 @@ export function App() {
             onLoadEarlier={() => void loadInto(view, chat.start)}
             daybreak={daybreak}
             onOpenFile={openFile}
+            onRevealInWorkspace={canUseWorkspaceTree ? revealInWorkspace : undefined}
+            workspaceReveal={workspaceReveal?.sessionId === view ? workspaceReveal : undefined}
+            browserRequest={browserRequest?.sessionId === view ? browserRequest : undefined}
+            panelTabRequest={projectTabReq}
             onModsRequest={modsRequest}
             onModCanvas={openModCanvas}
             canvasMod={previewing && preview && 'mod' in preview ? preview.mod : undefined}
@@ -3033,6 +3148,9 @@ export function App() {
           workflowId={workflowId}
           setWorkflowId={setWorkflowId}
           onOpenFile={openFile}
+          onRevealInWorkspace={canUseWorkspaceTree ? revealInWorkspace : undefined}
+          workspaceReveal={workspaceReveal?.sessionId === view ? workspaceReveal : undefined}
+          browserRequest={browserRequest?.sessionId === view ? browserRequest : undefined}
           onStopTask={taskId => stopTask(view, taskId)}
           onStatusRequest={statusRequest}
           onCompact={chat.mode === 'elsewhere' ? undefined : () => void sendPrompt(view, '/compact')}

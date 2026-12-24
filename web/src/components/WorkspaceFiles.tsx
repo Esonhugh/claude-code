@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError, listWorkspaceTree, type FileTreeScope, type ProjectTree } from '../api'
+import { ancestorDirs, workspaceRelativePath } from '../files'
 import type { ChatState } from '../protocol'
 import { FileIcon, FolderIcon } from './FileIcon'
 import type { T } from './ui'
@@ -75,9 +76,73 @@ type TreeProps = {
   t: T
   cwd?: string
   onOpenFile?: (path: string) => void
+  revealRel?: string
+  revealSeq?: number
+  expandSet?: ReadonlySet<string>
 }
 
-export function Branch({ scope: { kind, id }, cache, stamps, revision, t, cwd, onOpenFile, dir }: TreeProps & { dir: string }) {
+function WorkspaceFileRow({
+  name,
+  relPath,
+  target,
+  revealed,
+  revealSeq,
+  onOpenFile,
+}: {
+  name: string
+  relPath: string
+  target?: string
+  revealed: boolean
+  revealSeq?: number
+  onOpenFile?: (path: string) => void
+}) {
+  const rowRef = useRef<HTMLElement>(null)
+  useEffect(() => {
+    if (!revealed) return
+    rowRef.current?.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
+  }, [revealed, revealSeq])
+  if (onOpenFile && target) {
+    return (
+      <li className="workspace-file">
+        <button
+          ref={rowRef as React.RefObject<HTMLButtonElement>}
+          type="button"
+          className={revealed ? 'workspace-file-btn revealed' : 'workspace-file-btn'}
+          data-revealed={revealed ? 'true' : undefined}
+          title={relPath}
+          onClick={() => onOpenFile(target)}
+        >
+          <FileIcon name={name} />
+          <bdi>{name}</bdi>
+        </button>
+      </li>
+    )
+  }
+  return (
+    <li
+      ref={rowRef as React.RefObject<HTMLLIElement>}
+      className={revealed ? 'workspace-file revealed' : 'workspace-file'}
+      data-revealed={revealed ? 'true' : undefined}
+    >
+      <FileIcon name={name} />
+      <bdi>{name}</bdi>
+    </li>
+  )
+}
+
+export function Branch({
+  scope: { kind, id },
+  cache,
+  stamps,
+  revision,
+  t,
+  cwd,
+  onOpenFile,
+  revealRel,
+  revealSeq,
+  expandSet,
+  dir,
+}: TreeProps & { dir: string }) {
   const [page, setPage] = useState(() => cache.get(dir))
   const [error, setError] = useState<'workspaceFilesUnavailable' | 'workspaceFilesError'>()
   const [attempt, setAttempt] = useState(0)
@@ -125,24 +190,36 @@ export function Branch({ scope: { kind, id }, cache, stamps, revision, t, cwd, o
           {page.entries.map(entry => {
             const relPath = dir ? `${dir}/${entry.name}` : entry.name
             if (entry.type === 'directory') {
-              return <Directory key={entry.name} scope={{ kind, id }} cache={cache} stamps={stamps} revision={revision} t={t} cwd={cwd} onOpenFile={onOpenFile} dir={relPath} name={entry.name} />
-            }
-            if (onOpenFile && cwd) {
-              const target = `${cwd.replace(/[\\/]+$/, '')}/${relPath}`
               return (
-                <li className="workspace-file" key={entry.name}>
-                  <button type="button" className="workspace-file-btn" title={relPath} onClick={() => onOpenFile(target)}>
-                    <FileIcon name={entry.name} />
-                    <bdi>{entry.name}</bdi>
-                  </button>
-                </li>
+                <Directory
+                  key={entry.name}
+                  scope={{ kind, id }}
+                  cache={cache}
+                  stamps={stamps}
+                  revision={revision}
+                  t={t}
+                  cwd={cwd}
+                  onOpenFile={onOpenFile}
+                  revealRel={revealRel}
+                  revealSeq={revealSeq}
+                  expandSet={expandSet}
+                  dir={relPath}
+                  name={entry.name}
+                />
               )
             }
+            const target = cwd ? `${cwd.replace(/[\\/]+$/, '')}/${relPath}` : undefined
+            const revealed = Boolean(revealRel && relPath === revealRel)
             return (
-              <li className="workspace-file" key={entry.name}>
-                <FileIcon name={entry.name} />
-                <bdi>{entry.name}</bdi>
-              </li>
+              <WorkspaceFileRow
+                key={entry.name}
+                name={entry.name}
+                relPath={relPath}
+                target={target}
+                revealed={revealed}
+                revealSeq={revealSeq}
+                onOpenFile={onOpenFile}
+              />
             )
           })}
         </ul>
@@ -155,7 +232,15 @@ export function Branch({ scope: { kind, id }, cache, stamps, revision, t, cwd, o
 }
 
 function Directory({ name, dir, ...tree }: TreeProps & { name: string; dir: string }) {
-  const [open, setOpen] = useState(false)
+  const shouldExpand = Boolean(tree.revealSeq && tree.expandSet?.has(dir))
+  const [open, setOpen] = useState(shouldExpand)
+  const lastRevealRef = useRef<number | undefined>(tree.revealSeq)
+  useEffect(() => {
+    if (tree.revealSeq && tree.revealSeq !== lastRevealRef.current && tree.expandSet?.has(dir)) {
+      setOpen(true)
+    }
+    lastRevealRef.current = tree.revealSeq
+  }, [tree.revealSeq, tree.expandSet, dir])
   return (
     <li>
       <button type="button" className="workspace-directory" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -176,6 +261,8 @@ export function WorkspaceFiles({
   activityKey,
   cwd,
   onOpenFile,
+  revealPath,
+  revealSeq,
   t,
 }: {
   scope?: FileTreeScope
@@ -184,6 +271,9 @@ export function WorkspaceFiles({
   activityKey?: string
   cwd?: string
   onOpenFile?: (path: string) => void
+  /** Absolute or workspace-relative file path to expand, highlight, and scroll into view. */
+  revealPath?: string
+  revealSeq?: number
   t: T
 }) {
   if (!scope) return null
@@ -196,6 +286,8 @@ export function WorkspaceFiles({
       activityKey={activityKey}
       cwd={cwd}
       onOpenFile={onOpenFile}
+      revealPath={revealPath}
+      revealSeq={revealSeq}
       t={t}
     />
   )
@@ -207,6 +299,8 @@ function ScopedFiles({
   activityKey,
   cwd,
   onOpenFile,
+  revealPath,
+  revealSeq,
   t,
 }: {
   scope: FileTreeScope
@@ -214,6 +308,8 @@ function ScopedFiles({
   activityKey?: string
   cwd?: string
   onOpenFile?: (path: string) => void
+  revealPath?: string
+  revealSeq?: number
   t: T
 }) {
   const [cache] = useState(() => new Map<string, ProjectTree>())
@@ -223,6 +319,15 @@ function ScopedFiles({
   const wasActiveRef = useRef(active)
   const prevActivityRef = useRef(activityKey)
   const dirtyWhileInactiveRef = useRef(false)
+
+  const revealRel = useMemo(
+    () => (revealPath ? workspaceRelativePath(revealPath, cwd) : undefined),
+    [revealPath, cwd],
+  )
+  const expandSet = useMemo(
+    () => (revealRel ? new Set(ancestorDirs(revealRel)) : undefined),
+    [revealRel],
+  )
 
   useEffect(() => {
     const becameActive = !wasActiveRef.current && active
@@ -304,7 +409,19 @@ function ScopedFiles({
           ↻
         </button>
       </div>
-      <Branch scope={scope} cache={cache} stamps={stamps} revision={revision} t={t} cwd={cwd} onOpenFile={onOpenFile} dir="" />
+      <Branch
+        scope={scope}
+        cache={cache}
+        stamps={stamps}
+        revision={revision}
+        t={t}
+        cwd={cwd}
+        onOpenFile={onOpenFile}
+        revealRel={revealRel}
+        revealSeq={revealSeq}
+        expandSet={expandSet}
+        dir=""
+      />
     </div>
   )
 }

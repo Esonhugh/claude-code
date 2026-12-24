@@ -1,6 +1,18 @@
 import { describe, expect, it } from 'bun:test'
 import { localFileSrc } from './markdown/safeUrl'
-import { dataUrlFile, fileNeighbors, homeRelative, mentionPath, parseCsv, previewKind, sessionFiles, splitMentions } from './files'
+import {
+  ancestorDirs,
+  dataUrlFile,
+  extractMarkdownFiles,
+  fileNeighbors,
+  homeRelative,
+  mentionPath,
+  parseCsv,
+  previewKind,
+  sessionFiles,
+  splitMentions,
+  workspaceRelativePath,
+} from './files'
 import { userMessage } from './protocol'
 
 describe('files', () => {
@@ -166,5 +178,54 @@ describe('dataUrlFile', () => {
     expect(file.name).toBe('image-1.png')
     expect([...new Uint8Array(await file.arrayBuffer())]).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a])
     expect(dataUrlFile('https://x/a.png', 'a')).toBeUndefined()
+  })
+})
+
+describe('mentioned files & workspace helpers', () => {
+  it('extracts file links and inline-code paths from assistant Markdown while skipping code fences and URLs', () => {
+    const md = [
+      'Updated [Preview.tsx](file:///repo/web/src/components/Preview.tsx#L10-L20) and [README](README.md).',
+      'Also inspect `web/src/App.tsx:42` and ignore `text/plain`, `../secret.txt`, and https://github.com/a/b/pull/1.',
+      '```ts',
+      'const ignored = `src/inside-fence.ts`',
+      '```',
+    ].join('\n')
+    expect(extractMarkdownFiles(md)).toEqual([
+      '/repo/web/src/components/Preview.tsx',
+      'README.md',
+      'web/src/App.tsx',
+    ])
+  })
+
+  it('computes workspaceRelativePath and ancestorDirs cleanly across Unix and Windows paths', () => {
+    expect(workspaceRelativePath('/repo/web/src/App.tsx', '/repo')).toBe('web/src/App.tsx')
+    expect(workspaceRelativePath('/repo/web/src/App.tsx', '/repo/')).toBe('web/src/App.tsx')
+    expect(workspaceRelativePath('/other/App.tsx', '/repo')).toBeUndefined()
+    expect(workspaceRelativePath('C:\\Work\\src\\app.ts', 'C:\\work')).toBe('src/app.ts')
+    expect(workspaceRelativePath('./src/a.ts', '/repo')).toBe('src/a.ts')
+    expect(workspaceRelativePath('../outside.ts', '/repo')).toBeUndefined()
+    expect(ancestorDirs('web/src/components/App.tsx')).toEqual(['web', 'web/src', 'web/src/components'])
+    expect(ancestorDirs('README.md')).toEqual([])
+  })
+
+  it('includes assistant-mentioned files in sessionFiles and preserves stronger tool sources', () => {
+    const files = sessionFiles(
+      [
+        {
+          kind: 'assistant',
+          id: 'a1',
+          streamed: false,
+          blocks: [
+            { kind: 'tool', id: 't1', name: 'Edit', input: JSON.stringify({ file_path: '/repo/web/src/App.tsx' }), result: 'ok' },
+            { kind: 'text', text: 'Edited [App.tsx](file:///repo/web/src/App.tsx#L5) and referenced `web/src/files.ts:10`.' },
+          ],
+        },
+      ],
+      '/repo',
+    )
+    expect(files).toEqual([
+      { path: '/repo/web/src/files.ts', source: 'mentioned' },
+      { path: '/repo/web/src/App.tsx', source: 'edited' },
+    ])
   })
 })
