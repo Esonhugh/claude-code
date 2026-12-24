@@ -949,10 +949,25 @@ test('only trusts adjacent development SSH artifacts', () => {
   )
 })
 
-test('creates an abort controller before sending a remote prompt', () => {
+test('creates an abort controller and awaits SSH readiness before sending a remote prompt', () => {
   assert.match(
     replSource,
-    /const remoteAbortController = createAbortController\(\)\s+setAbortController\(remoteAbortController\)[\s\S]{0,80}await activeRemote\.sendMessage/,
+    /const remoteAbortController = createAbortController\(\)\s+setAbortController\(remoteAbortController\)[\s\S]*?await sshRemote\.waitForReady\(\s*remoteAbortController\.signal,?\s*\)[\s\S]*?await activeRemote\.sendMessage/,
+  )
+  assert.match(
+    replSource,
+    /if \(!sshRemote\.isRemoteMode && partialText\?\.trim\(\)\)/,
+  )
+})
+
+test('reports actual SSH auth transport in startup info message', () => {
+  const mainSource = readFileSync(
+    new URL('../main.tsx', import.meta.url),
+    'utf8',
+  )
+  assert.match(
+    mainSource,
+    /sshSession\.transport === 'stdio' \? 'stdio tunnel → local proxy' : 'unix socket -R → local proxy'/,
   )
 })
 

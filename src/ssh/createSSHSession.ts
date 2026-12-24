@@ -65,6 +65,7 @@ export type SSHSession = {
   proxy: SSHAuthProxy
   target: string
   remoteCwd: string
+  transport?: 'unix' | 'stdio'
   local?: boolean
   noSessionPersistence?: boolean
   sshRemoteToken?: string
@@ -489,6 +490,7 @@ function createSession(
   remoteCwd: string,
   sshRemoteToken?: string,
   noSessionPersistence?: boolean,
+  transport: 'unix' | 'stdio' = 'unix',
 ): SSHSession {
   const stderrLines: string[] = []
   let stderrRemainder = ''
@@ -516,6 +518,7 @@ function createSession(
     proxy,
     target,
     remoteCwd,
+    transport,
     ...(noSessionPersistence ? { noSessionPersistence: true } : {}),
     sshRemoteToken,
     createManager: callbacks =>
@@ -1427,6 +1430,7 @@ export async function createSSHSession(
       probe.cwd,
       sshRemoteToken,
       options.extraCliArgs?.includes('--no-session-persistence'),
+      transport,
     )
   } catch (error) {
     logForDebugging(

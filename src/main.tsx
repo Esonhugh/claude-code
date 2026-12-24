@@ -4970,7 +4970,7 @@ async function run(): Promise<CommanderCommand> {
         const sshInfoMessage = createSystemMessage(
           _pendingSSH.local
             ? `Local ssh-proxy test session\ncwd: ${sshSession.remoteCwd}\nAuth: unix socket → local proxy`
-            : `SSH session to ${_pendingSSH.host}\nRemote cwd: ${sshSession.remoteCwd}\nAuth: unix socket -R → local proxy`,
+            : `SSH session to ${_pendingSSH.host}\nRemote cwd: ${sshSession.remoteCwd}\nAuth: ${sshSession.transport === 'stdio' ? 'stdio tunnel → local proxy' : 'unix socket -R → local proxy'}`,
           'info',
         )
 

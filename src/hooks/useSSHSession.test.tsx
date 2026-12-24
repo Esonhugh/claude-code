@@ -107,6 +107,7 @@ let snapshot:
   | {
       messages: Message[]
       isReady: boolean
+      waitForReady: (signal?: AbortSignal) => Promise<boolean>
       remoteSessionId: string | null
       remoteFileSuggestionProvider: ReturnType<typeof useSSHSession>['remoteFileSuggestionProvider']
       managedSSHRemotePermissions: ReturnType<typeof useSSHSession>['managedSSHRemotePermissions']
@@ -163,6 +164,7 @@ function Harness(): null {
   snapshot = {
     messages,
     isReady: ssh.isReady,
+    waitForReady: ssh.waitForReady,
     remoteSessionId: ssh.remoteSessionId,
     remoteFileSuggestionProvider: ssh.remoteFileSuggestionProvider,
     managedSSHRemotePermissions: ssh.managedSSHRemotePermissions,
@@ -223,6 +225,13 @@ try {
   )
   assert.equal(sentMessages.length, 0)
 
+  const abortCtrl = new AbortController()
+  const abortedWait = snapshot.waitForReady(abortCtrl.signal)
+  abortCtrl.abort('user-cancel')
+  assert.equal(await abortedWait, false)
+
+  const pendingReady = snapshot.waitForReady()
+
   assert.ok(
     callbacks,
     'SSH manager callbacks must be installed before bootstrap',
@@ -255,6 +264,8 @@ try {
   )
 
   assert.ok(snapshot)
+  assert.equal(await pendingReady, true)
+  assert.equal(await snapshot.waitForReady(), true)
   assert.equal(snapshot.isReady, true)
   assert.equal(snapshot.remoteSessionId, remoteSessionId)
   assert.equal(snapshot.goalActive, true)

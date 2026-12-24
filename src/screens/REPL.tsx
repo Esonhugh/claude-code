@@ -3690,8 +3690,10 @@ export function REPL({
     // generated before pressing Esc. Pushed before resetLoadingState clears
     // streamingText, and before query.ts yields the async interrupt marker,
     // giving final order [user, partial-assistant, [Request interrupted by user]].
+    // In SSH mode, the remote child emits its own interrupted assistant message
+    // over stream-json, so pushing a local synthetic copy duplicates the bubble.
     const partialText = streamingTextRef.current
-    if (partialText?.trim()) {
+    if (!sshRemote.isRemoteMode && partialText?.trim()) {
       setMessages(prev => [
         ...prev,
         createAssistantMessage({ content: partialText }),
@@ -3715,6 +3717,7 @@ export function REPL({
       }
       setToolUseConfirmQueue([])
       if (activeRemote.isRemoteMode) {
+        abortController?.abort('user-cancel')
         activeRemote.cancelRequest()
       }
     } else if (focusedInputDialog === 'prompt') {
@@ -3723,13 +3726,14 @@ export function REPL({
         item.reject(item.dismissError?.() ?? new Error('Prompt cancelled by user'))
       }
       setPromptQueue([])
+      abortController?.abort('user-cancel')
       if (activeRemote.isRemoteMode) {
         activeRemote.cancelRequest()
-      } else {
-        abortController?.abort('user-cancel')
       }
     } else if (activeRemote.isRemoteMode) {
-      // Remote mode: send interrupt signal to CCR
+      // Remote mode: abort any local wait (e.g. SSH bootstrap waitForReady)
+      // and send interrupt signal to the remote session.
+      abortController?.abort('user-cancel')
       activeRemote.cancelRequest()
     } else {
       abortController?.abort('user-cancel')
@@ -5980,6 +5984,27 @@ export function REPL({
         const remoteAbortController = createAbortController()
         setAbortController(remoteAbortController)
 
+        // If the user submits right after the prompt renders while the SSH
+        // bootstrap/history handshake is still completing, hold the submission
+        // with a loading indicator until ready instead of silently rejecting it.
+        if (sshRemote.isRemoteMode) {
+          setIsExternalLoading(true)
+          const ready = await sshRemote.waitForReady(
+            remoteAbortController.signal,
+          )
+          if (!ready || remoteAbortController.signal.aborted) {
+            setMessages(previousMessages =>
+              previousMessages.filter(
+                message => message.uuid !== userMessage.uuid,
+              ),
+            )
+            setIsExternalLoading(false)
+            setAbortController(null)
+            restoreSubmission()
+            return
+          }
+        }
+
         // Send to remote session
         const sent = await activeRemote.sendMessage(remoteContent, {
           uuid: userMessage.uuid,
@@ -5988,6 +6013,7 @@ export function REPL({
           setMessages(previousMessages =>
             previousMessages.filter(message => message.uuid !== userMessage.uuid),
           )
+          setIsExternalLoading(false)
           setAbortController(null)
           restoreSubmission()
         }
@@ -6077,6 +6103,7 @@ export function REPL({
       onBeforeQuery,
       canUseTool,
       remoteSession,
+      sshRemote,
       setMessages,
       isRemoteExecutionSession,
       awaitPendingHooks,
