@@ -1,8 +1,84 @@
+import { createReadStream, statSync } from 'node:fs'
+import { basename } from 'node:path'
+import { Readable } from 'node:stream'
+
 /**
  * Pure desktop shell helpers (application menu, directory dialog options,
- * external navigation deduplication, and idempotent sidecar failure reporting).
- * Kept free of Electron imports so they can be unit-tested directly with `bun test`.
+ * external navigation deduplication, local file Range streaming, and idempotent
+ * sidecar failure reporting). Kept free of Electron imports so they can be
+ * unit-tested directly with `bun test`.
  */
+
+const LOCAL_FILE_SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+  'Cross-Origin-Opener-Policy': 'same-origin',
+  'Cache-Control': 'no-store',
+}
+
+/**
+ * Serves an already-authorized local file directly in the Electron main process
+ * with pull-based `Readable.toWeb(createReadStream)` backpressure and full
+ * uncapped RFC 9110 Range responses so `<video>` / `<audio>` seeking never hits
+ * `--stdio` pipe head-of-line blocking or truncated 206 EOF.
+ */
+export function createLocalFileResponse(
+  request,
+  { file, contentType, disposition },
+) {
+  let size
+  try {
+    size = statSync(file).size
+  } catch {
+    return new Response(JSON.stringify({ error: 'File not found' }), {
+      status: 404,
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        ...LOCAL_FILE_SECURITY_HEADERS,
+      },
+    })
+  }
+  const headOnly = request.method === 'HEAD'
+  const headers = {
+    'Content-Type': contentType || 'application/octet-stream',
+    'Accept-Ranges': 'bytes',
+    'Content-Disposition':
+      disposition || `inline; filename*=UTF-8''${encodeURIComponent(basename(file))}`,
+    ...LOCAL_FILE_SECURITY_HEADERS,
+  }
+  const rangeHeader = request.headers.get('range') ?? ''
+  const range = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader)
+  if (range && (range[1] || range[2])) {
+    const start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]))
+    const end = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1
+    if (start > end || start >= size) {
+      return new Response(null, {
+        status: 416,
+        headers: {
+          'Content-Range': `bytes */${size}`,
+          ...LOCAL_FILE_SECURITY_HEADERS,
+        },
+      })
+    }
+    const body = headOnly ? null : Readable.toWeb(createReadStream(file, { start, end }))
+    return new Response(body, {
+      status: 206,
+      headers: {
+        ...headers,
+        'Content-Range': `bytes ${start}-${end}/${size}`,
+        'Content-Length': String(end - start + 1),
+      },
+    })
+  }
+  const body = headOnly ? null : Readable.toWeb(createReadStream(file))
+  return new Response(body, {
+    status: 200,
+    headers: {
+      ...headers,
+      'Content-Length': String(size),
+    },
+  })
+}
 
 /** Builds a streamlined cross-platform application menu without developer items. */
 export function buildAppMenuTemplate(platform = process.platform, appName = 'Claude Code') {

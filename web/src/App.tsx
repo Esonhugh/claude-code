@@ -30,7 +30,15 @@ import {
 import { buildTeam, canChat, isFinished, taskName } from './agents'
 import { AccountCard, ApiKeyDialog, LoginGate, useAccount } from './components/Account'
 import { type AgentsView, agentTasks } from './components/Agents'
-import { AskDock, ChatComposer, chatTools, ContextChip, GoalMenu, type MentionTarget, Pins } from './components/Composer'
+import {
+  AskDock,
+  ChatComposer,
+  chatTools,
+  ContextChip,
+  GoalMenu,
+  type MentionTarget,
+  Pins,
+} from './components/Composer'
 import { Dialog } from './components/Dialog'
 import { AppDialog, type Motion, type Palette, type Theme } from './components/Dialogs'
 import type { ContextUsage } from './components/Settings'
@@ -51,6 +59,7 @@ import {
   ModView,
 } from './components/Mods'
 import { ImageViewer, Preview } from './components/Preview'
+import { type BrowserOpenRequest } from './components/BuiltinBrowser'
 import { ProjectDialog } from './components/ProjectDialog'
 import { SessionConfigDialog } from './components/SessionConfig'
 import { ProjectView } from './components/ProjectView'
@@ -61,7 +70,19 @@ import { ColumnDrag, type Columns, columnVars } from './components/ColumnDrag'
 import { FootMenu, followScroll, formatElapsed, readStored, scrollToEnd, type T, writeStored } from './components/ui'
 import { WebPreview } from './components/WebPreview'
 import { chatMarkdown, exportFileName } from './exportChat'
-import { baseName, dataUrlFile, filesBase, IMAGE_TYPES, mentionPath, readAsDataUrl, sessionFiles, setHome, tilde, uploadFile } from './files'
+import {
+  baseName,
+  dataUrlFile,
+  filesBase,
+  IMAGE_TYPES,
+  mentionPath,
+  readAsDataUrl,
+  sessionFiles,
+  setHome,
+  tilde,
+  uploadFile,
+  workspaceRelativePath,
+} from './files'
 import { initialLang, type Lang, saveLang, translate } from './i18n'
 import {
   type Approval,
@@ -103,7 +124,7 @@ const HISTORY_PAGE = 200
 const RECONNECT_WAITS = [500, 1000, 2000, 4000, 8000, 15000, 30000, 30000, 30000, 30000, 30000]
 /** What the middle column shows: a file or chat image, a web page, or a Mod's pane. */
 type Canvas =
-  | { sessionId: string; path: string; image?: { src: string; target: string } }
+  | { sessionId: string; path: string; line?: number; endLine?: number; lineSeq?: number; image?: { src: string; target: string } }
   | { sessionId: string; url: string }
   | { sessionId: string; mod: string }
 const MODELS_KEY = 'claude-web-models'
@@ -253,8 +274,6 @@ export function App() {
   }
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [quotes, setQuotes] = useState<Record<string, string>>({})
-  // Per session: the agents its box's next message goes to, picked with `@`.
-  const [agentTargets, setAgentTargets] = useState<Record<string, MentionTarget[]>>({})
   const [attachments, setAttachments] = useState<Record<string, File[]>>({})
   const [preview, setPreview] = useState<Canvas>()
   const [chatImage, setChatImage] = useState<{
@@ -487,20 +506,88 @@ export function App() {
   const historyCwd = historyEntry?.cwd
   const chatSshHost = chat?.sshHost ?? historyEntry?.sshHost
   const chatCwd = chat?.cwd ?? chat?.workDir ?? project?.cwd ?? historyCwd
+  const [workspaceReveal, setWorkspaceReveal] = useState<{ sessionId: string; path: string; seq: number }>()
+  const [browserRequest, setBrowserRequest] = useState<(BrowserOpenRequest & { sessionId: string })>()
+  const [projectTabReq, setProjectTabReq] = useState<{ tab: 'context' | 'workspace' | 'files' | 'browser'; seq: number }>()
+
   const openFile = useCallback(
+    (path: string, line?: number, endLine?: number) => {
+      if (!view) return
+      const target =
+        /^(\/|[A-Za-z]:[\\/])/.test(path) || !chatCwd
+          ? path
+          : `${chatCwd.replace(/[\\/]+$/, '')}/${path.replace(/^\.\/+/, '')}`
+      setPreview(prev => ({
+        sessionId: view,
+        path: target,
+        ...(line && { line }),
+        ...(endLine && { endLine }),
+        ...(line && { lineSeq: (prev && 'lineSeq' in prev ? prev.lineSeq ?? 0 : 0) + 1 }),
+      }))
+      setSheetOpen(false)
+    },
+    [view, chatCwd],
+  )
+  const canUseWorkspaceTree = Boolean(info.workspaceTree && (inProject || !chatSshHost))
+  const revealInWorkspace = useCallback(
     (path: string) => {
       if (!view) return
       const target =
         /^(\/|[A-Za-z]:[\\/])/.test(path) || !chatCwd
           ? path
           : `${chatCwd.replace(/[\\/]+$/, '')}/${path.replace(/^\.\/+/, '')}`
-      setPreview({ sessionId: view, path: target })
-      setSheetOpen(false)
+      const rel = workspaceRelativePath(target, chatCwd)
+      const destTab: 'workspace' | 'files' = canUseWorkspaceTree && rel ? 'workspace' : 'files'
+      setPreview(undefined)
+      if (destTab === 'workspace') {
+        setWorkspaceReveal(prev => ({ sessionId: view, path: target, seq: (prev?.seq ?? 0) + 1 }))
+      }
+      if (inProject) {
+        setProjectTabReq(prev => ({ tab: destTab, seq: (prev?.seq ?? 0) + 1 }))
+      } else {
+        selectSideTab(destTab)
+        openPanel()
+      }
     },
-    [view, chatCwd],
+    [view, chatCwd, canUseWorkspaceTree, inProject, selectSideTab, openPanel],
   )
+  const isDesktopBrowser =
+    typeof window !== 'undefined' &&
+    Boolean((window as { claudeDesktop?: { browser?: unknown } }).claudeDesktop?.browser)
+  const openInBrowser = useCallback(
+    (url: string, opts?: { newTab?: boolean }) => {
+      if (!view) return
+      // Clear preview overlay so the native Electron WebContentsView is never obstructed.
+      setPreview(undefined)
+      setBrowserRequest(prev => ({ sessionId: view, url, newTab: opts?.newTab, seq: (prev?.seq ?? 0) + 1 }))
+      if (inProject) {
+        setProjectTabReq(prev => ({ tab: 'browser', seq: (prev?.seq ?? 0) + 1 }))
+      } else {
+        selectSideTab('browser')
+        openPanel()
+      }
+    },
+    [view, inProject, selectSideTab, openPanel],
+  )
+
   const chatItems = chat?.items
   const chatFiles = useMemo(() => (chatItems ? sessionFiles(chatItems, chatCwd) : []), [chatItems, chatCwd])
+  const knownFiles = useMemo(() => {
+    const map = new Map<string, string>()
+    const baseCounts = new Map<string, number>()
+    for (const f of chatFiles) {
+      const base = baseName(f.path)
+      baseCounts.set(base, (baseCounts.get(base) ?? 0) + 1)
+    }
+    for (const f of chatFiles) {
+      map.set(f.path, f.path)
+      const rel = workspaceRelativePath(f.path, chatCwd)
+      if (rel) map.set(rel, f.path)
+      const base = baseName(f.path)
+      if (baseCounts.get(base) === 1 && !map.has(base)) map.set(base, f.path)
+    }
+    return map
+  }, [chatFiles, chatCwd])
   const filesValue = useMemo(
     () =>
       view
@@ -517,25 +604,53 @@ export function App() {
             },
             base: filesBase(view),
             cwd: chatCwd,
+            revealInWorkspace,
             showFiles: () => {
-              selectSideTab('files')
-              openPanel()
+              if (inProject) {
+                setProjectTabReq(prev => ({ tab: 'files', seq: (prev?.seq ?? 0) + 1 }))
+              } else {
+                selectSideTab('files')
+                openPanel()
+              }
             },
           }
         : {},
-    [view, openFile, chatCwd, selectSideTab, openPanel, t, inProject],
+    [view, openFile, chatCwd, revealInWorkspace, selectSideTab, openPanel, t, inProject],
   )
   const webPreviewValue = useMemo(() => {
     const target = (href: string) => previewTarget(href, { uiOrigin: location.origin, origins: info.previewOrigins })
+    // Only Desktop has an unrestricted isolated WebContentsView Built-in Browser.
+    // In Web mode, frameable loopback/--preview-origin links keep their inline `.link-preview` button
+    // opening the dedicated `<WebPreview>` frame, while external links open in a new browser tab.
+    const browserCanOpen = (href: string) => {
+      if (!isDesktopBrowser) return false
+      try {
+        const u = new URL(href)
+        return (u.protocol === 'http:' || u.protocol === 'https:') && u.origin !== location.origin
+      } catch {
+        return false
+      }
+    }
     return {
       target,
       open: (url: string) => {
         const href = target(url)
-        if (view && href) setPreview({ sessionId: view, url: href })
+        if (!view || !href) return
+        if (isDesktopBrowser) openInBrowser(href)
+        else setPreview({ sessionId: view, url: href })
       },
       label: t('preview'),
+      openInBrowser: view ? openInBrowser : undefined,
+      browserCanOpen,
+      openFile: view ? openFile : undefined,
+      revealInWorkspace: view ? revealInWorkspace : undefined,
+      cwd: chatCwd,
+      knownFiles,
+      openInBrowserLabel: t('openInBrowser'),
+      revealInWorkspaceLabel: t('locateInWorkspace'),
+      openExternalLabel: t('openExternal'),
     }
-  }, [view, info.previewOrigins, t])
+  }, [view, info.previewOrigins, isDesktopBrowser, openInBrowser, openFile, revealInWorkspace, chatCwd, knownFiles, t])
   useEffect(() => {
     if (preview && !('mod' in preview)) setCanvasFile(f => ({ ...f, [preview.sessionId]: preview }))
   }, [preview])
@@ -1564,42 +1679,19 @@ export function App() {
       await sendPrompt(id, text, {})
       return
     }
-    const picked = (agentTargets[id] ?? []).filter(x => chat.tasks[x.id])
     const replyTo = text.startsWith('/') ? undefined : quotes[id]
     const prompt = replyPrompt(replyTo, text)
     setDrafts(d => ({ ...d, [id]: '' }))
     setAttachments(a => ({ ...a, [id]: [] }))
     if (replyTo) setQuotes(({ [id]: _, ...rest }) => rest)
-    if (picked.length) setAgentTargets(x => ({ ...x, [id]: [] }))
     // A message that could not go out returns to an empty box.
     const restore = () => {
       if (replyTo) setQuotes(q => (q[id] ? q : { ...q, [id]: replyTo }))
       setDrafts(d => (d[id] ? d : { ...d, [id]: text }))
       setAttachments(a => (a[id]?.length ? a : { ...a, [id]: pending }))
-      if (picked.length) setAgentTargets(x => (x[id]?.length ? x : { ...x, [id]: picked }))
     }
     const run = chatSends.current.then(async () => {
       if (chat.mode !== 'live' && !(await resume(id))) return restore()
-      if (picked.length) {
-        let mentions: string[]
-        try {
-          mentions = await Promise.all(pending.map(async f => mentionPath((await uploadFile(id, f)).path)))
-        } catch (err) {
-          restore()
-          dispatch({ type: 'chat', id, action: { type: 'local', patch: { notice: err instanceof Error ? err.message : String(err) } } })
-          return
-        }
-        try {
-          // The same message to every picked agent, files uploaded once.
-          const message = [prompt, mentions.join(' ')].filter(Boolean).join('\n\n')
-          for (const x of picked) await sendToTask(id, x.id, message)
-          // The message shows in the agent's own conversation.
-          agentsValue.open(picked[0]!.id)
-        } catch (err) {
-          dispatch({ type: 'chat', id, action: { type: 'local', patch: { notice: err instanceof Error ? err.message : String(err) } } })
-        }
-        return
-      }
       let content: { text: string; images: string[] }
       try {
         content = await prepareContent(id, prompt, pending)
@@ -2305,7 +2397,7 @@ export function App() {
   const chatTasks = chat?.tasks
   const team = useMemo(() => (chatTasks && chatItems ? buildTeam(chatTasks, chatItems) : undefined), [chatTasks, chatItems])
   const currentTeamName = useMemo(() => (team && chatItems ? teamName(chatItems) : undefined), [team, chatItems])
-  const agentMentions: MentionTarget[] = chatAgents.filter(canChat).map(task => ({
+  const agentMentions: MentionTarget[] = chatAgents.map(task => ({
     id: task.id,
     name: team?.members.find(m => m.task.id === task.id)?.name ?? (task.description || taskName(task)),
     detail: task.status,
@@ -2744,8 +2836,6 @@ export function App() {
               files={files}
               setFiles={setFiles}
               targets={agentMentions}
-              picked={view ? (agentTargets[view] ?? []).filter(x => chat.tasks[x.id]) : []}
-              onTarget={x => view && setAgentTargets(a => ({ ...a, [view]: x }))}
               tools={{
                 ...chatTools(chat, listFiles, prompts, historyScope, mode => view && changeMode(view, mode)),
                 ...pagePalette,
@@ -2939,10 +3029,15 @@ export function App() {
               <Preview
                 sessionId={preview.sessionId}
                 path={preview.path}
+                line={preview.line}
+                endLine={preview.endLine}
+                lineSeq={preview.lineSeq}
+                cwd={chatCwd}
                 t={t}
                 onClose={() => closeCanvas(preview.sessionId, 'file')}
                 files={chatFiles}
                 onOpen={openFile}
+                onRevealInWorkspace={canUseWorkspaceTree ? revealInWorkspace : undefined}
                 onOpenLocal={
                   info.local && !chatSshHost
                     ? reveal => openOnMachine(preview.sessionId, preview.path, reveal)
@@ -2991,7 +3086,6 @@ export function App() {
               if (chat.mode !== 'live' && !(await resume(view))) throw new Error(t('statusIdle'))
               return sendToTask(view, taskId, text, pick)
             }}
-            onSendCoordinator={text => sendPrompt(view, text)}
             onTasks={rows => countTasks(project.id, rows)}
             uploadTo={view}
             moved={state.history.filter(h => h.projectId === project.id)}
@@ -2999,6 +3093,10 @@ export function App() {
             onLoadEarlier={() => void loadInto(view, chat.start)}
             daybreak={daybreak}
             onOpenFile={openFile}
+            onRevealInWorkspace={canUseWorkspaceTree ? revealInWorkspace : undefined}
+            workspaceReveal={workspaceReveal?.sessionId === view ? workspaceReveal : undefined}
+            browserRequest={browserRequest?.sessionId === view ? browserRequest : undefined}
+            panelTabRequest={projectTabReq}
             onModsRequest={modsRequest}
             onModCanvas={openModCanvas}
             canvasMod={previewing && preview && 'mod' in preview ? preview.mod : undefined}
@@ -3053,6 +3151,9 @@ export function App() {
           workflowId={workflowId}
           setWorkflowId={setWorkflowId}
           onOpenFile={openFile}
+          onRevealInWorkspace={canUseWorkspaceTree ? revealInWorkspace : undefined}
+          workspaceReveal={workspaceReveal?.sessionId === view ? workspaceReveal : undefined}
+          browserRequest={browserRequest?.sessionId === view ? browserRequest : undefined}
           onStopTask={taskId => stopTask(view, taskId)}
           onStatusRequest={statusRequest}
           onCompact={chat.mode === 'elsewhere' ? undefined : () => void sendPrompt(view, '/compact')}

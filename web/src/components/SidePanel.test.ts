@@ -569,8 +569,74 @@ describe('Built-in Browser tab in right sidebar (#1772)', () => {
 
     const browserHtml = renderToStaticMarkup(react.createElement(SidePanel, { ...baseProps, tab: 'browser' as never }))
     expect(browserHtml).toContain('class="builtin-browser"')
+    expect(browserHtml).toContain('class="builtin-browser-tabs"')
+    expect(browserHtml).toContain('class="builtin-browser-newtab"')
     expect(browserHtml).toContain('class="builtin-browser-url mono"')
     expect(browserHtml).toContain('aria-label="后退"')
     expect(browserHtml).toContain('aria-label="前进"')
+  })
+
+  it('routes openRequest by reusing blank tab, deduplicating existing URL, or spawning a new tab', async () => {
+    const { applyBrowserOpenRequest, browserTabTitle, createBlankBrowserTab } = await import('./BuiltinBrowser')
+    const t1 = createBlankBrowserTab('t1')
+    expect(browserTabTitle(t1, 'New tab')).toBe('New tab')
+
+    // Reuses active blank tab
+    const first = applyBrowserOpenRequest([t1], 't1', { url: 'https://github.com/Esonhugh/claude-code/pull/1801' }, 't2')
+    expect(first.tabs).toHaveLength(1)
+    expect(first.activeKey).toBe('t1')
+    expect(first.navigateTabKey).toBe('t1')
+    expect(browserTabTitle(first.tabs[0]!, 'New tab')).toBe('claude-code#1801')
+
+    // Deduplicates same URL without navigating again
+    const dup = applyBrowserOpenRequest(first.tabs, first.activeKey, { url: 'https://github.com/Esonhugh/claude-code/pull/1801' }, 't2')
+    expect(dup.tabs).toHaveLength(1)
+    expect(dup.navigateTabKey).toBeUndefined()
+
+    // Opens a fresh tab for a second distinct URL
+    const second = applyBrowserOpenRequest(first.tabs, first.activeKey, { url: 'http://localhost:5173' }, 't2')
+    expect(second.tabs).toHaveLength(2)
+    expect(second.activeKey).toBe('t2')
+    expect(second.navigateTabKey).toBe('t2')
+    expect(browserTabTitle(second.tabs[1]!, 'New tab')).toBe('localhost:5173')
+
+    // Forces a brand-new tab even for duplicate URL when newTab: true
+    const forced = applyBrowserOpenRequest(second.tabs, second.activeKey, { url: 'http://localhost:5173', newTab: true }, 't3')
+    expect(forced.tabs).toHaveLength(3)
+    expect(forced.activeKey).toBe('t3')
+  })
+
+  it('renders Mentioned badge and Workspace locate button in FilesPane for files inside cwd', async () => {
+    const react = await import('react')
+    ;(globalThis as { React?: unknown }).React ??= react
+    const { renderToStaticMarkup } = await import('react-dom/server')
+    const { FilesPane } = await import('./SidePanel')
+    const { initialState } = await import('../protocol')
+    const { translate } = await import('../i18n')
+    const t = ((key, vars) => translate('zh-Hans', key, vars)) as T
+    const html = renderToStaticMarkup(
+      react.createElement(FilesPane, {
+        t,
+        chat: {
+          ...initialState,
+          mode: 'live',
+          start: 0,
+          cwd: '/repo',
+          items: [
+            {
+              kind: 'assistant',
+              id: 'a1',
+              streamed: false,
+              blocks: [{ kind: 'text', text: 'Updated [App.tsx](file:///repo/web/src/App.tsx#L12) and `/tmp/outside.log`.' }],
+            },
+          ],
+        } as never,
+        onOpen: () => {},
+        onRevealInWorkspace: () => {},
+      }),
+    )
+    expect(html).toContain('tag src-mentioned')
+    expect(html).toContain('提及')
+    expect(html.match(/class="filerow-locate"/g)).toHaveLength(1)
   })
 })

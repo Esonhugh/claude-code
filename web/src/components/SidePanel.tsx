@@ -2,7 +2,8 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { type AgentTask, isFinished } from '../agents'
 import { getPeers, getUsage, type Peer } from '../api'
 import { type Groups, usedPanes } from '../background'
-import { type SessionFile, sessionFiles, tilde } from '../files'
+import { type SessionFile, sessionFiles, tilde, workspaceRelativePath } from '../files'
+import { LocateIcon } from '../markdown/richLinks'
 import { type Block, isCompactPending, type ModelOption, type ModPane, type Todo } from '../protocol'
 import type { SessionChat } from '../store'
 import { selectedTmuxTool, tmuxCall, type TmuxSelection } from '../tmux'
@@ -14,7 +15,7 @@ import { type DetailTabItem, DetailTabs, useCompactDetailPanel } from './DetailT
 import { MOD_CLIENT, ModPaneTab, ModsTab } from './Mods'
 import { modelName } from './Message'
 import { compactHint, formatElapsed, modeOf, type T } from './ui'
-import { BuiltinBrowser } from './BuiltinBrowser'
+import { type BrowserOpenRequest, BuiltinBrowser } from './BuiltinBrowser'
 import { FileIcon } from './FileIcon'
 import { WebTerminal } from './WebTerminal'
 import { WorkspaceFiles, workspaceActivityKey } from './WorkspaceFiles'
@@ -526,12 +527,14 @@ export function FilesPane({
   files: providedFiles,
   current,
   onOpen,
+  onRevealInWorkspace,
 }: {
   t: T
   chat: SessionChat
   files?: SessionFile[]
   current?: string
   onOpen: (path: string) => void
+  onRevealInWorkspace?: (path: string) => void
 }) {
   const cwd = chat.cwd ?? chat.workDir
   const files = useMemo(
@@ -541,27 +544,42 @@ export function FilesPane({
   if (!files.length) return <p className="note">{t('noFiles')}</p>
   return (
     <div className="filelist" style={{ maxHeight: 'none' }}>
-      {files.map(f => (
-        <button
-          type="button"
-          className="filerow"
-          key={f.path}
-          aria-current={f.path === current}
-          title={f.path}
-          onClick={() => onOpen(f.path)}
-        >
-          <span className="ficon">
-            <FileIcon name={baseName(f.path)} size={18} />
-          </span>
-          <span className="fn">
-            <b>{baseName(f.path)}</b>
-            <small className="mono">{dirName(f.path)}</small>
-          </span>
-          <span className="fmeta">
-            <span className={`tag src-${f.source}`}>{t(f.source)}</span>
-          </span>
-        </button>
-      ))}
+      {files.map(f => {
+        const canLocate = Boolean(onRevealInWorkspace && workspaceRelativePath(f.path, cwd))
+        return (
+          <div className="filerow-wrap" key={f.path}>
+            <button
+              type="button"
+              className="filerow"
+              aria-current={f.path === current}
+              title={f.path}
+              onClick={() => onOpen(f.path)}
+            >
+              <span className="ficon">
+                <FileIcon name={baseName(f.path)} size={18} />
+              </span>
+              <span className="fn">
+                <b>{baseName(f.path)}</b>
+                <small className="mono">{dirName(f.path)}</small>
+              </span>
+              <span className="fmeta">
+                <span className={`tag src-${f.source}`}>{t(f.source)}</span>
+              </span>
+            </button>
+            {canLocate && (
+              <button
+                type="button"
+                className="filerow-locate"
+                aria-label={t('locateInWorkspace')}
+                title={t('locateInWorkspace')}
+                onClick={() => onRevealInWorkspace?.(f.path)}
+              >
+                <LocateIcon size={13} />
+              </button>
+            )}
+          </div>
+        )
+      })}
     </div>
   )
 }
@@ -675,6 +693,9 @@ export function SidePanel({
   workflowId,
   setWorkflowId,
   onOpenFile,
+  onRevealInWorkspace,
+  workspaceReveal,
+  browserRequest,
   onStopTask,
   onSendTask,
   agentInput,
@@ -711,6 +732,9 @@ export function SidePanel({
   workflowId?: string
   setWorkflowId: (id: string | undefined) => void
   onOpenFile: (path: string) => void
+  onRevealInWorkspace?: (path: string) => void
+  workspaceReveal?: { path: string; seq: number }
+  browserRequest?: BrowserOpenRequest
   onStopTask: (id: string) => void
   onSendTask: (id: string, text: string, pick: AgentPick) => Promise<void>
   /** The palette, files, mode and model an agent's input box shares with the session's. */
@@ -930,7 +954,16 @@ export function SidePanel({
             onCompact={onCompact}
           />
         )}
-        {tab === 'files' && <FilesPane t={t} chat={chat} files={resolvedFiles} current={currentFile} onOpen={onOpenFile} />}
+        {tab === 'files' && (
+          <FilesPane
+            t={t}
+            chat={chat}
+            files={resolvedFiles}
+            current={currentFile}
+            onOpen={onOpenFile}
+            onRevealInWorkspace={onRevealInWorkspace}
+          />
+        )}
         {workspaceTreeSupported && workspaceOpen && (
           <WorkspaceFiles
             scope={{ kind: 'session', id: sessionId }}
@@ -938,6 +971,8 @@ export function SidePanel({
             activityKey={workspaceActivityKey(chat)}
             cwd={startupCwd}
             onOpenFile={onOpenFile}
+            revealPath={workspaceReveal?.path}
+            revealSeq={workspaceReveal?.seq}
             active={tab === 'workspace' && (compact ? open : desktopOpen)}
             t={t}
           />
@@ -958,6 +993,7 @@ export function SidePanel({
               id={`side:${sessionId}`}
               active={tab === 'browser' && (compact ? open : desktopOpen)}
               previewOrigins={previewOrigins}
+              openRequest={browserRequest}
               t={t}
             />
           </div>

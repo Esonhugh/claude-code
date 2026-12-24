@@ -44,7 +44,7 @@ import { type Approval, type ApprovalChoice, type ApprovalExtra, type Block, typ
 import type { HistoryEntry, SessionChat } from '../store'
 import { toolMessage } from '../tools'
 import type { HostRequest } from './BackgroundPanes'
-import { AskDock, ChatComposer, chatTools, type ComposerTools, type MentionTarget } from './Composer'
+import { AskDock, ChatComposer, chatTools, type ComposerTools } from './Composer'
 import { ContextPane } from './ContextPane'
 import { type DetailTabItem, DetailTabs, useCompactDetailPanel } from './DetailTabs'
 import { Dialog } from './Dialog'
@@ -54,7 +54,7 @@ import { WORKER_MODELS } from './ProjectDialog'
 import { FilesPane, NewTabPicker } from './SidePanel'
 import { mergeSkills, useEnabledSkills } from './StartPage'
 import { followScroll, readStored, type T, writeStored } from './ui'
-import { BuiltinBrowser } from './BuiltinBrowser'
+import { type BrowserOpenRequest, BuiltinBrowser } from './BuiltinBrowser'
 import { WebTerminal } from './WebTerminal'
 import { WorkspaceFiles, workspaceActivityKey } from './WorkspaceFiles'
 
@@ -356,9 +356,6 @@ function TaskPane({
   dropSent,
   onSend,
   onAnswer,
-  targets,
-  picked,
-  onTarget,
   quote,
   onQuote,
 }: {
@@ -389,10 +386,6 @@ function TaskPane({
   dropSent: (ids: string[]) => void
   onSend: () => void
   onAnswer: (approval: Approval, choice: ApprovalChoice, extra?: ApprovalExtra) => void
-  /** The coordinator and the other tasks this box's `@` can address. */
-  targets: MentionTarget[]
-  picked: MentionTarget[]
-  onTarget: (picked: MentionTarget[]) => void
   /** What this box's next message replies to. */
   quote?: string
   onQuote: (taskId: string, quote: string | undefined) => void
@@ -477,6 +470,8 @@ function TaskPane({
             onAnswer={(choice, extra) => onAnswer(approval, choice, extra)}
           />
         )}
+        {/* Note (#1800): A worker task box never auto-forwards via `@` (neither `@Coordinator` nor sibling
+            workers). `@` here only completes workspace files/apps; messages always stay in this worker. */}
         <ChatComposer
           t={t}
           agent
@@ -493,9 +488,6 @@ function TaskPane({
           files={files}
           setFiles={setFiles}
           placeholder={t(!open ? 'taskPhStopped' : live ? 'taskPhRunning' : 'taskPhEnded')}
-          targets={targets}
-          picked={picked}
-          onTarget={onTarget}
           quote={quote}
           onQuote={quoteHere}
           tools={{
@@ -519,9 +511,6 @@ function TaskPane({
 }
 
 type TaskMenu = { task: ProjectTask; x: number; y: number }
-
-/** The `@` target id of the project's coordinator (task ids are agent ids). */
-const COORDINATOR = 'coordinator'
 
 /**
  * A project: its coordinator conversation in the middle, the tasks it
@@ -556,7 +545,6 @@ export function ProjectView({
   onSettings,
   onStopTask,
   onSendTask,
-  onSendCoordinator,
   onTasks,
   uploadTo,
   moved,
@@ -564,6 +552,10 @@ export function ProjectView({
   onLoadEarlier,
   daybreak,
   onOpenFile,
+  onRevealInWorkspace,
+  workspaceReveal,
+  browserRequest,
+  panelTabRequest,
   onModsRequest,
   onModCanvas,
   canvasMod,
@@ -601,8 +593,6 @@ export function ProjectView({
   onStopTask: (taskId: string) => Promise<unknown>
   /** Resolves with the delivery (`queued`, `resumed`…); an ended task resumes on `model` and `effort`. */
   onSendTask: (taskId: string, text: string, pick: { model?: string; effort?: string }) => Promise<void>
-  /** Sends a prompt to the coordinator, for a task box that `@`s it. */
-  onSendCoordinator: (text: string) => Promise<void>
   /** The task rows as last fetched, for the sidebar's counts. */
   onTasks: (rows: ProjectTask[]) => void
   /** The coordinator's session id: task attachments are uploaded there. */
@@ -615,6 +605,10 @@ export function ProjectView({
   /** The Daybreak access program (account-wide), offered under a ChatGPT sign-in. */
   daybreak?: ComposerTools['model']['daybreak']
   onOpenFile?: (path: string) => void
+  onRevealInWorkspace?: (path: string) => void
+  workspaceReveal?: { path: string; seq: number }
+  browserRequest?: BrowserOpenRequest
+  panelTabRequest?: { tab: 'context' | 'workspace' | 'files' | 'browser'; seq: number }
   onModsRequest?: HostRequest
   onModCanvas?: (pane: ModPane) => void
   canvasMod?: string
@@ -690,6 +684,20 @@ export function ProjectView({
     setRightTab('context')
   }, [contextTabRequest])
 
+  const lastPanelTabReqRef = useRef<number>(panelTabRequest?.seq ?? 0)
+  useEffect(() => {
+    if (!panelTabRequest || !panelTabRequest.seq || lastPanelTabReqRef.current === panelTabRequest.seq) return
+    lastPanelTabReqRef.current = panelTabRequest.seq
+    const target: ProjectTab =
+      panelTabRequest.tab === 'workspace' && !workspaceTreeSupported ? 'files' : panelTabRequest.tab
+    setTabState(cur => ({
+      opened: cur.opened.includes(target) ? cur.opened : [...cur.opened, target],
+      closed: cur.closed.filter(x => x !== target),
+    }))
+    setRightTab(target)
+    if (compact) setShow('tasks')
+  }, [panelTabRequest, workspaceTreeSupported, compact])
+
   const closeRightTab = (id: ProjectTab) => {
     if (id === 'tasks' || id === 'new') return
     if (id.startsWith('mod:')) {
@@ -731,8 +739,6 @@ export function ProjectView({
     [],
   )
   const [taskFiles, setTaskFiles] = useState<Record<string, File[]>>({})
-  // Who each task box's next message goes to, picked with `@`: the coordinator or other tasks.
-  const [taskTo, setTaskTo] = useState<Record<string, MentionTarget[]>>({})
   const [sentTo, setSentTo] = useState<Record<string, SentMessage[]>>({})
   const dropSent = useCallback(
     (ids: string[]) =>
@@ -741,8 +747,6 @@ export function ProjectView({
   )
   const [picks, setPicks] = useState<Record<string, { model?: string; effort?: string }>>({})
   const [taskNotice, setTaskNotice] = useState<string>()
-  // The tasks the coordinator box's next message goes to, picked with `@`.
-  const [toTasks, setToTasks] = useState<MentionTarget[]>([])
   const [followUntil, setFollowUntil] = useState(0)
   const [menu, setMenu] = useState<TaskMenu | null>(null)
   const [flash, setFlash] = useState<string>()
@@ -1036,8 +1040,6 @@ export function ProjectView({
     setKeptWidth(clampWidth(current + (e.key === 'ArrowLeft' ? -24 : 24)))
   }
 
-  const boxRef = useRef({ draft, files })
-  boxRef.current = { draft, files }
   // Messages go out one at a time, in the order typed, even while an earlier one uploads.
   const delivering = useRef<Promise<unknown>>(Promise.resolve())
   const deliver = (task: ProjectTask, text: string, pending: File[], clear: () => void, restore: () => void) => {
@@ -1066,18 +1068,18 @@ export function ProjectView({
     delivering.current = run
     return run
   }
+  // Note (#1800): A worker task box always delivers to this task only — do not add `@Coordinator`
+  // or cross-worker forwarding here; users message the coordinator directly in the middle pane.
   const sendTask = async (task: ProjectTask) => {
     const typed = (taskDrafts[task.id] ?? '').trim()
     const pending = taskFiles[task.id] ?? []
     if ((!typed && !pending.length) || !canMessage(task)) return
     const quote = taskQuotes[task.id]
     const text = replyPrompt(quote, typed)
-    const to = pickedFor(task)
     const clear = () => {
       setTaskDrafts(d => ({ ...d, [task.id]: '' }))
       setTaskQuote(task.id, undefined)
       setTaskFiles(f => ({ ...f, [task.id]: [] }))
-      setTaskTo(x => ({ ...x, [task.id]: [] }))
       setTaskNotice(undefined)
     }
     const restore = () => {
@@ -1085,70 +1087,16 @@ export function ProjectView({
       setTaskDrafts(d => ({ ...d, [task.id]: d[task.id] || typed }))
       if (quote) setTaskQuotes(q => (q[task.id] ? q : { ...q, [task.id]: quote }))
       setTaskFiles(f => ({ ...f, [task.id]: f[task.id]?.length ? f[task.id]! : pending }))
-      setTaskTo(x => ({ ...x, [task.id]: x[task.id]?.length ? x[task.id]! : to }))
     }
     try {
-      // No pick: the task's own box messages the task.
-      if (!to.length) {
-        await deliver(task, text, pending, clear, restore)
-        return
-      }
-      clear()
-      for (const x of to) {
-        if (x.id === COORDINATOR) {
-          const mentions = await Promise.all(pending.map(async f => mentionPath((await uploadFile(uploadTo, f)).path)))
-          await onSendCoordinator([text, mentions.join(' ')].filter(Boolean).join('\n\n'))
-          continue
-        }
-        const other = tasks.find(row => row.id === x.id)
-        if (other) await deliver(other, text, pending, () => {}, () => {})
-      }
+      await deliver(task, text, pending, clear, restore)
     } catch (err) {
       setTaskNotice(err instanceof Error ? err.message : String(err))
     }
   }
-  /** The coordinator and the other messageable tasks, as `@` targets for a task's box. */
-  const targetsFor = (task: ProjectTask): MentionTarget[] => [
-    { id: COORDINATOR, name: t('coordinatorName'), detail: t('coordinatorDetail'), tag: t('coordinatorTag') },
-    ...tasks
-      .filter(x => x.id !== task.id && canMessage(x))
-      .map(x => ({ id: x.id, name: x.title, detail: t(`taskState_${x.state}`), tag: t('targetTag') })),
-  ]
-  const pickedFor = (task: ProjectTask): MentionTarget[] => {
-    const live = new Set(targetsFor(task).map(x => x.id))
-    return (taskTo[task.id] ?? []).filter(x => live.has(x.id))
-  }
-  const targets = tasks.filter(canMessage).map(x => ({ id: x.id, name: x.title, detail: t(`taskState_${x.state}`), tag: t('targetTag') }))
-  // Only picks that are still messageable; a task that ended drops off the row.
-  const picked = toTasks.filter(x => tasks.some(task => task.id === x.id && canMessage(task)))
-  const sendToTargets = async (to: ProjectTask[]) => {
-    const typed = draft.trim()
-    const pending = files
-    const sentTo = toTasks
-    if (!typed && !pending.length) return
-    const text = replyPrompt(quote, typed)
-    setDraft('')
-    setFiles([])
-    setToTasks([])
-    onQuote(undefined)
-    const restore = () => {
-      if (!boxRef.current.draft) setDraft(typed)
-      if (quote) onQuote(quote)
-      if (!boxRef.current.files.length) setFiles(pending)
-      setToTasks(x => (x.length ? x : sentTo))
-    }
-    // The first pick opens now: opening it after the deliveries would land on top of wherever
-    // the user has navigated while a slow send was still in flight.
-    if (to[0]) openTask(to[0].id)
-    // The same message to every pick, in the order picked.
-    for (const task of to) {
-      try {
-        await deliver(task, text, pending, () => {}, restore)
-      } catch (err) {
-        say(err instanceof Error ? err.message : String(err))
-      }
-    }
-  }
+  // Note (#1800): Tasks referenced with `@` in the coordinator box are inserted inline at the
+  // cursor position and sent to the coordinator to coordinate, never auto-forwarded to workers.
+  const targets = tasks.map(x => ({ id: x.id, name: x.title, detail: t(`taskState_${x.state}`), tag: t('targetTag') }))
 
   const ownApprovals = coordinatorApprovals(tasks, chat.approvals)
   const approval = ownApprovals[0]
@@ -1374,10 +1322,7 @@ export function ProjectView({
             draft={draft}
             setDraft={setDraft}
             onSend={() => {
-              if (picked.length) {
-                void sendToTargets(picked.map(x => tasks.find(task => task.id === x.id)!))
-                return
-              }
+              if (!draft.trim() && !files.length) return
               atBottom.current = true
               onSend()
             }}
@@ -1389,8 +1334,6 @@ export function ProjectView({
             setFiles={setFiles}
             placeholder={t('coordinatorPlaceholder')}
             targets={targets}
-            picked={picked}
-            onTarget={setToTasks}
             tools={{
               ...tools,
               prompts,
@@ -1477,9 +1420,6 @@ export function ProjectView({
                 dropSent={dropSent}
                 onSend={() => void sendTask(open)}
                 onAnswer={onAnswer}
-                targets={targetsFor(open)}
-                picked={pickedFor(open)}
-                onTarget={x => setTaskTo(to => ({ ...to, [open.id]: x }))}
                 quote={taskQuotes[open.id]}
                 onQuote={setTaskQuote}
               />
@@ -1504,6 +1444,8 @@ export function ProjectView({
                   activityKey={`${workspaceActivityKey(chat)}:${project.updated_at}:${moved.length}`}
                   cwd={project.cwd ?? chat.workDir ?? chat.cwd}
                   onOpenFile={onOpenFile}
+                  revealPath={workspaceReveal?.path}
+                  revealSeq={workspaceReveal?.seq}
                   active={workspaceSelected && (!compact || show === 'tasks')}
                   t={t}
                 />
@@ -1518,7 +1460,14 @@ export function ProjectView({
                 onCompact={onCompact}
               />
             )}
-            {tab === 'files' && <FilesPane t={t} chat={chat} onOpen={onOpenFile ?? (() => {})} />}
+            {tab === 'files' && (
+              <FilesPane
+                t={t}
+                chat={chat}
+                onOpen={onOpenFile ?? (() => {})}
+                onRevealInWorkspace={onRevealInWorkspace}
+              />
+            )}
             {visibleTabs.some(x => x.id === 'terminal') && (
               <div className="web-term-slot" hidden={tab !== 'terminal'}>
                 <WebTerminal
@@ -1535,6 +1484,7 @@ export function ProjectView({
                   id={`proj:${project.id}`}
                   active={tab === 'browser' && (!compact || show === 'tasks')}
                   previewOrigins={previewOrigins}
+                  openRequest={browserRequest}
                   t={t}
                 />
               </div>

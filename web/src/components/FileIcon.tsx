@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react'
+// Default React import keeps bun test (classic JSX) working when imported by Markdown.
+import React, { type ReactNode } from 'react'
 
 export type FileIconKind =
   | 'ts'

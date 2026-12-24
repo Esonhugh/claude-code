@@ -205,3 +205,65 @@ describe('attachBuiltinBrowserGuards (#1772)', () => {
     expect(loaded).toEqual(['https://example.com/next'])
   })
 })
+
+describe('createLocalFileResponse', () => {
+  it('streams full uncapped open-ended Ranges, seeks past 2 MiB, and honors HEAD/416/404', async () => {
+    const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const { createLocalFileResponse } = await import('./shell.js')
+
+    const dir = mkdtempSync(join(tmpdir(), 'desktop-local-file-'))
+    const videoPath = join(dir, 'clip.mp4')
+    const total = 3 * 1024 * 1024
+    const data = Buffer.alloc(total, 0x20)
+    data.write('HEAD_MARK', 0)
+    data.write('PAST_2M_SEEK', 2_500_000)
+    data.write('TAIL_END', total - 8)
+    writeFileSync(videoPath, data)
+
+    try {
+      const meta = { file: videoPath, contentType: 'video/mp4', disposition: 'inline; filename="clip.mp4"' }
+
+      // Open-ended Range returns full file range (never truncated at 2 MiB)
+      const open = createLocalFileResponse(new Request('claude-app://app/api/files/s1?path=clip.mp4', { headers: { Range: 'bytes=0-' } }), meta)
+      expect(open.status).toBe(206)
+      expect(open.headers.get('content-type')).toBe('video/mp4')
+      expect(open.headers.get('content-range')).toBe(`bytes 0-${total - 1}/${total}`)
+      expect(open.headers.get('content-length')).toBe(String(total))
+      expect(open.headers.get('accept-ranges')).toBe('bytes')
+      const openBuf = Buffer.from(await open.arrayBuffer())
+      expect(openBuf.byteLength).toBe(total)
+      expect(openBuf.subarray(2_500_000, 2_500_012).toString()).toBe('PAST_2M_SEEK')
+
+      // Seek past 2 MiB reads cleanly to EOF
+      const seek = createLocalFileResponse(new Request('claude-app://app/api/files/s1?path=clip.mp4', { headers: { Range: 'bytes=2500000-' } }), meta)
+      expect(seek.status).toBe(206)
+      expect(seek.headers.get('content-range')).toBe(`bytes 2500000-${total - 1}/${total}`)
+      expect(seek.headers.get('content-length')).toBe(String(total - 2_500_000))
+      const seekBuf = Buffer.from(await seek.arrayBuffer())
+      expect(seekBuf.subarray(0, 12).toString()).toBe('PAST_2M_SEEK')
+      expect(seekBuf.subarray(seekBuf.length - 8).toString()).toBe('TAIL_END')
+
+      // Suffix range and HEAD
+      const suffix = createLocalFileResponse(new Request('claude-app://app/api/files/s1?path=clip.mp4', { headers: { Range: 'bytes=-8' } }), meta)
+      expect(suffix.status).toBe(206)
+      expect(await suffix.text()).toBe('TAIL_END')
+
+      const head = createLocalFileResponse(new Request('claude-app://app/api/files/s1?path=clip.mp4', { method: 'HEAD' }), meta)
+      expect(head.status).toBe(200)
+      expect(head.headers.get('content-length')).toBe(String(total))
+      expect(head.body).toBeNull()
+
+      // Out-of-range returns 416; missing file returns 404
+      const oob = createLocalFileResponse(new Request('claude-app://app/api/files/s1?path=clip.mp4', { headers: { Range: `bytes=${total}-` } }), meta)
+      expect(oob.status).toBe(416)
+      expect(oob.headers.get('content-range')).toBe(`bytes */${total}`)
+
+      const missing = createLocalFileResponse(new Request('claude-app://app/api/files/s1?path=missing.mp4'), { file: join(dir, 'missing.mp4') })
+      expect(missing.status).toBe(404)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})

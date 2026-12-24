@@ -63,3 +63,21 @@ describe('task preview ownership', () => {
     expect(taskPreviewReducer(focused, { type: 'activate' })).toBeNull()
   })
 })
+
+describe('coordinator @task mentions', () => {
+  it('inserts coordinator @task mentions inline without line-start chips or any @ auto-forwarding', async () => {
+    const projectViewSrc = await Bun.file(new URL('./ProjectView.tsx', import.meta.url)).text()
+    const appSrc = await Bun.file(new URL('../App.tsx', import.meta.url)).text()
+    const composerSrc = await Bun.file(new URL('./Composer.tsx', import.meta.url)).text()
+    expect(projectViewSrc).not.toContain('sendToTargets')
+    expect(projectViewSrc).not.toContain('onSendCoordinator')
+    expect(projectViewSrc).not.toContain('targetMode')
+    expect(projectViewSrc).not.toContain('toTasks')
+    expect(appSrc).not.toContain('sendToTask(id, x.id')
+    expect(appSrc).not.toContain('onSendCoordinator')
+    expect(appSrc).not.toContain('agentTargets')
+    expect(composerSrc).not.toContain('to-chip')
+    expect(composerSrc).toContain('findMentionToken')
+    expect(composerSrc).toContain('findSlashToken')
+  })
+})

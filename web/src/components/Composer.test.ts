@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import * as react from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { translate } from '../i18n'
-import { AskDock, buildAskQuestionPayload, contextWindowChoices, decoratedRuns, effectiveEffort, effortChoices, filterWebModels, formatWindow, InputBox, isValidCustomModel, matchApps, matchTargets, ModeButton, modelButtonLabel, ModelMenu, pinText, PlusMenu, resolveQuestionAnswer, shownModels } from './Composer'
+import { AskDock, buildAskQuestionPayload, contextWindowChoices, decoratedRuns, effectiveEffort, effortChoices, filterWebModels, findMentionToken, formatWindow, InputBox, isValidCustomModel, matchApps, matchTargets, ModeButton, modelButtonLabel, ModelMenu, pinText, PlusMenu, resolveQuestionAnswer, shownModels } from './Composer'
 import { nextMode, offeredModes, type T } from './ui'
 
 ;(globalThis as { React?: unknown }).React ??= react
@@ -124,6 +124,81 @@ describe('matchTargets', () => {
     expect(matchTargets(tasks, '').map(x => x.id)).toEqual(['a', 'b', 'c'])
     expect(matchTargets(tasks, 'safari').map(x => x.id)).toEqual(['a', 'b'])
     expect(matchTargets(tasks, 'zzz')).toEqual([])
+  })
+})
+
+describe('findMentionToken and inline / and @ completion in InputBox', () => {
+  const targets = [
+    { id: 't1', name: 'Refactor API gateway', detail: 'Running', tag: 'task' },
+    { id: 't2', name: 'Run integration tests', detail: 'Done', tag: 'task' },
+  ]
+  const commands = [
+    { name: 'compact', description: 'Compact history', argumentHint: '' },
+    { name: 'simplify', description: 'Simplify code', argumentHint: '' },
+  ]
+
+  it('triggers @ completion at any cursor position (including after CJK/punctuation) and skips emails or whitespace', () => {
+    expect(findMentionToken('@')).toEqual({ start: 0, end: 1, query: '' })
+    expect(findMentionToken('@Ref')).toEqual({ start: 0, end: 4, query: 'Ref' })
+    expect(findMentionToken('请看 @Ref')).toEqual({ start: 3, end: 7, query: 'Ref' })
+    expect(findMentionToken('请看@Ref')).toEqual({ start: 2, end: 6, query: 'Ref' })
+    expect(findMentionToken('（@Ref')).toEqual({ start: 1, end: 5, query: 'Ref' })
+    expect(findMentionToken('请看 @Ref 的进度', 7)).toEqual({ start: 3, end: 7, query: 'Ref' })
+    expect(findMentionToken('请看 @Ref 的进度', 8)).toBeUndefined()
+    expect(findMentionToken('@Ref ')).toBeUndefined()
+    expect(findMentionToken('user@example.com')).toBeUndefined()
+    expect(findMentionToken('a@/b')).toBeUndefined()
+    expect(findMentionToken('@"my file.txt"')).toBeUndefined()
+  })
+
+  it('opens / and @ completions mid-sentence and hides them after whitespace or when unmatchable', () => {
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'window')
+    try {
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        value: { matchMedia: () => ({ matches: false }) },
+      })
+      const render = (draft: string, localeT: T = t) =>
+        renderToStaticMarkup(
+          react.createElement(InputBox, {
+            t: localeT,
+            busy: false,
+            draft,
+            setDraft: () => {},
+            onSend: () => {},
+            onStop: () => {},
+            files: [],
+            setFiles: () => {},
+            commands,
+            targets,
+          }),
+        )
+
+      const slashMid = render('请帮我 /co')
+      expect(slashMid).toContain('role="listbox"')
+      expect(slashMid).toContain('/compact')
+
+      const slashAfterSpace = render('请帮我 /co ')
+      expect(slashAfterSpace).not.toContain('role="listbox"')
+
+      const slashUnmatched = render('请帮我 /nonexistent')
+      expect(slashUnmatched).not.toContain('role="listbox"')
+
+      const mentionMid = render('先对比@Ref', tZh)
+      expect(mentionMid).toContain('role="listbox"')
+      expect(mentionMid).toContain('引用任务')
+      expect(mentionMid).toContain('@Refactor API gateway')
+      expect(mentionMid).not.toContain('to-chip')
+
+      const mentionAfterSpace = render('先对比@Ref ', tZh)
+      expect(mentionAfterSpace).not.toContain('role="listbox"')
+
+      const mentionUnmatched = render('先对比@zzz', tZh)
+      expect(mentionUnmatched).not.toContain('role="listbox"')
+    } finally {
+      if (original) Object.defineProperty(globalThis, 'window', original)
+      else Reflect.deleteProperty(globalThis, 'window')
+    }
   })
 })
 

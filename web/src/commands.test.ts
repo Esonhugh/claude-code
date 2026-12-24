@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { agentCommands, filterCommands, recallList, moveSelection, nativeCommand, paletteQuery, recallPrompt, type SlashCommand, typedInFull, withPageCommands } from './commands'
+import { agentCommands, applyCompletion, filterCommands, findSlashToken, recallList, moveSelection, nativeCommand, paletteQuery, recallPrompt, type SlashCommand, typedInFull, withPageCommands } from './commands'
 
 const cmd = (name: string, aliases?: string[]): SlashCommand => ({
   name,
@@ -17,15 +17,48 @@ const commands = [
   cmd('mcp'),
 ]
 
-describe('paletteQuery', () => {
-  it('opens only while the draft is a bare /name', () => {
+describe('findSlashToken, paletteQuery, and applyCompletion', () => {
+  it('triggers / completion at any cursor position and stops after whitespace or inside paths/URLs', () => {
     expect(paletteQuery('/')).toBe('')
     expect(paletteQuery('/Co')).toBe('co')
+    expect(paletteQuery('hi /co')).toBe('co')
+    expect(paletteQuery('请帮我用/Co')).toBe('co')
+    expect(paletteQuery('line1\n/co')).toBe('co')
     expect(paletteQuery('/usage ')).toBeUndefined()
     expect(paletteQuery('/usage now')).toBeUndefined()
-    expect(paletteQuery('hi /co')).toBeUndefined()
+    expect(paletteQuery('hi /co ')).toBeUndefined()
     expect(paletteQuery('')).toBeUndefined()
     expect(paletteQuery('/a\nb')).toBeUndefined()
+
+    expect(findSlashToken('请帮我 /co 一下', 7)).toEqual({ start: 4, end: 7, query: 'co' })
+    expect(findSlashToken('请帮我 /co 一下', 8)).toBeUndefined()
+    expect(findSlashToken('请帮我 /co 一下', 2)).toBeUndefined()
+    expect(findSlashToken('请帮我/co一下', 6)).toEqual({ start: 3, end: 6, query: 'co' })
+    expect(findSlashToken('/compact', 4)).toBeUndefined()
+
+    // URLs, POSIX/relative paths, and @/path mentions do not trigger slash completion.
+    expect(findSlashToken('https://')).toBeUndefined()
+    expect(findSlashToken('https://example.com/co')).toBeUndefined()
+    expect(findSlashToken('src/web/co')).toBeUndefined()
+    expect(findSlashToken('./co')).toBeUndefined()
+    expect(findSlashToken('~/co')).toBeUndefined()
+    expect(findSlashToken('@/etc')).toBeUndefined()
+    expect(findSlashToken('/usr/bin')).toBeUndefined()
+  })
+
+  it('replaces only the active span and avoids duplicate trailing spaces', () => {
+    expect(applyCompletion('请帮我 /co', 4, 7, '/compact')).toEqual({
+      draft: '请帮我 /compact ',
+      caret: 13,
+    })
+    expect(applyCompletion('请帮我 /co 一下', 4, 7, '/compact')).toEqual({
+      draft: '请帮我 /compact 一下',
+      caret: 13,
+    })
+    expect(applyCompletion('请帮我/co一下', 3, 6, '/compact')).toEqual({
+      draft: '请帮我/compact 一下',
+      caret: 12,
+    })
   })
 })
 

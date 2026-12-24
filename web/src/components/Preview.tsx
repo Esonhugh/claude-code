@@ -22,9 +22,11 @@ import {
   parseCsv,
   previewKind,
   type SessionFile,
+  workspaceRelativePath,
 } from '../files'
 import type { MessageKey } from '../i18n'
 import { CodeBlock, Markdown } from '../markdown/Markdown'
+import { LocateIcon } from '../markdown/richLinks'
 
 type T = (key: MessageKey, vars?: Record<string, string>) => string
 
@@ -809,9 +811,15 @@ export function MediaView({
           key={url}
           className="preview-video"
           controls
+          playsInline
           preload="metadata"
           src={url}
           aria-label={name}
+          onLoadedMetadata={e => {
+            if (e.currentTarget.videoWidth === 0 && e.currentTarget.videoHeight === 0) {
+              setFailed(true)
+            }
+          }}
           onError={() => setFailed(true)}
         />
       ) : (
@@ -1400,15 +1408,22 @@ function Body({
   t,
   htmlWidth,
   onOpenLocal,
+  line,
+  endLine,
+  lineSeq,
 }: {
   sessionId: string
   path: string
   t: T
   htmlWidth?: HtmlView
   onOpenLocal?: (reveal: boolean) => void
+  line?: number
+  endLine?: number
+  lineSeq?: number
 }) {
   const url = fileUrl(sessionId, path)
   const name = baseName(path)
+  const codeLines = line ? Math.max(TEXT_LINES, (endLine ?? line) + 200) : TEXT_LINES
   switch (previewKind(path)) {
     case 'image':
       return <ImageViewer src={url} alt={name} t={t} />
@@ -1447,10 +1462,18 @@ function Body({
         <TextView
           url={url}
           t={t}
+          lines={codeLines}
           render={text =>
             htmlWidth === 'source' ? (
               <Selectable lines>
-                <CodeBlock code={text} lang="html" streaming={false} />
+                <CodeBlock
+                  code={text}
+                  lang="html"
+                  streaming={false}
+                  highlightLine={line}
+                  highlightEndLine={endLine}
+                  jumpSeq={lineSeq}
+                />
               </Selectable>
             ) : (
               <HtmlFrame html={text} width={htmlWidth} />
@@ -1474,9 +1497,17 @@ function Body({
         <TextView
           url={url}
           t={t}
+          lines={codeLines}
           render={text => (
             <Selectable lines>
-              <CodeBlock code={text} lang={extension(path) || null} streaming={false} />
+              <CodeBlock
+                code={text}
+                lang={extension(path) || null}
+                streaming={false}
+                highlightLine={line}
+                highlightEndLine={endLine}
+                jumpSeq={lineSeq}
+              />
             </Selectable>
           )}
         />
@@ -1523,6 +1554,11 @@ export function Preview({
   files = [],
   onOpen,
   onOpenLocal,
+  onRevealInWorkspace,
+  cwd,
+  line,
+  endLine,
+  lineSeq,
   onComment,
   image,
 }: {
@@ -1536,6 +1572,14 @@ export function Preview({
   onOpen?: (path: string) => void
   /** Opens the file (or with `reveal` its folder) on the machine running `claude web`. */
   onOpenLocal?: (reveal: boolean) => void
+  /** Locates and highlights the file in the right-hand Workspace tree. */
+  onRevealInWorkspace?: (path: string) => void
+  /** Session or project workspace root used to decide whether Workspace locate is available. */
+  cwd?: string
+  /** Optional 1-based line range to scroll to and highlight in code/text views. */
+  line?: number
+  endLine?: number
+  lineSeq?: number
   /** Sends a comment as a chat message; without it nothing can be commented on. */
   onComment?: (text: string) => void
   /** An image from a chat message, shown in place of a file; `target` names it in comments. */
@@ -1582,6 +1626,9 @@ export function Preview({
   const [htmlWidth, setHtmlWidth] = useState<HtmlView>()
   const isHtml = !image && previewKind(path) === 'html'
   const isDesktop = typeof window !== 'undefined' && 'claudeDesktop' in window
+  const canLocateWorkspace = Boolean(!image && onRevealInWorkspace && workspaceRelativePath(path, cwd))
+  const lineBadge =
+    !image && line ? (endLine && endLine !== line ? `L${line}–${endLine}` : `L${line}`) : undefined
   const nav = onOpen && !image ? fileNeighbors(files, path) : undefined
   const prev = nav?.prev
   const next = nav?.next
@@ -1590,7 +1637,7 @@ export function Preview({
       if (e.key === 'Escape') onClose()
       if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
       const target = e.target as HTMLElement | null
-      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return
+      if (target?.closest('input, textarea, select, video, audio, [contenteditable="true"]')) return
       const to = e.key === 'ArrowLeft' ? prev : e.key === 'ArrowRight' ? next : undefined
       if (to && onOpen) {
         e.preventDefault()
@@ -1607,6 +1654,7 @@ export function Preview({
         <span className="nm">
           <b className="mono preview-name" title={path}>
             {baseName(path)}
+            {lineBadge && <span className="preview-line-badge">{lineBadge}</span>}
           </b>
           {!image && <small className="mono">{path.slice(0, path.length - baseName(path).length)}</small>}
         </span>
@@ -1653,6 +1701,17 @@ export function Preview({
         <span className="grp" style={{ marginLeft: 'auto' }}>
           {!image && (
             <>
+              {canLocateWorkspace && (
+                <button
+                  type="button"
+                  className="btn preview-locate"
+                  title={t('locateInWorkspace')}
+                  onClick={() => onRevealInWorkspace?.(path)}
+                >
+                  <LocateIcon size={12} />
+                  <span>{t('locateInWorkspace')}</span>
+                </button>
+              )}
               {onOpenLocal && (
                 <>
                   <button type="button" className="btn" title={t('openLocalTip')} onClick={() => onOpenLocal(false)}>
@@ -1684,7 +1743,16 @@ export function Preview({
             {image ? (
               <ImageViewer src={image.src} alt={path} t={t} />
             ) : (
-              <Body sessionId={sessionId} path={path} t={t} htmlWidth={htmlWidth} onOpenLocal={onOpenLocal} />
+              <Body
+                sessionId={sessionId}
+                path={path}
+                t={t}
+                htmlWidth={htmlWidth}
+                onOpenLocal={onOpenLocal}
+                line={line}
+                endLine={endLine}
+                lineSeq={lineSeq}
+              />
             )}
           </PinContext.Provider>
         </Boundary>
