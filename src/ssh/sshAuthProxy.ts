@@ -1,6 +1,8 @@
+import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { getClientVersions } from '../utils/settings/settings.js'
 import { chmodSync, rmSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { dirname } from 'node:path'
 import { mkdir } from 'node:fs/promises'
 import {
@@ -35,6 +37,7 @@ const AUTH_HEADERS = new Set([
   'authorization',
   'x-api-key',
   'x-goog-api-key',
+  'x-claude-ssh-proxy-token',
   'chatgpt-account-id',
   'cookie',
   'origin',
@@ -207,6 +210,8 @@ export function resolveSSHAuthProxyOptions(): {
 
 export type SSHAuthProxy = SSHProxyRouting & {
   socketPath: string
+  startTcpListener?: () => Promise<{ port: number; token: string }>
+  stopTcpListener?: () => void
   stop: () => void
 }
 
@@ -315,6 +320,36 @@ class RequestBodyTooLargeError extends Error {
   }
 }
 
+function constantTimeTokenMatch(provided: string, expected: string): boolean {
+  const providedBuf = Buffer.from(provided, 'utf8')
+  const expectedBuf = Buffer.from(expected, 'utf8')
+  return (
+    providedBuf.length === expectedBuf.length &&
+    timingSafeEqual(providedBuf, expectedBuf)
+  )
+}
+
+function firstHeaderString(value: string | string[] | undefined): string | undefined {
+  return Array.isArray(value) ? value[0] : value
+}
+
+function hasValidProxyToken(req: IncomingMessage, expectedToken: string): boolean {
+  const candidates: string[] = []
+  const explicit = firstHeaderString(req.headers['x-claude-ssh-proxy-token'])?.trim()
+  if (explicit) candidates.push(explicit)
+  const apiKey = firstHeaderString(req.headers['x-api-key'])?.trim()
+  if (apiKey) candidates.push(apiKey)
+  const googKey = firstHeaderString(req.headers['x-goog-api-key'])?.trim()
+  if (googKey) candidates.push(googKey)
+  const auth = firstHeaderString(req.headers['authorization'])?.trim()
+  if (auth && /^bearer\s+/i.test(auth)) {
+    candidates.push(auth.replace(/^bearer\s+/i, '').trim())
+  }
+  return candidates.some(candidate =>
+    constantTimeTokenMatch(candidate, expectedToken),
+  )
+}
+
 async function proxyRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -323,20 +358,34 @@ async function proxyRequest(
       StartSSHAuthProxyOptions,
       'provider' | 'upstream' | 'getAuth' | 'fetch' | 'getFetchOptions'
     >
-  > & { customHeaders: Headers },
+  > & { customHeaders: Headers; requiredToken?: string },
 ): Promise<void> {
   try {
+    if (opts.requiredToken && !hasValidProxyToken(req, opts.requiredToken)) {
+      res.statusCode = 403
+      res.setHeader('content-type', 'text/plain; charset=utf-8')
+      res.end('Forbidden')
+      return
+    }
     const requested = new URL(req.url || '/', 'http://unix-socket')
+    const pathname =
+      opts.provider === 'openai' && requested.pathname === '/v1/responses'
+        ? '/responses'
+        : opts.provider === 'gemini' &&
+            (requested.pathname === '/v1beta/cachedContents' ||
+              requested.pathname.startsWith('/v1beta/models/'))
+          ? requested.pathname.slice('/v1beta'.length)
+          : requested.pathname
     const allowedRoute =
       req.method === 'POST' &&
       (opts.provider === 'openai'
-        ? requested.pathname === '/responses'
+        ? pathname === '/responses'
         : opts.provider === 'gemini'
           ? !requested.pathname.includes('..') &&
-            (requested.pathname === '/cachedContents' ||
-              GEMINI_MODEL_ACTION_ROUTE.test(requested.pathname))
-          : requested.pathname === '/v1/messages' ||
-            requested.pathname === '/v1/messages/count_tokens')
+            (pathname === '/cachedContents' ||
+              GEMINI_MODEL_ACTION_ROUTE.test(pathname))
+          : pathname === '/v1/messages' ||
+            pathname === '/v1/messages/count_tokens')
     if (!allowedRoute) {
       res.statusCode = 404
       res.setHeader('content-type', 'text/plain; charset=utf-8')
@@ -348,7 +397,7 @@ async function proxyRequest(
     }
     const upstreamBase = new URL(`${opts.upstream.replace(/\/$/, '')}/`)
     const upstream = new URL(
-      `${requested.pathname.replace(/^\//, '')}${requested.search}`,
+      `${pathname.replace(/^\//, '')}${requested.search}`,
       upstreamBase,
     )
     const body = await readRequestBody(req)
@@ -464,14 +513,74 @@ export async function startSSHAuthProxy(
   chmodSync(options.socketPath, 0o600)
 
   let stopped = false
+  let tcpServer: ReturnType<typeof createServer> | undefined
+  let tcpListenerPromise: Promise<{ port: number; token: string }> | undefined
+
+  const startTcpListener = (): Promise<{ port: number; token: string }> => {
+    if (stopped) {
+      return Promise.reject(new Error('SSH auth proxy has already stopped'))
+    }
+    tcpListenerPromise ??= (async () => {
+      const token = randomBytes(32).toString('hex')
+      const listener = createServer((req, res) => {
+        void proxyRequest(req, res, {
+          provider,
+          upstream,
+          getAuth,
+          fetch: fetchImpl,
+          getFetchOptions,
+          customHeaders,
+          requiredToken: token,
+        })
+      })
+      tcpServer = listener
+      await new Promise<void>((resolve, reject) => {
+        const onError = (error: Error) => {
+          listener.off('listening', onListening)
+          reject(error)
+        }
+        const onListening = () => {
+          listener.off('error', onError)
+          resolve()
+        }
+        listener.once('error', onError)
+        listener.once('listening', onListening)
+        listener.listen(0, '127.0.0.1')
+      })
+      if (stopped) {
+        listener.close()
+        throw new Error('SSH auth proxy stopped while starting TCP listener')
+      }
+      const address = listener.address() as AddressInfo | null
+      if (!address || typeof address === 'string' || !address.port) {
+        listener.close()
+        throw new Error('Failed to bind SSH auth proxy loopback TCP listener')
+      }
+      return { port: address.port, token }
+    })().catch(error => {
+      tcpListenerPromise = undefined
+      throw error
+    })
+    return tcpListenerPromise
+  }
+
+  const stopTcpListener = () => {
+    tcpServer?.close()
+    tcpServer = undefined
+    tcpListenerPromise = undefined
+  }
+
   return {
     socketPath: options.socketPath,
     provider,
     authKind: initialAuth.kind,
     ...(openAIAuthMode ? { openAIAuthMode } : {}),
+    startTcpListener,
+    stopTcpListener,
     stop: () => {
       if (stopped) return
       stopped = true
+      stopTcpListener()
       server.close()
       rmSync(options.socketPath, { force: true })
     },

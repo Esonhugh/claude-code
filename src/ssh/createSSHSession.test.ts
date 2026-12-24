@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { existsSync, readFileSync } from 'node:fs'
-import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises'
-import { createConnection, createServer, type Server } from 'node:net'
-import { tmpdir } from 'node:os'
+import { chmod, mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { createConnection, createServer, type AddressInfo, type Server } from 'node:net'
+import { tmpdir, userInfo } from 'node:os'
 import { dirname, join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { describe, it } from 'bun:test'
@@ -14,6 +14,7 @@ import {
   resolveSSHConnection,
   SSHSessionError,
 } from './createSSHSession.js'
+import { startSSHAuthProxy } from './sshAuthProxy.js'
 
 type FakeProcess = EventEmitter & {
   stdin: PassThrough
@@ -1164,6 +1165,525 @@ describe('remote SSH session', () => {
     ])
     assert.equal(unregisterCalls, 1)
   })
+
+  it('builds remote launch commands for loopback TCP fallback without unix socket env vars', () => {
+    const anthropicCmd = buildRemoteLaunchCommand({
+      remoteBinaryPath: '/remote/claude',
+      remoteProxyUrl: 'http://127.0.0.1:41234',
+      sshProxyToken: 'tcp-secret-token',
+      sshRemoteToken: 'remote-control-token',
+      cwd: '/work',
+      provider: 'anthropic',
+      oauth: false,
+    })
+    assert.match(anthropicCmd, /CLAUDE_CODE_SSH_PROXY_URL\\?=http\\?:\/\/127\.0\.0\.1\\?:41234/)
+    assert.match(anthropicCmd, /CLAUDE_CODE_SSH_PROXY_TOKEN\\?=tcp-secret-token/)
+    assert.match(anthropicCmd, /ANTHROPIC_BASE_URL\\?=http\\?:\/\/127\.0\.0\.1\\?:41234/)
+    assert.match(anthropicCmd, /ANTHROPIC_API_KEY\\?=tcp-secret-token/)
+    assert.equal(anthropicCmd.includes('ANTHROPIC_UNIX_SOCKET='), false)
+
+    const openaiCmd = buildRemoteLaunchCommand({
+      remoteBinaryPath: '/remote/claude',
+      remoteProxyUrl: 'http://127.0.0.1:41235',
+      sshProxyToken: 'tcp-openai-token',
+      sshRemoteToken: 'remote-control-token',
+      cwd: '/work',
+      provider: 'openai',
+      oauth: false,
+    })
+    assert.match(openaiCmd, /OPENAI_BASE_URL\\?=http\\?:\/\/127\.0\.0\.1\\?:41235/)
+    assert.match(openaiCmd, /OPENAI_API_KEY\\?=tcp-openai-token/)
+    assert.equal(openaiCmd.includes('CLAUDE_CODE_OPENAI_UNIX_SOCKET='), false)
+
+    const geminiCmd = buildRemoteLaunchCommand({
+      remoteBinaryPath: '/remote/claude',
+      remoteProxyUrl: 'http://127.0.0.1:41236',
+      sshProxyToken: 'tcp-gemini-token',
+      sshRemoteToken: 'remote-control-token',
+      cwd: '/work',
+      provider: 'gemini',
+      oauth: false,
+    })
+    assert.match(geminiCmd, /GEMINI_BASE_URL\\?=http\\?:\/\/127\.0\.0\.1\\?:41236/)
+    assert.match(geminiCmd, /GEMINI_API_KEY\\?=tcp-gemini-token/)
+    assert.equal(geminiCmd.includes('CLAUDE_CODE_GEMINI_UNIX_SOCKET='), false)
+  })
+
+  it('falls back to authenticated loopback TCP forwarding when remote sshd rejects Unix socket forwarding', async () => {
+    const proc = createFakeProcess()
+    const calls: string[] = []
+    let spawnedArgs: string[] | undefined
+    const session = await createSSHSession(
+      { host: 'devbox-tcp', localVersion: '1.2.3' },
+      {},
+      {
+        probeRemote: async () => probe,
+        ensureRemoteBinary: async () => '/remote/claude',
+        startProxy: async () => ({
+          ...proxy(() => {
+            calls.push('stop')
+          }),
+          startTcpListener: async () => {
+            calls.push('start-tcp')
+            return { port: 39100, token: 'a'.repeat(64) }
+          },
+        }),
+        createRemoteSocketDir: () => '/tmp/claude-ssh-fallback',
+        prepareRemoteSocketDirectory: async () => {
+          calls.push('prepare')
+        },
+        forwardUnixSocket: async () => {
+          calls.push('forward-unix')
+          return {
+            ok: false,
+            stderr:
+              'mux_client_forward: forwarding request failed: remote port forwarding failed for listen path /tmp/claude-ssh-fallback/api.sock',
+          }
+        },
+        forwardTcpPort: async (_connection, localPort) => {
+          calls.push(`forward-tcp:${localPort}`)
+          return { ok: true, remotePort: 45123 }
+        },
+        removeRemoteSocketDirectory: async (_connection, path) => {
+          calls.push(`remove:${path}`)
+        },
+        spawnProcess: (_command, args) => {
+          calls.push('spawn')
+          spawnedArgs = args
+          return proc as never
+        },
+        stopControlMaster: async () => {
+          calls.push('stop-control')
+        },
+        registerCleanup: () => () => {},
+      },
+    )
+
+    assert.equal(session.target, 'devbox-tcp')
+    assert.deepEqual(calls, [
+      'prepare',
+      'forward-unix',
+      'remove:/tmp/claude-ssh-fallback',
+      'start-tcp',
+      'forward-tcp:39100',
+      'spawn',
+    ])
+    // Child reuses the already-established ControlMaster TCP forward rather than passing a Unix socket -R
+    assert.equal(spawnedArgs?.includes('-R'), false)
+    const remoteCmd = spawnedArgs?.at(-1) ?? ''
+    assert.match(remoteCmd, /CLAUDE_CODE_SSH_PROXY_URL\\?=http\\?:\/\/127\.0\.0\.1\\?:45123/)
+    assert.match(remoteCmd, new RegExp(`CLAUDE_CODE_SSH_PROXY_TOKEN\\\\?=${'a'.repeat(64)}`))
+    assert.equal(remoteCmd.includes('ANTHROPIC_UNIX_SOCKET='), false)
+  })
+
+  it('falls back to transparent stdio auth proxy tunnel when both Unix socket and loopback TCP forwarding fail', async () => {
+    const proc = createFakeProcess()
+    const calls: string[] = []
+    let spawnedArgs: string[] | undefined
+    const session = await createSSHSession(
+      { host: 'locked-devbox', localVersion: '1.2.3' },
+      {},
+      {
+        probeRemote: async () => probe,
+        ensureRemoteBinary: async () => '/remote/claude',
+        startProxy: async () => ({
+          ...proxy(() => {
+            calls.push('stop')
+          }),
+          startTcpListener: async () => {
+            calls.push('start-tcp')
+            return { port: 39101, token: 'b'.repeat(64) }
+          },
+          stopTcpListener: () => {
+            calls.push('stop-tcp')
+          },
+        }),
+        createRemoteSocketDir: () => '/tmp/claude-ssh-locked',
+        prepareRemoteSocketDirectory: async () => {
+          calls.push('prepare')
+        },
+        forwardUnixSocket: async () => {
+          calls.push('forward-unix')
+          return {
+            ok: false,
+            stderr: 'remote port forwarding failed for listen path /tmp/claude-ssh-locked/api.sock',
+          }
+        },
+        forwardTcpPort: async () => {
+          calls.push('forward-tcp')
+          return {
+            ok: false,
+            stderr: 'remote port forwarding failed for listen port 0',
+          }
+        },
+        removeRemoteSocketDirectory: async (_connection, path) => {
+          calls.push(`remove:${path}`)
+        },
+        spawnProcess: (_command, args) => {
+          calls.push('spawn')
+          spawnedArgs = args
+          return proc as never
+        },
+        stopControlMaster: async () => {
+          calls.push('stop-control')
+        },
+        registerCleanup: () => () => {},
+      },
+    )
+
+    assert.equal(session.target, 'locked-devbox')
+    assert.deepEqual(calls, [
+      'prepare',
+      'forward-unix',
+      'remove:/tmp/claude-ssh-locked',
+      'start-tcp',
+      'forward-tcp',
+      'stop-tcp',
+      'spawn',
+    ])
+    assert.equal(spawnedArgs?.includes('-R'), false)
+    const remoteCmd = spawnedArgs?.at(-1) ?? ''
+    assert.match(remoteCmd, /CLAUDE_CODE_SSH_STDIO_PROXY\\?=1/)
+    assert.equal(remoteCmd.includes('ANTHROPIC_UNIX_SOCKET='), false)
+    assert.equal(remoteCmd.includes('CLAUDE_CODE_SSH_PROXY_URL='), false)
+    // Wrapped stdout is a PassThrough distinct from the raw process stdout
+    assert.notEqual(session.proc.stdout, proc.stdout)
+  })
+
+  it.skipIf(
+    process.platform !== 'linux' || !existsSync('/usr/sbin/sshd'),
+  )(
+    'falls back to authenticated loopback TCP over real sshd when AllowStreamLocalForwarding is no',
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'claude-ssh-real-tcp-'))
+      const prevSshConfig = process.env.CLAUDE_CODE_SSH_CONFIG
+      const sshdPort = await new Promise<number>((resolve, reject) => {
+        const s = createServer()
+        s.once('error', reject)
+        s.listen(0, '127.0.0.1', () => {
+          const port = (s.address() as AddressInfo).port
+          s.close(() => resolve(port))
+        })
+      })
+      const hostKey = join(dir, 'host_ed25519')
+      const clientKey = join(dir, 'client_ed25519')
+      const authKeys = join(dir, 'authorized_keys')
+      const sshdConfig = join(dir, 'sshd_config')
+      const clientConfig = join(dir, 'ssh_client_config')
+      const fakeRemoteBin = join(dir, 'fake-claude')
+      const remoteSocketDir = join(dir, 'rem-sock-dir')
+      let sshdProc: ReturnType<typeof Bun.spawn> | undefined
+      try {
+        assert.equal(
+          Bun.spawnSync(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', hostKey]).exitCode,
+          0,
+        )
+        assert.equal(
+          Bun.spawnSync(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', clientKey]).exitCode,
+          0,
+        )
+        await writeFile(authKeys, readFileSync(`${clientKey}.pub`, 'utf8'))
+        await chmod(authKeys, 0o600)
+        await chmod(clientKey, 0o600)
+
+        await writeFile(
+          sshdConfig,
+          [
+            `Port ${sshdPort}`,
+            'ListenAddress 127.0.0.1',
+            `HostKey ${hostKey}`,
+            `AuthorizedKeysFile ${authKeys}`,
+            `PidFile ${join(dir, 'sshd.pid')}`,
+            'UsePAM no',
+            'PasswordAuthentication no',
+            'PubkeyAuthentication yes',
+            'StrictModes no',
+            'AllowTcpForwarding yes',
+            'AllowStreamLocalForwarding no',
+          ].join('\n') + '\n',
+        )
+        await writeFile(
+          clientConfig,
+          [
+            'Host devbox-tcp-only',
+            '  HostName 127.0.0.1',
+            `  Port ${sshdPort}`,
+            `  User ${userInfo().username}`,
+            `  IdentityFile "${clientKey}"`,
+            '  IdentitiesOnly yes',
+            '  StrictHostKeyChecking no',
+            '  UserKnownHostsFile /dev/null',
+          ].join('\n') + '\n',
+        )
+        await chmod(clientConfig, 0o600)
+
+        // Remote executable checks env and POSTs through the reverse-forwarded loopback TCP proxy.
+        await writeFile(
+          fakeRemoteBin,
+          `#!/bin/sh
+set -eu
+unauth=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$ANTHROPIC_BASE_URL/v1/messages" -d '{}')
+body=$(curl -sS -X POST -H "x-claude-ssh-proxy-token: $CLAUDE_CODE_SSH_PROXY_TOKEN" -H "x-api-key: $ANTHROPIC_API_KEY" "$ANTHROPIC_BASE_URL/v1/messages" -d '{"hello":"devbox"}')
+printf 'UNAUTH=%s BODY=%s UNIX=%s\\n' "$unauth" "$body" "\${ANTHROPIC_UNIX_SOCKET:-}"
+`,
+        )
+        await chmod(fakeRemoteBin, 0o755)
+
+        sshdProc = Bun.spawn(['/usr/sbin/sshd', '-D', '-e', '-f', sshdConfig], {
+          stdout: 'ignore',
+          stderr: 'pipe',
+        })
+
+        for (let i = 0; i < 25; i++) {
+          const check = Bun.spawnSync([
+            'ssh',
+            '-F',
+            clientConfig,
+            '-o',
+            'BatchMode=yes',
+            'devbox-tcp-only',
+            'true',
+          ])
+          if (check.exitCode === 0) break
+          if (i === 24) throw new Error(`sshd failed to start: ${check.stderr.toString()}`)
+          await Bun.sleep(100)
+        }
+
+        process.env.CLAUDE_CODE_SSH_CONFIG = clientConfig
+        const upstreamSeen: Array<{ key: string | null; proxyToken: string | null }> = []
+        const session = await createSSHSession(
+          { host: 'devbox-tcp-only', cwd: dir, localVersion: '1.2.3' },
+          {},
+          {
+            ensureRemoteBinary: async () => fakeRemoteBin,
+            createRemoteSocketDir: () => remoteSocketDir,
+            startProxy: () =>
+              startSSHAuthProxy({
+                socketPath: join(dir, 'local-auth.sock'),
+                provider: 'anthropic',
+                upstream: 'https://api.anthropic.test',
+                getAuth: () => ({
+                  kind: 'api-key',
+                  headers: { 'x-api-key': 'real-host-api-key' },
+                }),
+                fetch: async (_input, init) => {
+                  const h = new Headers(init?.headers)
+                  upstreamSeen.push({
+                    key: h.get('x-api-key'),
+                    proxyToken: h.get('x-claude-ssh-proxy-token'),
+                  })
+                  return new Response('{"reply":"via-tcp-fallback"}', { status: 200 })
+                },
+              }),
+          },
+        )
+
+        let stdout = ''
+        session.proc.stdout?.on('data', chunk => {
+          stdout += String(chunk)
+        })
+        const exitCode = await new Promise<number | null>(resolve => {
+          session.proc.once('close', code => resolve(code))
+        })
+
+        assert.equal(exitCode, 0, session.getStderrTail())
+        assert.match(stdout, /UNAUTH=403 BODY=\{"reply":"via-tcp-fallback"\} UNIX=$/m)
+        assert.deepEqual(upstreamSeen, [
+          { key: 'real-host-api-key', proxyToken: null },
+        ])
+        assert.equal(existsSync(remoteSocketDir), false)
+      } finally {
+        if (prevSshConfig === undefined) delete process.env.CLAUDE_CODE_SSH_CONFIG
+        else process.env.CLAUDE_CODE_SSH_CONFIG = prevSshConfig
+        sshdProc?.kill()
+        await sshdProc?.exited.catch(() => {})
+        await rm(dir, { recursive: true, force: true })
+      }
+    },
+    20_000,
+  )
+
+  it.skipIf(
+    process.platform !== 'linux' || !existsSync('/usr/sbin/sshd'),
+  )(
+    'falls back to stdio auth proxy tunnel over real sshd when both AllowStreamLocalForwarding and AllowTcpForwarding are no',
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'claude-ssh-real-stdio-'))
+      const prevSshConfig = process.env.CLAUDE_CODE_SSH_CONFIG
+      const sshdPort = await new Promise<number>((resolve, reject) => {
+        const s = createServer()
+        s.once('error', reject)
+        s.listen(0, '127.0.0.1', () => {
+          const port = (s.address() as AddressInfo).port
+          s.close(() => resolve(port))
+        })
+      })
+      const hostKey = join(dir, 'host_ed25519')
+      const clientKey = join(dir, 'client_ed25519')
+      const authKeys = join(dir, 'authorized_keys')
+      const sshdConfig = join(dir, 'sshd_config')
+      const clientConfig = join(dir, 'ssh_client_config')
+      const fakeRemoteBin = join(dir, 'fake-claude-stdio')
+      const remoteSocketDir = join(dir, 'rem-sock-dir')
+      let sshdProc: ReturnType<typeof Bun.spawn> | undefined
+      try {
+        assert.equal(
+          Bun.spawnSync(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', hostKey]).exitCode,
+          0,
+        )
+        assert.equal(
+          Bun.spawnSync(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', clientKey]).exitCode,
+          0,
+        )
+        await writeFile(authKeys, readFileSync(`${clientKey}.pub`, 'utf8'))
+        await chmod(authKeys, 0o600)
+        await chmod(clientKey, 0o600)
+
+        await writeFile(
+          sshdConfig,
+          [
+            `Port ${sshdPort}`,
+            'ListenAddress 127.0.0.1',
+            `HostKey ${hostKey}`,
+            `AuthorizedKeysFile ${authKeys}`,
+            `PidFile ${join(dir, 'sshd.pid')}`,
+            'UsePAM no',
+            'PasswordAuthentication no',
+            'PubkeyAuthentication yes',
+            'StrictModes no',
+            'AllowTcpForwarding no',
+            'AllowStreamLocalForwarding no',
+          ].join('\n') + '\n',
+        )
+        await writeFile(
+          clientConfig,
+          [
+            'Host devbox-no-fwd',
+            '  HostName 127.0.0.1',
+            `  Port ${sshdPort}`,
+            `  User ${userInfo().username}`,
+            `  IdentityFile "${clientKey}"`,
+            '  IdentitiesOnly yes',
+            '  StrictHostKeyChecking no',
+            '  UserKnownHostsFile /dev/null',
+          ].join('\n') + '\n',
+        )
+        await chmod(clientConfig, 0o600)
+
+        // Remote executable speaks the stdio proxy frame protocol directly over stdout/stdin.
+        await writeFile(
+          fakeRemoteBin,
+          `#!/usr/bin/env python3
+import base64, json, os, sys
+assert os.environ.get("CLAUDE_CODE_SSH_STDIO_PROXY") == "1"
+assert not os.environ.get("ANTHROPIC_UNIX_SOCKET")
+req = {
+  "type": "ssh_proxy_request",
+  "id": "r1",
+  "method": "POST",
+  "path": "/v1/messages",
+  "headers": {"content-type": "application/json", "x-api-key": os.environ.get("ANTHROPIC_API_KEY", "")},
+  "body_base64": base64.b64encode(b'{"ping":1}').decode(),
+}
+sys.stdout.write(json.dumps(req) + "\\n")
+sys.stdout.flush()
+status = None
+chunks = []
+for line in sys.stdin:
+  msg = json.loads(line)
+  if msg.get("type") == "ssh_proxy_response_head":
+    status = msg["status"]
+  elif msg.get("type") == "ssh_proxy_response_chunk":
+    chunks.append(base64.b64decode(msg["chunk_base64"]).decode())
+  elif msg.get("type") == "ssh_proxy_response_end":
+    break
+sys.stdout.write(json.dumps({"type": "result", "status": status, "body": "".join(chunks)}) + "\\n")
+sys.stdout.flush()
+`,
+        )
+        await chmod(fakeRemoteBin, 0o755)
+
+        sshdProc = Bun.spawn(['/usr/sbin/sshd', '-D', '-e', '-f', sshdConfig], {
+          stdout: 'ignore',
+          stderr: 'pipe',
+        })
+
+        for (let i = 0; i < 25; i++) {
+          const check = Bun.spawnSync([
+            'ssh',
+            '-F',
+            clientConfig,
+            '-o',
+            'BatchMode=yes',
+            'devbox-no-fwd',
+            'true',
+          ])
+          if (check.exitCode === 0) break
+          if (i === 24) throw new Error(`sshd failed to start: ${check.stderr.toString()}`)
+          await Bun.sleep(100)
+        }
+
+        process.env.CLAUDE_CODE_SSH_CONFIG = clientConfig
+        const upstreamSeen: Array<{ key: string | null; body: string }> = []
+        const session = await createSSHSession(
+          { host: 'devbox-no-fwd', cwd: dir, localVersion: '1.2.3' },
+          {},
+          {
+            ensureRemoteBinary: async () => fakeRemoteBin,
+            createRemoteSocketDir: () => remoteSocketDir,
+            startProxy: () =>
+              startSSHAuthProxy({
+                socketPath: join(dir, 'local-auth.sock'),
+                provider: 'anthropic',
+                upstream: 'https://api.anthropic.test',
+                getAuth: () => ({
+                  kind: 'api-key',
+                  headers: { 'x-api-key': 'real-stdio-host-key' },
+                }),
+                fetch: async (_input, init) => {
+                  upstreamSeen.push({
+                    key: new Headers(init?.headers).get('x-api-key'),
+                    body: new TextDecoder().decode(init?.body as ArrayBuffer),
+                  })
+                  return new Response('{"reply":"via-stdio-tunnel"}', { status: 200 })
+                },
+              }),
+          },
+        )
+
+        let stdout = ''
+        session.proc.stdout?.on('data', chunk => {
+          stdout += String(chunk)
+        })
+        const exitCode = await new Promise<number | null>(resolve => {
+          session.proc.once('close', code => resolve(code))
+        })
+
+        assert.equal(exitCode, 0, session.getStderrTail())
+        const resultLine = JSON.parse(stdout.trim()) as {
+          type: string
+          status: number
+          body: string
+        }
+        assert.deepEqual(resultLine, {
+          type: 'result',
+          status: 200,
+          body: '{"reply":"via-stdio-tunnel"}',
+        })
+        assert.deepEqual(upstreamSeen, [
+          { key: 'real-stdio-host-key', body: '{"ping":1}' },
+        ])
+        assert.equal(existsSync(remoteSocketDir), false)
+      } finally {
+        if (prevSshConfig === undefined) delete process.env.CLAUDE_CODE_SSH_CONFIG
+        else process.env.CLAUDE_CODE_SSH_CONFIG = prevSshConfig
+        sshdProc?.kill()
+        await sshdProc?.exited.catch(() => {})
+        await rm(dir, { recursive: true, force: true })
+      }
+    },
+    20_000,
+  )
 })
 
 describe('fork remote binary', () => {

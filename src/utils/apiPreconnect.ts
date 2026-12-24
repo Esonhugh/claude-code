@@ -53,6 +53,8 @@ export function preconnectAnthropicApi(): void {
     process.env.HTTP_PROXY ||
     process.env.http_proxy ||
     process.env.ANTHROPIC_UNIX_SOCKET ||
+    process.env.CLAUDE_CODE_SSH_PROXY_URL ||
+    process.env.CLAUDE_CODE_SSH_STDIO_PROXY === '1' ||
     process.env.CLAUDE_CODE_CLIENT_CERT ||
     process.env.CLAUDE_CODE_CLIENT_KEY
   ) {

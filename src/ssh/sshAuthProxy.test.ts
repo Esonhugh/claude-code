@@ -681,4 +681,129 @@ describe('SSH auth proxy', () => {
       await rm(dir, { recursive: true, force: true })
     }
   })
+
+  it('starts an authenticated loopback TCP listener that rejects missing/invalid tokens and strips proxy tokens upstream', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'claude-ssh-tcp-proxy-'))
+    const observed: Array<{ url: string; headers: Headers }> = []
+    const proxy = await startSSHAuthProxy({
+      socketPath: join(dir, 'proxy.sock'),
+      provider: 'anthropic',
+      upstream: 'https://api.anthropic.test',
+      getAuth: () => ({
+        kind: 'api-key',
+        headers: { 'x-api-key': 'real-local-key' },
+      }),
+      fetch: async (input, init) => {
+        observed.push({ url: String(input), headers: new Headers(init?.headers) })
+        return new Response('{"ok":true}', { status: 200 })
+      },
+    })
+
+    try {
+      assert.equal(typeof proxy.startTcpListener, 'function')
+      const tcp = await proxy.startTcpListener!()
+      assert.ok(tcp.port > 0 && tcp.port <= 65535)
+      assert.match(tcp.token, /^[0-9a-f]{64}$/)
+
+      const base = `http://127.0.0.1:${tcp.port}`
+      const unauth = await fetch(`${base}/v1/messages`, {
+        method: 'POST',
+        body: '{}',
+      })
+      assert.equal(unauth.status, 403)
+      const wrong = await fetch(`${base}/v1/messages`, {
+        method: 'POST',
+        headers: { 'x-claude-ssh-proxy-token': '0'.repeat(64) },
+        body: '{}',
+      })
+      assert.equal(wrong.status, 403)
+      assert.equal(observed.length, 0)
+
+      // Dedicated proxy token header
+      const okHeader = await fetch(`${base}/v1/messages`, {
+        method: 'POST',
+        headers: {
+          'x-claude-ssh-proxy-token': tcp.token,
+          'x-api-key': 'placeholder',
+        },
+        body: '{}',
+      })
+      assert.equal(okHeader.status, 200)
+      assert.equal(observed[0]?.headers.get('x-api-key'), 'real-local-key')
+      assert.equal(observed[0]?.headers.get('x-claude-ssh-proxy-token'), null)
+
+      // Placeholder x-api-key carrying the session token also authenticates
+      const okKey = await fetch(`${base}/v1/messages`, {
+        method: 'POST',
+        headers: { 'x-api-key': tcp.token },
+        body: '{}',
+      })
+      assert.equal(okKey.status, 200)
+      assert.equal(observed[1]?.headers.get('x-api-key'), 'real-local-key')
+    } finally {
+      proxy.stop()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('normalizes /v1/responses and /v1beta/* paths over loopback TCP for OpenAI and Gemini proxies', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'claude-ssh-tcp-routes-'))
+    const openaiUrls: string[] = []
+    const geminiUrls: string[] = []
+    const openaiProxy = await startSSHAuthProxy({
+      socketPath: join(dir, 'openai.sock'),
+      provider: 'openai',
+      upstream: 'https://api.openai.test/v1',
+      getAuth: () => ({
+        kind: 'api-key',
+        headers: { authorization: 'Bearer real-openai' },
+      }),
+      fetch: async input => {
+        openaiUrls.push(String(input))
+        return new Response(null, { status: 204 })
+      },
+    })
+    const geminiProxy = await startSSHAuthProxy({
+      socketPath: join(dir, 'gemini.sock'),
+      provider: 'gemini',
+      upstream: 'https://generativelanguage.googleapis.test/v1beta',
+      getAuth: () => ({
+        kind: 'api-key',
+        headers: { 'x-goog-api-key': 'real-gemini' },
+      }),
+      fetch: async input => {
+        geminiUrls.push(String(input))
+        return new Response(null, { status: 204 })
+      },
+    })
+
+    try {
+      const openaiTcp = await openaiProxy.startTcpListener!()
+      const oRes = await fetch(`http://127.0.0.1:${openaiTcp.port}/v1/responses`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${openaiTcp.token}` },
+        body: '{}',
+      })
+      assert.equal(oRes.status, 204)
+      assert.deepEqual(openaiUrls, ['https://api.openai.test/v1/responses'])
+
+      const geminiTcp = await geminiProxy.startTcpListener!()
+      const gRes = await fetch(
+        `http://127.0.0.1:${geminiTcp.port}/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse`,
+        {
+          method: 'POST',
+          headers: { 'x-goog-api-key': geminiTcp.token },
+          body: '{}',
+        },
+      )
+      assert.equal(gRes.status, 204)
+      assert.deepEqual(geminiUrls, [
+        'https://generativelanguage.googleapis.test/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse',
+      ])
+    } finally {
+      openaiProxy.stop()
+      geminiProxy.stop()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
 })

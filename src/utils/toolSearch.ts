@@ -379,7 +379,8 @@ export function getToolSearchRefusal(error: unknown): ToolSearchRefusal | null {
   const directApi =
     getAPIProvider() === 'firstParty' &&
     isFirstPartyAnthropicBaseUrl() &&
-    !process.env.ANTHROPIC_UNIX_SOCKET
+    !process.env.ANTHROPIC_UNIX_SOCKET &&
+    !process.env.CLAUDE_CODE_SSH_PROXY_URL
   if (directApi || isRequestOrAccountRejection(error)) return null
   return 'unattributed'
 }

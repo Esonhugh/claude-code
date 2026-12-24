@@ -32,7 +32,9 @@ function withoutSSHTunnelVars(
     !env ||
     (!process.env.ANTHROPIC_UNIX_SOCKET &&
       !process.env.CLAUDE_CODE_OPENAI_UNIX_SOCKET &&
-      !process.env.CLAUDE_CODE_GEMINI_UNIX_SOCKET)
+      !process.env.CLAUDE_CODE_GEMINI_UNIX_SOCKET &&
+      !process.env.CLAUDE_CODE_SSH_PROXY_URL &&
+      process.env.CLAUDE_CODE_SSH_STDIO_PROXY !== '1')
   ) {
     return env || {}
   }
@@ -50,6 +52,9 @@ function withoutSSHTunnelVars(
     OPENAI_AUTH_TOKEN: _11,
     GEMINI_BASE_URL: _12,
     GEMINI_API_KEY: _13,
+    CLAUDE_CODE_SSH_PROXY_URL: _14,
+    CLAUDE_CODE_SSH_PROXY_TOKEN: _15,
+    CLAUDE_CODE_SSH_STDIO_PROXY: _16,
     ...rest
   } = env
   return rest

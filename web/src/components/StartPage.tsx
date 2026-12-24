@@ -575,6 +575,9 @@ export function StartPage({
                 menuClass="pop wl-pick wl-env-pick"
                 fixed
                 label={options.sshHost ? t('envSshHost') : t('envThisComputer')}
+                buttonProps={{
+                  title: options.sshHost ? (selectedSSHHost?.name ?? options.sshHost) : t('envThisComputer'),
+                }}
                 button={
                   options.sshHost ? (
                     <>
@@ -606,6 +609,7 @@ export function StartPage({
                 menuClass="pop wl-pick"
                 fixed
                 label={t('envRemoteDir')}
+                buttonProps={{ title: activeRemoteDir }}
                 button={
                   <>
                     <span className="mono">⌂</span> <span>{activeRemoteDir}</span>
@@ -671,6 +675,7 @@ export function StartPage({
               <FootMenu
                 menuClass="pop wl-pick"
                 fixed
+                buttonProps={{ title: options.temporary ? t('temporaryChats') : (cwd ?? '') }}
                 button={
                   <>
                     <span className="mono">{options.temporary ? '◌' : '⌂'}</span>{' '}
@@ -763,6 +768,7 @@ export function StartPage({
               right
               fixed
               label={t('profile')}
+              buttonProps={{ title: profile?.name ?? t('profile') }}
               button={
                 <>
                   <span className="mono">◇</span> <span>{profile?.name ?? t('profile')}</span>
@@ -811,6 +817,7 @@ export function StartPage({
                 <FootMenu
                   menuClass="pop wl-pick wl-modes"
                   buttonClass="perm"
+                  label={modeTitle}
                   buttonProps={{ 'data-mode': currentMode.key, title: modeTitle }}
                   right
                   fixed
@@ -819,7 +826,7 @@ export function StartPage({
                       <span className="pmark" aria-hidden="true">
                         {currentMode.mark}
                       </span>
-                      <span>{modeTitle}</span>
+                      <span>{t(currentMode.shortKey)}</span>
                     </>
                   }
                 >
@@ -836,28 +843,34 @@ export function StartPage({
                 </FootMenu>
               )
             })()}
-            <FootMenu
-              menuClass="pop wl-pick wl-models"
-              fixed
-              label={t('model')}
-              right
-              button={<span className="ml">{modelButtonLabel(options.model ?? 'default', options.effort, models, t, defaultModel)}</span>}
-            >
-              {close => (
-                <ModelMenu
-                  t={t}
-                  model={options.model ?? defaultModel ?? 'default'}
-                  effort={options.effort}
-                  defaultEffort="high"
-                  models={models}
-                  onModel={model => setOptions({ model })}
-                  onEffort={effort => setOptions({ effort })}
-                  contextWindow={{ value: options.contextWindow, onChange: contextWindow => setOptions({ contextWindow }) }}
-                  daybreak={daybreak}
-                  close={close}
-                />
-              )}
-            </FootMenu>
+            {(() => {
+              const modelLabel = modelButtonLabel(options.model ?? 'default', options.effort, models, t, defaultModel)
+              return (
+                <FootMenu
+                  menuClass="pop wl-pick wl-models"
+                  fixed
+                  label={t('model')}
+                  buttonProps={{ title: modelLabel }}
+                  right
+                  button={<span className="ml">{modelLabel}</span>}
+                >
+                  {close => (
+                    <ModelMenu
+                      t={t}
+                      model={options.model ?? defaultModel ?? 'default'}
+                      effort={options.effort}
+                      defaultEffort="high"
+                      models={models}
+                      onModel={model => setOptions({ model })}
+                      onEffort={effort => setOptions({ effort })}
+                      contextWindow={{ value: options.contextWindow, onChange: contextWindow => setOptions({ contextWindow }) }}
+                      daybreak={daybreak}
+                      close={close}
+                    />
+                  )}
+                </FootMenu>
+              )
+            })()}
           </span>
         </div>
         <div className="wl-recent">

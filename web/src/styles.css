@@ -84,11 +84,22 @@ h1, h2, h3 { text-wrap: balance; margin: 0 }
 .wl-box:focus-within { border-color: var(--accent) }
 .wl-box textarea { border: 0; outline: 0; resize: none; background: transparent; color: var(--fg); font: inherit; font-size: 15px; min-height: 52px }
 .wl-box .row { display: flex; align-items: center; justify-content: space-between; gap: 8px }
-.wl-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; position: relative }
-.wl-bar-right { display: flex; gap: 6px; align-items: center; flex-wrap: wrap }
-.wl-bar .footbtn { font-size: 13px; height: 28px; padding: 0 8px; border-radius: 8px; font-weight: 500; white-space: nowrap }
+.wl-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: nowrap; position: relative }
+.wl-bar-left { display: flex; gap: 4px; align-items: center; flex-wrap: nowrap; flex: 0 1 auto; min-width: 0 }
+.wl-bar-right { display: flex; gap: 4px; align-items: center; flex-wrap: nowrap; flex: 0 1 auto; min-width: 0; margin-left: auto }
+.wl-bar .footwrap { flex: 0 1 auto; min-width: 0 }
+.wl-bar .footwrap:has(> .footbtn.perm) { flex: none }
+.wl-bar .footbtn { font-size: 13px; height: 28px; padding: 0 7px; gap: 5px; border-radius: 8px; font-weight: 500; white-space: nowrap; max-width: 100%; min-width: 0 }
+.wl-bar .footbtn > span:not(.mono):not(.pmark) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.wl-bar-left .footbtn > span:not(.mono) { max-width: 145px }
+.wl-bar-right .footbtn > span:not(.mono):not(.pmark):not(.ml) { max-width: 112px }
 .wl-bar .footbtn::after { content: ''; width: 5px; height: 5px; margin: -3px 0 0 2px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(45deg); opacity: .55; flex: none }
-.wl-bar .footbtn .ml { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px }
+.wl-bar .footbtn .ml { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 196px }
+@media (max-width: 600px) {
+  .wl-bar { flex-wrap: wrap; row-gap: 4px }
+  .wl-bar-left, .wl-bar-right { flex-wrap: wrap }
+  .wl-bar-right { margin-left: auto; justify-content: flex-end }
+}
 .welcome .wl-pick { position: absolute; top: calc(100% + 4px); bottom: auto; left: 0; right: auto; z-index: 20; width: min(340px, calc(100vw - 32px)); padding: 6px; display: flex; flex-direction: column; gap: 2px }
 .wl-pick[hidden] { display: none }
 .wl-pick input { border: 0; border-bottom: 1px solid var(--line); background: transparent; color: var(--fg); font: inherit; padding: 6px 8px 8px; outline: 0; margin-bottom: 4px }
@@ -1684,7 +1695,6 @@ body.proj.art .artview { position: fixed; z-index: 24; inset: 0 0 0 var(--left-w
 .ctx-badge.is-muted { background: var(--sunken); color: var(--muted) }
 
 /* StartPage environment & ~/.ssh/config Host picker (#1780) */
-.wl-bar-left { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; min-width: 0 }
 .env-ico { flex: none; display: block; color: var(--muted) }
 .wl-bar .footbtn .env-ico { color: currentColor; opacity: .82 }
 .pop.wl-env-pick { overflow: visible; max-height: none !important; width: min(236px, calc(100vw - 32px)); padding: 5px }
