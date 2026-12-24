@@ -65,15 +65,19 @@ describe('task preview ownership', () => {
 })
 
 describe('coordinator @task mentions', () => {
-  it('routes coordinator @task mentions to the coordinator and removes all @ auto-forwarding from worker task boxes', async () => {
+  it('inserts coordinator @task mentions inline without line-start chips or any @ auto-forwarding', async () => {
     const projectViewSrc = await Bun.file(new URL('./ProjectView.tsx', import.meta.url)).text()
     const appSrc = await Bun.file(new URL('../App.tsx', import.meta.url)).text()
+    const composerSrc = await Bun.file(new URL('./Composer.tsx', import.meta.url)).text()
     expect(projectViewSrc).not.toContain('sendToTargets')
     expect(projectViewSrc).not.toContain('onSendCoordinator')
     expect(projectViewSrc).not.toContain('targetMode')
-    expect(projectViewSrc).toContain('onSend(mentioned.length ? mentioned : undefined)')
-    expect(appSrc).toContain('prependTargetMentions(mentioned, text)')
+    expect(projectViewSrc).not.toContain('toTasks')
     expect(appSrc).not.toContain('sendToTask(id, x.id')
     expect(appSrc).not.toContain('onSendCoordinator')
+    expect(appSrc).not.toContain('agentTargets')
+    expect(composerSrc).not.toContain('to-chip')
+    expect(composerSrc).toContain('findMentionToken')
+    expect(composerSrc).toContain('findSlashToken')
   })
 })

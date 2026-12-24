@@ -44,7 +44,7 @@ import { type Approval, type ApprovalChoice, type ApprovalExtra, type Block, typ
 import type { HistoryEntry, SessionChat } from '../store'
 import { toolMessage } from '../tools'
 import type { HostRequest } from './BackgroundPanes'
-import { AskDock, ChatComposer, chatTools, type ComposerTools, type MentionTarget } from './Composer'
+import { AskDock, ChatComposer, chatTools, type ComposerTools } from './Composer'
 import { ContextPane } from './ContextPane'
 import { type DetailTabItem, DetailTabs, useCompactDetailPanel } from './DetailTabs'
 import { Dialog } from './Dialog'
@@ -571,7 +571,7 @@ export function ProjectView({
   setDraft: (v: string) => void
   files: File[]
   setFiles: (files: File[]) => void
-  onSend: (mentioned?: MentionTarget[]) => void
+  onSend: () => void
   onStop: () => void
   onFocus: () => void
   /** What the coordinator box's next message replies to; `onSend` sends it with the draft. */
@@ -725,8 +725,6 @@ export function ProjectView({
   )
   const [picks, setPicks] = useState<Record<string, { model?: string; effort?: string }>>({})
   const [taskNotice, setTaskNotice] = useState<string>()
-  // Tasks referenced with `@` in the coordinator box, sent to the coordinator with the message.
-  const [toTasks, setToTasks] = useState<MentionTarget[]>([])
   const [followUntil, setFollowUntil] = useState(0)
   const [menu, setMenu] = useState<TaskMenu | null>(null)
   const [flash, setFlash] = useState<string>()
@@ -1074,10 +1072,9 @@ export function ProjectView({
       setTaskNotice(err instanceof Error ? err.message : String(err))
     }
   }
-  // Note (#1800): Tasks referenced with `@` in the coordinator box are sent to the coordinator
-  // as inline `@Task` references so the coordinator coordinates them, never auto-forwarded to workers.
+  // Note (#1800): Tasks referenced with `@` in the coordinator box are inserted inline at the
+  // cursor position and sent to the coordinator to coordinate, never auto-forwarded to workers.
   const targets = tasks.map(x => ({ id: x.id, name: x.title, detail: t(`taskState_${x.state}`), tag: t('targetTag') }))
-  const picked = toTasks.filter(x => tasks.some(task => task.id === x.id))
 
   const ownApprovals = coordinatorApprovals(tasks, chat.approvals)
   const approval = ownApprovals[0]
@@ -1304,10 +1301,8 @@ export function ProjectView({
             setDraft={setDraft}
             onSend={() => {
               if (!draft.trim() && !files.length) return
-              const mentioned = picked
-              if (mentioned.length) setToTasks([])
               atBottom.current = true
-              onSend(mentioned.length ? mentioned : undefined)
+              onSend()
             }}
             onStop={onStop}
             onFocus={onFocus}
@@ -1317,8 +1312,6 @@ export function ProjectView({
             setFiles={setFiles}
             placeholder={t('coordinatorPlaceholder')}
             targets={targets}
-            picked={picked}
-            onTarget={setToTasks}
             tools={{
               ...tools,
               prompts,

@@ -13,7 +13,7 @@ import {
   useRef,
   useState,
 } from 'react'
-import { agentCommands, filterCommands, moveSelection, paletteQuery, recallList, recallPrompt, type SlashCommand, typedInFull } from '../commands'
+import { agentCommands, applyCompletion, filterCommands, findSlashToken, moveSelection, recallList, recallPrompt, type SlashCommand, typedInFull } from '../commands'
 import { type Daybreak, type HistoryScope, loadPromptHistory, recordPrompt } from '../api'
 import { formatBytes, mentionPath } from '../files'
 import { type Approval, type ApprovalChoice, type ApprovalExtra, approvalRules, approvalScope, approvalUpdates, type CodexAppMention, type ContextUsage, type Goal, type ModelOption, type PromptDecoration, type Todo } from '../protocol'
@@ -540,8 +540,6 @@ export function InputBox({
   history,
   placeholder,
   targets,
-  picked = [],
-  onTarget,
   quote,
   onQuote,
   decorations,
@@ -580,13 +578,10 @@ export function InputBox({
   /** Replaces the chat placeholder (a project's coordinator and task boxes). */
   placeholder?: string
   /**
-   * Tasks or agents an `@` can reference in this chat (#1800).
-   * Note: `@` chips are inline context references only and never auto-forward messages to another chat/worker.
+   * Tasks or agents an `@` can reference inline at any cursor position in this chat (#1800).
+   * Note: `@` picks insert plain inline text (`@Name `) at the caret and never auto-forward messages.
    */
   targets?: MentionTarget[]
-  /** The picked targets, in the order they were picked. */
-  picked?: MentionTarget[]
-  onTarget?: (picked: MentionTarget[]) => void
   /** Text from the conversation this message replies to; sent ahead of the draft as a blockquote. */
   quote?: string
   onQuote?: (quote: string | undefined) => void
@@ -611,8 +606,9 @@ export function InputBox({
   useEffect(() => {
     if (dismissed !== undefined && draft !== dismissed) setDismissed(undefined)
   }, [draft, dismissed])
-  // The `@query` before the caret, and the files it matches.
-  const [mention, setMention] = useState<{ start: number; end: number; query: string }>()
+  // Caret position for the current draft (falls back to draft.length when draft changes externally).
+  const [cursor, setCursor] = useState<{ draft: string; pos: number }>()
+  const caret = cursor?.draft === draft ? cursor.pos : draft.length
   const [fileHits, setFileHits] = useState<{ query: string; files: string[] }>()
   const [recall, setRecall] = useState<{ index: number; text: string }>()
   const [shared, setShared] = useState<string[]>([])
@@ -625,38 +621,35 @@ export function InputBox({
     setShared([])
     loadShared()
   }, [loadShared])
-  const query = dismissed === draft ? undefined : paletteQuery(draft)
-  const fileMatches =
-    mention && dismissed !== draft && fileHits?.query === mention.query ? fileHits.files : []
-  const targetMatches =
-    mention && dismissed !== draft && targets && onTarget
-      ? matchTargets(targets, mention.query).filter(x => !picked.some(p => p.id === x.id))
-      : []
-  const appMatches = mention && dismissed !== draft ? matchApps(apps, mention.query) : []
+  const mentions = Boolean(listFiles || targets?.length || apps.length)
+  const mention = mentions && dismissed !== draft ? findMentionToken(draft, caret) : undefined
+  const slash = !mention && dismissed !== draft ? findSlashToken(draft, caret) : undefined
+  const fileMatches = mention && fileHits?.query === mention.query ? fileHits.files : []
+  const targetMatches = mention && targets?.length ? matchTargets(targets, mention.query) : []
+  const appMatches = mention ? matchApps(apps, mention.query) : []
   const mentionCount = targetMatches.length + appMatches.length + fileMatches.length
-  const matches = query === undefined ? [] : filterCommands(commands, query, hiddenCommands)
+  const matches = slash ? filterCommands(commands, slash.query, hiddenCommands) : []
   const modMatches = mentionCount || matches.length || dismissed === draft || !onModRow ? [] : modRows
   const listLength = mentionCount || matches.length || modMatches.length
-  const mentions = Boolean(listFiles || targets?.length || apps.length)
   const active = Math.min(selected, listLength - 1)
+  const mentionQuery = mention?.query
   useEffect(() => {
-    if (!mention || !listFiles) return
+    if (mentionQuery === undefined || !listFiles) return
     let stale = false
     const timer = setTimeout(() => {
-      listFiles(mention.query).then(
-        files => !stale && setFileHits({ query: mention.query, files }),
-        () => !stale && setFileHits({ query: mention.query, files: [] }),
+      listFiles(mentionQuery).then(
+        files => !stale && setFileHits({ query: mentionQuery, files }),
+        () => !stale && setFileHits({ query: mentionQuery, files: [] }),
       )
     }, 120)
     return () => {
       stale = true
       clearTimeout(timer)
     }
-  }, [mention, listFiles])
-  const findMention = (el: HTMLTextAreaElement) => {
-    const before = el.value.slice(0, el.selectionStart)
-    const m = /(^|\s)@([^\s"]*)$/.exec(before)
-    setMention(m ? { start: before.length - m[2]!.length - 1, end: before.length, query: m[2]! } : undefined)
+  }, [mentionQuery, listFiles])
+  const syncCursor = (el: HTMLTextAreaElement) => {
+    const pos = el.selectionStart ?? el.value.length
+    setCursor(cur => (cur?.draft === el.value && cur.pos === pos ? cur : { draft: el.value, pos }))
   }
   // Where a pick puts the caret, set as soon as the new draft is in the box: a frame later could
   // land after the person's next edit and undo its selection.
@@ -666,32 +659,25 @@ export function InputBox({
     box.current?.setSelectionRange(caretAfterPick.current, caretAfterPick.current)
     caretAfterPick.current = undefined
   })
+  const commitCompletion = (startPos: number, endPos: number, token: string) => {
+    const next = applyCompletion(draft, startPos, endPos, token)
+    setDraft(next.draft)
+    setCursor({ draft: next.draft, pos: next.caret })
+    setSelected(0)
+    caretAfterPick.current = next.caret
+  }
   const pickFile = (path: string) => {
     if (!mention) return
     const token = /\s/.test(path) ? mentionPath(path) : `@${path}`
-    const next = `${draft.slice(0, mention.start)}${token} ${draft.slice(mention.end)}`
-    const caret = mention.start + token.length + 1
-    setDraft(next)
-    setMention(undefined)
-    setSelected(0)
-    caretAfterPick.current = caret
+    commitCompletion(mention.start, mention.end, token)
   }
   const pickTarget = (x: MentionTarget) => {
     if (!mention) return
-    setDraft(`${draft.slice(0, mention.start)}${draft.slice(mention.end).replace(/^ /, '')}`)
-    setMention(undefined)
-    setSelected(0)
-    if (!picked.some(p => p.id === x.id)) onTarget?.([...picked, x])
-    caretAfterPick.current = mention.start
+    commitCompletion(mention.start, mention.end, `@${x.name}`)
   }
   const pickApp = (app: CodexAppMention) => {
     if (!mention) return
-    const token = `@codex-app:${app.mention} `
-    const caret = mention.start + token.length
-    setDraft(`${draft.slice(0, mention.start)}${token}${draft.slice(mention.end).replace(/^ /, '')}`)
-    setMention(undefined)
-    setSelected(0)
-    caretAfterPick.current = caret
+    commitCompletion(mention.start, mention.end, `@codex-app:${app.mention}`)
   }
   const pickMention = (i: number) => {
     if (i < targetMatches.length) return pickTarget(targetMatches[i]!)
@@ -752,8 +738,14 @@ export function InputBox({
     else onSend()
   }
   const pick = (command: SlashCommand) => {
-    setDraft(`/${command.name} `)
-    setSelected(0)
+    if (slash) commitCompletion(slash.start, slash.end, `/${command.name}`)
+    else {
+      const next = `/${command.name} `
+      setDraft(next)
+      setCursor({ draft: next, pos: next.length })
+      setSelected(0)
+      caretAfterPick.current = next.length
+    }
   }
   const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
     const pasted = [...e.clipboardData.files]
@@ -797,13 +789,14 @@ export function InputBox({
         setSelected(moveSelection(active, e.key === 'ArrowDown' ? 1 : -1, matches.length))
         return
       }
-      // Enter on a fully typed name sends it; otherwise it completes the name.
+      // Enter on a fully typed command sends the message; otherwise it completes the active `/token`.
       if (e.key === 'Tab' && !e.shiftKey) {
         e.preventDefault()
         pick(command)
         return
       }
-      if (e.key === 'Enter' && !e.shiftKey && !typedInFull(draft, command)) {
+      const slashText = slash ? draft.slice(slash.start, slash.end) : draft
+      if (e.key === 'Enter' && !e.shiftKey && !typedInFull(slashText, command)) {
         e.preventDefault()
         pick(command)
         return
@@ -831,11 +824,6 @@ export function InputBox({
         setDismissed(draft)
         return
       }
-    }
-    if (e.key === 'Backspace' && picked.length && box.current?.selectionEnd === 0) {
-      e.preventDefault()
-      onTarget?.(picked.slice(0, -1))
-      return
     }
     if (e.key === 'Tab' && e.shiftKey && onShiftTab) {
       e.preventDefault()
@@ -924,7 +912,7 @@ export function InputBox({
         const prev = matches[i - 1]
         const description = `${command.description}${command.aliases?.length ? ` (${command.aliases.join(', ')})` : ''}`
         const head =
-          !query && (!prev || skillSet.has(prev.name) !== isSkill) ? (
+          !slash?.query && (!prev || skillSet.has(prev.name) !== isSkill) ? (
             <div className="sec" key={`sec-${section}`}>
               {section}
             </div>
@@ -986,6 +974,23 @@ export function InputBox({
       +
     </button>
   )
+  const insertTrigger = (ch: '/' | '@') => {
+    setPlusOpen(false)
+    const pos = box.current?.selectionStart ?? caret
+    const end = box.current?.selectionEnd ?? pos
+    const before = draft.slice(0, pos)
+    const after = draft.slice(end)
+    const needSpace =
+      ch === '/' ? /[A-Za-z0-9_.:~/@-]$/.test(before) : /[A-Za-z0-9._%+-]$/.test(before)
+    const inserted = `${needSpace ? ' ' : ''}${ch}`
+    const next = `${before}${inserted}${after}`
+    const nextCaret = before.length + inserted.length
+    setDraft(next)
+    setCursor({ draft: next, pos: nextCaret })
+    setSelected(0)
+    caretAfterPick.current = nextCaret
+    box.current?.focus()
+  }
   const plusMenu = plusOpen && (
     <PlusMenu
       t={t}
@@ -999,21 +1004,8 @@ export function InputBox({
         setPlusOpen(false)
         imagePicker.current?.click()
       }}
-      onSkill={() => {
-        setPlusOpen(false)
-        setDraft('/')
-        box.current?.focus()
-      }}
-      onMention={
-        listFiles &&
-        (() => {
-          setPlusOpen(false)
-          const next = `${draft}${draft && !/\s$/.test(draft) ? ' ' : ''}@`
-          setDraft(next)
-          setMention({ start: next.length - 1, end: next.length, query: '' })
-          box.current?.focus()
-        })
-      }
+      onSkill={() => insertTrigger('/')}
+      onMention={listFiles && (() => insertTrigger('@'))}
     />
   )
   const textarea = (
@@ -1037,9 +1029,11 @@ export function InputBox({
       onChange={e => {
         setDraft(e.target.value)
         setSelected(0)
-        if (mentions) findMention(e.target)
+        syncCursor(e.target)
       }}
-      onClick={e => mentions && findMention(e.currentTarget)}
+      onClick={e => syncCursor(e.currentTarget)}
+      onSelect={e => syncCursor(e.currentTarget)}
+      onKeyUp={e => syncCursor(e.currentTarget)}
       onKeyDown={onKeyDown}
       onPaste={onPaste}
       onFocus={onFocus}
@@ -1185,29 +1179,7 @@ export function InputBox({
             </button>
           </div>
         )}
-        <div className="cin">
-          {picked.length > 0 && (
-            <span className="to-chips">
-              {picked.map(x => (
-                <span
-                  className="to-chip"
-                  key={x.id}
-                  title={t('mentionTargetTip', { name: x.name })}
-                >
-                  <span>@{x.name}</span>
-                  <button
-                    type="button"
-                    aria-label={t('removeTargetRef', { name: x.name })}
-                    onClick={() => onTarget?.(picked.filter(p => p.id !== x.id))}
-                  >
-                    ×
-                  </button>
-                </span>
-              ))}
-            </span>
-          )}
-          {marked}
-        </div>
+        <div className="cin">{marked}</div>
         <div className="crow">
           {plus}
           {crow}
@@ -1218,21 +1190,23 @@ export function InputBox({
   )
 }
 
-/** A task or agent the composer's `@` can reference in-place (never used for auto-forwarding; see #1800). */
+/** A task or agent the composer's `@` can reference inline at any cursor position (never auto-forwards; see #1800). */
 export type MentionTarget = { id: string; name: string; detail: string; tag: string }
 
+export type MentionToken = { start: number; end: number; query: string }
+
 /**
- * Formats picked `@` task/agent chips as inline context references for the active chat (#1800).
- * Keeps routing inside the current session (e.g. Coordinator) instead of forwarding to another pane.
+ * The active `@query` token immediately before `caret` (default: end of `draft`).
+ * Matches at start, after whitespace, or after CJK/punctuation, while ignoring email addresses
+ * and ASCII identifiers (`user@example.com`, `a@/b`) and tokens followed by whitespace.
  */
-export function prependTargetMentions(
-  targets: readonly Pick<MentionTarget, 'name'>[],
-  text: string,
-): string {
-  if (!targets.length) return text
-  const prefix = targets.map(x => `@${x.name}`).join(' ')
-  if (!text) return prefix
-  return targets.length === 1 && !text.includes('\n') ? `${prefix} ${text}` : `${prefix}\n${text}`
+export function findMentionToken(draft: string, caret = draft.length): MentionToken | undefined {
+  const pos = Math.max(0, Math.min(caret, draft.length))
+  const before = draft.slice(0, pos)
+  const match = /(^|[^A-Za-z0-9._%+-])@([^\s"]*)$/.exec(before)
+  if (!match) return undefined
+  const query = match[2]!
+  return { start: before.length - query.length - 1, end: pos, query }
 }
 
 /** Targets whose name or detail holds the query, name matches first. */

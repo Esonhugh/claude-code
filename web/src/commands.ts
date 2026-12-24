@@ -11,10 +11,42 @@ export type SlashCommand = {
   aliases?: string[]
 }
 
-/** The partial command name while the draft is just `/name`, else undefined. */
-export function paletteQuery(draft: string): string | undefined {
-  const match = /^\/(\S*)$/.exec(draft)
-  return match ? match[1]!.toLowerCase() : undefined
+export type SlashToken = { start: number; end: number; query: string }
+
+/**
+ * The active `/query` token immediately before `caret` (default: end of `draft`).
+ * Matches at start, after whitespace, or after CJK/punctuation, while ignoring URLs (`https://`),
+ * POSIX/relative paths (`src/web/foo`, `./a`, `~/b`), `@/path` mentions, and tokens followed by whitespace.
+ */
+export function findSlashToken(draft: string, caret = draft.length): SlashToken | undefined {
+  const pos = Math.max(0, Math.min(caret, draft.length))
+  // Do not pop up completions when the caret sits in the middle of an ASCII command word (e.g. `/com|pact`).
+  if (pos < draft.length && /[A-Za-z0-9_-]/.test(draft[pos]!)) return undefined
+  const before = draft.slice(0, pos)
+  const match = /(^|[^A-Za-z0-9_.:~/@-])\/([^\s/]*)$/.exec(before)
+  if (!match) return undefined
+  const query = match[2]!
+  return { start: before.length - query.length - 1, end: pos, query: query.toLowerCase() }
+}
+
+/** Replaces `[start, end)` with `token` + a single trailing space (without duplicating an existing space). */
+export function applyCompletion(
+  draft: string,
+  start: number,
+  end: number,
+  token: string,
+): { draft: string; caret: number } {
+  const after = draft.slice(end).replace(/^ /, '')
+  const inserted = `${token} `
+  return {
+    draft: `${draft.slice(0, start)}${inserted}${after}`,
+    caret: start + inserted.length,
+  }
+}
+
+/** The partial command name of the active `/name` token before `caret`, else undefined. */
+export function paletteQuery(draft: string, caret = draft.length): string | undefined {
+  return findSlashToken(draft, caret)?.query
 }
 
 /**

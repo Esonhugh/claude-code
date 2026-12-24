@@ -106,6 +106,13 @@ describe('files', () => {
       { path: 'docs/my file.md' },
       { text: ', ignore @alice and @../secret and @codex-app:x' },
     ])
+    expect(splitMentions('请看@README.md和@src/app.ts，忽略user@example.com')).toEqual([
+      { text: '请看' },
+      { path: 'README.md' },
+      { text: '和' },
+      { path: 'src/app.ts' },
+      { text: '，忽略user@example.com' },
+    ])
     expect(
       sessionFiles(
         [

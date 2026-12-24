@@ -38,7 +38,6 @@ import {
   GoalMenu,
   type MentionTarget,
   Pins,
-  prependTargetMentions,
 } from './components/Composer'
 import { Dialog } from './components/Dialog'
 import { AppDialog, type Motion, type Palette, type Theme } from './components/Dialogs'
@@ -262,8 +261,6 @@ export function App() {
   }
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [quotes, setQuotes] = useState<Record<string, string>>({})
-  // Per session: the agents its box's next message goes to, picked with `@`.
-  const [agentTargets, setAgentTargets] = useState<Record<string, MentionTarget[]>>({})
   const [attachments, setAttachments] = useState<Record<string, File[]>>({})
   const [preview, setPreview] = useState<Canvas>()
   const [chatImage, setChatImage] = useState<{
@@ -1561,7 +1558,7 @@ export function App() {
 
   // A chat's messages go out one at a time, in the order typed, even while an earlier one uploads.
   const chatSends = useRef<Promise<void>>(Promise.resolve())
-  const sendInChat = async (now = false, extraTargets?: MentionTarget[]) => {
+  const sendInChat = async (now = false) => {
     const id = state.view
     const text = draft.trim()
     const pending = files
@@ -1573,20 +1570,16 @@ export function App() {
       await sendPrompt(id, text, {})
       return
     }
-    const localPicked = (agentTargets[id] ?? []).filter(x => chat.tasks[x.id])
-    const mentioned = extraTargets?.length ? extraTargets : localPicked
     const replyTo = text.startsWith('/') ? undefined : quotes[id]
-    const prompt = replyPrompt(replyTo, prependTargetMentions(mentioned, text))
+    const prompt = replyPrompt(replyTo, text)
     setDrafts(d => ({ ...d, [id]: '' }))
     setAttachments(a => ({ ...a, [id]: [] }))
     if (replyTo) setQuotes(({ [id]: _, ...rest }) => rest)
-    if (localPicked.length) setAgentTargets(x => ({ ...x, [id]: [] }))
     // A message that could not go out returns to an empty box.
     const restore = () => {
       if (replyTo) setQuotes(q => (q[id] ? q : { ...q, [id]: replyTo }))
-      setDrafts(d => (d[id] ? d : { ...d, [id]: extraTargets?.length ? prependTargetMentions(extraTargets, text) : text }))
+      setDrafts(d => (d[id] ? d : { ...d, [id]: text }))
       setAttachments(a => (a[id]?.length ? a : { ...a, [id]: pending }))
-      if (localPicked.length) setAgentTargets(x => (x[id]?.length ? x : { ...x, [id]: localPicked }))
     }
     const run = chatSends.current.then(async () => {
       if (chat.mode !== 'live' && !(await resume(id))) return restore()
@@ -2734,8 +2727,6 @@ export function App() {
               files={files}
               setFiles={setFiles}
               targets={agentMentions}
-              picked={view ? (agentTargets[view] ?? []).filter(x => chat.tasks[x.id]) : []}
-              onTarget={x => view && setAgentTargets(a => ({ ...a, [view]: x }))}
               tools={{
                 ...chatTools(chat, listFiles, prompts, historyScope, mode => view && changeMode(view, mode)),
                 ...pagePalette,
@@ -2962,7 +2953,7 @@ export function App() {
             setDraft={setDraft}
             files={files}
             setFiles={setFiles}
-            onSend={mentioned => void sendInChat(false, mentioned)}
+            onSend={() => void sendInChat()}
             onStop={() => stop(view)}
             onFocus={() => chat.mode === 'readonly' && void resume(view)}
             quote={quote}

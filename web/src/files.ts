@@ -196,7 +196,7 @@ export type TextSegment = { text: string } | { path: string }
 export function splitMentions(text: string): TextSegment[] {
   const out: TextSegment[] = []
   const re =
-    /(^|\s)@(?:"((?:[^"\\]|\\.)+)"|((?:\/|[A-Za-z]:[\\/])\S*)|((?!codex-app:)(?!\.\.(?:\/|$))(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]*[A-Za-z0-9_-]|[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,16})(?=$|[\s,;:!?)]|\.(?=\s|$))))/g
+    /(^|[^A-Za-z0-9._%+-])@(?:"((?:[^"\\]|\\.)+)"|((?:\/|[A-Za-z]:[\\/])\S*)|((?!codex-app:)(?!\.\.(?:\/|$))(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]*[A-Za-z0-9_-]|[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,16})(?=$|[\s,;:!?)，。；：！？）】」』、\u4e00-\u9fff]|\.(?=\s|$))))/g
   let last = 0
   for (let m = re.exec(text); m; m = re.exec(text)) {
     const start = m.index + m[1]!.length

@@ -3450,19 +3450,19 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await cardOf('MultiA').waitFor({ timeout: 60_000 })
       await cardOf('MultiB').waitFor({ timeout: 60_000 })
 
-      // Two @ picks make two chips; a picked target drops out of the menu.
-      // In the coordinator box, @ mentions reference tasks for the coordinator instead of auto-forwarding.
-      await chatInput.fill('@MultiA')
+      // Picking @ targets inserts them inline at the cursor position inside custom text (not forced to line start)
+      // and sends the message to the coordinator instead of auto-forwarding to workers.
+      await chatInput.fill('please compare @MultiA')
       await chat.getByRole('option', { name: /MultiA/ }).first().click()
-      await chatInput.fill('@Multi')
-      expect(await chat.getByRole('option', { name: /MultiA/ }).count()).toBe(0)
+      expect(await chatInput.inputValue()).toBe('please compare @MultiA ')
+      await chatInput.fill('please compare @MultiA and @MultiB')
       await chat.getByRole('option', { name: /MultiB/ }).first().click()
-      expect(await chat.locator('.to-chip').count()).toBe(2)
-      await chatInput.fill('MULTI_NOTE for both')
-      await chatInput.press('Enter')
-      // The message goes to the coordinator with @MultiA @MultiB references; the chips clear and the sidebar stays put.
+      expect(await chatInput.inputValue()).toBe('please compare @MultiA and @MultiB ')
       expect(await chat.locator('.to-chip').count()).toBe(0)
-      await chat.locator('.msg.user', { hasText: /@MultiA\s+@MultiB[\s\S]*MULTI_NOTE for both/ }).first().waitFor({ timeout: 30_000 })
+      await chatInput.fill('please compare @MultiA and @MultiB MULTI_NOTE for both')
+      await chatInput.press('Enter')
+      // The message goes to the coordinator with inline @MultiA/@MultiB references and the sidebar stays put.
+      await chat.locator('.msg.user', { hasText: 'please compare @MultiA and @MultiB MULTI_NOTE for both' }).first().waitFor({ timeout: 30_000 })
       await chat.getByText('COORD_SAW_MULTI_MENTION:true').waitFor({ timeout: 60_000 })
       expect(await side.locator('.pv-crumb').count()).toBe(0)
 
