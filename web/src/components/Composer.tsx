@@ -579,7 +579,10 @@ export function InputBox({
   history?: HistoryScope
   /** Replaces the chat placeholder (a project's coordinator and task boxes). */
   placeholder?: string
-  /** Tasks or agents an `@` can reference in this chat. */
+  /**
+   * Tasks or agents an `@` can reference in this chat (#1800).
+   * Note: `@` chips are inline context references only and never auto-forward messages to another chat/worker.
+   */
   targets?: MentionTarget[]
   /** The picked targets, in the order they were picked. */
   picked?: MentionTarget[]
@@ -1215,10 +1218,13 @@ export function InputBox({
   )
 }
 
-/** A task or agent the composer's `@` can reference or address. */
+/** A task or agent the composer's `@` can reference in-place (never used for auto-forwarding; see #1800). */
 export type MentionTarget = { id: string; name: string; detail: string; tag: string }
 
-/** Formats picked `@` task/agent chips as inline references for the coordinator or main chat. */
+/**
+ * Formats picked `@` task/agent chips as inline context references for the active chat (#1800).
+ * Keeps routing inside the current session (e.g. Coordinator) instead of forwarding to another pane.
+ */
 export function prependTargetMentions(
   targets: readonly Pick<MentionTarget, 'name'>[],
   text: string,

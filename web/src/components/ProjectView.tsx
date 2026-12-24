@@ -470,6 +470,8 @@ function TaskPane({
             onAnswer={(choice, extra) => onAnswer(approval, choice, extra)}
           />
         )}
+        {/* Note (#1800): A worker task box never auto-forwards via `@` (neither `@Coordinator` nor sibling
+            workers). `@` here only completes workspace files/apps; messages always stay in this worker. */}
         <ChatComposer
           t={t}
           agent
@@ -1046,6 +1048,8 @@ export function ProjectView({
     delivering.current = run
     return run
   }
+  // Note (#1800): A worker task box always delivers to this task only — do not add `@Coordinator`
+  // or cross-worker forwarding here; users message the coordinator directly in the middle pane.
   const sendTask = async (task: ProjectTask) => {
     const typed = (taskDrafts[task.id] ?? '').trim()
     const pending = taskFiles[task.id] ?? []
@@ -1070,8 +1074,8 @@ export function ProjectView({
       setTaskNotice(err instanceof Error ? err.message : String(err))
     }
   }
-  // Tasks referenced with `@` in the coordinator box are sent to the coordinator to coordinate,
-  // never auto-forwarded directly to workers.
+  // Note (#1800): Tasks referenced with `@` in the coordinator box are sent to the coordinator
+  // as inline `@Task` references so the coordinator coordinates them, never auto-forwarded to workers.
   const targets = tasks.map(x => ({ id: x.id, name: x.title, detail: t(`taskState_${x.state}`), tag: t('targetTag') }))
   const picked = toTasks.filter(x => tasks.some(task => task.id === x.id))
 
