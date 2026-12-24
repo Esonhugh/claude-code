@@ -6,10 +6,11 @@ import { mkdir } from 'node:fs/promises'
 import {
   checkAndRefreshOAuthTokenIfNeeded,
   DEFAULT_GEMINI_BASE_URL,
-  getClaudeAIOAuthTokens,
+  getChatGPTOAuthInfo,
   getGeminiAuthInfo,
   getGeminiBaseUrl,
   getOpenAIAuthInfo,
+  isClaudeAISubscriber,
 } from '../utils/auth.js'
 import { getAuthHeaders } from '../utils/http.js'
 import { getAPIProvider } from '../utils/model/providers.js'
@@ -40,7 +41,15 @@ const AUTH_HEADERS = new Set([
   'origin',
   'referer',
 ])
-const RESPONSE_HEADERS_TO_STRIP = new Set(['set-cookie', 'set-cookie2'])
+// fetch() transparently decompresses upstream response bodies while retaining
+// content-encoding and the compressed content-length header; strip both so
+// downstream clients never fail decompressing plaintext or truncate streams.
+const RESPONSE_HEADERS_TO_STRIP = new Set([
+  'set-cookie',
+  'set-cookie2',
+  'content-encoding',
+  'content-length',
+])
 const GEMINI_MODEL_ACTION_ROUTE =
   /^\/models\/[A-Za-z0-9._@+-]+:(?:streamGenerateContent|generateContent|countTokens)$/
 
@@ -112,6 +121,7 @@ export function resolveSSHAuthProxyOptions(): {
           ),
       getAuth: async () => {
         await checkAndRefreshOpenAITokenIfNeeded()
+        getChatGPTOAuthInfo.cache.clear?.()
         getOpenAIAuthInfo.cache.clear?.()
         const auth = getOpenAIAuthInfo()
         if (!auth) {
@@ -198,7 +208,7 @@ export function resolveSSHAuthProxyOptions(): {
       const auth = getAuthHeaders()
       if (auth.error) throw new Error(auth.error)
       return {
-        kind: getClaudeAIOAuthTokens()?.accessToken ? 'oauth' : 'api-key',
+        kind: isClaudeAISubscriber() ? 'oauth' : 'api-key',
         headers: auth.headers,
       }
     },
@@ -221,7 +231,7 @@ type StartSSHAuthProxyOptions = {
   upstream?: string
   getAuth?: () => SSHProxyAuth | Promise<SSHProxyAuth>
   fetch?: ProxyFetch
-  getFetchOptions?: () => Record<string, unknown>
+  getFetchOptions?: (opts?: { url?: string }) => Record<string, unknown>
 }
 
 function parseLocalCustomHeaders(value: string | undefined): Headers {
@@ -251,6 +261,23 @@ function parseLocalCustomHeaders(value: string | undefined): Headers {
   return headers
 }
 
+function mergeCommaHeader(headers: Headers, name: string, value: string): void {
+  const existing = headers.get(name)
+  if (!existing) {
+    headers.set(name, value)
+    return
+  }
+  const seen = new Set<string>()
+  const merged: string[] = []
+  for (const part of [...existing.split(','), ...value.split(',')]) {
+    const token = part.trim()
+    if (!token || seen.has(token)) continue
+    seen.add(token)
+    merged.push(token)
+  }
+  headers.set(name, merged.join(','))
+}
+
 function requestHeaders(
   req: IncomingMessage,
   customHeaders: Headers,
@@ -274,9 +301,13 @@ function requestHeaders(
       headers.set(name, value)
     }
   }
-  customHeaders.forEach((value, name) => headers.set(name, value))
+  customHeaders.forEach((value, name) => {
+    if (name.toLowerCase() === 'anthropic-beta') mergeCommaHeader(headers, name, value)
+    else headers.set(name, value)
+  })
   for (const [name, value] of Object.entries(authHeaders)) {
-    headers.set(name, value)
+    if (name.toLowerCase() === 'anthropic-beta') mergeCommaHeader(headers, name, value)
+    else headers.set(name, value)
   }
   headers.set('host', upstream.host)
   return headers
@@ -315,6 +346,27 @@ class RequestBodyTooLargeError extends Error {
   }
 }
 
+function waitForDrainOrClose(res: ServerResponse): Promise<boolean> {
+  return new Promise<boolean>(resolve => {
+    const cleanup = () => {
+      res.off('drain', onDrain)
+      res.off('close', onClose)
+      res.off('error', onClose)
+    }
+    const onDrain = () => {
+      cleanup()
+      resolve(true)
+    }
+    const onClose = () => {
+      cleanup()
+      resolve(false)
+    }
+    res.once('drain', onDrain)
+    res.once('close', onClose)
+    res.once('error', onClose)
+  })
+}
+
 async function proxyRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -325,6 +377,11 @@ async function proxyRequest(
     >
   > & { customHeaders: Headers },
 ): Promise<void> {
+  const upstreamAbort = new AbortController()
+  const onClientClose = () => {
+    if (!res.writableEnded) upstreamAbort.abort()
+  }
+  res.once('close', onClientClose)
   try {
     const requested = new URL(req.url || '/', 'http://unix-socket')
     const allowedRoute =
@@ -354,7 +411,7 @@ async function proxyRequest(
     const body = await readRequestBody(req)
     const auth = await opts.getAuth()
     const response = await opts.fetch(upstream, {
-      ...opts.getFetchOptions(),
+      ...opts.getFetchOptions({ url: upstream.toString() }),
       method: req.method,
       headers: requestHeaders(
         req,
@@ -364,6 +421,7 @@ async function proxyRequest(
       ),
       body,
       redirect: 'manual',
+      signal: upstreamAbort.signal,
     } as RequestInit)
 
     res.statusCode = response.status
@@ -382,15 +440,25 @@ async function proxyRequest(
       return
     }
     const reader = response.body.getReader()
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      if (!res.write(value)) {
-        await new Promise<void>(resolve => res.once('drain', resolve))
+    try {
+      while (!res.destroyed && !res.writableEnded) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (!res.write(value)) {
+          const ok = await waitForDrainOrClose(res)
+          if (!ok) {
+            await reader.cancel().catch(() => {})
+            return
+          }
+        }
       }
+      if (!res.destroyed && !res.writableEnded) res.end()
+      else await reader.cancel().catch(() => {})
+    } finally {
+      reader.releaseLock()
     }
-    res.end()
   } catch (error) {
+    if (upstreamAbort.signal.aborted || res.destroyed || res.writableEnded) return
     if (!res.headersSent) {
       res.statusCode = error instanceof RequestBodyTooLargeError ? 413 : 502
       res.setHeader('content-type', 'text/plain; charset=utf-8')
@@ -398,6 +466,8 @@ async function proxyRequest(
     res.end(
       `SSH auth proxy error: ${error instanceof Error ? error.message : String(error)}`,
     )
+  } finally {
+    res.off('close', onClientClose)
   }
 }
 

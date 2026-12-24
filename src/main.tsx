@@ -1136,6 +1136,13 @@ export async function main() {
       return
     }
     if (parsedSSHArgv.type === 'ssh') {
+      if (!process.stdout.isTTY || !process.stdin.isTTY) {
+        process.stderr.write(
+          'Error: claude ssh requires an interactive terminal (TTY)\n',
+        )
+        gracefulShutdownSync(1)
+        return
+      }
       Object.assign(_pendingSSH, parsedSSHArgv.pending)
       process.env.CLAUDE_CODE_SSH_LOCAL_UI = '1'
       process.argv = [

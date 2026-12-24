@@ -57,6 +57,7 @@ export function tokenizeSSHConfigLine(rawLine: string): string[] {
   let current = ''
   let inQuotes = false
   let firstTokenDone = false
+  let equalsConsumed = false
 
   for (let i = 0; i < trimmed.length; i++) {
     const ch = trimmed[i]!
@@ -67,11 +68,18 @@ export function tokenizeSSHConfigLine(rawLine: string): string[] {
     if (!inQuotes && ch === '#' && (current === '' || /\s/.test(trimmed[i - 1] ?? ' '))) {
       break
     }
-    if (!inQuotes && !firstTokenDone && ch === '=' && current.length > 0) {
-      tokens.push(current)
-      current = ''
-      firstTokenDone = true
-      continue
+    if (!inQuotes && !equalsConsumed && ch === '=') {
+      if (!firstTokenDone && current.length > 0) {
+        tokens.push(current)
+        current = ''
+        firstTokenDone = true
+        equalsConsumed = true
+        continue
+      }
+      if (firstTokenDone && tokens.length === 1 && current.length === 0) {
+        equalsConsumed = true
+        continue
+      }
     }
     if (!inQuotes && /\s/.test(ch)) {
       if (current.length > 0) {
@@ -107,9 +115,10 @@ function expandIncludePattern(pattern: string, baseDir: string, home: string): s
   if (!full.includes('*') && !full.includes('?')) return [full]
 
   const normalized = full.replace(/\\/g, '/')
-  const isRooted = normalized.startsWith('/')
+  const uncMatch = /^\/\/[^/]+\/[^/]+\//.exec(normalized)
   const driveMatch = /^[A-Za-z]:\//.exec(normalized)
-  const prefix = driveMatch ? driveMatch[0] : isRooted ? '/' : ''
+  const isRooted = normalized.startsWith('/')
+  const prefix = uncMatch ? uncMatch[0] : driveMatch ? driveMatch[0] : isRooted ? '/' : ''
   const rest = prefix ? normalized.slice(prefix.length) : normalized
   const parts = rest.split('/').filter(Boolean)
 
@@ -163,6 +172,7 @@ export function parseSSHConfigText(
   const depth = options.depth ?? 0
   const byAlias = new Map<string, ParsedSSHConfigHost>()
   let activeEntries: ParsedSSHConfigHost[] = []
+  let inMatchBlock = false
 
   const mergeEntry = (entry: ParsedSSHConfigHost) => {
     const existing = byAlias.get(entry.alias)
@@ -183,7 +193,7 @@ export function parseSSHConfigText(
     const args = tokens.slice(1)
 
     if (keyword === 'include') {
-      if (depth >= MAX_INCLUDE_DEPTH) continue
+      if (depth >= MAX_INCLUDE_DEPTH || inMatchBlock) continue
       const includeBase = sshDir
       for (const pattern of args) {
         for (const target of expandIncludePattern(pattern, includeBase, home)) {
@@ -201,6 +211,7 @@ export function parseSSHConfigText(
     }
 
     if (keyword === 'host') {
+      inMatchBlock = false
       activeEntries = []
       for (const token of args) {
         if (!isConcreteHostAlias(token)) continue
@@ -215,6 +226,7 @@ export function parseSSHConfigText(
     }
 
     if (keyword === 'match') {
+      inMatchBlock = true
       activeEntries = []
       continue
     }

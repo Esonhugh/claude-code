@@ -15,6 +15,7 @@ import {
   applySafeConfigEnvironmentVariables,
 } from './managedEnv.js'
 import { resetSettingsCache } from './settings/settingsCache.js'
+import { subprocessEnv } from './subprocessEnv.js'
 
 const keys = [
   'ANTHROPIC_API_KEY',
@@ -269,13 +270,14 @@ test('host-managed provider routing is not overridden by settings env', () => {
   assert.equal(process.env.SSH_TEST_PASSTHROUGH, 'kept')
 })
 
-test('settings cannot forge SSH session capabilities', () => {
+test('settings cannot forge SSH session capabilities or permission bootstrap', () => {
   setFlagSettingsInline({
     env: {
       CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: '1',
       CLAUDE_CODE_SSH_LOCAL_UI: '1',
       CLAUDE_CODE_SSH_REMOTE: '1',
       CLAUDE_CODE_SSH_REMOTE_TOKEN: 'settings-token',
+      CLAUDE_CODE_SSH_PERMISSION_BOOTSTRAP: 'eyJydWxlcyI6W119',
     },
   })
   resetSettingsCache()
@@ -287,4 +289,31 @@ test('settings cannot forge SSH session capabilities', () => {
   assert.equal(process.env.CLAUDE_CODE_SSH_LOCAL_UI, undefined)
   assert.equal(process.env.CLAUDE_CODE_SSH_REMOTE, undefined)
   assert.equal(process.env.CLAUDE_CODE_SSH_REMOTE_TOKEN, undefined)
+  assert.equal(process.env.CLAUDE_CODE_SSH_PERMISSION_BOOTSTRAP, undefined)
+})
+
+test('subprocessEnv strips SSH control token, bootstrap, and auth proxy sockets from child processes', () => {
+  const saved = {
+    CLAUDE_CODE_SSH_REMOTE_TOKEN: process.env.CLAUDE_CODE_SSH_REMOTE_TOKEN,
+    CLAUDE_CODE_SSH_PERMISSION_BOOTSTRAP: process.env.CLAUDE_CODE_SSH_PERMISSION_BOOTSTRAP,
+    CLAUDE_CODE_SSH_STDIO_PROXY: process.env.CLAUDE_CODE_SSH_STDIO_PROXY,
+    ANTHROPIC_UNIX_SOCKET: process.env.ANTHROPIC_UNIX_SOCKET,
+  }
+  try {
+    process.env.CLAUDE_CODE_SSH_REMOTE_TOKEN = 'secret-remote-token'
+    process.env.CLAUDE_CODE_SSH_PERMISSION_BOOTSTRAP = 'secret-bootstrap'
+    process.env.CLAUDE_CODE_SSH_STDIO_PROXY = '1'
+    process.env.ANTHROPIC_UNIX_SOCKET = '/tmp/claude-ssh/api.sock'
+
+    const env = subprocessEnv()
+    assert.equal(env.CLAUDE_CODE_SSH_REMOTE_TOKEN, undefined)
+    assert.equal(env.CLAUDE_CODE_SSH_PERMISSION_BOOTSTRAP, undefined)
+    assert.equal(env.CLAUDE_CODE_SSH_STDIO_PROXY, undefined)
+    assert.equal(env.ANTHROPIC_UNIX_SOCKET, undefined)
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k]
+      else process.env[k] = v
+    }
+  }
 })

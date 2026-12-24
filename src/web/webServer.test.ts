@@ -2869,9 +2869,9 @@ describe('claude web SSH host sessions (#1780)', () => {
     })
     expect(hist.total).toBeGreaterThanOrEqual(2)
 
-    // Stop live process -> remote tree returns 404 and remote file preview returns 503 offline
+    // Stop live process -> remote tree and remote file preview both return 503 offline
     await fetch(`${r.base}/api/sessions/${sid}`, { method: 'DELETE', headers: { cookie, origin: r.origin } })
-    expect((await fetch(`${r.base}/api/sessions/${sid}/tree`, { headers: { cookie } })).status).toBe(404)
+    expect((await fetch(`${r.base}/api/sessions/${sid}/tree`, { headers: { cookie } })).status).toBe(503)
     expect(
       (await fetch(`${r.base}/api/files/${sid}?path=${encodeURIComponent('/srv/remote-app/src/remoteOnly.ts')}`, { headers: { cookie } })).status,
     ).toBe(503)
@@ -2898,5 +2898,112 @@ describe('claude web SSH host sessions (#1780)', () => {
     })
     expect(delRes.status).toBe(204)
     expect((await fetch(`${r.base}/api/history/${sid}/messages?limit=50`, { headers: { cookie } })).status).toBe(404)
+  })
+
+  it('awaits delayed SSH readiness for uploads/trees, returns 501 on SSH fork, and passes show_on_empty on bare @', async () => {
+    let fireReady: (() => void) | undefined
+    let seenShowOnEmpty: unknown
+    const childScript = `
+      const rl = require('readline').createInterface({ input: process.stdin });
+      rl.on('line', line => {
+        if (!line.trim()) return;
+        let msg;
+        try { msg = JSON.parse(line); } catch { return; }
+        if (msg.type === 'control_request') {
+          if (msg.request?.subtype === 'ssh_file_suggestions') {
+            console.log(JSON.stringify({
+              type: 'control_response',
+              response: {
+                subtype: 'success',
+                request_id: msg.request_id,
+                response: {
+                  items: msg.request.show_on_empty === true ? [{ path: 'README.md', kind: 'file' }] : [],
+                  incomplete: false,
+                },
+              },
+            }));
+            return;
+          }
+          if (msg.request?.subtype === 'ssh_list_tree') {
+            console.log(JSON.stringify({
+              type: 'control_response',
+              response: {
+                subtype: 'success',
+                request_id: msg.request_id,
+                response: { entries: [{ name: 'README.md', type: 'file' }], truncated: false },
+              },
+            }));
+            return;
+          }
+          if (msg.request?.subtype === 'ssh_upload_file') {
+            console.log(JSON.stringify({
+              type: 'control_response',
+              response: {
+                subtype: 'success',
+                request_id: msg.request_id,
+                response: { path: '/srv/delayed/uploads/early.txt', name: msg.request.name, size: msg.request.total_size },
+              },
+            }));
+            return;
+          }
+        }
+      });
+    `
+    const r = start({}, options => {
+      if (options.sshHost) {
+        fireReady = () => {
+          options.onSSHReady?.({
+            remoteCwd: '/srv/delayed',
+            sshRemoteToken: 'delayed-tok',
+            target: `ubuntu@${options.sshHost}`,
+          })
+        }
+        return spawn(process.execPath, ['-e', childScript], { stdio: ['pipe', 'pipe', 'pipe'] })
+      }
+      return spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: ['pipe', 'pipe', 'pipe'] })
+    })
+    const cookie = await signIn(r)
+    const postHeaders = { cookie, origin: r.origin, 'content-type': 'application/json' }
+
+    const createRes = await fetch(`${r.base}/api/sessions`, {
+      method: 'POST',
+      headers: postHeaders,
+      body: JSON.stringify({ ssh_host: 'orb' }),
+    })
+    expect(createRes.status).toBe(200)
+    const { session_id: sid } = (await createRes.json()) as { session_id: string }
+
+    // Fire upload and workspace tree BEFORE onSSHReady resolves (simulating StartPage startup race)
+    const uploadPromise = fetch(`${r.base}/api/files/${sid}?name=early.txt`, {
+      method: 'POST',
+      headers: { cookie, origin: r.origin, 'content-length': '5' },
+      body: 'HELLO',
+    })
+    const treePromise = fetch(`${r.base}/api/sessions/${sid}/tree`, { headers: { cookie } })
+
+    // Resolve SSH readiness asynchronously after 40ms
+    await Bun.sleep(40)
+    fireReady?.()
+
+    const [uploadRes, treeRes] = await Promise.all([uploadPromise, treePromise])
+    expect(uploadRes.status).toBe(200)
+    expect(await uploadRes.json()).toMatchObject({ path: '/srv/delayed/uploads/early.txt', size: 5 })
+    expect(treeRes.status).toBe(200)
+    expect(await treeRes.json()).toEqual({ entries: [{ name: 'README.md', type: 'file' }], truncated: false })
+
+    // Bare @ (empty query) passes show_on_empty: true
+    const listRes = await fetch(`${r.base}/api/files/${sid}/list?q=`, { headers: { cookie } })
+    expect(listRes.status).toBe(200)
+    const listBody = (await listRes.json()) as { files: string[] }
+    seenShowOnEmpty = listBody.files
+    expect(seenShowOnEmpty).toEqual(['README.md'])
+
+    // Forking an SSH session returns 501 instead of 404
+    const forkRes = await fetch(`${r.base}/api/history/${sid}/fork`, {
+      method: 'POST',
+      headers: postHeaders,
+      body: JSON.stringify({}),
+    })
+    expect(forkRes.status).toBe(501)
   })
 })

@@ -182,7 +182,7 @@ export function loadAllPermissionRulesFromDisk(): PermissionRule[] {
 
   // If allowManagedPermissionRulesOnly is set, only use managed permission rules.
   if (shouldAllowManagedPermissionRulesOnly()) {
-    return [...getPermissionRulesForSource('policySettings'), ...sshOverlayRules]
+    return getPermissionRulesForSource('policySettings')
   }
 
   // Managed SSH remotes intentionally run with policy plus the remote-owned

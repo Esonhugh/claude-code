@@ -228,7 +228,7 @@ export function useSSHSession({
         })
 
         const target = session.target
-        if (target && session.remoteCwd) {
+        if (target && session.remoteCwd && !session.noSessionPersistence) {
           try {
             clearResumeHintRef.current?.()
             clearResumeHintRef.current = registerSSHResumeHintContext({
@@ -399,6 +399,7 @@ export function useSSHSession({
             manager.respondToPermissionRequest(requestId, {
               behavior: 'deny',
               message: 'User aborted',
+              interrupt: true,
             })
             permissionToolUseIdsRef.current.delete(request.tool_use_id)
             setToolUseConfirmQueue(q =>
@@ -428,6 +429,7 @@ export function useSSHSession({
             setToolUseConfirmQueue(q =>
               q.filter(i => i.toolUseID !== request.tool_use_id),
             )
+            setIsLoading(true)
           },
           async recheckPermission() {},
         }
@@ -454,7 +456,7 @@ export function useSSHSession({
         logForDebugging('[useSSHSession] connected')
         isConnectedRef.current = true
       },
-      onDisconnected: () => {
+      onDisconnected: reason => {
         if (!active) return
         logForDebugging('[useSSHSession] ssh process exited (giving up)')
         const stderr = session.getStderrTail().trim()
@@ -468,9 +470,11 @@ export function useSSHSession({
         clearPermissionRequests()
         clearRemoteRuntimeState()
 
-        let msg = connected
-          ? 'Remote session ended.'
-          : 'SSH session failed before connecting.'
+        let msg = reason
+          ? `SSH session disconnected: ${reason}`
+          : connected
+            ? 'Remote session ended.'
+            : 'SSH session failed before connecting.'
         // Surface remote stderr if it looks like an error (pre-connect always,
         // post-connect only on nonzero exit — normal --verbose noise otherwise).
         if (stderr && (!connected || exitCode !== 0)) {

@@ -3707,16 +3707,27 @@ export function REPL({
     }
 
     if (focusedInputDialog === 'tool-permission') {
-      // Tool use confirm handles the abort signal itself
-      toolUseConfirmQueue[0]?.onAbort()
+      // Tool use confirm handles the abort signal itself; abort every queued
+      // prompt so concurrent remote tool calls cannot stay wedged, and also
+      // interrupt the remote turn when in remote/SSH mode.
+      for (const item of toolUseConfirmQueue) {
+        item.onAbort()
+      }
       setToolUseConfirmQueue([])
+      if (activeRemote.isRemoteMode) {
+        activeRemote.cancelRequest()
+      }
     } else if (focusedInputDialog === 'prompt') {
       // Reject all pending prompts and clear the queue
       for (const item of promptQueue) {
         item.reject(item.dismissError?.() ?? new Error('Prompt cancelled by user'))
       }
       setPromptQueue([])
-      abortController?.abort('user-cancel')
+      if (activeRemote.isRemoteMode) {
+        activeRemote.cancelRequest()
+      } else {
+        abortController?.abort('user-cancel')
+      }
     } else if (activeRemote.isRemoteMode) {
       // Remote mode: send interrupt signal to CCR
       activeRemote.cancelRequest()
@@ -4788,6 +4799,24 @@ export function REPL({
         return
       }
 
+      // Defensive guard: a remote/SSH UI session must never run local query().
+      // Forward any prompt text (for example `/plan <description>`) to the
+      // remote session instead.
+      if (isRemoteExecutionSession) {
+        const remotePrompt = newMessages
+          .filter((m): m is UserMessage => m.type === 'user' && !m.isMeta)
+          .map(m => getUserContentText(m.message.content))
+          .filter(Boolean)
+          .join('\n')
+          .trim()
+        resetLoadingState()
+        setAbortController(null)
+        if (remotePrompt && activeRemote.isRemoteMode) {
+          void activeRemote.sendMessage(remotePrompt, { uuid: randomUUID() })
+        }
+        return
+      }
+
       const toolUseContext = getToolUseContext(
         messagesIncludingNewMessages,
         newMessages,
@@ -4997,6 +5026,8 @@ export function REPL({
       awaitMods,
       sessionTitle,
       titleDisabled,
+      isRemoteExecutionSession,
+      activeRemote,
     ],
   )
 

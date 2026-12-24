@@ -52,6 +52,7 @@ function withoutSSHTunnelVars(
     GEMINI_BASE_URL: _12,
     GEMINI_API_KEY: _13,
     CLAUDE_CODE_SSH_STDIO_PROXY: _14,
+    CLAUDE_CODE_SSH_PERMISSION_BOOTSTRAP: _15,
     ...rest
   } = env
   return rest

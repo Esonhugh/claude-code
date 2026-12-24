@@ -1159,7 +1159,15 @@ export function App() {
         return
       }
       dispatch({ type: 'mode', id, mode: 'readonly' })
-      dispatch({ type: 'chat', id, action: { type: 'error', text: ended } })
+      const lastItem = stateRef.current.chats[id]?.items.at(-1)
+      const duplicateError =
+        lastItem?.kind === 'error' &&
+        Boolean(event.reason) &&
+        (lastItem.text.includes(event.reason.replace(/… \(exit \d+\)$/, '').replace(/ \(exit \d+\)$/, '')) ||
+          ended.includes(lastItem.text))
+      if (!duplicateError) {
+        dispatch({ type: 'chat', id, action: { type: 'error', text: ended } })
+      }
       void refreshHistory()
     })
     sockets.current.set(id, socket)
@@ -1781,14 +1789,20 @@ export function App() {
       dispatch({ type: 'chat', id, action: { type: 'user', ...content, uuid } })
       send(id, userMessage(content.text, content.images, uuid))
     } catch (err) {
+      const connectErr = t('connectFailed', { error: err instanceof Error ? err.message : String(err) })
       if (current()) {
         if (err instanceof NeedsTrustError) setTrustDir(err.directory)
-        else setStartError(t('connectFailed', { error: err instanceof Error ? err.message : String(err) }))
+        else setStartError(connectErr)
       }
       // The session was created but its socket never opened: a chat left 'connecting' can be
       // neither sent to nor resumed, so let the user resume it from read-only.
-      if (createdId && stateRef.current.chats[createdId]?.mode === 'connecting') {
-        dispatch({ type: 'mode', id: createdId, mode: 'readonly' })
+      if (createdId && stateRef.current.chats[createdId]) {
+        if (stateRef.current.chats[createdId]?.mode === 'connecting') {
+          dispatch({ type: 'mode', id: createdId, mode: 'readonly' })
+        }
+        if (!(err instanceof NeedsTrustError)) {
+          dispatch({ type: 'chat', id: createdId, action: { type: 'error', text: connectErr } })
+        }
       }
       // Its files could not be prepared, so the session never reached the page: stop it,
       // or it keeps running where nothing lists it.
@@ -1886,6 +1900,17 @@ export function App() {
 
   /** Opens a new branched session holding the conversation up to `targetMessageId` (or full session). */
   const forkTurn = async (id: string, targetMessageId?: string, title?: string, rethrow = false) => {
+    const isSSH = Boolean(
+      stateRef.current.chats[id]?.sshHost ?? stateRef.current.history.find(h => h.id === id)?.sshHost,
+    )
+    if (isSSH) {
+      const error = 'Forking SSH sessions is not supported yet'
+      if (stateRef.current.chats[id]) {
+        dispatch({ type: 'chat', id, action: { type: 'local', patch: { notice: t('forkFailed', { error }) } } })
+      }
+      if (rethrow) throw new Error(error)
+      return
+    }
     const target = navigation.current
     try {
       const res = await forkSession(id, {
@@ -1914,6 +1939,22 @@ export function App() {
 
   /** Copies this conversation into a new background session and stays in the current chat (`/fork`). */
   const forkInBackground = async (id: string, rawCommand: string, prompt?: string) => {
+    const isSSH = Boolean(
+      stateRef.current.chats[id]?.sshHost ?? stateRef.current.history.find(h => h.id === id)?.sshHost,
+    )
+    if (isSSH) {
+      dispatch({
+        type: 'chat',
+        id,
+        action: {
+          type: 'pageCommand',
+          text: rawCommand,
+          output: t('forkFailed', { error: 'Forking SSH sessions is not supported yet' }),
+          isError: true,
+        },
+      })
+      return
+    }
     const lastId = lastAssistantIdOf(id)
     if (!lastId) {
       dispatch({ type: 'chat', id, action: { type: 'local', patch: { notice: t('nothingToFork') } } })
@@ -2191,20 +2232,23 @@ export function App() {
       ),
     )
 
+  const sshProgress = chat?.mods.status['claude-ssh']?.trim()
   const statusText = chat
-    ? chat.busy && chat.mode === 'live' && since !== undefined
-      ? t('elapsedRunning', { time: formatElapsed(Date.now() - since) })
-      : t(
-          chat.mode === 'live'
-            ? chat.busy
-              ? 'statusLive'
-              : 'statusReady'
-            : chat.mode === 'elsewhere'
-              ? 'statusElsewhere'
-              : chat.mode === 'connecting'
-                ? 'statusConnecting'
-                : 'statusIdle',
-        )
+    ? sshProgress
+      ? sshProgress
+      : chat.busy && chat.mode === 'live' && since !== undefined
+        ? t('elapsedRunning', { time: formatElapsed(Date.now() - since) })
+        : t(
+            chat.mode === 'live'
+              ? chat.busy
+                ? 'statusLive'
+                : 'statusReady'
+              : chat.mode === 'elsewhere'
+                ? 'statusElsewhere'
+                : chat.mode === 'connecting'
+                  ? 'statusConnecting'
+                  : 'statusIdle',
+          )
     : ''
   const approval = chat?.approvals[0]
   const listFiles = useCallback((query: string) => (view ? listWorkspaceFiles(view, query) : Promise.resolve([])), [view])
@@ -2422,7 +2466,7 @@ export function App() {
           ? {
               hasPrompt: (firstId: string) => !!latest.current.turnOf(view, firstId).user,
               retry: (firstId: string) => void latest.current.retryTurn(view, firstId),
-              fork: (firstId: string) => void latest.current.forkTurn(view, firstId),
+              ...(chatSshHost ? {} : { fork: (firstId: string) => void latest.current.forkTurn(view, firstId) }),
               rewind: (firstId: string) => {
                 const { user } = latest.current.turnOf(view, firstId)
                 if (user) setRewindTarget(user.id)
@@ -2437,7 +2481,7 @@ export function App() {
           }
         : undefined,
     }),
-    [decisions, canRewind, inProject, view, rewindTarget, rewindPoints, control, openPanel],
+    [decisions, canRewind, chatSshHost, inProject, view, rewindTarget, rewindPoints, control, openPanel],
   )
 
   const withChat = (node: ReactNode) => (
@@ -2522,7 +2566,7 @@ export function App() {
           <div className="meta">
             {menuButton}
             <span className={`chip status status-${chat.mode}`} role="status">
-              <span className={`dot ${chat.busy ? 'running' : chat.mode === 'live' ? 'completed' : 'idle'}`} />
+              <span className={`dot ${chat.busy || sshProgress ? 'running' : chat.mode === 'live' ? 'completed' : 'idle'}`} />
               {statusText}
             </span>
             {chatSshHost ? (

@@ -11,6 +11,7 @@ export type SpawnSessionOptions = {
   cwd: string
   /** SSH host alias or `user@host` when running via `claude ssh` (#1780). */
   sshHost?: string
+  sshConfigPath?: string
   onSSHReady?: (info: SSHReadyInfo) => void
   permissionMode?: string
   model?: string
@@ -123,6 +124,7 @@ export class DangerousBackend {
     sessionId,
     cwd,
     sshHost,
+    sshConfigPath,
     onSSHReady,
     permissionMode,
     model,
@@ -138,6 +140,7 @@ export class DangerousBackend {
     if (sshHost) {
       return spawnSSHSessionBridge({
         sshHost,
+        ...(sshConfigPath ? { sshConfigPath } : {}),
         sessionId,
         ...(cwd ? { cwd } : {}),
         localVersion: MACRO.VERSION,
@@ -154,6 +157,7 @@ export class DangerousBackend {
         fileCheckpointing: this.options.fileCheckpointing,
         emitSessionState: this.options.emitSessionState,
         mcpAppsHost: this.options.mcpAppsHost,
+        desktop: this.options.desktop,
         sessionArgs: this.options.sessionArgs,
         extraEnv,
         createSessionFn: this.options.createSSHSessionFn,
