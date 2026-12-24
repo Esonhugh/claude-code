@@ -62,10 +62,16 @@ export function serveStdio<D>(
     requests.set(frame.id, abort)
     let res: Response | undefined
     try {
+      const allowBody = frame.method !== 'GET' && frame.method !== 'HEAD'
+      const body = allowBody && frame.body !== undefined ? Buffer.from(frame.body, 'base64') : undefined
+      const headers: HeaderList = [...frame.headers]
+      if (body !== undefined && !headers.some(([k]) => k.toLowerCase() === 'content-length')) {
+        headers.push(['content-length', String(body.byteLength)])
+      }
       const req = new Request(`http://${STDIO_HOST}${frame.path}`, {
         method: frame.method,
-        headers: frame.headers,
-        body: frame.body ? Buffer.from(frame.body, 'base64') : undefined,
+        headers,
+        body,
         signal: abort.signal,
       })
       res = await handlers.fetch(req, { requestIP: () => STDIO_PEER, upgrade: () => false })

@@ -339,4 +339,75 @@ describe('managed SSH print control service', () => {
     assert.equal(observedAbort, true)
     assert.deepEqual(output, [])
   })
+
+  it('routes ssh_list_tree, ssh_read_file, and ssh_upload_file with capability token checks', async () => {
+    const output: StdoutMessage[] = []
+    const service = new ManagedSSHControlService({
+      environment,
+      getHistory: () => [],
+      getSessionId: () => sessionId,
+      enqueue: message => output.push(message),
+      queryWorkspaceTree: async req => ({
+        entries: [{ name: req.dir ? 'child.ts' : 'src', type: req.dir ? 'file' : 'directory' }],
+        truncated: false,
+      }),
+      readFileSlice: async req => ({
+        size: 5,
+        offset: req.offset ?? 0,
+        data_base64: Buffer.from('hello').toString('base64'),
+        eof: true,
+        resolved_path: req.path,
+      }),
+      uploadFileChunk: async req => ({
+        path: `/remote/uploads/${req.name}`,
+        name: req.name,
+        size: req.total_size,
+      }),
+    })
+
+    assert.equal(
+      service.handleRequest(
+        request('tree-1', { subtype: 'ssh_list_tree', version: 1, dir: '', ssh_remote_token: 'session-token' }),
+      ),
+      true,
+    )
+    assert.equal(
+      service.handleRequest(
+        request('read-1', { subtype: 'ssh_read_file', version: 1, path: '/remote/a.ts', ssh_remote_token: 'session-token' }),
+      ),
+      true,
+    )
+    assert.equal(
+      service.handleRequest(
+        request('upload-1', {
+          subtype: 'ssh_upload_file',
+          version: 1,
+          name: 'note.txt',
+          chunk_base64: Buffer.from('ok').toString('base64'),
+          offset: 0,
+          total_size: 2,
+          ssh_remote_token: 'session-token',
+        }),
+      ),
+      true,
+    )
+    // Wrong token must fail with error control_response
+    assert.equal(
+      service.handleRequest(
+        request('tree-bad', { subtype: 'ssh_list_tree', version: 1, dir: '', ssh_remote_token: 'wrong' }),
+      ),
+      true,
+    )
+    await new Promise(resolve => setImmediate(resolve))
+
+    const byId = new Map(
+      output
+        .filter((m): m is Extract<StdoutMessage, { type: 'control_response' }> => m.type === 'control_response')
+        .map(m => [m.response.request_id, m.response]),
+    )
+    assert.equal(byId.get('tree-1')?.subtype, 'success')
+    assert.equal(byId.get('read-1')?.subtype, 'success')
+    assert.equal(byId.get('upload-1')?.subtype, 'success')
+    assert.equal(byId.get('tree-bad')?.subtype, 'error')
+  })
 })

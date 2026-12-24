@@ -434,8 +434,11 @@ export async function startSSHAuthProxy(
       ? parseLocalCustomHeaders(process.env.ANTHROPIC_CUSTOM_HEADERS)
       : new Headers()
 
-  await mkdir(dirname(options.socketPath), { recursive: true })
-  rmSync(options.socketPath, { force: true })
+  const isNamedPipe = options.socketPath.startsWith('\\\\.\\pipe\\')
+  if (!isNamedPipe) {
+    await mkdir(dirname(options.socketPath), { recursive: true })
+    rmSync(options.socketPath, { force: true })
+  }
 
   const server = createServer((req, res) => {
     void proxyRequest(req, res, {
@@ -461,7 +464,9 @@ export async function startSSHAuthProxy(
     server.once('listening', onListening)
     server.listen(options.socketPath)
   })
-  chmodSync(options.socketPath, 0o600)
+  if (!isNamedPipe && process.platform !== 'win32') {
+    chmodSync(options.socketPath, 0o600)
+  }
 
   let stopped = false
   return {
@@ -473,7 +478,7 @@ export async function startSSHAuthProxy(
       if (stopped) return
       stopped = true
       server.close()
-      rmSync(options.socketPath, { force: true })
+      if (!isNamedPipe) rmSync(options.socketPath, { force: true })
     },
   }
 }

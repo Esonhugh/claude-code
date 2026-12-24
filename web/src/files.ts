@@ -196,7 +196,7 @@ export type TextSegment = { text: string } | { path: string }
 export function splitMentions(text: string): TextSegment[] {
   const out: TextSegment[] = []
   const re =
-    /(^|[^A-Za-z0-9._%+-])@(?:"((?:[^"\\]|\\.)+)"|((?:\/|[A-Za-z]:[\\/])\S*)|((?!codex-app:)(?!\.\.(?:\/|$))(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]*[A-Za-z0-9_-]|[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,16})(?=$|[\s,;:!?)，。；：！？）】」』、\u4e00-\u9fff]|\.(?=\s|$))))/g
+    /(^|[^A-Za-z0-9._%+-])@(?:"((?:[^"\\]|\\.)+)"|((?:\/|[A-Za-z]:[\\/])\S*)|((?!codex-app:)(?!\.\.(?:[\\/]|$))(?:[A-Za-z0-9_.-]+[\\/][A-Za-z0-9_./\\-]*[A-Za-z0-9_-]|[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,16})(?=$|[\s,;:!?)，。；：！？）】」』、\u4e00-\u9fff]|\.(?=\s|$))))/g
   let last = 0
   for (let m = re.exec(text); m; m = re.exec(text)) {
     const start = m.index + m[1]!.length
@@ -216,7 +216,7 @@ export function splitMentions(text: string): TextSegment[] {
         continue
       }
     } else if (m[4] !== undefined) {
-      if (!path || path.split('/').some(seg => seg === '..' || seg === '')) continue
+      if (!path || path.split(/[\\/]/).some(seg => seg === '..' || seg === '')) continue
     } else if (!path || !/^(\/|[A-Za-z]:[\\/])/.test(path)) {
       continue
     }
@@ -239,11 +239,26 @@ const TOOL_SOURCE: Record<string, SessionFile['source']> = {
 }
 const RANK: Record<SessionFile['source'], number> = { mentioned: 0, read: 1, upload: 2, edited: 3, written: 4 }
 
-function resolveSessionPath(path: string, cwd: string | undefined): string {
+/** Canonical comparison key for deduplicating and matching paths across `/` and `\` (and Windows drive casing). */
+export function canonicalFileKey(path: string): string {
+  const norm = path.replace(/\\/g, '/').replace(/\/+$/, '')
+  return /^[A-Za-z]:\//.test(norm) ? norm.toLowerCase() : norm
+}
+
+/** Joins a relative file path onto `cwd`, preserving Windows `\` separators when `cwd` is a Windows drive path. */
+export function joinWorkspacePath(path: string, cwd: string | undefined): string {
   if (!cwd || /^(\/|[A-Za-z]:[\\/])/.test(path)) return path
   const base = cwd.replace(/[\\/]+$/, '')
-  const rel = path.replace(/^\.\/+/, '')
-  return base ? `${base}/${rel}` : rel
+  const rel = path.replace(/^(?:\.[\\/])+/, '')
+  if (!base) return rel
+  if (/^[A-Za-z]:[\\/]/.test(cwd)) {
+    return `${base}\\${rel.replace(/\//g, '\\')}`
+  }
+  return `${base}/${rel.replace(/\\/g, '/')}`
+}
+
+function resolveSessionPath(path: string, cwd: string | undefined): string {
+  return joinWorkspacePath(path, cwd)
 }
 
 const MIME_PREFIX = /^(?:text|image|video|audio|application|font|multipart|model|message)\//i
@@ -285,7 +300,7 @@ export function extractMarkdownFiles(text: string): string[] {
     const target = stripLineRef(trimmed)
     if (
       !target ||
-      target.endsWith('/') ||
+      /[\\/]$/.test(target) ||
       target.startsWith('/api/') ||
       target.split(/[\\/]/).includes('..') ||
       /^[a-zA-Z][a-zA-Z0-9+.-]+:/.test(target) ||
@@ -294,7 +309,10 @@ export function extractMarkdownFiles(text: string): string[] {
       return
     }
     const isAbs = /^\/[^/]+\/[^/]+/.test(target) || /^[A-Za-z]:[\\/][^\\/]/.test(target)
-    const isRelPath = !target.startsWith('/') && /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+$/.test(target)
+    const isRelPath =
+      !target.startsWith('/') &&
+      !target.startsWith('\\') &&
+      /^[A-Za-z0-9_.-]+(?:[\\/][A-Za-z0-9_.-]+)+$/.test(target)
     const base = target.split(/[\\/]/).at(-1) ?? ''
     const validName = /\.[A-Za-z0-9]{1,12}$/.test(base) || KNOWN_BARE_NAMES.has(base)
     if ((isAbs || isRelPath) && validName) {
@@ -354,12 +372,17 @@ const assistantMentionsCache = new WeakMap<object, { text: string; files: string
 const settledToolPathCache = new WeakMap<object, string | null>()
 
 export function sessionFiles(items: Item[], cwd?: string): SessionFile[] {
-  const found = new Map<string, SessionFile['source']>()
+  const found = new Map<string, SessionFile>()
   const add = (path: string, source: SessionFile['source']) => {
     const resolved = resolveSessionPath(path, cwd)
-    const prev = found.get(resolved)
-    found.delete(resolved)
-    found.set(resolved, prev && RANK[prev] > RANK[source] ? prev : source)
+    const key = canonicalFileKey(resolved)
+    const prev = found.get(key)
+    found.delete(key)
+    if (prev && RANK[prev.source] > RANK[source]) {
+      found.set(key, prev)
+    } else {
+      found.set(key, { path: prev && RANK[prev.source] === RANK[source] ? prev.path : resolved, source })
+    }
   }
   for (const item of items) {
     if (item.kind === 'user') {
@@ -411,7 +434,7 @@ export function sessionFiles(items: Item[], cwd?: string): SessionFile[] {
       }
     }
   }
-  return [...found].reverse().map(([path, source]) => ({ path, source }))
+  return [...found.values()].reverse()
 }
 
 /** Where the previewed file sits among the chat's files; undefined when there is nothing to step to. */
@@ -419,7 +442,8 @@ export function fileNeighbors(
   files: SessionFile[],
   path: string,
 ): { index: number; total: number; prev?: string; next?: string } | undefined {
-  const index = files.findIndex(f => f.path === path)
+  const key = canonicalFileKey(path)
+  const index = files.findIndex(f => canonicalFileKey(f.path) === key)
   if (index === -1 || files.length < 2) return undefined
   return { index, total: files.length, prev: files[index - 1]?.path, next: files[index + 1]?.path }
 }

@@ -2533,6 +2533,66 @@ describe('claude web SSH host sessions (#1780)', () => {
             })
             continue
           }
+          if (msg.request?.subtype === 'ssh_list_tree') {
+            const dir = String(msg.request.dir || '')
+            const entries =
+              dir === ''
+                ? [{ name: 'src', type: 'directory' }, { name: 'README.md', type: 'file' }]
+                : dir === 'src'
+                  ? [{ name: 'remoteOnly.ts', type: 'file' }]
+                  : null
+            if (!entries) {
+              out({ type: 'control_response', response: { subtype: 'error', request_id: msg.request_id, error: 'Directory not found' } })
+            } else {
+              out({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: { entries, truncated: false } } })
+            }
+            continue
+          }
+          if (msg.request?.subtype === 'ssh_read_file') {
+            const files = globalThis.__remoteFiles || (globalThis.__remoteFiles = {
+              '/srv/remote-app/src/remoteOnly.ts': Buffer.from('0123456789ABCDEF'),
+              'src/remoteOnly.ts': Buffer.from('0123456789ABCDEF'),
+            })
+            const buf = files[String(msg.request.path || '')]
+            if (!buf) {
+              out({ type: 'control_response', response: { subtype: 'error', request_id: msg.request_id, error: 'File not found' } })
+            } else {
+              const offset = Number(msg.request.offset || 0)
+              const len = msg.request.length === undefined ? buf.length - offset : Math.min(Number(msg.request.length), Math.max(0, buf.length - offset))
+              const slice = len > 0 && offset < buf.length ? buf.subarray(offset, offset + len) : Buffer.alloc(0)
+              out({
+                type: 'control_response',
+                response: {
+                  subtype: 'success',
+                  request_id: msg.request_id,
+                  response: {
+                    size: buf.length,
+                    offset,
+                    data_base64: slice.toString('base64'),
+                    eof: offset + slice.length >= buf.length,
+                    resolved_path: String(msg.request.path).startsWith('/') ? msg.request.path : '/srv/remote-app/' + msg.request.path,
+                  },
+                },
+              })
+            }
+            continue
+          }
+          if (msg.request?.subtype === 'ssh_upload_file') {
+            const files = globalThis.__remoteFiles || (globalThis.__remoteFiles = {})
+            const p = msg.request.upload_path || ('/srv/remote-app/.claude/web/uploads/' + msg.request.name)
+            const prev = msg.request.offset > 0 && files[p] ? files[p] : Buffer.alloc(0)
+            const chunk = msg.request.chunk_base64 ? Buffer.from(msg.request.chunk_base64, 'base64') : Buffer.alloc(0)
+            files[p] = Buffer.concat([prev, chunk])
+            out({
+              type: 'control_response',
+              response: {
+                subtype: 'success',
+                request_id: msg.request_id,
+                response: { path: p, name: msg.request.name, size: files[p].length },
+              },
+            })
+            continue
+          }
           out({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: {} } })
           continue
         }
@@ -2690,6 +2750,75 @@ describe('claude web SSH host sessions (#1780)', () => {
     expect(filesRes.status).toBe(200)
     expect(await filesRes.json()).toEqual({ files: ['src/remoteOnly.ts'] })
 
+    // Remote Workspace Files tree delegates to ssh_list_tree
+    const treeRootRes = await fetch(`${r.base}/api/sessions/${sid}/tree`, { headers: { cookie } })
+    expect(treeRootRes.status).toBe(200)
+    expect(await treeRootRes.json()).toEqual({
+      entries: [{ name: 'src', type: 'directory' }, { name: 'README.md', type: 'file' }],
+      truncated: false,
+    })
+    const treeSubRes = await fetch(`${r.base}/api/sessions/${sid}/tree?dir=src`, { headers: { cookie } })
+    expect(treeSubRes.status).toBe(200)
+    expect(await treeSubRes.json()).toEqual({
+      entries: [{ name: 'remoteOnly.ts', type: 'file' }],
+      truncated: false,
+    })
+
+    // Remote file preview & RFC 9110 Range streaming delegate to ssh_read_file
+    const fullRemote = await fetch(`${r.base}/api/files/${sid}?path=${encodeURIComponent('/srv/remote-app/src/remoteOnly.ts')}`, {
+      headers: { cookie },
+    })
+    expect(fullRemote.status).toBe(200)
+    expect(fullRemote.headers.get('accept-ranges')).toBe('bytes')
+    expect(fullRemote.headers.get('content-length')).toBe('16')
+    expect(await fullRemote.text()).toBe('0123456789ABCDEF')
+
+    const rangeRemote = await fetch(`${r.base}/api/files/${sid}?path=${encodeURIComponent('/srv/remote-app/src/remoteOnly.ts')}`, {
+      headers: { cookie, range: 'bytes=4-9' },
+    })
+    expect(rangeRemote.status).toBe(206)
+    expect(rangeRemote.headers.get('content-range')).toBe('bytes 4-9/16')
+    expect(rangeRemote.headers.get('content-length')).toBe('6')
+    expect(await rangeRemote.text()).toBe('456789')
+
+    const suffixRemote = await fetch(`${r.base}/api/files/${sid}?path=${encodeURIComponent('/srv/remote-app/src/remoteOnly.ts')}`, {
+      headers: { cookie, range: 'bytes=-4' },
+    })
+    expect(suffixRemote.status).toBe(206)
+    expect(suffixRemote.headers.get('content-range')).toBe('bytes 12-15/16')
+    expect(await suffixRemote.text()).toBe('CDEF')
+
+    const headRemote = await fetch(`${r.base}/api/files/${sid}?path=${encodeURIComponent('/srv/remote-app/src/remoteOnly.ts')}`, {
+      method: 'HEAD',
+      headers: { cookie },
+    })
+    expect(headRemote.status).toBe(200)
+    expect(headRemote.headers.get('content-length')).toBe('16')
+
+    const badRangeRemote = await fetch(`${r.base}/api/files/${sid}?path=${encodeURIComponent('/srv/remote-app/src/remoteOnly.ts')}`, {
+      headers: { cookie, range: 'bytes=999-' },
+    })
+    expect(badRangeRemote.status).toBe(416)
+
+    // Remote file upload delegates to ssh_upload_file and returns remote path readable via ssh_read_file
+    const uploadRes = await fetch(`${r.base}/api/files/${sid}?name=attached.txt`, {
+      method: 'POST',
+      headers: { cookie, origin: r.origin, 'content-length': '11' },
+      body: 'REMOTE_BODY',
+    })
+    expect(uploadRes.status).toBe(200)
+    const uploaded = (await uploadRes.json()) as { path: string; name: string; size: number }
+    expect(uploaded).toEqual({
+      path: '/srv/remote-app/.claude/web/uploads/attached.txt',
+      name: 'attached.txt',
+      size: 11,
+    })
+    const uploadedRead = await fetch(`${r.base}/api/files/${sid}?path=${encodeURIComponent(uploaded.path)}`, {
+      headers: { cookie },
+    })
+    expect(uploadedRead.status).toBe(200)
+    expect(await uploadedRead.text()).toBe('REMOTE_BODY')
+
     // Local filesystem isolation: /open returns 404 and local workspace files cannot be read through SSH session
     const localSecret = join(r.workspace, 'local-only.txt')
     writeFileSync(localSecret, 'DO_NOT_LEAK')
@@ -2703,6 +2832,17 @@ describe('claude web SSH host sessions (#1780)', () => {
       headers: { cookie },
     })
     expect(readLocalRes.status).toBe(404)
+
+    // Server-internal SSH control_response lines must be consumed and never leaked onto the browser WebSocket
+    await Bun.sleep(20)
+    expect(
+      received.some(
+        m =>
+          m.type === 'control_response' &&
+          typeof (m.response as { request_id?: unknown } | undefined)?.request_id === 'string' &&
+          String((m.response as { request_id: string }).request_id).startsWith('server-ssh-'),
+      ),
+    ).toBe(false)
 
     ws.close()
 
@@ -2729,8 +2869,14 @@ describe('claude web SSH host sessions (#1780)', () => {
     })
     expect(hist.total).toBeGreaterThanOrEqual(2)
 
-    // Stop live process, then resume WITHOUT passing ssh_host — server auto-recovers stored ssh_host ('orb')!
+    // Stop live process -> remote tree returns 404 and remote file preview returns 503 offline
     await fetch(`${r.base}/api/sessions/${sid}`, { method: 'DELETE', headers: { cookie, origin: r.origin } })
+    expect((await fetch(`${r.base}/api/sessions/${sid}/tree`, { headers: { cookie } })).status).toBe(404)
+    expect(
+      (await fetch(`${r.base}/api/files/${sid}?path=${encodeURIComponent('/srv/remote-app/src/remoteOnly.ts')}`, { headers: { cookie } })).status,
+    ).toBe(503)
+
+    // Resume WITHOUT passing ssh_host — server auto-recovers stored ssh_host ('orb')!
     const resumeRes = await fetch(`${r.base}/api/sessions`, {
       method: 'POST',
       headers: postHeaders,

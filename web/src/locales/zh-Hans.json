@@ -874,5 +874,6 @@
   "envRemoteDir": "远端目录",
   "envRemoteDirPh": "远端路径（如 ~/projects 或 /srv/app）",
   "envRemoteHomeHint": "默认目录（远端 ~ 主目录）",
-  "tipSshHost": "SSH 主机"
+  "tipSshHost": "SSH 主机",
+  "sshFileOffline": "远程 SSH 会话未连接，恢复会话后可预览远程文件。"
 }

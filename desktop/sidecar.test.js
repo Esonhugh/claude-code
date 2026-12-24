@@ -24,6 +24,7 @@ serveStdio({ input: process.stdin, output: process.stdout }, {
       path: url.pathname + url.search,
       host: req.headers.get('host'),
       origin: req.headers.get('origin'),
+      contentLength: req.headers.get('content-length'),
       body: await req.text(),
     })
   },
@@ -91,11 +92,12 @@ describe('desktop sidecar relay', () => {
       path: '/api/x?q=1',
       host: STDIO_HOST,
       origin: `http://${STDIO_HOST}`,
+      contentLength: '7',
       body: 'payload',
     })
-    // Another origin is passed on as it is, for the server to refuse.
+    // Empty POST (e.g. 0-byte file upload from Desktop renderer) also carries Content-Length: 0.
     const foreign = await sidecar.fetch(new Request(`${APP_ORIGIN}/`, { method: 'POST', headers: { origin: 'http://localhost:3000' }, body: '' }))
-    expect((await foreign.json()).origin).toBe('http://localhost:3000')
+    expect(await foreign.json()).toMatchObject({ origin: 'http://localhost:3000', contentLength: '0', body: '' })
     const empty = await sidecar.fetch(new Request(`${APP_ORIGIN}/empty`))
     expect(empty.status).toBe(204)
     expect(logs).toContain('not a frame')
