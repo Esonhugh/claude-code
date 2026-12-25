@@ -1974,26 +1974,32 @@ body.proj.art .artview { position: fixed; z-index: 24; inset: 0 0 0 var(--left-w
   }
 }
 
-/* Floating multi-sheet grid shell */
+/* Floating multi-sheet grid shell with unified multi-resolution scaling */
 .app.wb-floating {
-  grid-template-columns: var(--left-w, 244px) minmax(0, 1fr) var(--right-w, clamp(288px, 24vw, 372px));
+  --wb-left: 244px;
+  --wb-right: clamp(288px, 24vw, 372px);
+  --wb-chat: clamp(340px, 30vw, 460px);
+  --wb-pvl: clamp(360px, 56%, 1240px);
+  height: 100dvh;
+  min-height: 0;
+  grid-template-columns: var(--left-w, var(--wb-left)) minmax(0, 1fr) var(--right-w, var(--wb-right));
   background: var(--tray);
   padding: 8px;
   gap: 8px;
 }
 body.nosess .app.wb-floating,
 .app.wb-floating.workbench-full {
-  grid-template-columns: var(--left-w, 244px) minmax(0, 1fr);
+  grid-template-columns: var(--left-w, var(--wb-left)) minmax(0, 1fr);
 }
 body.proj .app.wb-floating {
-  grid-template-columns: var(--left-w, 244px) minmax(0, 1fr);
+  grid-template-columns: var(--left-w, var(--wb-left)) minmax(0, 1fr);
 }
 body.art:not(.proj) .app.wb-floating {
-  grid-template-columns: var(--left-w, 244px) minmax(0, 1fr) var(--chat-w, clamp(340px, 30vw, 460px));
+  grid-template-columns: var(--left-w, var(--wb-left)) minmax(0, 1fr) var(--chat-w, var(--wb-chat));
 }
 @media (min-width: 761px) {
   body.side-closed:not(.art):not(.proj):not(.nosess) .app.wb-floating {
-    grid-template-columns: var(--left-w, 244px) minmax(0, 1fr);
+    grid-template-columns: var(--left-w, var(--wb-left)) minmax(0, 1fr);
   }
   .app.wb-floating > .sessions,
   .app.wb-floating > .main,
@@ -2016,16 +2022,16 @@ body.art:not(.proj) .app.wb-floating {
     background: var(--sheet);
   }
   body.proj.art .app.wb-floating > .artview {
-    inset: 8px 8px 8px calc(var(--left-w, 244px) + 16px);
+    inset: 8px 8px 8px calc(var(--left-w, var(--wb-left)) + 16px);
     border: 1px solid var(--hairline-strong);
   }
   .app.wb-floating > .projview {
-    grid-template-columns: var(--pvl, clamp(360px, 56%, 740px)) minmax(0, 1fr);
+    grid-template-columns: var(--pvl, var(--wb-pvl)) minmax(0, 1fr);
     background: transparent;
     gap: 8px;
   }
   .app.wb-floating > .projview > .pv-drag {
-    left: var(--pvl, clamp(360px, 56%, 740px));
+    left: var(--pvl, var(--wb-pvl));
   }
   .app.wb-floating > .projview.wide {
     grid-template-columns: minmax(0, 1fr);
@@ -2042,7 +2048,7 @@ body.art:not(.proj) .app.wb-floating {
 @media (min-width: 1101px) {
   .app.wb-floating.sidebar-collapsed > .sessions { display: none }
   .app.wb-floating.sidebar-collapsed {
-    grid-template-columns: minmax(0, 1fr) var(--right-w, clamp(288px, 24vw, 372px));
+    grid-template-columns: minmax(0, 1fr) var(--right-w, var(--wb-right));
   }
   body.nosess .app.wb-floating.sidebar-collapsed,
   body.proj .app.wb-floating.sidebar-collapsed,
@@ -2051,19 +2057,46 @@ body.art:not(.proj) .app.wb-floating {
     grid-template-columns: minmax(0, 1fr);
   }
   body.art:not(.proj) .app.wb-floating.sidebar-collapsed {
-    grid-template-columns: minmax(0, 1fr) var(--chat-w, clamp(340px, 30vw, 460px));
+    grid-template-columns: minmax(0, 1fr) var(--chat-w, var(--wb-chat));
   }
   body.proj.art .app.wb-floating.sidebar-collapsed > .artview {
     left: 8px;
   }
   .app.wb-floating.sidebar-collapsed .col-drag.left { display: none }
-  .app.wb-floating .col-drag.left { left: calc(var(--left-w, 244px) + 8px) }
-  .app.wb-floating .col-drag.right { right: calc(var(--right-w, clamp(288px, 24vw, 372px)) + 8px) }
-  .app.wb-floating .col-drag.chat { right: calc(var(--chat-w, clamp(340px, 30vw, 460px)) + 8px) }
+  .app.wb-floating .col-drag.left { left: calc(var(--left-w, var(--wb-left)) + 8px) }
+  .app.wb-floating .col-drag.right { right: calc(var(--right-w, var(--wb-right)) + 8px) }
+  .app.wb-floating .col-drag.chat { right: calc(var(--chat-w, var(--wb-chat)) + 8px) }
+}
+/* Full HD (1600px–2099px, e.g. 1920x1080): prevent pinched rails & keep Coordinator 56/44% */
+@media (min-width: 1600px) {
+  .app.wb-floating {
+    --wb-left: clamp(244px, 14.5vw, 276px);
+    --wb-right: clamp(340px, 22vw, 440px);
+    --wb-chat: clamp(420px, 28vw, 560px);
+    --wb-pvl: clamp(360px, 56%, 1240px);
+    --col: 960px;
+  }
+  .app.wb-floating .cust-layout { grid-template-columns: 248px minmax(0, 1fr) }
+  .app.wb-floating .cust-inner,
+  .app.wb-floating .sched-inner { max-width: 960px }
+}
+/* 2K / QHD / 4K (>=2100px, e.g. 2560x1440): comfortable reading measure & balanced 3-col / Coordinator */
+@media (min-width: 2100px) {
+  .app.wb-floating {
+    --wb-left: 288px;
+    --wb-right: clamp(380px, 20vw, 500px);
+    --wb-chat: clamp(480px, 26vw, 660px);
+    --wb-pvl: clamp(360px, 56%, 1380px);
+    --col: 1080px;
+    --fs-body: 15px;
+  }
+  .app.wb-floating .cust-layout { grid-template-columns: 264px minmax(0, 1fr) }
+  .app.wb-floating .cust-inner,
+  .app.wb-floating .sched-inner { max-width: 1080px }
 }
 @media (max-width: 1100px) {
   .app.wb-floating {
-    grid-template-columns: minmax(0, 1fr) clamp(280px, 36vw, 340px);
+    grid-template-columns: minmax(0, 1fr) clamp(280px, 34vw, 340px);
   }
   body.nosess .app.wb-floating,
   body.proj .app.wb-floating,
@@ -2083,6 +2116,11 @@ body.art:not(.proj) .app.wb-floating {
   }
   .sb-collapse-btn,
   .sb-expand-btn { display: none !important }
+}
+@media (max-width: 960px) and (min-width: 761px) {
+  .app.wb-floating .cust-layout { grid-template-columns: 192px minmax(0, 1fr) }
+  .app.wb-floating .cust-content,
+  .app.wb-floating .sched-view { padding: 20px }
 }
 @media (max-width: 760px) {
   .app.wb-floating {
@@ -2105,6 +2143,18 @@ body.art:not(.proj) .app.wb-floating {
   body.proj.art .app.wb-floating > .artview {
     inset: 0;
   }
+}
+/* Short-height windows (<=640px, e.g. Electron 540px minHeight or half-height split): keep composer & footer unclipped */
+@media (max-height: 640px) {
+  .app.wb-floating .welcome { padding: 14px 16px; justify-content: flex-start }
+  .app.wb-floating .wl-col { gap: 10px; margin: auto 0 }
+  .app.wb-floating .wl-hi { font-size: 21px; margin-bottom: 4px }
+  .app.wb-floating .wl-box textarea { min-height: 44px }
+  .app.wb-floating .meta { padding: 6px 14px }
+  .app.wb-floating .feed { padding: 14px 18px 20px; gap: 14px }
+  .app.wb-floating .main > .composer,
+  .app.wb-floating .pv-chat > .composer { padding: 10px 16px 10px }
+  .app.wb-floating .sessions { padding: 8px 8px 6px }
 }
 
 /* Desktop expand-sidebar ghost button */
@@ -2494,11 +2544,11 @@ body.art:not(.proj) .app.wb-floating .meta .chip.mono {
 }
 body.art:not(.proj) .app.wb-floating > .main .composer .footmenu,
 body.art:not(.proj) .app.wb-floating > .main .composer .goalmenu {
-  max-width: calc(var(--chat-w, clamp(340px, 30vw, 460px)) - 40px);
+  max-width: calc(var(--chat-w, var(--wb-chat)) - 40px);
 }
 .app.wb-floating > .projview > .pv-chat .composer .footmenu,
 .app.wb-floating > .projview > .pv-chat .composer .goalmenu {
-  max-width: calc(var(--pvl, clamp(360px, 56%, 740px)) - 40px);
+  max-width: calc(var(--pvl, var(--wb-pvl)) - 40px);
 }
 .app.wb-floating .cbox {
   border-color: var(--hairline-strong);

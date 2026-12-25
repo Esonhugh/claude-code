@@ -153,13 +153,16 @@ function run(steps: Step[]) {
   const onKey = (e: KeyboardEvent) => {
     if (e.key === 'Escape') stop?.()
   }
+  const onHash = () => stop?.()
   addEventListener('resize', place)
   addEventListener('keydown', onKey)
+  addEventListener('hashchange', onHash)
   stop = () => {
     ring.remove()
     card.remove()
     removeEventListener('resize', place)
     removeEventListener('keydown', onKey)
+    removeEventListener('hashchange', onHash)
     stop = undefined
   }
   show()

@@ -265,4 +265,15 @@ describe('Mods floating workbench glass & overflow CSS invariants', () => {
     expect(css).toMatch(/\.mod-client\s*\{[^}]*max-width:\s*100%/)
     expect(css).not.toContain('.ctx-menu')
   })
+
+  it('scales floating workbench tokens cleanly across short-height, tablet, FHD, and 2K/4K viewports', () => {
+    expect(css).toMatch(/\.app\.wb-floating\s*\{[^}]*--wb-pvl:\s*clamp\(360px,\s*56%,\s*1240px\)/)
+    expect(css).toMatch(/\.app\.wb-floating\s*\{[^}]*height:\s*100dvh;[^}]*min-height:\s*0/)
+    expect(css).toContain('grid-template-columns: var(--pvl, var(--wb-pvl)) minmax(0, 1fr)')
+    expect(css).toContain('@media (min-width: 1600px)')
+    expect(css).toContain('@media (min-width: 2100px)')
+    expect(css).toContain('@media (max-width: 960px) and (min-width: 761px)')
+    expect(css).toContain('@media (max-height: 640px)')
+  })
 })
+

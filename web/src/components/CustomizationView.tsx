@@ -67,7 +67,32 @@ export function CustomizationView({
 }) {
   const [flashText, setFlashText] = useState<string>()
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const railListRef = useRef<HTMLDivElement>(null)
   useEffect(() => () => clearTimeout(timer.current), [])
+  useEffect(() => {
+    const el = railListRef.current
+    if (!el) return
+    const reveal = () => {
+      const activeEl = el.querySelector<HTMLElement>('[aria-selected="true"]')
+      if (!activeEl || el.scrollWidth <= el.clientWidth + 1) return
+      const lr = el.getBoundingClientRect()
+      const ir = activeEl.getBoundingClientRect()
+      if (!lr.width || !ir.width) return
+      if (ir.right > lr.right) {
+        el.scrollLeft += Math.ceil(ir.right - lr.right) + 12
+      } else if (ir.left < lr.left) {
+        el.scrollLeft = Math.max(0, el.scrollLeft - Math.ceil(lr.left - ir.left) - 12)
+      }
+    }
+    reveal()
+    const raf = typeof requestAnimationFrame !== 'undefined' ? requestAnimationFrame(reveal) : 0
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(reveal) : undefined
+    ro?.observe(el)
+    return () => {
+      if (raf) cancelAnimationFrame(raf)
+      ro?.disconnect()
+    }
+  }, [tab])
 
   const props: ExtProps = {
     z: text => zh(lang, text),
@@ -95,7 +120,7 @@ export function CustomizationView({
               <p className="note">{t('custSubtitle')}</p>
             </div>
           </div>
-          <div className="cust-rail-list" role="tablist" aria-orientation="vertical">
+          <div ref={railListRef} className="cust-rail-list" role="tablist" aria-orientation="vertical">
             {TAB_META.map(item => {
               const active = item.id === current.id
               return (

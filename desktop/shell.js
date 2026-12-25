@@ -247,3 +247,18 @@ export function createFailOnce({ showErrorBox, exit, title = 'Claude Code' }) {
     return true
   }
 }
+
+/**
+ * Computes initial Electron BrowserWindow bounds scaled gracefully to the
+ * primary display's usable workArea so 720p/768p/900p laptops never launch
+ * clipped below the taskbar/Dock while 1080p and 2K/4K monitors get generous room.
+ */
+export function computeInitialWindowBounds(workArea, { minWidth = 760, minHeight = 540 } = {}) {
+  const waW = Number.isFinite(workArea?.width) && workArea.width > 0 ? Math.floor(workArea.width) : 1280
+  const waH = Number.isFinite(workArea?.height) && workArea.height > 0 ? Math.floor(workArea.height) : 860
+  const targetW = waW >= 2200 ? 1440 : waW >= 1600 ? 1360 : 1280
+  const targetH = waH >= 1200 ? 920 : 860
+  const width = waW < minWidth ? waW : Math.max(minWidth, Math.min(targetW, waW))
+  const height = waH < minHeight ? waH : Math.max(minHeight, Math.min(targetH, waH))
+  return { width, height, minWidth, minHeight }
+}
