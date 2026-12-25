@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'bun:test'
-import { createElement } from 'react'
+import React, { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+;(globalThis as { React?: unknown }).React ??= React
 import {
   buildPlacedGroups,
   canvasTabMods,
