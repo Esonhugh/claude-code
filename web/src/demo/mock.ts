@@ -5,8 +5,9 @@
 
 type Json = Record<string, unknown>
 
-const WORK_DIR = '/home/demo/projects/search-demo'
-const VERSION = '2.1.297'
+const WORK_DIR = '/home/demo/projects/claude-code'
+const TEMP_ROOT = '/home/demo/.claude/web/temp'
+const VERSION = '2.1.302'
 const now = Date.now()
 const zh = (navigator.language || '').toLowerCase().startsWith('zh')
 
@@ -32,11 +33,137 @@ const MODELS = {
   },
 }
 
-const PAST = [
-  { id: 'demo-past-1', title: zh ? '整理 README 的安裝段落' : 'Tidy the README install section', cwd: WORK_DIR, lastModified: now - 3600_000, files: 1 },
-  { id: 'demo-past-2', title: zh ? '為 slugify 補單元測試' : 'Add unit tests for slugify', cwd: '/home/demo/projects/utils', lastModified: now - 26 * 3600_000, files: 2 },
+type DemoSession = {
+  id: string
+  title: string
+  cwd: string
+  sshHost?: string
+  lastModified: number
+  files?: number
+  pinnedAt?: number
+  unread?: boolean
+  archived?: boolean
+  projectId?: string
+}
+
+const SESSIONS: DemoSession[] = [
+  { id: 'demo-past-1', title: zh ? '修复 Worker 图片上传 411 报错' : 'Fix Worker 411 Content-Length image upload', cwd: WORK_DIR, lastModified: now - 18 * 60_000, files: 3 },
+  { id: 'demo-past-2', title: zh ? '视频拖动与 @文件内联预览' : 'Video Range seek & inline @file preview', cwd: WORK_DIR, lastModified: now - 3600_000, files: 2 },
+  { id: 'demo-ssh-1', title: zh ? 'Stdio Tunnel 认证代理回退压测' : 'Stdio Tunnel auth proxy fallback test', cwd: '/srv/ml-pipeline', sshHost: 'gpu-dev-01', lastModified: now - 2 * 3600_000, files: 1 },
+  { id: 'demo-cloud-1', title: zh ? '云端沙箱 CI 故障排查' : 'Cloud sandbox CI triage', cwd: 'cloud://sandbox-us-east/demo-app', lastModified: now - 5 * 3600_000, files: 1 },
+  { id: 'demo-temp-1', title: zh ? '临时问答：对比两次构建产物大小' : 'Quick note: compare build bundle sizes', cwd: `${TEMP_ROOT}/chat-quick`, lastModified: now - 45 * 60_000, files: 0 },
 ]
-const created: { id: string; title: string; cwd: string; lastModified: number }[] = []
+
+type DemoProject = {
+  id: string
+  name: string
+  cwd: string
+  instructions: string
+  coordinator_session_id: string
+  coordinator_model: string | null
+  task_model: string | null
+  task_effort: string | null
+  permission_mode: string
+  created_at: number
+  archived_at: number | null
+  running: boolean
+  task_count: number
+  running_tasks: number
+  needs_you: number
+}
+
+const PROJECTS: DemoProject[] = [
+  {
+    id: 'proj-gateway',
+    name: 'API Gateway Refactor',
+    cwd: WORK_DIR,
+    instructions: zh ? '保持测试通过，所有公开路由兼容旧版客户端。' : 'Keep all unit tests passing and preserve backward-compatible REST endpoints.',
+    coordinator_session_id: 'demo-coord-gateway',
+    coordinator_model: null,
+    task_model: null,
+    task_effort: null,
+    permission_mode: 'default',
+    created_at: now - 3 * 86400_000,
+    archived_at: null,
+    running: true,
+    task_count: 3,
+    running_tasks: 1,
+    needs_you: 1,
+  },
+  {
+    id: 'proj-workbench',
+    name: 'Workbench UI Redesign',
+    cwd: WORK_DIR,
+    instructions: zh ? '参考 Claude Desktop 与 Codex Desktop 保持悬浮多画布层次。' : 'Maintain floating multi-sheet surfaces inspired by Claude Desktop and Codex Desktop.',
+    coordinator_session_id: 'demo-coord-workbench',
+    coordinator_model: null,
+    task_model: null,
+    task_effort: null,
+    permission_mode: 'default',
+    created_at: now - 86400_000,
+    archived_at: null,
+    running: false,
+    task_count: 2,
+    running_tasks: 0,
+    needs_you: 0,
+  },
+]
+
+type DemoSchedule = {
+  id: string
+  cron: string
+  human: string
+  prompt: string
+  recurring: boolean
+  createdAt: number
+  cwd: string
+  projectName?: string
+  nextRunAt: number | null
+  lastFiredAt?: number | null
+  permanent?: boolean
+}
+
+function humanizeDemoCron(cron: string): string {
+  const c = cron.trim()
+  if (c === '0 * * * *') return zh ? '每小时整点' : 'Every hour'
+  if (c === '0 9 * * *') return zh ? '每天 09:00' : 'Every day at 9:00 AM'
+  if (c === '0 9 * * 1-5') return zh ? '工作日 09:00' : 'Weekdays at 9:00 AM'
+  if (c === '0 9 * * 1') return zh ? '每周一 09:00' : 'Every Monday at 9:00 AM'
+  if (c === '0 18 * * 5') return zh ? '每周五 18:00' : 'Every Friday at 6:00 PM'
+  return `Cron: ${c}`
+}
+
+const SCHEDULES: DemoSchedule[] = [
+  {
+    id: 'sched-ci-digest',
+    cron: '0 9 * * 1-5',
+    human: humanizeDemoCron('0 9 * * 1-5'),
+    prompt: zh ? '检查未合并 PR 的 CI 运行状态，并汇总失败测试用例' : 'Check open pull request CI runs and summarize any failing tests',
+    recurring: true,
+    createdAt: now - 2 * 86400_000,
+    cwd: WORK_DIR,
+    projectName: 'API Gateway Refactor',
+    nextRunAt: now + 6 * 3600_000,
+    lastFiredAt: now - 18 * 3600_000,
+  },
+  {
+    id: 'sched-release-notes',
+    cron: '0 18 * * 5',
+    human: humanizeDemoCron('0 18 * * 5'),
+    prompt: zh ? '根据本周已合入提交生成 Release Notes 草稿' : 'Draft weekly release notes from merged commits since Monday',
+    recurring: false,
+    createdAt: now - 3600_000,
+    cwd: WORK_DIR,
+    projectName: 'Workbench UI Redesign',
+    nextRunAt: now + 36 * 3600_000,
+    lastFiredAt: null,
+  },
+]
+
+const SSH_HOSTS = [
+  { id: 'gpu-dev-01', name: 'gpu-dev-01', sshHost: 'gpu-dev-01', hostName: '10.24.0.18', user: 'dev', startDirectory: '/srv/ml-pipeline' },
+  { id: 'prod-staging', name: 'prod-staging', sshHost: 'prod-staging', hostName: 'staging.internal', user: 'ops', port: 2222, startDirectory: '/opt/app' },
+]
 
 function account(): Json {
   return {
@@ -56,7 +183,10 @@ const json = (body: unknown, status = 200) =>
 
 function route(method: string, url: URL, body: Json): Response {
   const p = url.pathname.replace(/^.*?\/api\//, '/api/')
-  if (p === '/api/info') return json({ workspace: WORK_DIR, home: '/home/demo', version: VERSION, local: true })
+  if (p === '/api/info') {
+    return json({ workspace: WORK_DIR, home: '/home/demo', temp_root: TEMP_ROOT, version: VERSION, local: true, workspace_tree: true })
+  }
+  if (p === '/api/ssh-hosts') return json({ supported: true, hosts: SSH_HOSTS })
   if (p === '/api/account' && method === 'GET') return json(account())
   if (p === '/api/account/oauth/use') {
     if (body.provider === 'openai' || body.provider === 'anthropic') provider = body.provider
@@ -68,35 +198,238 @@ function route(method: string, url: URL, body: Json): Response {
     return json({ uiName: 'EsonClaw', features: { autoCompact: true, gitInstructions: false, memoryExtraction: false, agentSummary: true, promptSuggestions: true }, daybreak: 'off', allow_local_network: false })
   }
   if (p === '/api/sidebar') {
-    const sessions = [...created, ...PAST].map(s => ({ ...s, label: 'title' }))
+    const sessions = SESSIONS.map(s => ({ ...s, label: 'title' }))
     const folders: Record<string, number> = {}
-    for (const s of sessions) folders[s.cwd] = (folders[s.cwd] ?? 0) + 1
+    for (const s of sessions) {
+      if (s.archived) continue
+      const key = s.sshHost ? `ssh:${s.sshHost}:${s.cwd || '~'}` : s.cwd
+      folders[key] = (folders[key] ?? 0) + 1
+    }
     return json({ sessions, folders, more: false })
+  }
+  const metaMatch = /^\/api\/sessions\/([^/]+)\/meta$/.exec(p)
+  if (metaMatch && method === 'PATCH') {
+    const id = decodeURIComponent(metaMatch[1]!)
+    const found = SESSIONS.find(s => s.id === id)
+    if (found) {
+      if (typeof body.title === 'string') found.title = body.title
+      if (typeof body.pinned === 'boolean') found.pinnedAt = body.pinned ? Date.now() : undefined
+      if (typeof body.unread === 'boolean') found.unread = body.unread
+      if (typeof body.archived === 'boolean') found.archived = body.archived
+      if (typeof body.project_id === 'string' || body.project_id === null) found.projectId = body.project_id ?? undefined
+    }
+    return json({ ok: true })
+  }
+  const sessMatch = /^\/api\/sessions\/([^/]+)$/.exec(p)
+  if (sessMatch && method === 'DELETE') {
+    const id = decodeURIComponent(sessMatch[1]!)
+    const idx = SESSIONS.findIndex(s => s.id === id)
+    if (idx >= 0) SESSIONS.splice(idx, 1)
+    return json({ ok: true })
   }
   if (p === '/api/sessions' && method === 'POST') {
     const id = uid('demo')
-    created.unshift({ id, title: zh ? '新會話' : 'New session', cwd: String(body.cwd || WORK_DIR), lastModified: Date.now() })
-    return json({ session_id: id, work_dir: String(body.cwd || WORK_DIR) })
+    const isTemp = body.temporary === true
+    const sshHost = typeof body.ssh_host === 'string' ? body.ssh_host : undefined
+    const cwd = isTemp ? `${TEMP_ROOT}/chat-${id.slice(-4)}` : String(body.cwd || (sshHost ? '~' : WORK_DIR))
+    SESSIONS.unshift({ id, title: zh ? '新对话' : 'New conversation', cwd, sshHost, lastModified: Date.now() })
+    return json({ session_id: id, work_dir: cwd, ...(sshHost ? { ssh_host: sshHost } : {}) })
   }
-  if (p === '/api/sessions') return json([])
+  if (p === '/api/sessions') return json([{ id: 'demo-past-1', attached: false, work_dir: WORK_DIR }])
   if (p === '/api/usage') {
     return json({ subscription_type: provider === 'anthropic' ? 'max' : 'pro', rate_limits: { five_hour: { utilization: 0.18 }, seven_day: { utilization: 0.41 } } })
   }
-  if (p === '/api/projects') return json([])
+  // Schedules CRUD
+  if (p === '/api/schedules' && method === 'GET') {
+    return json({
+      schedules: SCHEDULES,
+      targets: [
+        { cwd: WORK_DIR, projectName: 'API Gateway Refactor' },
+        { cwd: '/home/demo/projects/utils' },
+      ],
+    })
+  }
+  if (p === '/api/schedules' && method === 'POST') {
+    const cron = String(body.cron ?? '0 9 * * 1-5').trim()
+    const prompt = String(body.prompt ?? '').trim()
+    const cwd = String(body.cwd ?? WORK_DIR).trim() || WORK_DIR
+    const item: DemoSchedule = {
+      id: uid('sched'),
+      cron,
+      human: humanizeDemoCron(cron),
+      prompt,
+      recurring: body.recurring !== false,
+      createdAt: Date.now(),
+      cwd,
+      projectName: PROJECTS.find(pr => pr.cwd === cwd)?.name,
+      nextRunAt: Date.now() + 3600_000,
+      lastFiredAt: null,
+    }
+    SCHEDULES.unshift(item)
+    return json(item, 201)
+  }
+  const schedMatch = /^\/api\/schedules\/([^/]+)$/.exec(p)
+  if (schedMatch && method === 'PATCH') {
+    const id = decodeURIComponent(schedMatch[1]!)
+    const found = SCHEDULES.find(s => s.id === id)
+    if (!found) return json({ error: 'Schedule not found' }, 404)
+    if (typeof body.cron === 'string') {
+      found.cron = body.cron.trim()
+      found.human = humanizeDemoCron(found.cron)
+    }
+    if (typeof body.prompt === 'string') found.prompt = body.prompt.trim()
+    if (typeof body.recurring === 'boolean') found.recurring = body.recurring
+    return json(found)
+  }
+  if (schedMatch && method === 'DELETE') {
+    const id = decodeURIComponent(schedMatch[1]!)
+    const idx = SCHEDULES.findIndex(s => s.id === id)
+    if (idx >= 0) SCHEDULES.splice(idx, 1)
+    return new Response(null, { status: 204 })
+  }
+  // Projects (Coordinator mode)
+  if (p === '/api/projects' && method === 'GET') {
+    const includeArchived = url.searchParams.get('archived') === '1'
+    return json(includeArchived ? PROJECTS : PROJECTS.filter(pr => pr.archived_at === null))
+  }
+  if (p === '/api/projects' && method === 'POST') {
+    const id = uid('proj')
+    const createdProj: DemoProject = {
+      id,
+      name: String(body.name || 'New Project'),
+      cwd: String(body.cwd || WORK_DIR),
+      instructions: String(body.instructions || ''),
+      coordinator_session_id: `demo-coord-${id}`,
+      coordinator_model: null,
+      task_model: null,
+      task_effort: null,
+      permission_mode: 'default',
+      created_at: Date.now(),
+      archived_at: null,
+      running: false,
+      task_count: 0,
+      running_tasks: 0,
+      needs_you: 0,
+    }
+    PROJECTS.unshift(createdProj)
+    return json(createdProj, 201)
+  }
+  const projOpen = /^\/api\/projects\/([^/]+)\/open$/.exec(p)
+  if (projOpen && method === 'POST') {
+    const pr = PROJECTS.find(x => x.id === decodeURIComponent(projOpen[1]!))
+    return json({ session_id: pr?.coordinator_session_id ?? 'demo-coord-gateway', work_dir: pr?.cwd ?? WORK_DIR, fresh: false })
+  }
+  const projTasks = /^\/api\/projects\/([^/]+)\/tasks$/.exec(p)
+  if (projTasks && method === 'GET') {
+    return json([
+      {
+        id: 'task-1',
+        session_id: 'demo-coord-gateway',
+        agent_id: 'agent-upload-audit',
+        tool_use_id: 'tu-1',
+        title: zh ? '审查 Worker 流式上传处理' : 'Audit Worker chunked upload handler',
+        brief: 'Inspect src/web/webServer.ts upload stream and verify 411 handling',
+        subagent_type: 'general-purpose',
+        model: 'claude-sonnet-5-5',
+        effort: 'medium',
+        worktree: null,
+        state: 'review',
+        stop_reason: null,
+        error: null,
+        summary: zh ? '已核对 readBoundedUploadBody 与 sidecar Content-Length 剥离逻辑，全部单测通过。' : 'Verified readBoundedUploadBody and sidecar Content-Length stripping; all tests pass.',
+        tokens: 4200,
+        tool_uses: 6,
+        duration_ms: 18_400,
+        started_at: now - 900_000,
+        ended_at: now - 881_600,
+        last_tool: 'Read',
+      },
+      {
+        id: 'task-2',
+        session_id: 'demo-coord-gateway',
+        agent_id: 'agent-ssh-verify',
+        tool_use_id: 'tu-2',
+        title: zh ? '验证 Desktop SSH 隧道回退' : 'Verify Desktop SSH stdio tunnel fallback',
+        brief: 'Run interactive SSH e2e suite against real sshd',
+        subagent_type: 'general-purpose',
+        model: 'claude-sonnet-5-5',
+        effort: 'high',
+        worktree: null,
+        state: 'running',
+        stop_reason: null,
+        error: null,
+        summary: null,
+        tokens: 1850,
+        tool_uses: 3,
+        duration_ms: 9_200,
+        started_at: now - 10_000,
+        ended_at: null,
+        last_tool: 'Bash',
+      },
+    ])
+  }
+  const projItem = /^\/api\/projects\/([^/]+)$/.exec(p)
+  if (projItem && method === 'PATCH') {
+    const pr = PROJECTS.find(x => x.id === decodeURIComponent(projItem[1]!))
+    if (pr) {
+      if (typeof body.name === 'string') pr.name = body.name
+      if (typeof body.instructions === 'string') pr.instructions = body.instructions
+      if (typeof body.permission_mode === 'string') pr.permission_mode = body.permission_mode
+      if (body.archived === true) pr.archived_at = Date.now()
+      if (body.archived === false) pr.archived_at = null
+      return json(pr)
+    }
+  }
+  if (projItem && method === 'DELETE') {
+    const idx = PROJECTS.findIndex(x => x.id === decodeURIComponent(projItem[1]!))
+    if (idx >= 0) PROJECTS.splice(idx, 1)
+    return json({ ok: true })
+  }
   if (p === '/api/session-profiles') return json([])
   if (p === '/api/peers') return json({ peers: [{ name: 'docs-writer', ref: 'docs-writer', session_id: 'demo-peer-1', pid: 4242, kind: 'interactive', status: 'idle', address: 'uds:/tmp/claude-demo/docs-writer.sock' }] })
   if (p === '/api/prompt-history') return json({ prompts: [] })
   if (/^\/api\/(files\/[^/]+\/list|folder-files)$/.test(p)) {
     const q = (url.searchParams.get('q') ?? '').toLowerCase()
-    return json({ files: ['retrieval.py', 'index.py', 'run_tests.sh', 'README.md', 'tests/test_retrieval.py'].filter(f => f.includes(q)) })
+    return json({ files: ['src/web/webServer.ts', 'src/web/schedules.ts', 'web/src/components/Sidebar.tsx', 'web/src/styles.css', 'README.md'].filter(f => f.toLowerCase().includes(q)) })
+  }
+  if (/^\/api\/workspace-files/.test(p)) {
+    return json({
+      root: WORK_DIR,
+      entries: [
+        { name: 'src', path: `${WORK_DIR}/src`, kind: 'dir' },
+        { name: 'web', path: `${WORK_DIR}/web`, kind: 'dir' },
+        { name: 'README.md', path: `${WORK_DIR}/README.md`, kind: 'file', size: 12400 },
+        { name: 'CHANGELOG.md', path: `${WORK_DIR}/CHANGELOG.md`, kind: 'file', size: 66848 },
+      ],
+    })
   }
   const snippet = /^\/api\/history\/([^/]+)\/snippet$/.exec(p)
-  if (snippet) return json({ snippet: zh ? '改好了，測試全部通過。' : 'Done. All tests pass.' })
+  if (snippet) {
+    const id = decodeURIComponent(snippet[1]!)
+    const map: Record<string, string> = {
+      'demo-past-1': zh
+        ? '已支持无 Content-Length 的流式分块上传并补齐全部单测与 Electron E2E 验证。'
+        : 'Added chunked upload support without Content-Length and verified unit + Electron E2E suites.',
+      'demo-past-2': zh
+        ? '已修复 206 Partial Content 分段拖动回放，并支持对话内任意位置 @ 文件跳转。'
+        : 'Fixed HTTP 206 Partial Content video seeking and mid-line @file inline jump chips.',
+      'demo-ssh-1': zh
+        ? '已验证 ControlMaster -R Unix Socket 到 CLAUDE_CODE_SSH_STDIO_PROXY=1 的两级回退。'
+        : 'Verified two-tier fallback from ControlMaster -R Unix Socket to CLAUDE_CODE_SSH_STDIO_PROXY=1.',
+      'demo-cloud-1': zh
+        ? '已定位云端沙箱测试超时原因并清理临时构建产物。'
+        : 'Isolated cloud sandbox CI timeout and cleaned stale build artifacts.',
+    }
+    return json({ snippet: map[id] ?? (zh ? '点击继续查看完整对话记录与工作区上下文。' : 'Open to inspect the full conversation transcript and workspace context.') })
+  }
   const history = /^\/api\/history\/([^/]+)\/messages$/.exec(p)
   if (history) {
-    const past = PAST.find(s => s.id === decodeURIComponent(history[1]!))
-    const messages = past ? pastTranscript(past.title) : []
-    return json({ messages, start: 0, total: messages.length, cwd: past?.cwd ?? WORK_DIR, title: past?.title })
+    const id = decodeURIComponent(history[1]!)
+    const past = SESSIONS.find(s => s.id === id)
+    const proj = PROJECTS.find(pr => pr.coordinator_session_id === id)
+    const title = past?.title ?? proj?.name ?? (zh ? '演示会话' : 'Demo session')
+    const messages = pastTranscript(title)
+    return json({ messages, start: 0, total: messages.length, cwd: past?.cwd ?? proj?.cwd ?? WORK_DIR, sshHost: past?.sshHost, title })
   }
   if (p.startsWith('/api/history/')) return json({ messages: [] })
   if (p.startsWith('/api/ext/')) return json(extAnswer(p.slice('/api/ext/'.length)))
@@ -110,12 +443,42 @@ function extAnswer(path: string): unknown {
     return [
       { name: 'release-notes', display: 'release-notes', group: 'project', where: '.claude/skills', description: 'Draft release notes from merged PRs', on: true, toggleable: true },
       { name: 'dataviz', display: 'dataviz', group: 'builtin', where: 'built-in', description: 'Charts that read well in light and dark', on: true, toggleable: true },
+      { name: 'security-review', display: 'security-review', group: 'plugin', where: 'plugin:security', description: 'Audit diffs for injection, auth, and path traversal risks', on: true, toggleable: true },
     ]
   if (path.startsWith('skills/')) return { content: '# release-notes\n\nDraft release notes from merged PRs.' }
-  if (path === 'memory') return { files: [], autoMemory: false, sqlite: false }
+  if (path === 'memory')
+    return {
+      files: [
+        { id: 'mem-1', kind: 'project', title: 'CLAUDE.md', where: `${WORK_DIR}/CLAUDE.md`, modified: now - 7200_000, body: '# Project Conventions\n\n- Run `bun test` and `tsc --noEmit` before opening a PR.\n- Keep Web bundle under 6.00 MiB.\n' },
+        { id: 'mem-2', kind: 'user', title: 'workbench-preferences.md', where: '/home/demo/.claude/memory/workbench-preferences.md', modified: now - 3600_000, body: '# UI Preferences\n\n- Prefer Clay floating sheets with collapsible Projects rail.\n- Separate Coordinator projects (grid icon) from folder/SSH/cloud chats.\n' },
+      ],
+      autoMemory: true,
+      sqlite: true,
+    }
   if (path.startsWith('memory/search')) return { memory: [], sessions: [] }
-  if (path === 'hooks') return { disabled: false, hooks: [] }
-  if (path === 'plugins') return { installed: [], discover: [], marketplaces: [] }
+  if (path === 'hooks')
+    return {
+      disabled: false,
+      hooks: [
+        { event: 'PreToolUse', matcher: 'Bash', command: 'scripts/guard-rm.sh', source: 'project', label: '.claude/settings.json' },
+        { event: 'PostToolUse', matcher: 'Edit|Write', command: 'bunx biome check --write', source: 'project', label: '.claude/settings.json' },
+      ],
+    }
+  if (path === 'plugins')
+    return {
+      installed: [],
+      builtin: [
+        { id: 'cc-plugin-plugin-authoring@builtin', name: 'cc-plugin-plugin-authoring', description: 'Plugin authoring helpers and typed function hook reference', on: true, parts: { skills: 2 }, configurable: false },
+        { id: 'cc-plugin-agents-md@builtin', name: 'cc-plugin-agents-md', description: 'Loads AGENTS.md beside CLAUDE.md as project instructions', on: true, parts: { mods: 1 }, configurable: true },
+      ],
+      discover: [
+        { id: 'github-ops@Esonhugh-Marketplace', name: 'github-ops', marketplace: 'Esonhugh-Marketplace', description: 'PR triage, release automation, and CI log inspector', installed: false, channel: false },
+      ],
+      marketplaces: [{ name: 'Esonhugh-Marketplace', url: 'https://github.com/Esonhugh/claude-plugins', official: true }],
+      errors: [],
+      notes: [],
+      localSources: true,
+    }
   if (path === 'channels')
     return [
       { name: 'telegram', displayName: 'Telegram', plugin: 'telegram@claude-plugins-official', server: 'plugin:telegram:telegram', pluginEnabled: true, def: true },
@@ -127,7 +490,7 @@ function extAnswer(path: string): unknown {
       { id: 'token-meter', plugin: 'token-meter', on: true, description: 'Context and cost in the status line', file: 'mods/token-meter.ts', editable: true, events: ['Stop'], surfaces: ['status'] },
     ]
   if (path === 'stats')
-    return { days: [], tokens: [], streaks: { current: 0, longest: 0 }, longestSessionMs: 0, hours: Array(24).fill(0), totalSessions: 0, codex: null }
+    return { days: [], tokens: [], streaks: { current: 5, longest: 14 }, longestSessionMs: 42 * 60_000, hours: Array(24).fill(0), totalSessions: 28, codex: null }
   return {}
 }
 
@@ -136,7 +499,23 @@ function pastTranscript(title: string): unknown[] {
   const a = uid('a')
   return [
     { type: 'user', uuid: u, isReplay: true, timestamp: new Date(now - 3600_000).toISOString(), message: { role: 'user', content: title } },
-    { type: 'assistant', uuid: uid('p'), message: { id: a, role: 'assistant', model: MODELS[provider].model, content: [{ type: 'text', text: zh ? '已完成，這是一段示範紀錄。開一個新會話試試看實際的互動。' : 'Done. This is a sample transcript; start a new session to try the interactive flow.' }] } },
+    {
+      type: 'assistant',
+      uuid: uid('p'),
+      message: {
+        id: a,
+        role: 'assistant',
+        model: MODELS[provider].model,
+        content: [
+          {
+            type: 'text',
+            text: zh
+              ? '已检查 `src/web/webServer.ts` 与 `web/src/components/Sidebar.tsx`，并确认所有单测与 Electron Desktop 交互式 E2E 通过。\n\n你可以在左侧切换 **定时任务（Schedule）**、**自定义（Customization）** 或 **Coordinator 项目**，也可以直接输入新消息体验实时流式对话。'
+              : 'Reviewed `src/web/webServer.ts` and `web/src/components/Sidebar.tsx`; all unit tests and Electron Desktop interactive E2E checks pass.\n\nTry switching to **Schedule**, **Customization**, or a **Coordinator Project** in the sidebar, or type any prompt below to run an interactive streaming turn.',
+          },
+        ],
+      },
+    },
   ]
 }
 
@@ -451,7 +830,7 @@ class DemoSocket extends EventTarget {
       usage: { input_tokens: 1200, output_tokens: 640, cache_read_input_tokens: 15800 * this.turns, cache_creation_input_tokens: 2100 },
       result: '',
     })
-    const s = created.find(c => c.id === this.sessionId)
+    const s = SESSIONS.find(c => c.id === this.sessionId)
     if (s) {
       if (this.turns === 1) s.title = title
       s.lastModified = Date.now()

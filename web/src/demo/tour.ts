@@ -26,13 +26,13 @@ const START: Step[] = [
   },
   {
     find: () => $('nav.snav'),
-    en: ['Extensions', 'MCP servers, skills, plugins, memory and hooks, each with its own manager. Mods and channels live under Plugins.'],
-    zh: ['擴充', 'MCP、skills、外掛、記憶、hooks 各有管理頁。Mods 與頻道在外掛裡。'],
+    en: ['Workbench navigation', 'Switch between New Conversation, the full-canvas Schedule console (cron tasks), and the 7-tab Customization workspace (Plugins, MCP, Skills, Hooks, Mods, Channels, Memory).'],
+    zh: ['工作台导航', '一键切换新对话、全画布定时任务（Schedule）控制台，以及 7 分栏自定义工作区（Plugins / MCP / Skills / Hooks / Mods / Channels / 记忆）。'],
   },
   {
-    find: () => byText('aside.sidebar *', /^▾?\s*(Recent folders|最近目錄)/)?.parentElement,
-    en: ['Sessions by folder', 'Past sessions grouped by project folder, searchable. Open one to read its transcript or continue it.'],
-    zh: ['按目錄分組的會話', '過去的會話依專案目錄分組，可搜尋；點開可以看紀錄或接著做。'],
+    find: () => $('[data-section="pj"]'),
+    en: ['Projects & locations', 'Collapsible Projects separates Coordinator projects (four-squares icon) from ordinary conversations grouped by Local Folder, SSH Host, or Cloud environment. Right-click any row for actions.'],
+    zh: ['项目与位置分组', '可折叠的“项目”区将 Coordinator 项目（四方块图标）与按本地目录 / SSH 主机 / 云端位置分组的普通对话清晰分离；任意条目支持右键菜单。'],
   },
   {
     find: () => $('button.acct'),
