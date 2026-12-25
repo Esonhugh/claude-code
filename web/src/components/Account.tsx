@@ -354,11 +354,17 @@ export function AccountCard({
           )}
         </div>
       )}
-      {api.flash && (
-        <div className="flash" role="status">
-          {api.flash}
-        </div>
-      )}
+      {api.flash &&
+        (() => {
+          const flashEl = (
+            <div className="flash" role="status">
+              {api.flash}
+            </div>
+          )
+          return typeof document !== 'undefined' && document.body?.nodeType === 1
+            ? createPortal(flashEl, document.body)
+            : flashEl
+        })()}
     </div>
   )
 }

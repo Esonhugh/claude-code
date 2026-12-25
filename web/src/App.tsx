@@ -1940,6 +1940,12 @@ export function App() {
         setDrafts(d => ({ ...d, '': prompt }))
         setStartError(connectErr)
       }
+      if (createdId && stateRef.current.chats[createdId]) {
+        if (stateRef.current.chats[createdId]?.mode === 'connecting') {
+          dispatch({ type: 'mode', id: createdId, mode: 'readonly' })
+        }
+        dispatch({ type: 'chat', id: createdId, action: { type: 'error', text: connectErr } })
+      }
       if (createdId && !stateRef.current.chats[createdId]) void deleteTranscript(createdId).catch(() => {})
     }
   }

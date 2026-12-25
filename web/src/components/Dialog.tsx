@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { T } from './ui'
 
 /** The prototype's `.dialog`: centered card, title, close button, scrolling body. */
@@ -57,7 +58,7 @@ export function Dialog({
       target?.focus()
     }
   }, [])
-  return (
+  const modal = (
     <div
       className="dialog"
       role="dialog"
@@ -78,4 +79,5 @@ export function Dialog({
       </div>
     </div>
   )
+  return typeof document !== 'undefined' && document.body?.nodeType === 1 ? createPortal(modal, document.body) : modal
 }

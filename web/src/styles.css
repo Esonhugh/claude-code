@@ -359,7 +359,7 @@ h1, h2, h3 { text-wrap: balance; margin: 0 }
 .acctwrap { position: relative }
 .foot .acct, .acct { width: 100%; display: flex; gap: 8px; align-items: center; padding: 5px 8px; font-size: 12.5px; text-align: left; color: var(--fg) }
 .acct .avatar.none { background: var(--idle) }
-.pop.acctmenu { position: absolute; bottom: calc(100% + 6px); left: 0; right: 0; min-width: 196px; z-index: 30; padding: 6px; display: flex; flex-direction: column; gap: 1px; font-size: 13px; overflow: visible; max-height: none }
+.pop.acctmenu { position: absolute; bottom: calc(100% + 6px); left: 0; right: 0; min-width: min(196px, 100%); z-index: 30; padding: 6px; display: flex; flex-direction: column; gap: 1px; font-size: 13px; overflow: visible; max-height: none }
 .acctmenu[hidden], .authmenu[hidden] { display: none }
 .acctmenu .ah { display: flex; gap: 10px; align-items: center; padding: 6px 8px 8px; border-bottom: 1px solid var(--line); margin-bottom: 4px; min-width: 0 } .acctmenu .ah > div { min-width: 0 } .acctmenu .ah b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600 } .acctmenu .ah small { display: block; color: var(--muted); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .acctmenu .ah .avatar { width: 28px; height: 28px; font-size: 12.5px; flex: none; background: var(--accent); color: var(--on-accent) } .acctmenu .ah .avatar.none { background: var(--idle) }
@@ -2482,7 +2482,7 @@ body.art:not(.proj) .app.wb-floating .meta .chip.mono {
 .app.wb-floating .main > .composer,
 .app.wb-floating .pv-chat > .composer {
   position: relative;
-  z-index: 4;
+  z-index: 6;
   margin-top: -16px;
   padding: 16px 20px 16px;
   background: linear-gradient(
@@ -2491,6 +2491,14 @@ body.art:not(.proj) .app.wb-floating .meta .chip.mono {
     color-mix(in srgb, var(--sheet) 84%, transparent) 88%,
     transparent 100%
   );
+}
+body.art:not(.proj) .app.wb-floating > .main .composer .footmenu,
+body.art:not(.proj) .app.wb-floating > .main .composer .goalmenu {
+  max-width: calc(var(--chat-w, clamp(340px, 30vw, 460px)) - 40px);
+}
+.app.wb-floating > .projview > .pv-chat .composer .footmenu,
+.app.wb-floating > .projview > .pv-chat .composer .goalmenu {
+  max-width: calc(var(--pvl, clamp(360px, 56%, 740px)) - 40px);
 }
 .app.wb-floating .cbox {
   border-color: var(--hairline-strong);

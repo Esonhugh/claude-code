@@ -880,8 +880,6 @@
   "navSchedule": "Schedule",
   "navCustomization": "Customization",
   "navProjects": "Projects",
-  "navCoordinatorProjects": "Coordinator",
-  "navWorkspaces": "Folders & Hosts",
   "navRecentConversations": "Recent Conversation",
   "collapseSidebar": "Collapse sidebar",
   "expandSidebar": "Expand sidebar",
@@ -916,7 +914,6 @@
   "schedPresetWeekly": "Mondays 9:00",
   "schedSaved": "Schedule saved",
   "schedDeleted": "Schedule deleted",
-  "schedDeleteConfirm": "Delete this scheduled task?",
   "newChatInFolder": "New conversation",
   "newCoordinatorInFolder": "New Coordinator project"
 }

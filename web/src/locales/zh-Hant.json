@@ -880,8 +880,6 @@
   "navSchedule": "定時任務",
   "navCustomization": "自訂",
   "navProjects": "專案",
-  "navCoordinatorProjects": "Coordinator 專案",
-  "navWorkspaces": "目錄與主機",
   "navRecentConversations": "最近對話",
   "collapseSidebar": "收合側邊欄",
   "expandSidebar": "展開側邊欄",
@@ -916,7 +914,6 @@
   "schedPresetWeekly": "每週一 09:00",
   "schedSaved": "定時任務已儲存",
   "schedDeleted": "定時任務已刪除",
-  "schedDeleteConfirm": "確認刪除該定時任務？",
   "newChatInFolder": "新建對話",
   "newCoordinatorInFolder": "新建專項（Coordinator）"
 }

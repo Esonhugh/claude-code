@@ -247,6 +247,24 @@ function route(method: string, url: URL, body: Json): Response {
     return new Response(null, { status: 204 })
   }
   if (p === '/api/sessions' && method === 'POST') {
+    if (typeof body.resume === 'string' && body.resume.trim()) {
+      const resumeId = body.resume.trim()
+      const existing = SESSIONS.find(s => s.id === resumeId)
+      const owner = PROJECTS.find(pr => pr.coordinator_session_id === resumeId)
+      if (existing) {
+        RUNNING_SESSIONS.add(resumeId)
+        existing.lastModified = Date.now()
+        return json({
+          session_id: resumeId,
+          work_dir: existing.cwd,
+          ...(existing.sshHost ? { ssh_host: existing.sshHost } : {}),
+        })
+      }
+      if (owner) {
+        owner.running = true
+        return json({ session_id: resumeId, work_dir: owner.cwd })
+      }
+    }
     const id = uid('demo')
     const isTemp = body.temporary === true
     const sshHost = typeof body.ssh_host === 'string' ? body.ssh_host : undefined

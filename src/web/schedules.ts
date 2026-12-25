@@ -102,25 +102,46 @@ export async function listSchedules(
     })
 }
 
+const dirWriteQueues = new Map<string, Promise<void>>()
+
+async function withDirLock<T>(cwd: string, fn: () => Promise<T>): Promise<T> {
+  const prev = dirWriteQueues.get(cwd) ?? Promise.resolve()
+  let release!: () => void
+  const gate = new Promise<void>(resolve => {
+    release = resolve
+  })
+  const queued = prev.then(() => gate)
+  dirWriteQueues.set(cwd, queued)
+  await prev
+  try {
+    return await fn()
+  } finally {
+    release()
+    if (dirWriteQueues.get(cwd) === queued) dirWriteQueues.delete(cwd)
+  }
+}
+
 export async function createSchedule(
   target: ScheduleTarget,
   input: { cron: string; prompt: string; recurring?: boolean },
   now = Date.now(),
 ): Promise<ScheduleItem> {
   const { cron, prompt } = validateCronAndPrompt(input.cron, input.prompt)
-  const existing = await readCronTasks(target.cwd)
-  if (existing.length >= MAX_SCHEDULES_PER_DIR) {
-    throw new ScheduleError(400, `Schedule limit reached (${MAX_SCHEDULES_PER_DIR} per folder)`)
-  }
-  const task: CronTask = {
-    id: randomUUID().slice(0, 8),
-    cron,
-    prompt,
-    createdAt: now,
-    ...(input.recurring !== false ? { recurring: true } : {}),
-  }
-  await writeCronTasks([...existing, task], target.cwd)
-  return enrichTask(task, target, now)
+  return withDirLock(target.cwd, async () => {
+    const existing = await readCronTasks(target.cwd)
+    if (existing.length >= MAX_SCHEDULES_PER_DIR) {
+      throw new ScheduleError(400, `Schedule limit reached (${MAX_SCHEDULES_PER_DIR} per folder)`)
+    }
+    const task: CronTask = {
+      id: randomUUID().slice(0, 8),
+      cron,
+      prompt,
+      createdAt: now,
+      ...(input.recurring !== false ? { recurring: true } : {}),
+    }
+    await writeCronTasks([...existing, task], target.cwd)
+    return enrichTask(task, target, now)
+  })
 }
 
 export async function updateSchedule(
@@ -129,40 +150,44 @@ export async function updateSchedule(
   patch: { cron?: string; prompt?: string; recurring?: boolean },
   now = Date.now(),
 ): Promise<ScheduleItem> {
-  const existing = await readCronTasks(target.cwd)
-  const idx = existing.findIndex(t => t.id === id)
-  if (idx === -1) {
-    throw new ScheduleError(404, 'Schedule not found')
-  }
-  const current = existing[idx]!
-  if (current.permanent) {
-    throw new ScheduleError(403, 'Built-in permanent schedules cannot be modified')
-  }
-  const nextCron = patch.cron !== undefined ? patch.cron : current.cron
-  const nextPrompt = patch.prompt !== undefined ? patch.prompt : current.prompt
-  const validated = validateCronAndPrompt(nextCron, nextPrompt)
-  const nextRecurring = patch.recurring !== undefined ? patch.recurring : Boolean(current.recurring)
-  const updated: CronTask = {
-    ...current,
-    cron: validated.cron,
-    prompt: validated.prompt,
-  }
-  if (nextRecurring) updated.recurring = true
-  else delete updated.recurring
-  const nextList = [...existing]
-  nextList[idx] = updated
-  await writeCronTasks(nextList, target.cwd)
-  return enrichTask(updated, target, now)
+  return withDirLock(target.cwd, async () => {
+    const existing = await readCronTasks(target.cwd)
+    const idx = existing.findIndex(t => t.id === id)
+    if (idx === -1) {
+      throw new ScheduleError(404, 'Schedule not found')
+    }
+    const current = existing[idx]!
+    if (current.permanent) {
+      throw new ScheduleError(403, 'Built-in permanent schedules cannot be modified')
+    }
+    const nextCron = patch.cron !== undefined ? patch.cron : current.cron
+    const nextPrompt = patch.prompt !== undefined ? patch.prompt : current.prompt
+    const validated = validateCronAndPrompt(nextCron, nextPrompt)
+    const nextRecurring = patch.recurring !== undefined ? patch.recurring : Boolean(current.recurring)
+    const updated: CronTask = {
+      ...current,
+      cron: validated.cron,
+      prompt: validated.prompt,
+    }
+    if (nextRecurring) updated.recurring = true
+    else delete updated.recurring
+    const nextList = [...existing]
+    nextList[idx] = updated
+    await writeCronTasks(nextList, target.cwd)
+    return enrichTask(updated, target, now)
+  })
 }
 
 export async function deleteSchedule(cwd: string, id: string): Promise<void> {
-  const existing = await readCronTasks(cwd)
-  const match = existing.find(t => t.id === id)
-  if (!match) {
-    throw new ScheduleError(404, 'Schedule not found')
-  }
-  if (match.permanent) {
-    throw new ScheduleError(403, 'Built-in permanent schedules cannot be deleted')
-  }
-  await removeCronTasks([id], cwd)
+  return withDirLock(cwd, async () => {
+    const existing = await readCronTasks(cwd)
+    const match = existing.find(t => t.id === id)
+    if (!match) {
+      throw new ScheduleError(404, 'Schedule not found')
+    }
+    if (match.permanent) {
+      throw new ScheduleError(403, 'Built-in permanent schedules cannot be deleted')
+    }
+    await removeCronTasks([id], cwd)
+  })
 }

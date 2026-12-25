@@ -2008,6 +2008,7 @@ export function startWebServer(
     }
     for (const p of projects().list(false)) {
       const cwd = realOr(p.cwd)
+      if (!treeRootTrusted(cwd)) continue
       push({ cwd, label: p.name, projectId: p.id, projectName: p.name })
     }
     const ws = realOr(config.workspace)
@@ -2039,7 +2040,7 @@ export function startWebServer(
         if (req.method === 'GET') {
           const targets = scheduleTargets()
           const schedules = await listSchedules(targets)
-          return Response.json({ schedules, targets })
+          return Response.json({ schedules, targets }, { headers: { 'cache-control': 'no-store' } })
         }
         if (req.method !== 'POST') return errorResponse(405, 'Method not allowed')
         const parsed = createScheduleBodySchema().safeParse(await readJson(req))

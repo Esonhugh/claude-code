@@ -880,8 +880,6 @@
   "navSchedule": "定时任务",
   "navCustomization": "自定义",
   "navProjects": "项目",
-  "navCoordinatorProjects": "Coordinator 项目",
-  "navWorkspaces": "目录与主机",
   "navRecentConversations": "最近对话",
   "collapseSidebar": "收起侧边栏",
   "expandSidebar": "展开侧边栏",
@@ -916,7 +914,6 @@
   "schedPresetWeekly": "每周一 09:00",
   "schedSaved": "定时任务已保存",
   "schedDeleted": "定时任务已删除",
-  "schedDeleteConfirm": "确认删除该定时任务？",
   "newChatInFolder": "新建对话",
   "newCoordinatorInFolder": "新建专项（Coordinator）"
 }
