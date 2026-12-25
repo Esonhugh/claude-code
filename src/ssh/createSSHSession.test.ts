@@ -8,9 +8,11 @@ import { dirname, join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { describe, it } from 'bun:test'
 import {
+  buildDirectUnixForwardProbeArgs,
   buildRemoteLaunchCommand,
   createLocalSSHSession,
   createSSHSession,
+  remoteBinaryTarget,
   resolveSSHConnection,
   SSHSessionError,
 } from './createSSHSession.js'
@@ -1543,7 +1545,7 @@ describe('fork remote binary', () => {
     assert.match(source, /const chunkChecksum = createHash\('sha256'\)/)
     assert.match(source, /proc\.stdin!\.end\(buffer\)/)
     assert.match(source, /sha256sum "\$chunk"/)
-    assert.match(source, /cat "\$chunk" >>/)
+    assert.match(source, /dd if="\$chunk" of=\$\{quote\(\[temporary\]\)\} bs=1048576 seek=\$\{seekMiB\} conv=notrunc/)
     assert.match(source, /sha256sum \$\{quote\(\[temporary\]\)\}/)
     assert.match(source, /test "\$actual" = "\$expected"/)
     assert.match(
@@ -1586,5 +1588,38 @@ describe('fork remote binary', () => {
     assert.match(cmd, /CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING\\?=1/)
     assert.doesNotMatch(cmd, /must-not-override-proxy/)
     assert.doesNotMatch(cmd, /bad-key/)
+  })
+
+  it('selects musl targets for Alpine/musl remote hosts and isolates direct -R probes from ControlMaster', () => {
+    assert.equal(
+      remoteBinaryTarget({ platform: 'linux-x64', libc: 'musl', home: '/root', cwd: '/app' }),
+      'linux-x64-musl',
+    )
+    assert.equal(
+      remoteBinaryTarget({ platform: 'linux-arm64', libc: 'musl', home: '/root', cwd: '/app' }),
+      'linux-arm64-musl',
+    )
+    assert.equal(
+      remoteBinaryTarget({ platform: 'linux-x64', libc: 'glibc', home: '/root', cwd: '/app' }),
+      'linux-x64-baseline',
+    )
+
+    const probeArgs = buildDirectUnixForwardProbeArgs(
+      {
+        host: 'devbox',
+        sshArgs: ['-p', '2222'],
+        startDirectory: undefined,
+        controlPath: '/tmp/cc-ssh/s',
+      },
+      '/tmp/claude-ssh-123/api.sock',
+      '/tmp/local-proxy/s',
+    )
+    assert.equal(probeArgs[0], '-o')
+    assert.equal(probeArgs[1], 'ControlMaster=no')
+    assert.equal(probeArgs[2], '-o')
+    assert.equal(probeArgs[3], 'ControlPath=none')
+    assert.equal(probeArgs.some(a => a.startsWith('ControlPersist=')), false)
+    assert.equal(probeArgs.includes('/tmp/claude-ssh-123/probe.sock:/tmp/local-proxy/s'), true)
+    assert.match(probeArgs.at(-1) ?? '', /rm -f -- .*probe\.sock/)
   })
 })

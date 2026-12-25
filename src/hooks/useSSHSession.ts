@@ -59,6 +59,7 @@ import type { RemoteMessageContent } from '../utils/teleport/api.js'
 type UseSSHSessionResult = {
   isRemoteMode: boolean
   isReady: boolean
+  waitForReady: (signal?: AbortSignal) => Promise<boolean>
   remoteSessionId: string | null
   remoteFileSuggestionProvider?: RemoteFileSuggestionProvider
   managedSSHRemotePermissions?: ManagedSSHRemotePermissions
@@ -118,6 +119,7 @@ export function useSSHSession({
   const hasReceivedInitRef = useRef(false)
   const isConnectedRef = useRef(false)
   const isReadyRef = useRef(false)
+  const readyWaitersRef = useRef(new Set<(ready: boolean) => void>())
   const messageUuidCacheRef = useRef(new BoundedMessageUuidSet())
   const clearResumeHintRef = useRef<(() => void) | null>(null)
   const permissionModeRevisionRef = useRef(0)
@@ -126,6 +128,13 @@ export function useSSHSession({
   const [permissionModeRevision, setPermissionModeRevision] = useState(0)
   const [isReady, setIsReady] = useState(false)
   const [remoteSessionId, setRemoteSessionId] = useState<string | null>(null)
+
+  const resolveReadyWaiters = useCallback((ready: boolean) => {
+    if (readyWaitersRef.current.size === 0) return
+    const waiters = [...readyWaitersRef.current]
+    readyWaitersRef.current.clear()
+    for (const resolve of waiters) resolve(ready)
+  }, [])
 
   const toolsRef = useRef(tools)
   useEffect(() => {
@@ -171,6 +180,7 @@ export function useSSHSession({
   useEffect(() => {
     if (!session) {
       isReadyRef.current = false
+      resolveReadyWaiters(false)
       setIsReady(false)
       setRemoteSessionId(null)
       return
@@ -228,7 +238,7 @@ export function useSSHSession({
         })
 
         const target = session.target
-        if (target && session.remoteCwd) {
+        if (target && session.remoteCwd && !session.noSessionPersistence) {
           try {
             clearResumeHintRef.current?.()
             clearResumeHintRef.current = registerSSHResumeHintContext({
@@ -245,6 +255,7 @@ export function useSSHSession({
         }
 
         isReadyRef.current = true
+        resolveReadyWaiters(true)
         setRemoteSessionId(bootstrap.sessionId)
         setIsReady(true)
       },
@@ -399,6 +410,7 @@ export function useSSHSession({
             manager.respondToPermissionRequest(requestId, {
               behavior: 'deny',
               message: 'User aborted',
+              interrupt: true,
             })
             permissionToolUseIdsRef.current.delete(request.tool_use_id)
             setToolUseConfirmQueue(q =>
@@ -428,6 +440,7 @@ export function useSSHSession({
             setToolUseConfirmQueue(q =>
               q.filter(i => i.toolUseID !== request.tool_use_id),
             )
+            setIsLoading(true)
           },
           async recheckPermission() {},
         }
@@ -454,7 +467,7 @@ export function useSSHSession({
         logForDebugging('[useSSHSession] connected')
         isConnectedRef.current = true
       },
-      onDisconnected: () => {
+      onDisconnected: reason => {
         if (!active) return
         logForDebugging('[useSSHSession] ssh process exited (giving up)')
         const stderr = session.getStderrTail().trim()
@@ -462,15 +475,18 @@ export function useSSHSession({
         const exitCode = session.proc.exitCode
         isConnectedRef.current = false
         isReadyRef.current = false
+        resolveReadyWaiters(false)
         setIsReady(false)
         setIsLoading(false)
         setRemoteSessionId(null)
         clearPermissionRequests()
         clearRemoteRuntimeState()
 
-        let msg = connected
-          ? 'Remote session ended.'
-          : 'SSH session failed before connecting.'
+        let msg = reason
+          ? `SSH session disconnected: ${reason}`
+          : connected
+            ? 'Remote session ended.'
+            : 'SSH session failed before connecting.'
         // Surface remote stderr if it looks like an error (pre-connect always,
         // post-connect only on nonzero exit — normal --verbose noise otherwise).
         if (stderr && (!connected || exitCode !== 0)) {
@@ -496,6 +512,7 @@ export function useSSHSession({
       clearRemoteRuntimeState()
       managerRef.current = null
       isReadyRef.current = false
+      resolveReadyWaiters(false)
       if (!isShuttingDown()) {
         clearResumeHintRef.current?.()
         clearResumeHintRef.current = null
@@ -514,8 +531,32 @@ export function useSSHSession({
     clearToolRuntimeState,
     clearPermissionRequests,
     clearRemoteRuntimeState,
+    resolveReadyWaiters,
     updateRemoteTasks,
   ])
+
+  const waitForReady = useCallback(
+    (signal?: AbortSignal): Promise<boolean> => {
+      if (!session || !managerRef.current) return Promise.resolve(false)
+      if (isReadyRef.current) return Promise.resolve(true)
+      if (signal?.aborted) return Promise.resolve(false)
+      return new Promise(resolve => {
+        let settled = false
+        const done = (ready: boolean) => {
+          if (settled) return
+          settled = true
+          readyWaitersRef.current.delete(done)
+          signal?.removeEventListener('abort', onAbort)
+          resolve(ready)
+        }
+        const onAbort = () => done(false)
+        readyWaitersRef.current.add(done)
+        signal?.addEventListener('abort', onAbort, { once: true })
+        if (isReadyRef.current) done(true)
+      })
+    },
+    [session],
+  )
 
   const sendMessage = useCallback(
     async (
@@ -569,6 +610,7 @@ export function useSSHSession({
     managerRef.current = null
     isConnectedRef.current = false
     isReadyRef.current = false
+    resolveReadyWaiters(false)
     setIsReady(false)
     setIsLoading(false)
     setRemoteSessionId(null)
@@ -577,6 +619,7 @@ export function useSSHSession({
   }, [
     clearPermissionRequests,
     clearRemoteRuntimeState,
+    resolveReadyWaiters,
     session,
     setIsLoading,
   ])
@@ -650,6 +693,7 @@ export function useSSHSession({
     () => ({
       isRemoteMode,
       isReady,
+      waitForReady,
       remoteSessionId,
       remoteFileSuggestionProvider,
       managedSSHRemotePermissions,
@@ -666,6 +710,7 @@ export function useSSHSession({
     [
       isRemoteMode,
       isReady,
+      waitForReady,
       remoteSessionId,
       remoteFileSuggestionProvider,
       managedSSHRemotePermissions,

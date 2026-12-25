@@ -105,11 +105,62 @@ function capabilityDigest(value: string): Buffer {
   return createHash('sha256').update(value).digest()
 }
 
+let capturedSSHRemoteToken: string | undefined
+let capturedSSHPermissionBootstrap: string | undefined
+
+/**
+ * Captures managed SSH runtime secrets into module-private memory and deletes
+ * them from `process.env` so child Bash/MCP/hook/LSP subprocesses cannot read them.
+ */
+export function captureManagedSSHRuntimeEnv(
+  environment: NodeJS.ProcessEnv = process.env,
+): void {
+  if (
+    environment.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST !== '1' ||
+    environment.CLAUDE_CODE_SSH_REMOTE !== '1'
+  ) {
+    return
+  }
+  if (environment.CLAUDE_CODE_SSH_REMOTE_TOKEN) {
+    capturedSSHRemoteToken = environment.CLAUDE_CODE_SSH_REMOTE_TOKEN
+    delete environment.CLAUDE_CODE_SSH_REMOTE_TOKEN
+  }
+  if (environment.CLAUDE_CODE_SSH_PERMISSION_BOOTSTRAP !== undefined) {
+    capturedSSHPermissionBootstrap = environment.CLAUDE_CODE_SSH_PERMISSION_BOOTSTRAP
+    delete environment.CLAUDE_CODE_SSH_PERMISSION_BOOTSTRAP
+  }
+}
+
+export function getManagedSSHRemoteToken(
+  environment: SSHEnvironment = process.env,
+): string | undefined {
+  if (environment.CLAUDE_CODE_SSH_REMOTE_TOKEN) {
+    return environment.CLAUDE_CODE_SSH_REMOTE_TOKEN
+  }
+  return environment === process.env ? capturedSSHRemoteToken : undefined
+}
+
+export function consumeManagedSSHPermissionBootstrap(
+  environment: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  if (environment.CLAUDE_CODE_SSH_PERMISSION_BOOTSTRAP !== undefined) {
+    const value = environment.CLAUDE_CODE_SSH_PERMISSION_BOOTSTRAP
+    delete environment.CLAUDE_CODE_SSH_PERMISSION_BOOTSTRAP
+    return value
+  }
+  if (environment === process.env) {
+    const value = capturedSSHPermissionBootstrap
+    capturedSSHPermissionBootstrap = undefined
+    return value
+  }
+  return undefined
+}
+
 export function assertManagedSSHCapability(
   requestToken: string,
   environment: SSHEnvironment = process.env,
 ): void {
-  const expected = environment.CLAUDE_CODE_SSH_REMOTE_TOKEN
+  const expected = getManagedSSHRemoteToken(environment)
   const validContext =
     environment.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST === '1' &&
     environment.CLAUDE_CODE_SSH_REMOTE === '1' &&

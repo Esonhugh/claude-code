@@ -1724,7 +1724,7 @@ export function Preview({
                   </button>
                 </>
               )}
-              {!(isDesktop && onOpenLocal) && (
+              {!isDesktop && (
                 <a className="btn" href={fileUrl(sessionId, path)} target="_blank" rel="noopener">
                   {t('openNewTab')}
                 </a>

@@ -65,6 +65,8 @@ export type ChannelHold = { sessionId: string; channel: string; since: number }
 export type SessionObserver = {
   /** A line from the child's stdout (`child`) or written to its stdin by the client (`client`). Returning `true` for `child` consumes the line so it is not relayed to clients. */
   line?: (sessionId: string, line: string, from: 'child' | 'client') => boolean | void
+  /** The session's child process is being replaced in place (before spawning the new child). */
+  onRespawn?: (sessionId: string) => void
   /** The session's process ended for good (not a restart). */
   exit?: (sessionId: string) => void
 }
@@ -346,6 +348,7 @@ export class SessionManager {
   create({
     cwd,
     sshHost,
+    sshConfigPath,
     onSSHReady,
     permissionMode,
     model,
@@ -361,6 +364,7 @@ export class SessionManager {
   }: {
     cwd: string
     sshHost?: string
+    sshConfigPath?: string
     onSSHReady?: SpawnSessionOptions['onSSHReady']
     permissionMode?: string
     model?: string
@@ -408,7 +412,7 @@ export class SessionManager {
     const spawnOptions: SpawnSessionOptions = {
       sessionId: id,
       cwd,
-      ...(sshHost && { sshHost, onSSHReady: handleSSHReady }),
+      ...(sshHost && { sshHost, ...(sshConfigPath && { sshConfigPath }), onSSHReady: handleSSHReady }),
       permissionMode,
       ...(model && { model }),
       ...(effort && { effort }),
@@ -465,13 +469,13 @@ export class SessionManager {
   ): 'restarted' | 'pending' | undefined {
     const session = this.sessions.get(id)
     if (!session || session.status === 'stopping') return undefined
-    const { sessionId, cwd, sshHost, onSSHReady, systemPrompt, appendSystemPrompt, env } = session.spawnOptions
+    const { sessionId, cwd, sshHost, sshConfigPath, onSSHReady, systemPrompt, appendSystemPrompt, env } = session.spawnOptions
     const { channels, settings } = options.config ?? session.spawnOptions
     const coordinator = options.coordinator ?? { systemPrompt, appendSystemPrompt, env }
     session.restartWith = {
       sessionId,
       cwd: sshHost ? session.workDir || cwd : cwd,
-      ...(sshHost && { sshHost, onSSHReady }),
+      ...(sshHost && { sshHost, ...(sshConfigPath && { sshConfigPath }), onSSHReady }),
       ...(channels?.length && { channels }),
       ...(settings && { settings }),
       ...(options.permissionMode && { permissionMode: options.permissionMode }),
@@ -506,6 +510,11 @@ export class SessionManager {
       this.remove(session, 1000, 'session process exited')
       return
     }
+    session.init = undefined
+    session.streaming = undefined
+    session.turnRunning = false
+    session.waiting?.clear()
+    this.observer?.onRespawn?.(session.id)
     const child = this.backend.spawn(options)
     session.process = child
     session.exited = closed(child)
@@ -711,8 +720,13 @@ export class SessionManager {
     clearTimeout(session.idleTimer)
     if (this.idleTimeoutMs <= 0) return
     session.idleTimer = setTimeout(() => {
-      // A detached coordinator keeps its workers running until its turn ends.
-      if (session.busy && session.spawnOptions.env?.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS) {
+      // A detached coordinator or remote SSH session keeps running until its turn ends.
+      if (
+        session.turnRunning ||
+        (session.busy &&
+          (session.spawnOptions.env?.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS ||
+            (session.sshHost && this.replayTasks)))
+      ) {
         return this.startIdleTimer(session)
       }
       // The session that last turned a channel on holds the bot (a newer

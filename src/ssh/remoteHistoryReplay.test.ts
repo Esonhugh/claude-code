@@ -161,4 +161,51 @@ describe('remote SSH history replay', () => {
       /exceeds chunk byte limit/,
     )
   })
+
+  it('compacts oversized base64 images and huge text blocks to fit within maxChunkBytes', () => {
+    const messages = [
+      {
+        type: 'user',
+        uuid: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        timestamp: '2026-08-20T00:00:00.000Z',
+        message: {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Inspect this screenshot' },
+            {
+              type: 'image',
+              source: {
+                type: 'base64',
+                media_type: 'image/png',
+                data: 'A'.repeat(400_000),
+              },
+            },
+          ],
+        },
+      },
+      {
+        type: 'user',
+        uuid: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+        timestamp: '2026-08-20T00:00:01.000Z',
+        message: {
+          role: 'user',
+          content: 'Z'.repeat(350_000),
+        },
+      },
+    ] as unknown as Message[]
+
+    const replay = buildSSHHistoryReplay(messages, {
+      requestId: 'history-big',
+      sessionId,
+      maxChunkBytes: 4096,
+    })
+    assert.equal(replay.response.count, 2)
+    assert.ok(replay.chunks.length >= 1)
+    for (const chunk of replay.chunks) {
+      assert.ok(Buffer.byteLength(JSON.stringify(chunk.messages)) <= 4096)
+    }
+    const serialized = JSON.stringify(replay.chunks)
+    assert.match(serialized, /omitted large media block/)
+    assert.match(serialized, /truncated for SSH history replay/)
+  })
 })

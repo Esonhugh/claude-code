@@ -57,16 +57,18 @@ import {
   worktreeBranchName,
 } from './utils/worktree.js'
 import { isAnt } from 'src/utils/userType.js'
+import { getManagedSSHRemoteToken } from './ssh/remoteFileSuggestions.js'
 
 
 export function isHostManagedSSHRemote(
   environment: NodeJS.ProcessEnv = process.env,
 ): boolean {
+  const token = getManagedSSHRemoteToken(environment)
   return (
     environment.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST === '1' &&
     environment.CLAUDE_CODE_SSH_REMOTE === '1' &&
-    environment.CLAUDE_CODE_SSH_REMOTE_TOKEN !== undefined &&
-    environment.CLAUDE_CODE_SSH_REMOTE_TOKEN !== ''
+    typeof token === 'string' &&
+    token !== ''
   )
 }
 

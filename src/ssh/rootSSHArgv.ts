@@ -452,12 +452,55 @@ export function parseRootSSHArgv(
   }
   if (
     remainingArgs.some(
+      arg => arg === '--init-only' || arg.startsWith('--init-only='),
+    )
+  ) {
+    return {
+      type: 'error',
+      message: 'Error: --init-only is not supported with claude ssh\n',
+    }
+  }
+  if (
+    remainingArgs.some(
       arg => arg === '--sdk-url' || arg.startsWith('--sdk-url='),
     )
   ) {
     return {
       type: 'error',
       message: 'Error: --sdk-url is not supported with claude ssh\n',
+    }
+  }
+  if (
+    pending.extraCliArgs.some(
+      arg => arg === '--rewind-files' || arg.startsWith('--rewind-files='),
+    )
+  ) {
+    return {
+      type: 'error',
+      message: 'Error: --rewind-files is not supported with claude ssh\n',
+    }
+  }
+  if (
+    pending.extraCliArgs.some(
+      arg => arg === '--from-pr' || arg.startsWith('--from-pr='),
+    )
+  ) {
+    return {
+      type: 'error',
+      message: 'Error: --from-pr is not supported with claude ssh\n',
+    }
+  }
+  for (let i = 0; i < pending.extraCliArgs.length; i++) {
+    if (pending.extraCliArgs[i] === '--resume') {
+      const next = pending.extraCliArgs[i + 1]
+      if (!next || next.startsWith('-')) {
+        return {
+          type: 'error',
+          message:
+            'Error: --resume requires an explicit session ID with claude ssh (interactive picker is not supported)\n',
+        }
+      }
+      i++
     }
   }
 

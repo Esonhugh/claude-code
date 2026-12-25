@@ -1136,6 +1136,13 @@ export async function main() {
       return
     }
     if (parsedSSHArgv.type === 'ssh') {
+      if (!process.stdout.isTTY || !process.stdin.isTTY) {
+        process.stderr.write(
+          'Error: claude ssh requires an interactive terminal (TTY)\n',
+        )
+        gracefulShutdownSync(1)
+        return
+      }
       Object.assign(_pendingSSH, parsedSSHArgv.pending)
       process.env.CLAUDE_CODE_SSH_LOCAL_UI = '1'
       process.argv = [
@@ -4963,7 +4970,7 @@ async function run(): Promise<CommanderCommand> {
         const sshInfoMessage = createSystemMessage(
           _pendingSSH.local
             ? `Local ssh-proxy test session\ncwd: ${sshSession.remoteCwd}\nAuth: unix socket → local proxy`
-            : `SSH session to ${_pendingSSH.host}\nRemote cwd: ${sshSession.remoteCwd}\nAuth: unix socket -R → local proxy`,
+            : `SSH session to ${_pendingSSH.host}\nRemote cwd: ${sshSession.remoteCwd}\nAuth: ${sshSession.transport === 'stdio' ? 'stdio tunnel → local proxy' : 'unix socket -R → local proxy'}`,
           'info',
         )
 

@@ -47,7 +47,7 @@ export type SSHSessionCallbacks = {
     toolUseId: string | undefined,
   ) => void
   onConnected?: () => void
-  onDisconnected?: () => void
+  onDisconnected?: (reason?: string) => void
   onError?: (error: Error) => void
 }
 
@@ -369,7 +369,10 @@ export class SSHSessionManager {
                     ? { updatedPermissions: result.updatedPermissions }
                     : {}),
                 }
-              : { message: result.message }),
+              : {
+                  message: result.message,
+                  ...(result.interrupt ? { interrupt: true } : {}),
+                }),
           },
         },
       })
@@ -642,6 +645,19 @@ export class SSHSessionManager {
 
   disconnect(): void {
     if (this.disconnected) return
+    if (this.connected && this.proc.stdin && this.proc.stdin.writable) {
+      try {
+        this.proc.stdin.write(
+          `${jsonStringify({
+            type: 'control_request',
+            request_id: randomUUID(),
+            request: { subtype: 'end_session', reason: 'client_disconnect' },
+          })}\n`,
+        )
+      } catch {
+        // Best-effort graceful shutdown notification before SIGTERM.
+      }
+    }
     this.stdoutInterface?.close()
     this.stdoutInterface = null
     this.connected = false
@@ -856,13 +872,21 @@ export class SSHSessionManager {
     this.callbacks.onMessage(parsed)
   }
 
+  private failBootstrap(error: Error): void {
+    this.clearPendingHistoryReplay()
+    this.callbacks.onError?.(error)
+    if (this.proc.exitCode === null && this.proc.signalCode === null) {
+      this.proc.kill('SIGTERM')
+    }
+    this.handleDisconnected(error.message)
+  }
+
   private startHistoryReplay(): void {
     const requestId = randomUUID()
     const timeout = setTimeout(() => {
       if (this.pendingHistoryReplay?.requestId !== requestId) return
       this.pendingHistoryReplay = null
-      this.callbacks.onError?.(new Error('SSH history bootstrap timed out'))
-      this.disconnect()
+      this.failBootstrap(new Error('SSH history bootstrap timed out'))
     }, HISTORY_BOOTSTRAP_TIMEOUT_MS)
     timeout.unref()
     this.pendingHistoryReplay = {
@@ -881,9 +905,7 @@ export class SSHSessionManager {
         },
       })
     ) {
-      this.clearPendingHistoryReplay()
-      this.callbacks.onError?.(new Error('Failed to start SSH history bootstrap'))
-      this.disconnect()
+      this.failBootstrap(new Error('Failed to start SSH history bootstrap'))
     }
   }
 
@@ -906,27 +928,23 @@ export class SSHSessionManager {
     clearTimeout(pending.timeout)
     this.pendingHistoryReplay = null
     if (response.subtype === 'error') {
-      this.callbacks.onError?.(
+      this.failBootstrap(
         new Error(`SSH history bootstrap failed: ${response.error}`),
       )
-      this.disconnect()
       return
     }
     if (!isSSHHistoryReplayResponse(response.response)) {
-      this.callbacks.onError?.(new Error('Invalid SSH history bootstrap response'))
-      this.disconnect()
+      this.failBootstrap(new Error('Invalid SSH history bootstrap response'))
       return
     }
     const sequences = [...pending.chunks.keys()].sort((a, b) => a - b)
     if (sequences.some((sequence, index) => sequence !== index)) {
-      this.callbacks.onError?.(new Error('Incomplete SSH history bootstrap'))
-      this.disconnect()
+      this.failBootstrap(new Error('Incomplete SSH history bootstrap'))
       return
     }
     const history = sequences.flatMap(sequence => pending.chunks.get(sequence) ?? [])
     if (history.length !== response.response.count) {
-      this.callbacks.onError?.(new Error('SSH history bootstrap count mismatch'))
-      this.disconnect()
+      this.failBootstrap(new Error('SSH history bootstrap count mismatch'))
       return
     }
     const lastMessage = history.at(-1) as (SDKMessage & { uuid?: string }) | undefined
@@ -934,8 +952,7 @@ export class SSHSessionManager {
       response.response.last_uuid &&
       lastMessage?.uuid !== response.response.last_uuid
     ) {
-      this.callbacks.onError?.(new Error('SSH history bootstrap tail mismatch'))
-      this.disconnect()
+      this.failBootstrap(new Error('SSH history bootstrap tail mismatch'))
       return
     }
     this.remoteSessionId = response.response.session_id
@@ -1044,7 +1061,7 @@ export class SSHSessionManager {
     this.pendingPermissionsRequests.clear()
   }
 
-  private handleDisconnected(): void {
+  private handleDisconnected(reason?: string): void {
     if (this.disconnected) return
     logForDebugging('[SSHSessionManager] SSH child disconnected')
     this.connected = false
@@ -1062,6 +1079,6 @@ export class SSHSessionManager {
     this.clearExpectedPermissionResponseEchoes()
     this.stdoutInterface?.close()
     this.stdoutInterface = null
-    this.callbacks.onDisconnected?.()
+    this.callbacks.onDisconnected?.(reason)
   }
 }
