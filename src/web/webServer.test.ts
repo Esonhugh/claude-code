@@ -2902,7 +2902,6 @@ describe('claude web SSH host sessions (#1780)', () => {
 
   it('awaits delayed SSH readiness for uploads/trees, returns 501 on SSH fork, and passes show_on_empty on bare @', async () => {
     let fireReady: (() => void) | undefined
-    let seenShowOnEmpty: unknown
     const childScript = `
       const rl = require('readline').createInterface({ input: process.stdin });
       rl.on('line', line => {
@@ -2995,7 +2994,7 @@ describe('claude web SSH host sessions (#1780)', () => {
     const listRes = await fetch(`${r.base}/api/files/${sid}/list?q=`, { headers: { cookie } })
     expect(listRes.status).toBe(200)
     const listBody = (await listRes.json()) as { files: string[] }
-    seenShowOnEmpty = listBody.files
+    const seenShowOnEmpty = listBody.files
     expect(seenShowOnEmpty).toEqual(['README.md'])
 
     // Forking an SSH session returns 501 instead of 404
