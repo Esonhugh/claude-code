@@ -118,7 +118,7 @@ export const ReplayTerminal: React.FC<{ title: string; recording: Recording }> =
         {['#ff5f57', '#febc2e', '#28c840'].map(c => (
           <div key={c} style={{ width: 12, height: 12, borderRadius: 6, background: c, marginRight: 8 }} />
         ))}
-        <span style={{ position: 'absolute', left: 0, right: 0, textAlign: 'center', fontSize: 13, color: 'rgb(200,200,200)', pointerEvents: 'none' }}>
+        <span style={{ position: 'absolute', left: 72, right: 12, textAlign: 'center', fontSize: 13, color: 'rgb(200,200,200)', pointerEvents: 'none', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
           {title} — {cols}×{rows}
         </span>
       </div>

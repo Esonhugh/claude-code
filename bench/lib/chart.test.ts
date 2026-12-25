@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { logTicks, modelEffortNotes, paretoFront, scatterSvg } from './chart'
+import { logTicks, modelEffortNotes, paretoFront, scatterSvg, THEMES } from './chart'
 import type { CellSummary } from './metrics'
 
 const s = (cell: string, product: string, side: string, tokens: number, hit: number, cost: number | null): CellSummary => ({
@@ -51,4 +51,14 @@ test('pass-rate scatter: y = pass rate, sub-agent cells labelled apart', () => {
   expect(svg).toContain('通过率（越高越好）')
   expect(svg).toContain('本仓库 · Claude API · 子代理')
   expect(svg).toContain('本仓库 · Claude API<')
+})
+
+test('dark theme brightens omp color and Pareto legend line clears its label', () => {
+  expect(THEMES.dark.cat.omp).not.toBe(THEMES.light.cat.omp)
+  const svg = scatterSvg({ metric: 'tokens', summaries: cells }, 'dark')
+  const m = svg.match(/<g transform="translate\(([\d.]+),[^"]+"><line x1="-8" x2="([\d.]+)"[^>]*\/><\/g><text x="([\d.]+)"[^>]*>Pareto 前沿<\/text>/)
+  expect(m).not.toBeNull()
+  const lineRight = Number(m![1]) + Number(m![2])
+  const labelLeft = Number(m![3])
+  expect(lineRight).toBeLessThan(labelLeft)
 })
