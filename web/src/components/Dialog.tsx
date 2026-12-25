@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { T } from './ui'
 
 /** The prototype's `.dialog`: centered card, title, close button, scrolling body. */
@@ -27,8 +28,8 @@ export function Dialog({
     const onKey = (e: KeyboardEvent) => {
       // Only the topmost dialog answers keys.
       if (dialog !== [...document.querySelectorAll('.dialog')].at(-1)) return
-      // A menu open inside the dialog closes on its own Esc first.
-      if (e.key === 'Escape' && !dialog?.querySelector('[role="menu"]')) {
+      // A menu open inside (or portaled from) the dialog closes on its own Esc first.
+      if (e.key === 'Escape' && !document.querySelector('[role="menu"]')) {
         e.stopPropagation()
         onCloseRef.current()
       }
@@ -57,7 +58,7 @@ export function Dialog({
       target?.focus()
     }
   }, [])
-  return (
+  const modal = (
     <div
       className="dialog"
       role="dialog"
@@ -78,4 +79,5 @@ export function Dialog({
       </div>
     </div>
   )
+  return typeof document !== 'undefined' && document.body?.nodeType === 1 ? createPortal(modal, document.body) : modal
 }

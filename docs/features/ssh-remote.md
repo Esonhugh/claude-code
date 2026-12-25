@@ -6,14 +6,14 @@
 
 ## 这是什么
 
-代码在服务器上，但你想在本机终端里用 Claude？`claude ssh` 会：
+代码在服务器上，但你想在本机终端、浏览器（`claude web`）或桌面应用里用 Claude？SSH Remote 会：
 
 1. 通过 SSH 连上远端，自动把匹配架构的 Claude Code 程序放上去（远端不用安装任何东西）；
 2. 在远端运行 Claude 的「执行端」：读写文件、跑命令、加载远端的 skill / MCP / 设置；
 3. 本机只负责显示界面、权限确认和中断；
-4. 模型请求经 SSH 隧道回到本机，由本机加上认证再发出——**API key、登录凭据不会复制到远端**。
+4. 模型请求经安全通道回到本机，由本机加上认证再发出——**API key、登录凭据不会复制到远端**；认证代理采用**两级回退**（优先 `ControlMaster` 复用 `-R` 反向 Unix Socket，远端 `sshd` 禁用端口/套接字转发时自动平滑降级为 `CLAUDE_CODE_SSH_STDIO_PROXY=1` 透明 Stdio Tunnel）。
 
-只支持交互式界面（不支持 `-p`）。
+终端侧 `claude ssh` 只支持交互式 TUI（不支持 `-p`）；网页端与桌面端可直接在起始页或侧栏选择 SSH 主机启动与恢复远端会话。
 
 <details lang="en"><summary>English</summary>
 
@@ -21,14 +21,14 @@
 
 ## What it is
 
-The code is on a server but you want to use Claude from your local terminal? `claude ssh`:
+The code is on a server but you want to use Claude from your local terminal, browser (`claude web`), or Desktop app? SSH Remote:
 
 1. connects over SSH and uploads a Claude Code build for the remote architecture (nothing needs to be installed there);
 2. runs Claude's worker on the remote host: it reads and writes files, runs commands, and loads the remote skills, MCP servers and settings;
 3. keeps only the UI, permission prompts and interrupts on your machine;
-4. sends model requests back through the SSH tunnel to your machine, which adds authentication and sends them on, so **API keys and sign-in credentials are never copied to the remote host**.
+4. routes model requests back to your machine so local credentials inject auth—**API keys and sign-in credentials are never copied to the remote host**—using a clean **two-tier fallback** (`ControlMaster` `-R` reverse Unix socket first, transparently falling back to `CLAUDE_CODE_SSH_STDIO_PROXY=1` Stdio Tunnel when remote `sshd` disables forwarding).
 
-Only the interactive UI is supported (no `-p`).
+CLI `claude ssh` supports interactive TUI only (no `-p`); Web and Desktop apps can also launch and resume SSH host sessions directly from the StartPage and Sidebar.
 
 </details>
 <details lang="zh-Hant"><summary>繁體中文</summary>
@@ -37,14 +37,14 @@ Only the interactive UI is supported (no `-p`).
 
 ## 這是什麼
 
-程式碼在伺服器上，但你想在本機終端裡用 Claude？`claude ssh` 會：
+程式碼在伺服器上，但你想在本機終端、瀏覽器（`claude web`）或桌面應用裡用 Claude？SSH Remote 會：
 
 1. 通過 SSH 連上遠端，自動把匹配架構的 Claude Code 程式放上去（遠端不用安裝任何東西）；
 2. 在遠端執行 Claude 的「執行端」：讀寫檔案、跑命令、載入遠端的 skill / MCP / 設定；
 3. 本機只負責顯示介面、權限確認和中斷；
-4. 模型請求經 SSH 隧道回到本機，由本機加上認證再發出——**API key、登入憑據不會複製到遠端**。
+4. 模型請求經安全通道回到本機，由本機加上認證再發出——**API key、登入憑據不會複製到遠端**；認證代理採用**兩級回退**（優先 `ControlMaster` 複用 `-R` 反向 Unix Socket，遠端禁用轉發時自動降級為 `CLAUDE_CODE_SSH_STDIO_PROXY=1` 透明 Stdio Tunnel）。
 
-只支援互動式介面（不支援 `-p`）。
+終端 `claude ssh` 只支援互動式介面（不支援 `-p`）；網頁端與桌面端亦可在起始頁或側欄直接啟動與恢復 SSH 主機會話。
 
 </details>
 
@@ -92,17 +92,23 @@ claude ssh localhost /tmp/claude-0/sc --resume ed884af4-0aaa-447c-bd54-88afacca8
 }
 ```
 
-之后 `claude ssh managed-config-id` 即可。
+之后 `claude ssh managed-config-id` 即可；配置好的主机也会自动出现在 `claude web` 与桌面应用的 SSH 主机列表中。
 
 ## 哪些在本机、哪些在远端
 
 | 本机 | 远端 |
 | --- | --- |
-| 界面、权限确认、Esc 中断 | 文件读写、Bash、`!命令` |
+| 界面（TUI / Web / Desktop）、权限确认、Esc 中断 | 文件读写、Bash、`!命令` |
 | 模型认证（Anthropic OAuth / API key、OpenAI、Gemini API key、自定义 header、代理） | tools、skills、plugins、hooks、MCP |
 | `--settings`、`sshConfigs`、provider 选择 | 项目上下文、文件索引、会话记录 |
 
 权限选择、`/yolo`、Shift+Tab 切模式、永久规则、额外工作目录都会同步到远端。
+
+## 两级认证代理回退、Web / 桌面端集成与安全加固
+
+- **简洁两级认证回退（PR #1799）**：本机启动时优先使用 `ControlMaster` 复用连接并通过 `-R` 反向 Unix Domain Socket 承载模型请求；当远端 `sshd` 禁用 `AllowStreamLocalForwarding` / 端口转发或受限容器无法绑定远端 socket 时，自动回退为 **透明 Stdio Tunnel**（设置 `CLAUDE_CODE_SSH_STDIO_PROXY=1` 也可显式强制启用），直接经 SSH stdio 通道承载代理请求，无需在远端打开监听端口，也不复制任何凭据。
+- **Web 与桌面端 SSH 主机控制（PR #1804、#1808）**：在 `claude web` 与 Electron 桌面应用的起始页或侧栏可直接选择 SSH 主机和远端目录启动会话；侧栏 `Projects` 分区自动以主机图标按目标 SSH 主机归类对话，支持浏览远端工作区文件树、文件预览、粘贴上传附件，以及退出会话时的完整远端进程与连接清理。
+- **传输与解析安全加固（PR #1805 / #1806）**：所有 SSH 调用均以 `--` 与严格参数校验防止以 `-` 开头的 host/路径触发 SSH 选项注入，强制校验路径与工作区边界、阻止危险 `ProxyCommand` 透传，并在断线、主机密钥未信任及远端权限错误时给出明确诊断提示。
 
 ## 远端程序从哪来
 
@@ -114,8 +120,8 @@ claude ssh localhost /tmp/claude-0/sc --resume ed884af4-0aaa-447c-bd54-88afacca8
 
 ## 限制
 
-- 只支持交互式界面；
-- 断线不会自动重连，用退出时打印的 `--resume` 命令重新进入；
+- 终端命令行 `claude ssh` 只支持交互式界面（不支持 `-p`）；
+- 断线不会自动重连，终端用退出时打印的 `--resume` 命令重新进入，Web / 桌面端可直接在原会话卡片恢复；
 - 本机不保存第二份会话记录，记录以远端为准。
 
 ## 命令选项

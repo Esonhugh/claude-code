@@ -45,11 +45,11 @@ p code, li code { background: color-mix(in srgb, var(--line) 60%, transparent); 
 
 header.top { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5; background: color-mix(in srgb, var(--bg) 92%, transparent); backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); }
 body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 10; background: var(--bg); }
-header.top .wrap { display: flex; align-items: center; gap: 20px; padding-block: 12px; flex-wrap: wrap; }
-.brand { font: 600 15px var(--mono); color: var(--fg); text-decoration: none; display: flex; gap: 8px; align-items: center; }
+header.top .wrap { max-width: 1040px; display: flex; align-items: center; gap: 16px; padding-block: 12px; flex-wrap: wrap; }
+.brand { font: 600 15px var(--mono); color: var(--fg); text-decoration: none; display: flex; gap: 8px; align-items: center; white-space: nowrap; }
 .brand .dot { width: 10px; height: 10px; border-radius: 50%; background: linear-gradient(90deg, var(--claude) 50%, var(--gpt) 50%); }
-nav.links { display: flex; gap: 16px; flex-wrap: wrap; font-size: 14px; flex: 1; }
-nav.links a { color: var(--muted); text-decoration: none; }
+nav.links { display: flex; gap: 14px; flex-wrap: wrap; font-size: 14px; flex: 1; }
+nav.links a { color: var(--muted); text-decoration: none; white-space: nowrap; }
 nav.links a:hover { color: var(--fg); }
 .toggles { display: flex; gap: 6px; }
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }

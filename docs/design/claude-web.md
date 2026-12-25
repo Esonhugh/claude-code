@@ -388,15 +388,21 @@ claude web [--port <n>] [--host <ip>] [--workspace <dir>] [--no-open]
 | #544 | Edit / Write diff、审批结果行、上下文弹层、待办和目标、`@` 补全、`↑` `↓` 调出历史输入、回退确认、`/compact` 和 `/recap` 折叠 |
 | #552 | 登录状态按 `claude auth status` 判断（宿主管理的 token、`ANTHROPIC_AUTH_TOKEN`、apiKeyHelper、Bedrock / Vertex / Foundry）；新会话上传预览不再 500；`Bun.serve` 加 `error` 处理，只回纯 JSON 500；待办置顶在两项之间显示“下一项：…”（同 CLI 的 `Next:`） |
 | #545、#548–#551 | 项目模式，见 [`claude-web-project.md`](claude-web-project.md) 第 9 节 |
+| #1799 | StartPage 底部控制栏防折行布局收敛，以及 SSH 认证代理两级回退（`ControlMaster -R` Unix Socket → `CLAUDE_CODE_SSH_STDIO_PROXY=1` 透明 Stdio Tunnel） |
+| #1801 | 桌面端/网页端视频 `206 Partial Content` 分段拖动回放，协调者对话内 `@task` 精准路由且不错误转发 `@协调者`，输入框任意位置触发 `/` 与 `@` 补全、文件/GitHub Issue/PR 卡片与内置多标签页预览 |
+| #1804 | Desktop / Web over SSH 远端工作区树、文件读写预览、延迟就绪排队与跨环境路径处理，以及流式/分块无 `Content-Length` 上传支持（修复 Worker 粘贴图片 `411 Content-Length Required`） |
+| #1806 | SSH 传输与参数安全加固（防选项注入、工作区边界、危险 `ProxyCommand` 拦截、Web/Desktop 生命周期清理及 TUI 启动提交与 `Esc` 中断防抖） |
+| #1808 | Web / Desktop 多卡片悬浮工作台重构（Issue #1807）：`#schedule` 全画布 Cron CRUD（`src/web/schedules.ts`）、七分栏 `#customize` 扩展中心、可折叠 `Projects` 区分四方块协调者项目与目录/SSH/云分组、`Recent Conversation` 与桌面端侧栏折叠，设计见 [`web-desktop-workbench-ui.md`](web-desktop-workbench-ui.md) |
 
 和设计不同的地方：
 
-- 终端第一版就能输入（5.5），Stats 在账号菜单里（5.7），体积预算 13.75 MiB（第 6 节），多了 `--preview-origin`（第 7 节）。
+- 终端第一版就能输入（5.5），Stats 在账号菜单里（5.7），体积预算按 `scripts/check-web-size.mjs` 门禁检查（第 6 节），多了 `--preview-origin`（第 7 节）。
 - 删除会话是 `DELETE /api/sessions/:id?transcript=1`：先结束会话，再删 transcript 和同名目录（realpath 后必须在 transcript 目录里），并清掉侧栏标记；不带 `transcript=1` 只结束进程。
 - 弹窗内 Tab 循环、Esc 先关最上层的菜单或弹窗、关闭后焦点回到打开它的按钮、窄屏 Ctrl+K 先打开抽屉等键盘行为是 #551 统一补上的；手机宽度下导出菜单改成 `position: fixed`，不再被顶栏裁掉。
+- Cron 定时任务与七大扩展管理（Plugins / MCP / Skills / Hooks / Mods / Channels / Memory）在 #1808 升级为全画布悬浮工作区（`#schedule` 与 `#customize`），通过 `/api/schedules` 与 `/api/ext/*` 驱动。
 
 已知缺口：
 
-- 不列 Cron 任务和本机其他会话（UDS）；工具卡片不显示耗时；设置用量页没有首 token 延迟和重试次数；mod 没有加载诊断，Channels 没有每个 channel 的消息数。
+- 右侧 `Tmux` 面板仅显示交互式终端（Cron 定时任务已迁至 `#schedule` 全画布管理）；工具卡片不显示耗时；设置用量页没有首 token 延迟和重试次数；mod 没有加载诊断，Channels 没有每个 channel 的消息数。
 - macOS 上 API key 存进登录钥匙串，临时 HOME 隔离不了，所以 macOS 的 web e2e 跳过账号用例；Windows 没有 SIGTERM，跳过服务重启用例。
 - 尚未验证：IPv6 双栈和真实局域网网卡、真实浏览器里的打印预览、用真实 OAuth 跑 deep-research。

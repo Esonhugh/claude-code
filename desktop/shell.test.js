@@ -267,3 +267,45 @@ describe('createLocalFileResponse', () => {
     }
   })
 })
+
+describe('computeInitialWindowBounds', () => {
+  it('clamps to compact laptop workArea height and scales cleanly for 1080p and 2K/4K screens', async () => {
+    const { computeInitialWindowBounds } = await import('./shell.js')
+    expect(computeInitialWindowBounds({ width: 1280, height: 680 })).toEqual({
+      width: 1280,
+      height: 680,
+      minWidth: 760,
+      minHeight: 540,
+    })
+    expect(computeInitialWindowBounds({ width: 1366, height: 728 })).toEqual({
+      width: 1280,
+      height: 728,
+      minWidth: 760,
+      minHeight: 540,
+    })
+    expect(computeInitialWindowBounds({ width: 1440, height: 805 })).toEqual({
+      width: 1280,
+      height: 805,
+      minWidth: 760,
+      minHeight: 540,
+    })
+    expect(computeInitialWindowBounds({ width: 1920, height: 1040 })).toEqual({
+      width: 1360,
+      height: 860,
+      minWidth: 760,
+      minHeight: 540,
+    })
+    expect(computeInitialWindowBounds({ width: 2560, height: 1400 })).toEqual({
+      width: 1440,
+      height: 920,
+      minWidth: 760,
+      minHeight: 540,
+    })
+    expect(computeInitialWindowBounds({ width: 1280, height: 1024 })).toEqual({
+      width: 1280,
+      height: 860,
+      minWidth: 760,
+      minHeight: 540,
+    })
+  })
+})

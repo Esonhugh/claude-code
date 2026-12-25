@@ -13,6 +13,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { createPortal } from 'react-dom'
 import { agentCommands, applyCompletion, filterCommands, findSlashToken, moveSelection, recallList, recallPrompt, type SlashCommand, typedInFull } from '../commands'
 import { type Daybreak, type HistoryScope, loadPromptHistory, recordPrompt } from '../api'
 import { formatBytes, mentionPath } from '../files'
@@ -1158,7 +1159,17 @@ export function InputBox({
       {palette}
       {plusMenu}
       <Attachments t={t} files={files} setFiles={setFiles} />
-      <div className="cbox">
+      <div
+        className="cbox"
+        onMouseDown={e => {
+          const target = e.target as HTMLElement
+          if (target.closest('button, a, input, textarea, select, [role="menu"], [role="listbox"]')) return
+          if (box.current && document.activeElement !== box.current) {
+            e.preventDefault()
+            box.current.focus()
+          }
+        }}
+      >
         {inputs}
         {quote && (
           <div className="cquote">
@@ -2023,11 +2034,14 @@ export function ContextChip({
     const el = pop.current
     const anchor = chip.current
     if (!open || !el || !anchor) return
-    const r = anchor.getBoundingClientRect()
-    const parent = el.offsetParent as HTMLElement | null
-    const host = parent?.getBoundingClientRect() ?? { left: 0, top: 0 }
-    const width = parent?.clientWidth ?? window.innerWidth
-    setPos({ top: r.bottom - host.top + 6, left: Math.max(16, Math.min(r.left - host.left, width - el.offsetWidth - 16)) })
+    const update = () => {
+      const r = anchor.getBoundingClientRect()
+      const left = Math.max(16, Math.min(r.left, window.innerWidth - el.offsetWidth - 16))
+      setPos({ top: r.bottom + 6, left })
+    }
+    update()
+    window.addEventListener('resize', update)
+    return () => window.removeEventListener('resize', update)
   }, [open])
   useEffect(() => {
     if (!open) return
@@ -2045,6 +2059,83 @@ export function ContextChip({
   }, [open])
   const pct = Math.round(percent)
   const width = (n: number) => `${context ? Math.min(100, (n / context.max) * 100) : 0}%`
+  const popEl = open ? (
+    <div
+      ref={pop}
+      className="ctxpop"
+      id="ctxpop"
+      role="dialog"
+      aria-label={t('contextChip')}
+      style={pos ? { position: 'fixed', top: pos.top, left: pos.left } : { position: 'fixed', visibility: 'hidden' }}
+    >
+      <b>
+        {t('contextChip')} <span>{pct}%</span>
+        {context && (
+          <>
+            {' · '}
+            <span className="mono">{shortTokens(context.total)}</span> / {shortTokens(context.max)}
+          </>
+        )}
+      </b>
+      {context && (
+        <>
+          <div className="ctxmeter">
+            <i style={{ width: width(context.system), background: CTX_COLORS.system }} />
+            <i style={{ width: width(context.tools), background: CTX_COLORS.tools }} />
+            <i style={{ width: width(context.messages), background: CTX_COLORS.messages }} />
+            {context.autoCompact && context.threshold !== undefined && (
+              <span className="th" style={{ left: width(context.threshold) }} title={t('ctxThreshold')} />
+            )}
+          </div>
+          <div className="ctxlegend">
+            {(['system', 'tools', 'messages'] as const).map(k => (
+              <span key={k} style={{ display: 'contents' }}>
+                <span className="sw" style={{ background: CTX_COLORS[k] }} />
+                <span>{t(k === 'system' ? 'ctxSystem' : k === 'tools' ? 'ctxTools' : 'ctxMessages')}</span>
+                <span className="mono">{shortTokens(context[k])}</span>
+              </span>
+            ))}
+          </div>
+          <span className="note">
+            {context.autoCompact && context.threshold !== undefined
+              ? t('ctxNote', { n: shortTokens(context.max - context.threshold) })
+              : t('ctxNoAuto')}
+          </span>
+        </>
+      )}
+      {(onCompact || onInspect) && (
+        <span className="cm-row" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          {onCompact && (
+            <button
+              className="btn primary"
+              type="button"
+              id="do-compact"
+              disabled={compactDisabled}
+              onClick={() => {
+                setOpen(false)
+                onCompact()
+              }}
+            >
+              {t('compactNow')}
+            </button>
+          )}
+          {onInspect && (
+            <button
+              className="btn"
+              type="button"
+              id="inspect-context"
+              onClick={() => {
+                setOpen(false)
+                onInspect()
+              }}
+            >
+              {t('ctxAnalyzeBtn')}
+            </button>
+          )}
+        </span>
+      )}
+    </div>
+  ) : null
   return (
     <>
       <button
@@ -2060,83 +2151,7 @@ export function ContextChip({
       >
         <span id="ctx">{pct}%</span> {t('contextChip')}
       </button>
-      {open && (
-        <div
-          ref={pop}
-          className="ctxpop"
-          id="ctxpop"
-          role="dialog"
-          aria-label={t('contextChip')}
-          style={pos ?? { visibility: 'hidden' }}
-        >
-          <b>
-            {t('contextChip')} <span>{pct}%</span>
-            {context && (
-              <>
-                {' · '}
-                <span className="mono">{shortTokens(context.total)}</span> / {shortTokens(context.max)}
-              </>
-            )}
-          </b>
-          {context && (
-            <>
-              <div className="ctxmeter">
-                <i style={{ width: width(context.system), background: CTX_COLORS.system }} />
-                <i style={{ width: width(context.tools), background: CTX_COLORS.tools }} />
-                <i style={{ width: width(context.messages), background: CTX_COLORS.messages }} />
-                {context.autoCompact && context.threshold !== undefined && (
-                  <span className="th" style={{ left: width(context.threshold) }} title={t('ctxThreshold')} />
-                )}
-              </div>
-              <div className="ctxlegend">
-                {(['system', 'tools', 'messages'] as const).map(k => (
-                  <span key={k} style={{ display: 'contents' }}>
-                    <span className="sw" style={{ background: CTX_COLORS[k] }} />
-                    <span>{t(k === 'system' ? 'ctxSystem' : k === 'tools' ? 'ctxTools' : 'ctxMessages')}</span>
-                    <span className="mono">{shortTokens(context[k])}</span>
-                  </span>
-                ))}
-              </div>
-              <span className="note">
-                {context.autoCompact && context.threshold !== undefined
-                  ? t('ctxNote', { n: shortTokens(context.max - context.threshold) })
-                  : t('ctxNoAuto')}
-              </span>
-            </>
-          )}
-          {(onCompact || onInspect) && (
-            <span className="cm-row" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              {onCompact && (
-                <button
-                  className="btn primary"
-                  type="button"
-                  id="do-compact"
-                  disabled={compactDisabled}
-                  onClick={() => {
-                    setOpen(false)
-                    onCompact()
-                  }}
-                >
-                  {t('compactNow')}
-                </button>
-              )}
-              {onInspect && (
-                <button
-                  className="btn"
-                  type="button"
-                  id="inspect-context"
-                  onClick={() => {
-                    setOpen(false)
-                    onInspect()
-                  }}
-                >
-                  {t('ctxAnalyzeBtn')}
-                </button>
-              )}
-            </span>
-          )}
-        </div>
-      )}
+      {popEl && (typeof document !== 'undefined' ? createPortal(popEl, document.body) : popEl)}
     </>
   )
 }

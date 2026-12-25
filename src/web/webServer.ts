@@ -69,6 +69,14 @@ import {
 import { type AccountBackend, createAccountApi } from './account.js'
 import { coordinatorSpawn } from './coordinator.js'
 import {
+  createSchedule,
+  deleteSchedule,
+  listSchedules,
+  ScheduleError,
+  type ScheduleTarget,
+  updateSchedule,
+} from './schedules.js'
+import {
   coordinatorSessionIds,
   createSessionProfile,
   deleteSessionMeta,
@@ -301,6 +309,30 @@ const createProjectBodySchema = lazySchema(() =>
     .strict(),
 )
 const patchProjectBodySchema = lazySchema(() => projectFieldsSchema().partial().strict())
+
+const SCHEDULE_ID = /^[A-Za-z0-9_-]{1,64}$/
+const createScheduleBodySchema = lazySchema(() =>
+  z
+    .object({
+      cwd: z.string().min(1).max(4096).optional(),
+      cron: z.string().min(1).max(200),
+      prompt: z.string().min(1).max(8000),
+      recurring: z.boolean().optional(),
+      trust: z.boolean().optional(),
+    })
+    .strict(),
+)
+const patchScheduleBodySchema = lazySchema(() =>
+  z
+    .object({
+      cwd: z.string().min(1).max(4096),
+      cron: z.string().min(1).max(200).optional(),
+      prompt: z.string().min(1).max(8000).optional(),
+      recurring: z.boolean().optional(),
+      trust: z.boolean().optional(),
+    })
+    .strict(),
+)
 
 /**
  * The CLI's theme (`/theme`) as the page's light, dark or system: what the page
@@ -1966,6 +1998,100 @@ export function startWebServer(
     }
   }
 
+  function scheduleTargets(): ScheduleTarget[] {
+    const out: ScheduleTarget[] = []
+    const seen = new Set<string>()
+    const push = (t: ScheduleTarget) => {
+      if (!t.cwd || seen.has(t.cwd) || !isDirectory(t.cwd)) return
+      seen.add(t.cwd)
+      out.push(t)
+    }
+    for (const p of projects().list(false)) {
+      const cwd = realOr(p.cwd)
+      if (!treeRootTrusted(cwd)) continue
+      push({ cwd, label: p.name, projectId: p.id, projectName: p.name })
+    }
+    const ws = realOr(config.workspace)
+    push({ cwd: ws, label: ws.split(/[\\/]/).filter(Boolean).at(-1) ?? ws })
+    for (const s of sessionManager.list()) {
+      if (s.sshHost || !s.workDir) continue
+      const cwd = realOr(s.workDir)
+      if (!treeRootTrusted(cwd)) continue
+      push({ cwd, label: cwd.split(/[\\/]/).filter(Boolean).at(-1) ?? cwd })
+    }
+    return out
+  }
+
+  function scheduleTargetForCwd(cwd: string): ScheduleTarget {
+    const match = scheduleTargets().find(t => t.cwd === cwd)
+    return match ?? { cwd, label: cwd.split(/[\\/]/).filter(Boolean).at(-1) ?? cwd }
+  }
+
+  /**
+   *   GET    /api/schedules           → { schedules, targets } aggregated across workspace & projects
+   *   POST   /api/schedules           → create a scheduled task in cwd (409 needs_trust if untrusted)
+   *   PATCH  /api/schedules/:id       → update cron/prompt/recurring on a task in cwd
+   *   DELETE /api/schedules/:id?cwd=  → delete a task in cwd
+   */
+  async function handleSchedules(req: Request, url: URL): Promise<Response> {
+    const { pathname } = url
+    try {
+      if (pathname === '/api/schedules') {
+        if (req.method === 'GET') {
+          const targets = scheduleTargets()
+          const schedules = await listSchedules(targets)
+          return Response.json({ schedules, targets }, { headers: { 'cache-control': 'no-store' } })
+        }
+        if (req.method !== 'POST') return errorResponse(405, 'Method not allowed')
+        const parsed = createScheduleBodySchema().safeParse(await readJson(req))
+        if (!parsed.success) return errorResponse(400, 'Invalid schedule request')
+        const body = parsed.data
+        const cwd = normalizeProjectDir(body.cwd ?? config.workspace)
+        if (!cwd) return errorResponse(400, 'Not a directory')
+        const refused = checkTrust(cwd, body.trust)
+        if (refused) return refused
+        const created = await createSchedule(scheduleTargetForCwd(cwd), {
+          cron: body.cron,
+          prompt: body.prompt,
+          recurring: body.recurring,
+        })
+        return Response.json(created, { status: 201 })
+      }
+      const idMatch = /^\/api\/schedules\/([^/]+)$/.exec(pathname)
+      if (!idMatch) return errorResponse(404, 'Not found')
+      const id = decodeURIComponent(idMatch[1]!)
+      if (!SCHEDULE_ID.test(id)) return errorResponse(400, 'Invalid schedule id')
+      if (req.method === 'PATCH') {
+        const parsed = patchScheduleBodySchema().safeParse(await readJson(req))
+        if (!parsed.success) return errorResponse(400, 'Invalid schedule update')
+        const body = parsed.data
+        const cwd = normalizeProjectDir(body.cwd)
+        if (!cwd) return errorResponse(400, 'Not a directory')
+        const refused = checkTrust(cwd, body.trust)
+        if (refused) return refused
+        const updated = await updateSchedule(scheduleTargetForCwd(cwd), id, {
+          cron: body.cron,
+          prompt: body.prompt,
+          recurring: body.recurring,
+        })
+        return Response.json(updated)
+      }
+      if (req.method === 'DELETE') {
+        const rawCwd = url.searchParams.get('cwd') ?? config.workspace
+        const cwd = normalizeProjectDir(rawCwd)
+        if (!cwd) return errorResponse(400, 'Not a directory')
+        const refused = checkTrust(cwd, false)
+        if (refused) return refused
+        await deleteSchedule(cwd, id)
+        return new Response(null, { status: 204 })
+      }
+      return errorResponse(405, 'Method not allowed')
+    } catch (err) {
+      if (err instanceof ScheduleError) return errorResponse(err.status, err.message)
+      throw err
+    }
+  }
+
   /**
    *   GET    /api/projects                  → projects, newest change first; ?archived=1 adds the archived ones
    *   POST   /api/projects                  → create; 409 { needs_trust } for an untrusted folder
@@ -2941,6 +3067,9 @@ export function startWebServer(
     }
     if (pathname === '/api/projects' || pathname.startsWith('/api/projects/')) {
       return handleProjects(req, url, local)
+    }
+    if (pathname === '/api/schedules' || pathname.startsWith('/api/schedules/')) {
+      return handleSchedules(req, url)
     }
     if (pathname.startsWith('/api/ext/')) {
       return handleExtApi(req, url, config.configDir ?? getClaudeConfigHomeDir(), {

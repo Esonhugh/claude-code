@@ -3101,4 +3101,60 @@ describe('claude web SSH host sessions (#1780)', () => {
     })
     expect(overLen.status).toBe(413)
   })
+
+  it('lists, creates, updates, and deletes schedules via /api/schedules with trust enforcement (#1807)', async () => {
+    const r = start()
+    const cookie = await signIn(r)
+
+    const initial = await fetch(`${r.base}/api/schedules`, { headers: { cookie } })
+    expect(initial.status).toBe(200)
+    const initJson = (await initial.json()) as { schedules: unknown[]; targets: { cwd: string }[] }
+    expect(initJson.schedules).toEqual([])
+    expect(initJson.targets.some(t => t.cwd === r.workspace)).toBe(true)
+
+    const created = await fetch(`${r.base}/api/schedules`, {
+      method: 'POST',
+      headers: { cookie, origin: r.origin, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        cwd: r.workspace,
+        cron: '0 9 * * 1-5',
+        prompt: 'Check build status every weekday',
+        recurring: true,
+      }),
+    })
+    expect(created.status).toBe(201)
+    const item = (await created.json()) as { id: string; cron: string; prompt: string; recurring: boolean; nextRunAt: number | null }
+    expect(item.cron).toBe('0 9 * * 1-5')
+    expect(item.recurring).toBe(true)
+    expect(item.nextRunAt).toBeGreaterThan(Date.now())
+
+    const badCron = await fetch(`${r.base}/api/schedules`, {
+      method: 'POST',
+      headers: { cookie, origin: r.origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ cwd: r.workspace, cron: 'bad cron', prompt: 'nope' }),
+    })
+    expect(badCron.status).toBe(400)
+
+    const patched = await fetch(`${r.base}/api/schedules/${item.id}`, {
+      method: 'PATCH',
+      headers: { cookie, origin: r.origin, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        cwd: r.workspace,
+        cron: '30 10 * * *',
+        prompt: 'Updated check',
+        recurring: false,
+      }),
+    })
+    expect(patched.status).toBe(200)
+    expect(await patched.json()).toMatchObject({ id: item.id, cron: '30 10 * * *', prompt: 'Updated check', recurring: false })
+
+    const del = await fetch(`${r.base}/api/schedules/${item.id}?cwd=${encodeURIComponent(r.workspace)}`, {
+      method: 'DELETE',
+      headers: { cookie, origin: r.origin },
+    })
+    expect(del.status).toBe(204)
+
+    const after = (await (await fetch(`${r.base}/api/schedules`, { headers: { cookie } })).json()) as { schedules: unknown[] }
+    expect(after.schedules).toEqual([])
+  })
 })

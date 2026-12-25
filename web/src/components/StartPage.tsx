@@ -6,6 +6,7 @@ import { tilde } from '../files'
 import type { ModelOption, SessionEnv } from '../protocol'
 import type { HistoryEntry, StartOptions } from '../store'
 import { InputBox, ModeItems, ModelMenu, modelButtonLabel } from './Composer'
+import { FolderIcon, MessageIcon } from './Icons'
 import { modelOption } from './Message'
 import { configSummary, ProfilesDialog, useProfiles } from './SessionConfig'
 import { canPickDirectory, Clawd, FootMenu, modeOf, nextMode, pickDirectory, type T } from './ui'
@@ -542,6 +543,7 @@ export function StartPage({
   }, [profiles, options.profileId, profile])
   return (
     <section className="welcome" aria-label={t('newSession').replace(/^\+\s*/, '')}>
+      <div className="wl-dots" aria-hidden="true" />
       {menuButton}
       <div className="wl-col">
         <div className="wl-hi">
@@ -563,32 +565,28 @@ export function StartPage({
             </div>
           </div>
         )}
-        <InputBox
-          t={t}
-          start
-          busy={false}
-          signedOut={signedOut}
-          draft={draft}
-          setDraft={setDraft}
-          onSend={onStart}
-          onStop={() => {}}
-          files={files}
-          setFiles={setFiles}
-          commands={palette}
-          skills={skills.map(x => x.name)}
-          listFiles={options.temporary || options.sshHost ? undefined : listFiles}
-          onShiftTab={() => {
-            const auto = (modelOption(options.model ?? 'default', models) ?? models.find(m => m.value === 'default'))?.supportsAutoMode !== false
-            setOptions({ mode: nextMode(options.mode, env.planMode, auto) })
-          }}
-          history={options.temporary || options.sshHost || !cwd ? undefined : { cwd }}
-        />
-        {error && (
-          <div className="notice" role="alert">
-            {error}
-          </div>
-        )}
-        <div className="wl-bar">
+        <div className="wl-composer-card">
+          <InputBox
+            t={t}
+            start
+            busy={false}
+            signedOut={signedOut}
+            draft={draft}
+            setDraft={setDraft}
+            onSend={onStart}
+            onStop={() => {}}
+            files={files}
+            setFiles={setFiles}
+            commands={palette}
+            skills={skills.map(x => x.name)}
+            listFiles={options.temporary || options.sshHost ? undefined : listFiles}
+            onShiftTab={() => {
+              const auto = (modelOption(options.model ?? 'default', models) ?? models.find(m => m.value === 'default'))?.supportsAutoMode !== false
+              setOptions({ mode: nextMode(options.mode, env.planMode, auto) })
+            }}
+            history={options.temporary || options.sshHost || !cwd ? undefined : { cwd }}
+          />
+          <div className="wl-bar">
           <span className="wl-bar-left">
             {local && (
               <FootMenu
@@ -695,10 +693,13 @@ export function StartPage({
               <FootMenu
                 menuClass="pop wl-pick"
                 fixed
-                buttonProps={{ title: options.temporary ? t('temporaryChats') : (cwd ?? '') }}
+                buttonProps={{
+                  title: options.temporary ? t('temporaryChats') : (cwd ?? ''),
+                  'data-picker': 'folder',
+                } as Record<string, string>}
                 button={
                   <>
-                    <span className="mono">{options.temporary ? '◌' : '⌂'}</span>{' '}
+                    {options.temporary ? <MessageIcon size={13} className="env-ico" /> : <FolderIcon size={13} className="env-ico" />}{' '}
                     <span>{options.temporary ? t('temporaryChats') : folderName(cwd ?? '')}</span>
                   </>
                 }
@@ -893,6 +894,12 @@ export function StartPage({
             })()}
           </span>
         </div>
+        </div>
+        {error && (
+          <div className="notice" role="alert">
+            {error}
+          </div>
+        )}
         <div className="wl-recent">
           <div className="rh">
             <span>
