@@ -3006,4 +3006,100 @@ describe('claude web SSH host sessions (#1780)', () => {
     })
     expect(forkRes.status).toBe(501)
   })
+
+  it('accepts chunked/HTTP2 image uploads without Content-Length while enforcing upload byte limits', async () => {
+    const r = start()
+    const cookie = await signIn(r)
+    const created = await fetch(`${r.base}/api/sessions`, {
+      method: 'POST',
+      headers: { cookie, origin: r.origin },
+      body: '{}',
+    })
+    const { session_id: id } = (await created.json()) as { session_id: string }
+
+    // 1. Chunked ReadableStream upload with NO Content-Length header (like HTTP/2, reverse proxy, or Desktop worker image upload)
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02, 0x03, 0x04])
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(pngBytes.subarray(0, 6))
+        controller.enqueue(pngBytes.subarray(6))
+        controller.close()
+      },
+    })
+    const chunkedRes = await fetch(`${r.base}/api/files/${id}?name=worker-shot.png`, {
+      method: 'POST',
+      headers: { cookie, origin: r.origin, 'content-type': 'image/png' },
+      body: stream,
+    })
+    expect(chunkedRes.status).toBe(200)
+    const saved = (await chunkedRes.json()) as { path: string; name: string; size: number }
+    expect(saved.name).toBe('worker-shot.png')
+    expect(saved.size).toBe(pngBytes.byteLength)
+    const readBack = await fetch(`${r.base}/api/files/${id}?path=${encodeURIComponent(saved.path)}`, {
+      headers: { cookie },
+    })
+    expect(readBack.status).toBe(200)
+    expect(readBack.headers.get('content-type')).toBe('image/png')
+    expect(new Uint8Array(await readBack.arrayBuffer())).toEqual(pngBytes)
+
+    // 2. Oversized chunked stream without Content-Length still fails fast with 413 (default test fileBytes = 1000)
+    const bigStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(600))
+        controller.enqueue(new Uint8Array(600))
+        controller.close()
+      },
+    })
+    const tooBig = await fetch(`${r.base}/api/files/${id}?name=huge.png`, {
+      method: 'POST',
+      headers: { cookie, origin: r.origin, 'content-type': 'image/png' },
+      body: bigStream,
+    })
+    expect(tooBig.status).toBe(413)
+
+    // 3. Over stdio (Desktop transport): missing/blank Content-Length succeeds, empty name falls back,
+    //    and explicit malformed or oversized Content-Length is rejected cleanly (400 / 413).
+    const c = stdioClient({ projectsDb: ':memory:' })
+    const stdioCreated = await c.request('POST', '/api/sessions', {
+      headers: [['origin', c.origin]],
+      body: JSON.stringify({ cwd: c.r.workspace }),
+    })
+    const { session_id: stdioId } = JSON.parse(stdioCreated.body) as { session_id: string }
+
+    const stdioBlankLen = await c.request('POST', `/api/files/${stdioId}?name=worker.png`, {
+      headers: [
+        ['origin', c.origin],
+        ['content-type', 'image/png'],
+        ['content-length', '   '],
+      ],
+      body: Buffer.from(pngBytes).toString('utf8'),
+    })
+    expect(stdioBlankLen.status).toBe(200)
+    expect(JSON.parse(stdioBlankLen.body)).toMatchObject({ name: 'worker.png' })
+
+    const stdioEmptyName = await c.request('POST', `/api/files/${stdioId}?name=`, {
+      headers: [['origin', c.origin]],
+      body: 'hello',
+    })
+    expect(stdioEmptyName.status).toBe(200)
+    expect(JSON.parse(stdioEmptyName.body)).toMatchObject({ name: 'upload', size: 5 })
+
+    const badLen = await c.request('POST', `/api/files/${stdioId}?name=bad.png`, {
+      headers: [
+        ['origin', c.origin],
+        ['content-length', '-1'],
+      ],
+      body: 'x',
+    })
+    expect(badLen.status).toBe(400)
+
+    const overLen = await c.request('POST', `/api/files/${stdioId}?name=over.png`, {
+      headers: [
+        ['origin', c.origin],
+        ['content-length', '999999'],
+      ],
+      body: 'x',
+    })
+    expect(overLen.status).toBe(413)
+  })
 })

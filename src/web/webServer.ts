@@ -1368,6 +1368,58 @@ export function startWebServer(
     })
   }
 
+  async function readBoundedUploadBody(req: Request, maxBytes: number): Promise<ArrayBuffer> {
+    const header = req.headers.get('content-length')
+    if (header !== null && header.trim() !== '') {
+      const trimmed = header.trim()
+      if (!/^\d+$/.test(trimmed)) {
+        throw new UploadError(400, 'Invalid Content-Length')
+      }
+      const declared = Number(trimmed)
+      if (!Number.isSafeInteger(declared) || declared > maxBytes) {
+        throw new UploadError(413, 'File is larger than the upload limit')
+      }
+    }
+    if (!req.body) return new ArrayBuffer(0)
+    const reader = req.body.getReader()
+    const chunks: Uint8Array[] = []
+    let total = 0
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (!value || value.byteLength === 0) continue
+        total += value.byteLength
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {})
+          throw new UploadError(413, 'File is larger than the upload limit')
+        }
+        chunks.push(value)
+      }
+    } finally {
+      reader.releaseLock()
+    }
+    if (chunks.length === 0) return new ArrayBuffer(0)
+    if (chunks.length === 1) {
+      const only = chunks[0]!
+      if (
+        only.buffer instanceof ArrayBuffer &&
+        only.byteOffset === 0 &&
+        only.byteLength === only.buffer.byteLength
+      ) {
+        return only.buffer
+      }
+      return only.slice().buffer
+    }
+    const merged = new Uint8Array(total)
+    let offset = 0
+    for (const chunk of chunks) {
+      merged.set(chunk, offset)
+      offset += chunk.byteLength
+    }
+    return merged.buffer
+  }
+
   async function handleFiles(
     req: Request,
     url: URL,
@@ -1391,18 +1443,9 @@ export function startWebServer(
       return Response.json({ files })
     }
     if (req.method === 'POST' && !pdf) {
-      // An empty file is a valid upload: only a missing or malformed length is refused.
-      const header = req.headers.get('content-length')
-      const length = header === null ? NaN : Number(header)
-      if (!Number.isInteger(length) || length < 0) {
-        return errorResponse(411, 'Content-Length required')
-      }
-      if (length > uploadLimits.fileBytes) {
-        return errorResponse(413, 'File is larger than the upload limit')
-      }
       try {
-        const uploadName = url.searchParams.get('name') ?? 'upload'
-        const body = await req.arrayBuffer()
+        const body = await readBoundedUploadBody(req, uploadLimits.fileBytes)
+        const uploadName = url.searchParams.get('name')?.trim() || 'upload'
         if (sessionSSH(id)) {
           if (!hasLiveSSHControl(id) && !(await waitForSSHReady(id, req.signal, 30_000))) {
             return errorResponse(503, 'SSH session is offline')
