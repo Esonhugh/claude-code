@@ -5,8 +5,15 @@
 
 type Json = Record<string, unknown>
 
-const WORK_DIR = '/home/demo/projects/claude-code'
-const TEMP_ROOT = '/home/demo/.claude/web/temp'
+const DEMO_HOME = '/home/demo'
+const WORK_DIR = `${DEMO_HOME}/projects/claude-code`
+const TEMP_ROOT = `${DEMO_HOME}/.claude/web/temp`
+const expandDemoCwd = (raw: string) => {
+  const s = raw.trim()
+  if (s === '~') return DEMO_HOME
+  if (s.startsWith('~/')) return `${DEMO_HOME}/${s.slice(2)}`
+  return s
+}
 const VERSION = '2.1.302'
 const now = Date.now()
 const zh = (navigator.language || '').toLowerCase().startsWith('zh')
@@ -226,19 +233,22 @@ function route(method: string, url: URL, body: Json): Response {
   const sessMatch = /^\/api\/sessions\/([^/]+)$/.exec(p)
   if (sessMatch && method === 'DELETE') {
     const id = decodeURIComponent(sessMatch[1]!)
-    const idx = SESSIONS.findIndex(s => s.id === id)
-    if (idx >= 0) SESSIONS.splice(idx, 1)
+    if (url.searchParams.get('transcript') === '1') {
+      const idx = SESSIONS.findIndex(s => s.id === id)
+      if (idx >= 0) SESSIONS.splice(idx, 1)
+    }
     return json({ ok: true })
   }
   if (p === '/api/sessions' && method === 'POST') {
     const id = uid('demo')
     const isTemp = body.temporary === true
     const sshHost = typeof body.ssh_host === 'string' ? body.ssh_host : undefined
-    const cwd = isTemp ? `${TEMP_ROOT}/chat-${id.slice(-4)}` : String(body.cwd || (sshHost ? '~' : WORK_DIR))
+    const rawCwd = typeof body.cwd === 'string' && body.cwd.trim() ? body.cwd : sshHost ? '~' : WORK_DIR
+    const cwd = isTemp ? `${TEMP_ROOT}/chat-${id.slice(-4)}` : sshHost ? rawCwd : expandDemoCwd(rawCwd)
     SESSIONS.unshift({ id, title: zh ? '新对话' : 'New conversation', cwd, sshHost, lastModified: Date.now() })
     return json({ session_id: id, work_dir: cwd, ...(sshHost ? { ssh_host: sshHost } : {}) })
   }
-  if (p === '/api/sessions') return json([{ id: 'demo-past-1', attached: false, work_dir: WORK_DIR }])
+  if (p === '/api/sessions') return json(SESSIONS.filter(s => s.id === 'demo-past-1').map(s => ({ id: s.id, attached: false, work_dir: s.cwd })))
   if (p === '/api/usage') {
     return json({ subscription_type: provider === 'anthropic' ? 'max' : 'pro', rate_limits: { five_hour: { utilization: 0.18 }, seven_day: { utilization: 0.41 } } })
   }
@@ -255,7 +265,7 @@ function route(method: string, url: URL, body: Json): Response {
   if (p === '/api/schedules' && method === 'POST') {
     const cron = String(body.cron ?? '0 9 * * 1-5').trim()
     const prompt = String(body.prompt ?? '').trim()
-    const cwd = String(body.cwd ?? WORK_DIR).trim() || WORK_DIR
+    const cwd = expandDemoCwd(String(body.cwd ?? WORK_DIR)) || WORK_DIR
     const item: DemoSchedule = {
       id: uid('sched'),
       cron,
@@ -297,15 +307,16 @@ function route(method: string, url: URL, body: Json): Response {
   }
   if (p === '/api/projects' && method === 'POST') {
     const id = uid('proj')
+    const cwd = expandDemoCwd(String(body.cwd || WORK_DIR)) || WORK_DIR
     const createdProj: DemoProject = {
       id,
       name: String(body.name || 'New Project'),
-      cwd: String(body.cwd || WORK_DIR),
+      cwd,
       instructions: String(body.instructions || ''),
       coordinator_session_id: `demo-coord-${id}`,
       coordinator_model: null,
-      worker_model: null,
-      worker_effort: null,
+      worker_model: typeof body.worker_model === 'string' ? body.worker_model : null,
+      worker_effort: typeof body.worker_effort === 'string' ? body.worker_effort : null,
       permission_mode: 'default',
       created_at: Date.now(),
       updated_at: Date.now(),
@@ -318,13 +329,27 @@ function route(method: string, url: URL, body: Json): Response {
     PROJECTS.unshift(createdProj)
     return json(createdProj, 201)
   }
-  const projOpen = /^\/api\/projects\/([^/]+)\/open$/.exec(p)
-  if (projOpen && method === 'POST') {
-    const pr = PROJECTS.find(x => x.id === decodeURIComponent(projOpen[1]!))
-    return json({ session_id: pr?.coordinator_session_id ?? 'demo-coord-gateway', work_dir: pr?.cwd ?? WORK_DIR, fresh: false })
+  const projCoord = /^\/api\/projects\/([^/]+)\/(?:coordinator|open)$/.exec(p)
+  if (projCoord && method === 'POST') {
+    const pr = PROJECTS.find(x => x.id === decodeURIComponent(projCoord[1]!))
+    return json({
+      session_id: pr?.coordinator_session_id ?? 'demo-coord-gateway',
+      work_dir: pr?.cwd ?? WORK_DIR,
+      fresh: !pr?.task_count,
+    })
+  }
+  const projUnarchive = /^\/api\/projects\/([^/]+)\/unarchive$/.exec(p)
+  if (projUnarchive && method === 'POST') {
+    const pr = PROJECTS.find(x => x.id === decodeURIComponent(projUnarchive[1]!))
+    if (pr) {
+      pr.archived_at = null
+      return json(pr)
+    }
   }
   const projTasks = /^\/api\/projects\/([^/]+)\/tasks$/.exec(p)
   if (projTasks && method === 'GET') {
+    const pid = decodeURIComponent(projTasks[1]!)
+    if (pid !== 'proj-gateway') return json([])
     return json([
       {
         id: 'task-1',
@@ -344,9 +369,12 @@ function route(method: string, url: URL, body: Json): Response {
         tokens: 4200,
         tool_uses: 6,
         duration_ms: 18_400,
-        started_at: now - 900_000,
-        ended_at: now - 881_600,
         last_tool: 'Read',
+        approval_id: null,
+        created_at: now - 900_000,
+        started_at: now - 900_000,
+        finished_at: now - 881_600,
+        reviewed_at: null,
       },
       {
         id: 'task-2',
@@ -366,9 +394,12 @@ function route(method: string, url: URL, body: Json): Response {
         tokens: 1850,
         tool_uses: 3,
         duration_ms: 9_200,
-        started_at: now - 10_000,
-        ended_at: null,
         last_tool: 'Bash',
+        approval_id: null,
+        created_at: now - 10_000,
+        started_at: now - 10_000,
+        finished_at: null,
+        reviewed_at: null,
       },
     ])
   }
@@ -385,9 +416,13 @@ function route(method: string, url: URL, body: Json): Response {
     }
   }
   if (projItem && method === 'DELETE') {
-    const idx = PROJECTS.findIndex(x => x.id === decodeURIComponent(projItem[1]!))
-    if (idx >= 0) PROJECTS.splice(idx, 1)
-    return json({ ok: true })
+    const id = decodeURIComponent(projItem[1]!)
+    const idx = PROJECTS.findIndex(x => x.id === id)
+    if (idx >= 0) {
+      if (url.searchParams.get('purge') === '1') PROJECTS.splice(idx, 1)
+      else PROJECTS[idx]!.archived_at = Date.now()
+    }
+    return new Response(null, { status: 204 })
   }
   if (p === '/api/session-profiles') return json([])
   if (p === '/api/peers') return json({ peers: [{ name: 'docs-writer', ref: 'docs-writer', session_id: 'demo-peer-1', pid: 4242, kind: 'interactive', status: 'idle', address: 'uds:/tmp/claude-demo/docs-writer.sock' }] })
@@ -396,9 +431,11 @@ function route(method: string, url: URL, body: Json): Response {
     const q = (url.searchParams.get('q') ?? '').toLowerCase()
     return json({ files: ['src/web/webServer.ts', 'src/web/schedules.ts', 'web/src/components/Sidebar.tsx', 'web/src/styles.css', 'README.md'].filter(f => f.toLowerCase().includes(q)) })
   }
-  if (/^\/api\/workspace-files/.test(p)) {
+  if (/^\/api\/(?:projects|sessions)\/[^/]+\/tree$/.test(p) || /^\/api\/workspace-files/.test(p)) {
+    const dir = url.searchParams.get('dir') ?? ''
     return json({
       root: WORK_DIR,
+      dir,
       entries: [
         { name: 'src', path: `${WORK_DIR}/src`, kind: 'dir' },
         { name: 'web', path: `${WORK_DIR}/web`, kind: 'dir' },
