@@ -2473,10 +2473,10 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       // The splitter: ← narrows the chat by 24px, a drag sets it, and the width survives a reload.
       const chatWidth = async () => (await page.locator('.pv-chat').boundingBox())!.width
       const before = await chatWidth()
-      await side.locator('.pv-drag').focus()
+      await page.locator('.projview > .pv-drag').focus()
       await page.keyboard.press('ArrowLeft')
       expect(Math.round(await chatWidth())).toBe(Math.round(before - 24))
-      const handle = (await side.locator('.pv-drag').boundingBox())!
+      const handle = (await page.locator('.projview > .pv-drag').boundingBox())!
       await page.mouse.move(handle.x + handle.width / 2, handle.y + 200)
       await page.mouse.down()
       await page.mouse.move(handle.x - 100, handle.y + 200, { steps: 5 })
@@ -4262,6 +4262,20 @@ describe.skipIf(!binary)('claude desktop sidecar branch and fork (built binary)'
           }
         })
       })
+
+      let seedFlushed = false
+      for (let i = 0; i < 40 && !seedFlushed; i++) {
+        const res = await sidecar.fetch(new Request(`${appOrigin}/api/history/${created.session_id}/messages`))
+        if (res.ok) {
+          const seeded = (await res.json()) as { messages?: unknown[] }
+          if (JSON.stringify(seeded.messages ?? []).includes('SIDECAR_SEED_DONE')) {
+            seedFlushed = true
+            break
+          }
+        }
+        await Bun.sleep(100)
+      }
+      expect(seedFlushed).toBe(true)
 
       // 1. Branch via Desktop sidecar API
       const branchRes = await apiPost(`/api/history/${created.session_id}/fork`, { title: 'Desktop Branch' })

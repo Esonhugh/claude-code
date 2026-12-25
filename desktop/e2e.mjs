@@ -729,6 +729,33 @@ async function run() {
       throw new Error(`#1773 terminal double-input detected in screen:\n${termText}`)
     }
     log('ok   #1773 right-sidebar WebTerminal native keystrokes and paste have zero double input')
+
+    // 5. #1807: Verify floating workbench zero horizontal overflow and real Chromium frosted-glass backdrop-filter.
+    const wbGlass = await page(`(() => {
+      const appEl = document.querySelector('.app.wb-floating')
+      const sessions = document.querySelector('.sessions')
+      const side = document.querySelector('.side')
+      if (!appEl || !sessions || !side) return { err: 'missing wb-floating sheets' }
+      const overflowBefore = document.documentElement.scrollWidth - window.innerWidth
+      appEl.classList.add('has-mod-backdrop')
+      document.documentElement.classList.add('has-mod-backdrop')
+      document.documentElement.style.setProperty('--mod-glass-blur', '14px')
+      const sessionsBlur = getComputedStyle(sessions).backdropFilter
+      const sideBlur = getComputedStyle(side).backdropFilter
+      appEl.classList.remove('has-mod-backdrop')
+      document.documentElement.classList.remove('has-mod-backdrop')
+      document.documentElement.style.removeProperty('--mod-glass-blur')
+      return { overflowBefore, sessionsBlur, sideBlur }
+    })()`)
+    if (
+      wbGlass.err ||
+      wbGlass.overflowBefore > 1 ||
+      !String(wbGlass.sessionsBlur).includes('blur(14px)') ||
+      !String(wbGlass.sideBlur).includes('blur(14px)')
+    ) {
+      throw new Error(`#1807 floating workbench glass/overflow regression: ${JSON.stringify(wbGlass)}`)
+    }
+    log('ok   #1807 floating workbench zero overflow and Chromium frosted-glass backdrop-filter verified')
   } finally {
     shell.openPath = origOpenPath
     shell.showItemInFolder = origShowItem

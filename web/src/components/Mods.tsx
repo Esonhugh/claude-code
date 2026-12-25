@@ -974,7 +974,7 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined
 }
 
-function extractCombinedThemeSpec(
+export function extractCombinedThemeSpec(
   tRes: Record<string, unknown> | undefined,
   bRes: Record<string, unknown> | undefined,
 ): { spec?: ThemeSpec; plugin?: string } {

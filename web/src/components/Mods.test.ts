@@ -1,6 +1,22 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'bun:test'
-import { buildPlacedGroups, canvasTabMods, closeCanvasTab, isSelfFramedModTree, modColor, modPaneBackground, modRenderProps, modStyle, safeModLink } from './Mods'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import {
+  buildPlacedGroups,
+  canvasTabMods,
+  closeCanvasTab,
+  extractCombinedThemeSpec,
+  isSelfFramedModTree,
+  modColor,
+  modPaneBackground,
+  ModPaneTab,
+  modRenderProps,
+  modStyle,
+  ModToasts,
+  safeModLink,
+} from './Mods'
+import type { T } from './ui'
 
 describe('Mods drawing', () => {
   it('takes terminal colour names, semantic tokens, hex and rgb, and drops anything else', () => {
@@ -157,6 +173,66 @@ describe('Mods visual parity helpers', () => {
     expect(grouped.get('a1')?.map(r => r.requestId)).toEqual(['card-1'])
     expect(grouped.get('')?.map(r => r.requestId)).toEqual(['card-2'])
   })
+  it('extracts glass, tint, opacity, overrideColorScheme, and glass:false in extractCombinedThemeSpec', () => {
+    expect(extractCombinedThemeSpec(undefined, undefined)).toEqual({})
+    expect(
+      extractCombinedThemeSpec(
+        {
+          plugin: 'aurora',
+          props: {
+            overrideColorScheme: 'dark',
+            backdrop: { color: '#0d1729', glass: { blur: 16, tint: '#0d1729', opacity: 0.68 } },
+          },
+        },
+        { props: { id: 'grid-scene', isPointerHeard: true } },
+      ),
+    ).toEqual({
+      plugin: 'aurora',
+      spec: {
+        overrideColorScheme: 'dark',
+        plugin: 'aurora',
+        backdrop: {
+          id: 'grid-scene',
+          color: '#0d1729',
+          glass: { blur: 16, tint: '#0d1729', opacity: 0.68 },
+          hearsPointer: true,
+        },
+      },
+    })
+    expect(extractCombinedThemeSpec({ props: { backdrop: { glass: false, scene: 'solid' } } }, undefined)).toEqual({
+      plugin: undefined,
+      spec: { backdrop: { scene: 'solid', glass: false } },
+    })
+  })
+  it('renders ModToasts for live items only and renders ModPaneTab header with disabled Open on canvas state', () => {
+    const now = Date.now()
+    const html = renderToStaticMarkup(
+      createElement(ModToasts, {
+        toasts: [
+          { id: 'expired', plugin: 'demo', text: 'Old toast', at: now - 10_000, timeoutMs: 1_000 },
+          { id: 'live', plugin: 'demo', text: 'Active toast', at: now, timeoutMs: 60_000 },
+        ],
+      }),
+    )
+    expect(html).toContain('class="mod-toasts"')
+    expect(html).toContain('Active toast')
+    expect(html).not.toContain('Old toast')
+    expect(renderToStaticMarkup(createElement(ModToasts, { toasts: [] }))).toBe('')
+
+    const t = ((key: string) => key) as T
+    const emptyMods = { panes: [], placed: [], status: {}, toasts: [], seq: {} }
+    const paneHtml = renderToStaticMarkup(
+      createElement(ModPaneTab, {
+        pane: { id: 'diff', plugin: 'diff', title: 'Diff' },
+        mods: emptyMods,
+        request: async () => ({}),
+        t,
+      }),
+    )
+    expect(paneHtml).toContain('class="mods-tab mod-pane"')
+    expect(paneHtml).toContain('<b>Diff</b>')
+    expect(paneHtml).toContain('disabled=""')
+  })
 })
 
 describe('Mods floating workbench glass & overflow CSS invariants', () => {
@@ -181,6 +257,8 @@ describe('Mods floating workbench glass & overflow CSS invariants', () => {
     expect(css).toMatch(/\.send\s*\{[^}]*color:\s*var\(--on-accent\)/)
     expect(css).toContain('body.art:not(.proj) .app.wb-floating')
     expect(css).toContain('body.proj.art .app.wb-floating > .artview')
+    expect(css).toMatch(/body\.art:not\(\.proj\) \.app\.wb-floating \.meta \.chip\.mono\s*\{[^}]*max-width:/)
+    expect(css).not.toMatch(/body\.art:not\(\.proj\) \.app\.wb-floating \.meta \.chip\.mono\s*\{[^}]*display:\s*none/)
     expect(css).toMatch(/\.mod-toasts\s*\{[^}]*left:\s*16px[^}]*right:\s*16px[^}]*z-index:\s*4/)
     expect(css).toMatch(/\.mod-pane > \.mod-view\s*\{[^}]*overflow-x:\s*auto/)
     expect(css).toMatch(/\.mod-client\s*\{[^}]*max-width:\s*100%/)

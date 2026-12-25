@@ -2439,12 +2439,22 @@ body.art:not(.proj) .app.wb-floating {
   font-size: var(--fs-meta);
 }
 body.art:not(.proj) .app.wb-floating .meta {
-  padding: 8px 12px;
-  gap: 6px;
+  padding: 8px 10px;
+  gap: 4px;
 }
-body.art:not(.proj) .app.wb-floating .meta .session-cfg-btn .cfg-lbl,
-body.art:not(.proj) .app.wb-floating .meta .chip.mono {
+body.art:not(.proj) .app.wb-floating .meta .session-cfg-btn .cfg-lbl {
   display: none;
+}
+body.art:not(.proj) .app.wb-floating .meta .chip {
+  padding: 2px 7px;
+}
+body.art:not(.proj) .app.wb-floating .meta .chip.mono {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 84px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .app.wb-floating .meta .chip,
 .app.wb-floating .pv-head .chip {
