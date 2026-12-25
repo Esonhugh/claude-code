@@ -228,18 +228,6 @@ import { isHumanTurn } from '../utils/messagePredicates.js'
 import { logError } from '../utils/log.js'
 // Dead code elimination: conditional imports
 /* eslint-disable custom-rules/no-process-env-top-level, @typescript-eslint/no-require-imports */
-const useVoiceIntegration: typeof import('../hooks/useVoiceIntegration.js').useVoiceIntegration =
-  feature('VOICE_MODE')
-    ? require('../hooks/useVoiceIntegration.js').useVoiceIntegration
-    : () => ({
-        stripTrailing: () => 0,
-        handleKeyEvent: () => {},
-        resetAnchor: () => {},
-      })
-const VoiceKeybindingHandler: typeof import('../hooks/useVoiceIntegration.js').VoiceKeybindingHandler =
-  feature('VOICE_MODE')
-    ? require('../hooks/useVoiceIntegration.js').VoiceKeybindingHandler
-    : () => null
 // Ant-only org warning. Conditional require so the org UUID list is
 // eliminated from external builds (one UUID is on excluded-strings).
 const useAntOrgWarningNotification: typeof import('../hooks/notifs/useAntOrgWarningNotification.js').useAntOrgWarningNotification =
@@ -287,11 +275,6 @@ const getCoordinatorUserContext: (
   ? require('../coordinator/coordinatorMode.js').getCoordinatorUserContext
   : () => ({})
 /* eslint-enable custom-rules/no-process-env-top-level, @typescript-eslint/no-require-imports */
-
-async function fireCompanionObserver(
-  _messages: unknown[],
-  _onReaction: (reaction: string) => void,
-): Promise<void> {}
 
 function UltraplanChoiceDialog(_props: Record<string, unknown>): React.ReactNode {
   return null
@@ -679,11 +662,6 @@ const WebBrowserPanelModule = feature('WEB_BROWSER_TOOL')
   ? (require('../tools/WebBrowserTool/WebBrowserPanel.js') as typeof import('../tools/WebBrowserTool/WebBrowserPanel.js'))
   : null
 /* eslint-enable @typescript-eslint/no-require-imports */
-import {
-  CompanionSprite,
-  CompanionFloatingBubble,
-  MIN_COLS_FOR_FULL_SPRITE,
-} from '../buddy/CompanionSprite.js'
 import { DevBar } from '../components/DevBar.js'
 // Session manager removed - using AppState now
 import type { RemoteSessionConfig } from '../remote/RemoteSessionManager.js'
@@ -2087,19 +2065,9 @@ export function REPL({
       } else {
         onScrollAway(handle)
         if (feature('KAIROS')) maybeLoadOlder(handle)
-        // Dismiss the companion bubble on scroll — it's absolute-positioned
-        // at bottom-right and covers transcript content. Scrolling = user is
-        // trying to read something under it.
-        if (feature('BUDDY')) {
-          setAppState(prev =>
-            prev.companionReaction === undefined
-              ? prev
-              : { ...prev, companionReaction: undefined },
-          )
-        }
       }
     },
-    [onRepin, onScrollAway, maybeLoadOlder, setAppState],
+    [onRepin, onScrollAway, maybeLoadOlder],
   )
   // Deferred SessionStart hook messages — REPL renders immediately and
   // hook messages are injected when they resolve. awaitPendingHooks()
@@ -4918,16 +4886,6 @@ export function REPL({
         abortController.signal.aborted,
       )
 
-      if (feature('BUDDY')) {
-        void fireCompanionObserver(messagesRef.current, reaction =>
-          setAppState(prev =>
-            prev.companionReaction === reaction
-              ? prev
-              : { ...prev, companionReaction: reaction },
-          ),
-        )
-      }
-
       queryCheckpoint('query_end')
 
       // Capture ant-only API metrics before resetLoadingState clears the ref.
@@ -6671,17 +6629,6 @@ export function REPL({
     [onQuery, mainLoopModel, store],
   )
 
-  // Voice input integration (VOICE_MODE builds only)
-  const voice = feature('VOICE_MODE')
-    ? // biome-ignore lint/correctness/useHookAtTopLevel: feature() is a compile-time constant
-      useVoiceIntegration({ setInputValueRaw, inputValueRef, insertTextRef })
-    : {
-        stripTrailing: () => 0,
-        handleKeyEvent: () => {},
-        resetAnchor: () => {},
-        interimRange: null,
-      }
-
   useInboxPoller({
     enabled: !isRemoteExecutionSession && isAgentSwarmsEnabled(),
     isLoading,
@@ -7199,14 +7146,6 @@ export function REPL({
           noPrefix={showStatusInTerminalTab}
         />
         <GlobalKeybindingHandlers {...globalKeybindingProps} />
-        {feature('VOICE_MODE') ? (
-          <VoiceKeybindingHandler
-            voiceHandleKeyEvent={voice.handleKeyEvent}
-            stripTrailing={voice.stripTrailing}
-            resetAnchor={voice.resetAnchor}
-            isActive={!toolJSX?.isLocalJSXCommand}
-          />
-        ) : null}
         <CommandKeybindingHandlers
           onSubmit={onSubmit}
           isActive={!toolJSX?.isLocalJSXCommand}
@@ -7386,19 +7325,6 @@ export function REPL({
       />
     ) : null
 
-  // Narrow terminals: companion collapses to a one-liner that REPL stacks
-  // on its own row (above input in fullscreen, below in scrollback) instead
-  // of row-beside. Wide terminals keep the row layout with sprite on the right.
-  const companionNarrow = transcriptCols < MIN_COLS_FOR_FULL_SPRITE
-  // Hide the sprite when PromptInput early-returns BackgroundTasksDialog.
-  // The sprite sits as a row sibling of PromptInput, so the dialog's Pane
-  // divider draws at useTerminalSize() width but only gets terminalWidth -
-  // spriteWidth — divider stops short and dialog text wraps early. Don't
-  // check footerSelection: pill FOCUS (arrow-down to tasks pill) must keep
-  // the sprite visible so arrow-right can navigate to it.
-  const companionVisible =
-    !toolJSX?.shouldHidePromptInput && !focusedInputDialog && !showBashesDialog
-
   // In fullscreen, ALL local-jsx slash commands float in the modal slot —
   // FullscreenLayout wraps them in an absolute-positioned bottom-anchored
   // pane (▔ divider, ModalContext). Pane/Dialog inside detect the context
@@ -7436,14 +7362,6 @@ export function REPL({
         noPrefix={showStatusInTerminalTab}
       />
       <GlobalKeybindingHandlers {...globalKeybindingProps} />
-      {feature('VOICE_MODE') ? (
-        <VoiceKeybindingHandler
-          voiceHandleKeyEvent={voice.handleKeyEvent}
-          stripTrailing={voice.stripTrailing}
-          resetAnchor={voice.resetAnchor}
-          isActive={!toolJSX?.isLocalJSXCommand}
-        />
-      ) : null}
       <CommandKeybindingHandlers
         onSubmit={onSubmit}
         isActive={!toolJSX?.isLocalJSXCommand}
@@ -7504,11 +7422,6 @@ export function REPL({
             ? modAbovePrompt : undefined}
           scrollRef={scrollRef}
           overlay={toolPermissionOverlay}
-          bottomFloat={
-            feature('BUDDY') && companionVisible && !companionNarrow ? (
-              <CompanionFloatingBubble />
-            ) : undefined
-          }
           modal={centeredModal}
           dockPane={modDock.map(renderModPane)}
           dockWidth={shownModDock ? shownModDock.bodyColumns + 1 : undefined}
@@ -7635,21 +7548,7 @@ export function REPL({
             </>
           }
           bottom={
-            <Box
-              flexDirection={
-                feature('BUDDY') && companionNarrow ? 'column' : 'row'
-              }
-              width="100%"
-              alignItems={
-                feature('BUDDY') && companionNarrow ? undefined : 'flex-end'
-              }
-            >
-              {feature('BUDDY') &&
-              companionNarrow &&
-              isFullscreenEnvEnabled() &&
-              companionVisible ? (
-                <CompanionSprite />
-              ) : null}
+            <Box flexDirection="row" width="100%" alignItems="flex-end">
               <Box flexDirection="column" flexGrow={1}>
                 {permissionStickyFooter}
                 {/* Immediate local-jsx commands (/btw, /sandbox, /assistant,
@@ -8221,7 +8120,6 @@ export function REPL({
                         setHelpOpen={setIsHelpOpen}
                         insertTextRef={insertTextRef}
                         typeaheadActiveRef={modTypeaheadActiveRef}
-                        voiceInterimRange={voice.interimRange}
                       />
                       </HoldToastsProvider>
                       <SessionBackgroundHint
@@ -8395,11 +8293,6 @@ export function REPL({
                 )}
                 {isAnt() && <DevBar />}
               </Box>
-              {feature('BUDDY') &&
-              !(companionNarrow && isFullscreenEnvEnabled()) &&
-              companionVisible ? (
-                <CompanionSprite />
-              ) : null}
             </Box>
           }
         />

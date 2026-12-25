@@ -140,6 +140,72 @@ export function isValidCustomModel(value: string): boolean {
   return value !== 'default' && CUSTOM_MODEL_RE.test(value)
 }
 
+export function QuickCustomModelButton({
+  t,
+  query,
+  showHint = false,
+  onApply,
+}: {
+  t: T
+  query: string
+  showHint?: boolean
+  onApply: (value: string) => void
+}) {
+  return (
+    <button
+      type="button"
+      role="menuitemradio"
+      className="mm-custom-pick"
+      aria-checked="false"
+      onClick={() => onApply(query)}
+    >
+      <span className="mm-name">{t('useCustomModel', { model: query })}</span>
+      {showHint && <small>{t('customModel')}</small>}
+    </button>
+  )
+}
+
+export function CustomModelInputRow({
+  t,
+  value,
+  onChange,
+  onApply,
+}: {
+  t: T
+  value: string
+  onChange: (value: string) => void
+  onApply: (value: string) => void
+}) {
+  const trimmed = value.trim()
+  const valid = isValidCustomModel(trimmed)
+  return (
+    <div className="mm-custom">
+      <input
+        className="mm-custom-input"
+        placeholder={t('customModelPlaceholder')}
+        aria-label={t('customModel')}
+        autoComplete="off"
+        value={value}
+        onChange={e => onChange(e.target.value)}
+        onKeyDown={e => {
+          if (e.key === 'Enter' && valid) {
+            e.preventDefault()
+            onApply(trimmed)
+          }
+        }}
+      />
+      <button
+        type="button"
+        className="mm-custom-btn"
+        disabled={!valid}
+        onClick={() => onApply(trimmed)}
+      >
+        {t('customModelUse')}
+      </button>
+    </div>
+  )
+}
+
 export function ModelMenu({
   t,
   model,
@@ -210,7 +276,6 @@ export function ModelMenu({
     isValidCustomModel(trimmedQuery) &&
     !models.some(m => m.value === trimmedQuery) &&
     activeCustom !== trimmedQuery
-  const trimmedCustom = customModel.trim()
   const applyCustom = (value: string) => {
     if (locked || !isValidCustomModel(value)) return
     onModel(value)
@@ -280,43 +345,21 @@ export function ModelMenu({
           </button>
         )}
         {canQuickUseCustom && (
-          <button
-            type="button"
-            role="menuitemradio"
-            className="mm-custom-pick"
-            aria-checked="false"
-            onClick={() => applyCustom(trimmedQuery)}
-          >
-            <span className="mm-name">{t('useCustomModel', { model: trimmedQuery })}</span>
-            <small>{t('customModel')}</small>
-          </button>
+          <QuickCustomModelButton
+            t={t}
+            query={trimmedQuery}
+            showHint
+            onApply={applyCustom}
+          />
         )}
       </div>
       {!locked && (
-        <div className="mm-custom">
-          <input
-            className="mm-custom-input"
-            placeholder={t('customModelPlaceholder')}
-            aria-label={t('customModel')}
-            autoComplete="off"
-            value={customModel}
-            onChange={e => setCustomModel(e.target.value)}
-            onKeyDown={e => {
-              if (e.key === 'Enter' && isValidCustomModel(trimmedCustom)) {
-                e.preventDefault()
-                applyCustom(trimmedCustom)
-              }
-            }}
-          />
-          <button
-            type="button"
-            className="mm-custom-btn"
-            disabled={!isValidCustomModel(trimmedCustom)}
-            onClick={() => applyCustom(trimmedCustom)}
-          >
-            {t('customModelUse')}
-          </button>
-        </div>
+        <CustomModelInputRow
+          t={t}
+          value={customModel}
+          onChange={setCustomModel}
+          onApply={applyCustom}
+        />
       )}
       {((onEffort && levels.length > 0) || (contextWindow && tiers.length > 1)) && (
         <div className="mm-effort">

@@ -48,7 +48,6 @@ import {
   getGlobalConfig,
   saveGlobalConfig,
 } from './utils/config.js'
-import { updateDeepLinkTerminalPreference } from './utils/deepLink/terminalPreference.js'
 import { isEnvTruthy, isRunningOnHomespace } from './utils/envUtils.js'
 import { type FpsMetrics, FpsTracker } from './utils/fpsTracker.js'
 import { updateGithubRepoPathMapping } from './utils/githubRepoPathMapping.js'
@@ -246,9 +245,6 @@ export async function showSetupScreens(
   if (!skipWorkspaceSetup) {
     // Track current repo path for teleport directory switching (fire-and-forget).
     void updateGithubRepoPathMapping()
-    if (feature('LODESTONE')) {
-      updateDeepLinkTerminalPreference()
-    }
 
     // Apply project-scoped environment only after local workspace trust.
     applyConfigEnvironmentVariables()

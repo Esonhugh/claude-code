@@ -18,7 +18,6 @@ import type {
   LocalJSXCommandContext,
   LocalJSXCommandOnDone,
 } from '../../types/command.js'
-import type { Message } from '../../types/message.js'
 import { createAbortController } from '../../utils/abortController.js'
 import { saveGlobalConfig } from '../../utils/config.js'
 import { errorMessage } from '../../utils/errors.js'
@@ -30,6 +29,7 @@ import {
   createAssistantMessage,
   createUserMessage,
   getMessagesAfterCompactBoundary,
+  stripInProgressAssistantMessage,
 } from '../../utils/messages.js'
 import { runSideQuestion } from '../../utils/sideQuestion.js'
 import { asSystemPrompt } from '../../utils/systemPromptType.js'
@@ -359,14 +359,6 @@ function BtwSideQuestion({
  * applied buildEffectiveSystemPrompt extras (--agent, --system-prompt,
  * --append-system-prompt, coordinator mode).
  */
-function stripInProgressAssistantMessage(messages: Message[]): Message[] {
-  const last = messages.at(-1)
-  if (last?.type === 'assistant' && last.message.stop_reason === null) {
-    return messages.slice(0, -1)
-  }
-  return messages
-}
-
 async function buildCacheSafeParams(
   context: LocalJSXCommandContext,
 ): Promise<CacheSafeParams> {

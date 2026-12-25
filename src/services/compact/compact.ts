@@ -763,102 +763,13 @@ export async function compactConversation(
       }
     }
 
-    // Store the current file state before clearing
-    const preCompactReadFileState = cacheToObject(context.readFileState)
-
-    // Clear the cache
-    context.readFileState.clear()
-    context.loadedNestedMemoryPaths?.clear()
-
-    // Run async attachment generation in parallel
-    const [fileAttachments, asyncAgentAttachments] = await Promise.all([
-      createPostCompactFileAttachments(
-        preCompactReadFileState,
+    const { postCompactFileAttachments, hookMessages } =
+      await collectPostCompactAttachments(
         context,
-        POST_COMPACT_MAX_FILES_TO_RESTORE,
         messagesToKeep,
-      ),
-      createAsyncAgentAttachmentsIfNeeded(context),
-    ])
-
-    const postCompactFileAttachments: AttachmentMessage[] = [
-      ...fileAttachments,
-      ...asyncAgentAttachments,
-    ]
-    const planAttachment = createPlanAttachmentIfNeeded(context.agentId)
-    if (planAttachment) {
-      postCompactFileAttachments.push(planAttachment)
-    }
-
-    // Add plan mode instructions if currently in plan mode, so the model
-    // continues operating in plan mode after compaction
-    const planModeAttachment = await createPlanModeAttachmentIfNeeded(context)
-    if (planModeAttachment) {
-      postCompactFileAttachments.push(planModeAttachment)
-    }
-
-    // Add skill attachment if skills were invoked in this session
-    const skillAttachment = createSkillAttachmentIfNeeded(context.agentId)
-    if (skillAttachment) {
-      postCompactFileAttachments.push(skillAttachment)
-    }
-
-    const goalAttachment = createGoalAttachmentIfNeeded(
-      context.getAppState().goalStatus,
-    )
-    if (goalAttachment) {
-      postCompactFileAttachments.push(goalAttachment)
-    }
-    const goalRestoredMarker = createGoalRestoredMarkerIfNeeded(
-      context.getAppState().goalStatus,
-    )
-    if (goalRestoredMarker) {
-      postCompactFileAttachments.push(goalRestoredMarker)
-    }
-    const terminalPaneAttachment = createTerminalPaneAttachmentIfNeeded(context)
-    if (terminalPaneAttachment) {
-      postCompactFileAttachments.push(terminalPaneAttachment)
-    }
-
-    // Compaction ate prior delta attachments. Re-announce from the current
-    // state so the model has tool/instruction context on the first
-    // post-compact turn. Empty message history → diff against nothing →
-    // announces the full set. Git status is re-read like 2.1.311.
-    getGitStatus.cache.clear?.()
-    for (const att of await getSessionContextAttachments(context, messagesToKeep)) {
-      postCompactFileAttachments.push(createAttachmentMessage(att))
-    }
-    for (const att of getDeferredToolsDeltaAttachment(
-      context.options.tools,
-      context.options.mainLoopModel,
-      messagesToKeep,
-      { callSite: 'compact_full' },
-    )) {
-      postCompactFileAttachments.push(createAttachmentMessage(att))
-    }
-    for (const att of await getAgentListingDeltaAttachment(context, messagesToKeep)) {
-      postCompactFileAttachments.push(createAttachmentMessage(att))
-    }
-    for (const att of await getSkillListingAfterCompact(context, messagesToKeep)) {
-      postCompactFileAttachments.push(createAttachmentMessage(att))
-    }
-    for (const att of getMcpInstructionsDeltaAttachment(
-      context.options.mcpClients,
-      context.options.tools,
-      context.options.mainLoopModel,
-      messagesToKeep,
-    )) {
-      postCompactFileAttachments.push(createAttachmentMessage(att))
-    }
-
-    context.onCompactProgress?.({
-      type: 'hooks_start',
-      hookType: 'session_start',
-    })
-    // Execute SessionStart hooks after successful compaction
-    const hookMessages = await processSessionStartHooks('compact', {
-      model: context.options.mainLoopModel,
-    })
+        'compact_full',
+        true,
+      )
 
     // Create the compact boundary marker and summary messages before the
     // event so we can compute the true resulting-context size.
@@ -867,16 +778,7 @@ export async function compactConversation(
       preCompactTokenCount ?? 0,
       messages.at(-1)?.uuid,
     )
-    // Carry loaded-tool state — the summary doesn't preserve tool_reference
-    // blocks, so the post-compact schema filter needs this to keep sending
-    // already-loaded deferred tool schemas to the API.
-    const preCompactDiscovered = extractDiscoveredToolNames(messages)
-    if (preCompactDiscovered.size > 0) {
-      // @ts-ignore - recovered code
-      boundaryMarker.compactMetadata.preCompactDiscoveredTools = [
-        ...preCompactDiscovered,
-      ].sort()
-    }
+    attachPreCompactDiscoveredTools(boundaryMarker, messages)
 
     if (remoteResult) {
       boundaryMarker.openAICompaction = remoteResult.item
@@ -987,38 +889,11 @@ export async function compactConversation(
       })(),
     })
 
-    // Reset cache read baseline so the post-compact drop isn't flagged as a break
-    if (feature('PROMPT_CACHE_BREAK_DETECTION')) {
-      notifyCompaction(
-        context.options.querySource ?? 'compact',
-        context.agentId,
-      )
-    }
-    markPostCompaction()
-
-    // Re-append session metadata (custom title, tag) so it stays within
-    // the 16KB tail window that readLiteMetadata reads for --resume display.
-    // Without this, enough post-compaction messages push the metadata entry
-    // out of the window, causing --resume to show the auto-generated title
-    // instead of the user-set session name.
-    reAppendSessionMetadata()
-
-    // Write a reduced transcript segment for the pre-compaction messages
-    // (assistant mode only). Fire-and-forget — errors are logged internally.
-    if (feature('KAIROS')) {
-      void sessionTranscriptModule?.writeSessionTranscriptSegment(messages)
-    }
-
-    context.onCompactProgress?.({
-      type: 'hooks_start',
-      hookType: 'post_compact',
-    })
-    const postCompactHookResult = await executePostCompactHooks(
-      {
-        trigger: isAutoCompact ? 'auto' : 'manual',
-        compactSummary: summary,
-      },
-      context.abortController.signal,
+    const postCompactHookResult = await finalizePostCompactEffects(
+      context,
+      isAutoCompact ? 'auto' : 'manual',
+      summary,
+      messages,
     )
 
     const combinedUserDisplayMessage = [
@@ -1062,6 +937,137 @@ export async function compactConversation(
     context.onCompactProgress?.({ type: 'compact_end' })
     context.setSDKStatus?.(null, compactOutcome(compactFailure))
   }
+}
+
+async function collectPostCompactAttachments(
+  context: ToolUseContext,
+  messagesToKeep: Message[],
+  callSite: 'compact_full' | 'compact_partial',
+  clearGitStatusCache: boolean,
+): Promise<{
+  postCompactFileAttachments: AttachmentMessage[]
+  hookMessages: Awaited<ReturnType<typeof processSessionStartHooks>>
+}> {
+  // Store the current file state before clearing
+  const preCompactReadFileState = cacheToObject(context.readFileState)
+  context.readFileState.clear()
+  context.loadedNestedMemoryPaths?.clear()
+
+  const [fileAttachments, asyncAgentAttachments] = await Promise.all([
+    createPostCompactFileAttachments(
+      preCompactReadFileState,
+      context,
+      POST_COMPACT_MAX_FILES_TO_RESTORE,
+      messagesToKeep,
+    ),
+    createAsyncAgentAttachmentsIfNeeded(context),
+  ])
+
+  const postCompactFileAttachments: AttachmentMessage[] = [
+    ...fileAttachments,
+    ...asyncAgentAttachments,
+  ]
+  const goalStatus = context.getAppState().goalStatus
+  const optionalAttachments = [
+    createPlanAttachmentIfNeeded(context.agentId),
+    await createPlanModeAttachmentIfNeeded(context),
+    createSkillAttachmentIfNeeded(context.agentId),
+    createGoalAttachmentIfNeeded(goalStatus),
+    createGoalRestoredMarkerIfNeeded(goalStatus),
+    createTerminalPaneAttachmentIfNeeded(context),
+  ]
+  for (const attachment of optionalAttachments) {
+    if (attachment) postCompactFileAttachments.push(attachment)
+  }
+
+  // Compaction ate prior delta attachments. Re-announce from current state
+  // (or only what was in the summarized portion when messagesToKeep is non-empty).
+  if (clearGitStatusCache) {
+    getGitStatus.cache.clear?.()
+  }
+  const deltaAttachments = [
+    ...(await getSessionContextAttachments(context, messagesToKeep)),
+    ...getDeferredToolsDeltaAttachment(
+      context.options.tools,
+      context.options.mainLoopModel,
+      messagesToKeep,
+      { callSite },
+    ),
+    ...(await getAgentListingDeltaAttachment(context, messagesToKeep)),
+    ...(await getSkillListingAfterCompact(context, messagesToKeep)),
+    ...getMcpInstructionsDeltaAttachment(
+      context.options.mcpClients,
+      context.options.tools,
+      context.options.mainLoopModel,
+      messagesToKeep,
+    ),
+  ]
+  for (const att of deltaAttachments) {
+    postCompactFileAttachments.push(createAttachmentMessage(att))
+  }
+
+  context.onCompactProgress?.({
+    type: 'hooks_start',
+    hookType: 'session_start',
+  })
+  const hookMessages = await processSessionStartHooks('compact', {
+    model: context.options.mainLoopModel,
+  })
+
+  return { postCompactFileAttachments, hookMessages }
+}
+
+function attachPreCompactDiscoveredTools(
+  boundaryMarker: ReturnType<typeof createCompactBoundaryMessage>,
+  sourceMessages: Message[],
+): void {
+  // Carry loaded-tool state — the summary doesn't preserve tool_reference
+  // blocks, so the post-compact schema filter needs this to keep sending
+  // already-loaded deferred tool schemas to the API.
+  const preCompactDiscovered = extractDiscoveredToolNames(sourceMessages)
+  if (preCompactDiscovered.size > 0) {
+    // @ts-ignore - recovered code
+    boundaryMarker.compactMetadata.preCompactDiscoveredTools = [
+      ...preCompactDiscovered,
+    ].sort()
+  }
+}
+
+async function finalizePostCompactEffects(
+  context: ToolUseContext,
+  trigger: 'auto' | 'manual',
+  summary: string,
+  transcriptMessages: Message[],
+) {
+  // Reset cache read baseline so the post-compact drop isn't flagged as a break
+  if (feature('PROMPT_CACHE_BREAK_DETECTION')) {
+    notifyCompaction(context.options.querySource ?? 'compact', context.agentId)
+  }
+  markPostCompaction()
+
+  // Re-append session metadata (custom title, tag) so it stays within
+  // the 16KB tail window that readLiteMetadata reads for --resume display.
+  reAppendSessionMetadata()
+
+  // Write a reduced transcript segment for the pre-compaction messages
+  // (assistant mode only). Fire-and-forget — errors are logged internally.
+  if (feature('KAIROS')) {
+    void sessionTranscriptModule?.writeSessionTranscriptSegment(
+      transcriptMessages,
+    )
+  }
+
+  context.onCompactProgress?.({
+    type: 'hooks_start',
+    hookType: 'post_compact',
+  })
+  return executePostCompactHooks(
+    {
+      trigger,
+      compactSummary: summary,
+    },
+    context.abortController.signal,
+  )
 }
 
 export function compactOutcome(failure: unknown): {
@@ -1233,93 +1239,13 @@ export async function partialCompactConversation(
       throw new Error(summary)
     }
 
-    // Store the current file state before clearing
-    const preCompactReadFileState = cacheToObject(context.readFileState)
-    context.readFileState.clear()
-    context.loadedNestedMemoryPaths?.clear()
-
-    const [fileAttachments, asyncAgentAttachments] = await Promise.all([
-      createPostCompactFileAttachments(
-        preCompactReadFileState,
+    const { postCompactFileAttachments, hookMessages } =
+      await collectPostCompactAttachments(
         context,
-        POST_COMPACT_MAX_FILES_TO_RESTORE,
         messagesToKeep,
-      ),
-      createAsyncAgentAttachmentsIfNeeded(context),
-    ])
-
-    const postCompactFileAttachments: AttachmentMessage[] = [
-      ...fileAttachments,
-      ...asyncAgentAttachments,
-    ]
-    const planAttachment = createPlanAttachmentIfNeeded(context.agentId)
-    if (planAttachment) {
-      postCompactFileAttachments.push(planAttachment)
-    }
-
-    // Add plan mode instructions if currently in plan mode
-    const planModeAttachment = await createPlanModeAttachmentIfNeeded(context)
-    if (planModeAttachment) {
-      postCompactFileAttachments.push(planModeAttachment)
-    }
-
-    const skillAttachment = createSkillAttachmentIfNeeded(context.agentId)
-    if (skillAttachment) {
-      postCompactFileAttachments.push(skillAttachment)
-    }
-
-    const goalAttachment = createGoalAttachmentIfNeeded(
-      context.getAppState().goalStatus,
-    )
-    if (goalAttachment) {
-      postCompactFileAttachments.push(goalAttachment)
-    }
-    const goalRestoredMarker = createGoalRestoredMarkerIfNeeded(
-      context.getAppState().goalStatus,
-    )
-    if (goalRestoredMarker) {
-      postCompactFileAttachments.push(goalRestoredMarker)
-    }
-    const terminalPaneAttachment = createTerminalPaneAttachmentIfNeeded(context)
-    if (terminalPaneAttachment) {
-      postCompactFileAttachments.push(terminalPaneAttachment)
-    }
-
-    // Re-announce only what was in the summarized portion — messagesToKeep
-    // is scanned, so anything already announced there is skipped.
-    for (const att of await getSessionContextAttachments(context, messagesToKeep)) {
-      postCompactFileAttachments.push(createAttachmentMessage(att))
-    }
-    for (const att of getDeferredToolsDeltaAttachment(
-      context.options.tools,
-      context.options.mainLoopModel,
-      messagesToKeep,
-      { callSite: 'compact_partial' },
-    )) {
-      postCompactFileAttachments.push(createAttachmentMessage(att))
-    }
-    for (const att of await getAgentListingDeltaAttachment(context, messagesToKeep)) {
-      postCompactFileAttachments.push(createAttachmentMessage(att))
-    }
-    for (const att of await getSkillListingAfterCompact(context, messagesToKeep)) {
-      postCompactFileAttachments.push(createAttachmentMessage(att))
-    }
-    for (const att of getMcpInstructionsDeltaAttachment(
-      context.options.mcpClients,
-      context.options.tools,
-      context.options.mainLoopModel,
-      messagesToKeep,
-    )) {
-      postCompactFileAttachments.push(createAttachmentMessage(att))
-    }
-
-    context.onCompactProgress?.({
-      type: 'hooks_start',
-      hookType: 'session_start',
-    })
-    const hookMessages = await processSessionStartHooks('compact', {
-      model: context.options.mainLoopModel,
-    })
+        'compact_partial',
+        false,
+      )
 
     const postCompactTokenCount = tokenCountFromLastAPIResponse([
       summaryResponse,
@@ -1360,13 +1286,7 @@ export async function partialCompactConversation(
     )
     // allMessages not just messagesToSummarize — set union is idempotent,
     // simpler than tracking which half each tool lived in.
-    const preCompactDiscovered = extractDiscoveredToolNames(allMessages)
-    if (preCompactDiscovered.size > 0) {
-      // @ts-ignore - recovered code
-      boundaryMarker.compactMetadata.preCompactDiscoveredTools = [
-        ...preCompactDiscovered,
-      ].sort()
-    }
+    attachPreCompactDiscoveredTools(boundaryMarker, allMessages)
 
     const transcriptPath = getTranscriptPath()
     const replNote = await replStateNoteForCompaction(context.agentId)
@@ -1387,34 +1307,11 @@ export async function partialCompactConversation(
       }),
     ]
 
-    if (feature('PROMPT_CACHE_BREAK_DETECTION')) {
-      notifyCompaction(
-        context.options.querySource ?? 'compact',
-        context.agentId,
-      )
-    }
-    markPostCompaction()
-
-    // Re-append session metadata (custom title, tag) so it stays within
-    // the 16KB tail window that readLiteMetadata reads for --resume display.
-    reAppendSessionMetadata()
-
-    if (feature('KAIROS')) {
-      void sessionTranscriptModule?.writeSessionTranscriptSegment(
-        messagesToSummarize,
-      )
-    }
-
-    context.onCompactProgress?.({
-      type: 'hooks_start',
-      hookType: 'post_compact',
-    })
-    const postCompactHookResult = await executePostCompactHooks(
-      {
-        trigger: 'manual',
-        compactSummary: summary,
-      },
-      context.abortController.signal,
+    const postCompactHookResult = await finalizePostCompactEffects(
+      context,
+      'manual',
+      summary,
+      messagesToSummarize,
     )
 
     // 'from': prefix-preserving → boundary; 'up_to': suffix → last summary

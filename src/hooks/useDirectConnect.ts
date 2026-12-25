@@ -1,10 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import type { ToolUseConfirm } from '../components/permissions/PermissionRequest.js'
-import type { RemotePermissionResponse } from '../remote/RemoteSessionManager.js'
-import {
-  createSyntheticAssistantMessage,
-  createToolStub,
-} from '../remote/remotePermissionBridge.js'
+import { createRemoteToolUseConfirm } from '../remote/remotePermissionBridge.js'
 import {
   applyRemoteTaskEvent,
   createRemoteTaskControl,
@@ -20,9 +16,7 @@ import {
 } from '../server/directConnectManager.js'
 import type { AppState } from '../state/AppStateStore.js'
 import type { Tool } from '../Tool.js'
-import { findToolByName } from '../Tool.js'
 import type { Message as MessageType } from '../types/message.js'
-import type { PermissionAskDecision } from '../types/permissions.js'
 import { logForDebugging } from '../utils/debug.js'
 import { gracefulShutdown } from '../utils/gracefulShutdown.js'
 import type { RemoteMessageContent } from '../utils/teleport/api.js'
@@ -111,79 +105,14 @@ export function useDirectConnect({
           `[useDirectConnect] Permission request for tool: ${request.tool_name}`,
         )
 
-        const tool =
-          findToolByName(toolsRef.current, request.tool_name) ??
-          createToolStub(request.tool_name)
-
-        const syntheticMessage = createSyntheticAssistantMessage(
+        const toolUseConfirm = createRemoteToolUseConfirm({
           request,
           requestId,
-        )
-
-        const permissionResult: PermissionAskDecision = {
-          behavior: 'ask',
-          // @ts-ignore - recovered code
-          message:
-            request.description ?? `${request.tool_name} requires permission`,
-          // @ts-ignore - recovered code
-          suggestions: request.permission_suggestions,
-          // @ts-ignore - recovered code
-          blockedPath: request.blocked_path,
-        }
-
-        const toolUseConfirm: ToolUseConfirm = {
-          assistantMessage: syntheticMessage,
-          tool,
-          // @ts-ignore - recovered code
-          description:
-            request.description ?? `${request.tool_name} requires permission`,
-          // @ts-ignore - recovered code
-          input: request.input,
-          toolUseContext: {} as ToolUseConfirm['toolUseContext'],
-          toolUseID: request.tool_use_id,
-          permissionResult,
-          permissionPromptStartTimeMs: Date.now(),
-          onUserInteraction() {
-            // No-op for remote
-          },
-          onAbort() {
-            const response: RemotePermissionResponse = {
-              behavior: 'deny',
-              message: 'User aborted',
-            }
-            manager.respondToPermissionRequest(requestId, response)
-            setToolUseConfirmQueue(queue =>
-              queue.filter(item => item.toolUseID !== request.tool_use_id),
-            )
-          },
-          onAllow(updatedInput, permissionUpdates, _feedback) {
-            const response: RemotePermissionResponse = {
-              behavior: 'allow',
-              updatedInput,
-              ...(permissionUpdates.length > 0
-                ? { updatedPermissions: permissionUpdates }
-                : {}),
-            }
-            manager.respondToPermissionRequest(requestId, response)
-            setToolUseConfirmQueue(queue =>
-              queue.filter(item => item.toolUseID !== request.tool_use_id),
-            )
-            setIsLoading(true)
-          },
-          onReject(feedback?: string) {
-            const response: RemotePermissionResponse = {
-              behavior: 'deny',
-              message: feedback ?? 'User denied permission',
-            }
-            manager.respondToPermissionRequest(requestId, response)
-            setToolUseConfirmQueue(queue =>
-              queue.filter(item => item.toolUseID !== request.tool_use_id),
-            )
-          },
-          async recheckPermission() {
-            // No-op for remote
-          },
-        }
+          tools: toolsRef.current,
+          respond: (id, response) => manager.respondToPermissionRequest(id, response),
+          setToolUseConfirmQueue,
+          setIsLoading,
+        })
 
         setToolUseConfirmQueue(queue => [...queue, toolUseConfirm])
         setIsLoading(false)

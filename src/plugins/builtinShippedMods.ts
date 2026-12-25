@@ -6,7 +6,11 @@ import {getAllGrowthBookFeatures, getFeatureValue_CACHED_MAY_BE_STALE} from '../
 import {getGlobalConfig} from '../utils/config.js'
 import {logForDebugging} from '../utils/debug.js'
 import {createModHostOperations} from '../services/mods/hostOperations.js'
-import {materializeBuiltinModsArchive, unzipArchive} from './builtinMods.js'
+import {
+  definitionCoordinates,
+  materializeBuiltinModsArchive,
+  unzipArchive,
+} from './builtinMods.js'
 import {registerBuiltinPlugin,getBuiltinPluginDefinition} from './builtinPlugins.js'
 import {clearPluginCache} from '../utils/plugins/pluginLoader.js'
 import {dirname, join} from 'node:path'
@@ -14,9 +18,6 @@ import type {BuiltinPluginDefinition} from '../types/plugin.js'
 import type {ModDeclaration} from '../services/mods/types.js'
 
 const verifiedDefinitions = new WeakMap<BuiltinPluginDefinition, {coordinates:string;declaration:ModDeclaration}>()
-function definitionCoordinates(definition:BuiltinPluginDefinition): string {
-  return JSON.stringify({name:definition.name,path:definition.path,version:definition.version,hookModules:definition.hookModules})
-}
 export function isVerifiedOfficialShippedModDefinition(definition:BuiltinPluginDefinition): boolean {
   return verifiedDefinitions.get(definition)?.coordinates === definitionCoordinates(definition)
 }

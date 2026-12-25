@@ -36,7 +36,7 @@ export type KeybindingWarning = {
 /**
  * Type guard to check if an object is a valid KeybindingBlock.
  */
-function isKeybindingBlock(obj: unknown): obj is KeybindingBlock {
+export function isKeybindingBlock(obj: unknown): obj is KeybindingBlock {
   if (typeof obj !== 'object' || obj === null) return false
   const b = obj as Record<string, unknown>
   return (
@@ -49,7 +49,7 @@ function isKeybindingBlock(obj: unknown): obj is KeybindingBlock {
 /**
  * Type guard to check if an array contains only valid KeybindingBlocks.
  */
-function isKeybindingBlockArray(arr: unknown): arr is KeybindingBlock[] {
+export function isKeybindingBlockArray(arr: unknown): arr is KeybindingBlock[] {
   return Array.isArray(arr) && arr.every(isKeybindingBlock)
 }
 

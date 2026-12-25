@@ -22,7 +22,7 @@ import { expandPath } from './path.js'
 import { extractPathMentions } from './pathMentionEncoding.js'
 import { countCharInString } from './stringUtils.js'
 import type { AdvisorToolAttachment } from './advisor.js'
-import { count, uniq } from './array.js'
+import { uniq } from './array.js'
 import { getFsImplementation } from './fsOperations.js'
 import { readdir, stat } from 'fs/promises'
 import type { IDESelection } from '../hooks/useIdeSelection.js'
@@ -44,9 +44,7 @@ import {
 import { getPlanFilePath, getPlan } from './plans.js'
 import { getConnectedIdeName } from './ide.js'
 import {
-  filterInjectedMemoryFiles,
   getManagedAndUserConditionalRules,
-  getMemoryFiles,
   getMemoryFilesForNestedDirectory,
   getConditionalRulesForCwdLevelDirectory,
   type MemoryFileInfo,
@@ -79,12 +77,6 @@ import type {
 } from '@anthropic-ai/sdk/resources/messages.mjs'
 import { maybeResizeAndDownsampleImageBlock } from './imageResizer.js'
 import type { PastedContent } from './config.js'
-import { getGlobalConfig } from './config.js'
-import {
-  getDefaultSonnetModel,
-  getDefaultHaikuModel,
-  getDefaultOpusModel,
-} from './model/model.js'
 import { shouldUseLeanPrompt } from './model/leanPrompt.js'
 import type { ReadResourceResult } from '@modelcontextprotocol/client'
 import { getSkillToolCommands, getMcpSkillCommands } from '../commands.js'
@@ -278,7 +270,6 @@ import {
   findApprovedTeammateId,
   handleTeammateShutdownApproved,
 } from './swarm/teammateShutdown.js'
-import { getCompanionIntroAttachment } from '../buddy/prompt.js'
 import { isAnt } from 'src/utils/userType.js'
 import { isSkillHiddenFromModel } from './skillOverrides.js'
 
@@ -813,11 +804,6 @@ export type Attachment =
       removedNames: string[]
     }
   | {
-      type: 'companion_intro'
-      name: string
-      species: string
-    }
-  | {
       type: 'bagel_console'
       errorCount: number
       warningCount: number
@@ -979,13 +965,6 @@ export async function getAttachments(
         ),
       ),
     ),
-    ...(feature('BUDDY')
-      ? [
-          maybe('companion_intro', () =>
-            Promise.resolve(getCompanionIntroAttachment(messages)),
-          ),
-        ]
-      : []),
     maybe('changed_files', () => getChangedFiles(context)),
     maybe('nested_memory', () => getNestedMemoryAttachments(context)),
     // relevant_memories moved to async prefetch (startRelevantMemoryPrefetch)

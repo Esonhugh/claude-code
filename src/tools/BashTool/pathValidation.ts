@@ -1,5 +1,4 @@
 import { homedir } from 'os'
-import { isAbsolute, resolve } from 'path'
 import type { z } from 'zod/v4'
 import type { ToolPermissionContext } from '../../Tool.js'
 import {
@@ -12,7 +11,7 @@ import {
   splitCommand_DEPRECATED,
 } from '../../utils/bash/commands.js'
 import { tryParseShellCommand } from '../../utils/bash/shellQuote.js'
-import { expandTilde, getDirectoryForPath } from '../../utils/path.js'
+import { getDirectoryForPath } from '../../utils/path.js'
 import {
   allWorkingDirectories,
   canSuggestAcceptEdits,
@@ -1475,7 +1474,7 @@ const TIMEOUT_FLAG_VALUE_RE = /^[A-Za-z0-9_.+-]+$/
  * Parse timeout's GNU flags (long + short, fused + space-separated) and
  * return the argv index of the DURATION token, or -1 if flags are unparseable.
  */
-function skipTimeoutFlags(a: readonly string[]): number {
+export function skipTimeoutFlags(a: readonly string[]): number {
   let i = 1
   while (i < a.length) {
     const arg = a[i]!
