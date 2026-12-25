@@ -1,0 +1,54 @@
+# Claude Web / Desktop 多卡片悬浮工作台设计（#1807 / #1808）
+
+## 1. 背景与目标
+
+早期 `claude web` 与 Electron 桌面端沿用平板式全铺分割布局：侧栏顶部的 MCP / Skills / Plugins / Hooks / Memory 入口分散且全部挤在狭窄弹窗里；Cron 定时任务没有图形管理入口；协调者项目与本地文件夹、SSH 远端主机、临时对话在侧栏里缺乏清晰分组与位置标识。
+
+本设计参考 Claude Desktop 与 Codex Desktop 的悬浮画布语言，在不破坏既有全部交互与快捷键的前提下重构 Web / Desktop 工作台：
+
+1. **沉降导航轨 + 悬浮圆角主画布（Floating Multi-Sheet）**：顶层背景使用沉降桌面色 `--surface-canvas`，右侧主对话区、项目区、自定义与定时任务工作区均作为圆角悬浮卡片（`.sheet`）承载，形成轻盈的桌面空间感。
+2. **精简四段式左侧栏**：
+   - 顶栏：品牌区 + 搜索切换（`Ctrl+K` 可展开，`Esc` 清空收起）+ 桌面端侧栏折叠按钮；
+   - 主操作轨：`**New Conversation**`、`Schedule`、`Customization`；
+   - 工作空间分区：`Pinned` → 可整体折叠的 `Projects`（拆分 **四方块图标的协调者项目** 与按 **本地文件夹 / SSH 主机 / 云端沙箱** 图标分组的普通工作区） → 可折叠的 `Recent Conversation`（临时/无归属对话）；
+   - 底部：账号信息卡片 + `⚙` 设置快捷按钮。
+3. **全画布管理工作区**：将分散的扩展弹窗统一收口为七分栏 `CustomizationView`（`#customize/<tab>`），并新增完整 CRUD 的 `ScheduleView`（`#schedule`）。
+4. **零功能回退**：完整保留会话与项目的右键上下文菜单（快捷键 `U/P/R/C/B/E/A/D/S`）、悬停详情卡片、拖放分栏、三语国际化（`zh-Hans` / `zh-Hant` / `en`）与浅/深色 + 配色主题系统。
+
+## 2. 视觉层次与设计 Token
+
+在 `web/src/styles.css` 中，所有配色（Clay / Paper / Slate 等）和浅/深色外观均补充统一的工作台层次 Token：
+
+- `--surface-canvas`：沉降式应用底色（左侧导航轨与主画布外围留白）；
+- `--sheet-bg` / `--sheet-soft`：圆角悬浮主卡片与次级面板表面；
+- `--hairline` / `--hairline-strong`：1px 极细边界线；
+- `--sheet-shadow` / `--rail-shadow`：轻柔悬浮阴影（高对比度与深色模式下自动收敛，避免脏灰晕染）。
+
+## 3. 信息架构与组件划分
+
+| 模块 | 文件 | 职责 |
+| --- | --- | --- |
+| 矢量图标集 | `web/src/components/Icons.tsx` | 统一提供 `PlusCircleIcon`、`ClockIcon`、`ToolboxIcon`、`BriefcaseIcon`、`CoordinatorGridIcon`（四方块）、`FolderIcon`、`ServerIcon`、`CloudIcon`、`MessageIcon`、`GearIcon`、`PanelLeftIcon` 等 1.5px 线性图标 |
+| 左侧导航栏 | `web/src/components/Sidebar.tsx` | 四段式导航、可展开/收起搜索框、可折叠 `Projects`（`data-section="pj"`，内含 `coord` 协调者子区与 `dirs` 工作区子区）与 `Recent Conversation`（`data-section="temp"`）、桌面端侧栏折叠以及完整右键菜单 |
+| 自定义工作区 | `web/src/components/CustomizationView.tsx` | 路由 `#customize[/<tab>]`，左分栏切换 `plugins` / `mcp` / `skills` / `hooks` / `mods` / `channels` / `memory` 七大标签，右侧全画布复用对应真实数据面板 |
+| 定时任务工作区 | `web/src/components/ScheduleView.tsx` | 路由 `#schedule`，按目标项目/目录筛选、Cron 预设与 5 段表达式校验、新建/编辑/删除与一键“立即运行” |
+| 后端定时任务接口 | `src/web/schedules.ts`、`src/web/server.ts` | 提供 `/api/schedules` CRUD，直接读写目标工作目录或项目下的 `.claude/scheduled_tasks.json`，支持工作目录信任与路径边界校验 |
+| 路由与状态收敛 | `web/src/App.tsx` | 使用 `workbenchPage` 状态统一互斥门控 `StartPage` / `Chat` / `ProjectView` / `CustomizationView` / `ScheduleView`，同步 `location.hash` 并拦截 `/schedule`、`/plugins`、`/mcp`、`/skills`、`/hooks`、`/memory` |
+
+## 4. `/api/schedules` 服务端契约
+
+`src/web/schedules.ts` 复用 CLI 的 `src/utils/cron.ts` 与 `src/utils/cronTasks.ts`，保证 Web / Desktop 与 TUI `/loop` 共享同一份持久化数据：
+
+- `GET /api/schedules`：聚合已配置工作区与项目目录中的 `.claude/scheduled_tasks.json`，附加 `human` 可读描述与 `nextRunAt` 时间戳，按最近即将触发时间排序；
+- `POST /api/schedules`：校验 5 段 Cron 与提示词长度上限（`MAX_SCHEDULE_PROMPT_LEN = 8000`）、单目录上限（`MAX_SCHEDULES_PER_DIR = 50`）与目标目录信任边界，写入并返回新任务；
+- `PATCH /api/schedules/:id`：原地更新 Cron 表达式、提示词或重复模式；
+- `DELETE /api/schedules/:id`：按 `id` + `cwd` 移除任务并回写 JSON。
+
+安全护栏：仅允许操作已注册的工作区 / 项目目录，拒绝路径穿越或未信任目录；所有写接口照常受 Web 安全模型（同源 Origin、Cookie/Stdio 认证、`Sec-Fetch-Site`）保护。
+
+## 5. 验证矩阵
+
+- **后端与前端单测**：`src/web/schedules.test.ts`、`src/web/webServer.test.ts`、`web/src/` 组件与三语键集一致性单测；
+- **全量二进制 Playwright E2E**：`src/web/web.binary.test.ts` 覆盖起始页、侧栏分组/搜索/右键菜单、协调者项目、`#customize` 面板（Hooks/Skills/Memory 真实文件持久化）、桌面/手机键盘焦点与账号流程；
+- **Electron 桌面 E2E**：`desktop/e2e.mjs` 及交互式工作台、图片分块上传与 Desktop over SSH 套件；
+- **体积与静态检查**：`bun run lint`、`bunx tsc --noEmit`、`bun run build:web` 与 `scripts/check-web-size.mjs`。
