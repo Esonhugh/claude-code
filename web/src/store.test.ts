@@ -74,6 +74,22 @@ describe('groupSidebar', () => {
     ])
     expect(groupSidebar(entries, { filter: 'orb' }).folders.map(g => g.name)).toEqual(['SSH · orb'])
   })
+
+  it('classifies locationKind as local, ssh, or cloud and places project-less/no-cwd sessions in temporary/recent (#1807)', () => {
+    const entries = [
+      { id: 'loc', title: 'Local', cwd: '/work/repo', lastModified: 3 },
+      { id: 'ssh1', title: 'SSH', cwd: '/srv/gpu', sshHost: 'gpu-01', lastModified: 4 },
+      { id: 'cld1', title: 'Cloud', cwd: 'cloud:Sandbox-A', lastModified: 5 },
+      { id: 'free', title: 'Freeform', lastModified: 6 },
+    ]
+    const groups = groupSidebar(entries, { tempRoot: '/tmp/temp' })
+    expect(groups.temporary.map(e => e.id)).toEqual(['free'])
+    expect(groups.folders.map(g => ({ name: g.name, locationKind: g.locationKind }))).toEqual([
+      { name: 'Sandbox-A', locationKind: 'cloud' },
+      { name: 'SSH · gpu-01', locationKind: 'ssh' },
+      { name: 'repo', locationKind: 'local' },
+    ])
+  })
 })
 
 describe('appReducer', () => {

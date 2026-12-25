@@ -10,6 +10,7 @@ import {
   getUsage,
   listProjects,
   listRunning,
+  listSchedules,
   listWorkspaceFiles,
   loadSidebar,
   openLocal,
@@ -23,6 +24,7 @@ import {
   patchSettings,
   type Project,
   type ProjectTask,
+  type ScheduleItem,
   type Usage,
   type Daybreak,
   type WebSettings,
@@ -39,8 +41,10 @@ import {
   type MentionTarget,
   Pins,
 } from './components/Composer'
+import { type CustomizationTab, CustomizationView, isCustomizationTab } from './components/CustomizationView'
 import { Dialog } from './components/Dialog'
 import { AppDialog, type Motion, type Palette, type Theme } from './components/Dialogs'
+import { PanelLeftIcon } from './components/Icons'
 import type { ContextUsage } from './components/Settings'
 import { AgentsContext, ChatContext, FilesContext, joinTurns, Message, modelOption, QuoteContext, QuoteOnSelect, replyPrompt, TeamBar } from './components/Message'
 import {
@@ -61,9 +65,10 @@ import {
 import { ImageViewer, Preview } from './components/Preview'
 import { type BrowserOpenRequest } from './components/BuiltinBrowser'
 import { ProjectDialog } from './components/ProjectDialog'
+import { ScheduleView } from './components/ScheduleView'
 import { SessionConfigDialog } from './components/SessionConfig'
 import { ProjectView } from './components/ProjectView'
-import { type DialogKind, Sidebar, type SidebarProject } from './components/Sidebar'
+import { type DialogKind, Sidebar, type SidebarActivePage, type SidebarProject } from './components/Sidebar'
 import { ProjectWorkspacePanel, SidePanel, type SideTab } from './components/SidePanel'
 import { StartPage } from './components/StartPage'
 import { ColumnDrag, type Columns, columnVars } from './components/ColumnDrag'
@@ -336,6 +341,16 @@ export function App() {
   const [trustDir, setTrustDir] = useState<string>()
   const [rewindTarget, setRewindTarget] = useState<string>()
   const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => readStored('claude-web-sidebar-collapsed', false))
+  const [workbenchPage, setWorkbenchPage] = useState<null | 'schedule' | { kind: 'customize'; tab: CustomizationTab }>(() => {
+    if (typeof location === 'undefined') return null
+    if (location.hash === '#schedule') return 'schedule'
+    const cust = /^#customize(?:\/([a-z]+))?$/.exec(location.hash)
+    if (cust) return { kind: 'customize', tab: isCustomizationTab(cust[1]) ? cust[1] : 'plugins' }
+    return null
+  })
+  const [lastCustomizeTab, setLastCustomizeTab] = useState<CustomizationTab>('plugins')
+  const [scheduleCount, setScheduleCount] = useState<number>(0)
   const [keyDialog, setKeyDialog] = useState<AuthProvider>()
   const [webSettings, setWebSettings] = useState<WebSettings>()
   const [projects, setProjects] = useState<Project[]>([])
@@ -346,11 +361,29 @@ export function App() {
   const [projectId, setProjectId] = useState<string>()
   const navigation = useRef<{ sequence: number; projectId?: string }>({ sequence: 0 })
   const locationTarget = () => /^#([sp])=([\w-]+)$/.exec(location.hash)
+  const parseWorkbenchHash = (hash: string): null | 'schedule' | { kind: 'customize'; tab: CustomizationTab } => {
+    if (hash === '#schedule') return 'schedule'
+    const cust = /^#customize(?:\/([a-z]+))?$/.exec(hash)
+    if (cust) return { kind: 'customize', tab: isCustomizationTab(cust[1]) ? cust[1] : 'plugins' }
+    return null
+  }
   const restoreTo = useRef(locationTarget())
   const beginNavigation = (projectId?: string) => {
     restoreTo.current = null
     return (navigation.current = { sequence: navigation.current.sequence + 1, projectId })
   }
+  const toggleSidebarCollapsed = useCallback(() => {
+    setSidebarCollapsed(prev => {
+      const next = !prev
+      writeStored('claude-web-sidebar-collapsed', next)
+      return next
+    })
+  }, [])
+  useEffect(() => {
+    listSchedules()
+      .then(data => setScheduleCount(data.schedules.length))
+      .catch(() => {})
+  }, [])
   const [projectDialog, setProjectDialog] = useState<'new' | Project>()
   const [sessionConfigFor, setSessionConfigFor] = useState<HistoryEntry>()
   const pendingRequests = useRef(new Map<string, { id: string; settle: (response: Record<string, unknown>) => void }>())
@@ -400,7 +433,7 @@ export function App() {
     return { commands: palette.commands, hiddenCommands: palette.hidden }
   }, [chat?.commands, chat?.terminalCommands, t])
   const project = projects.find(p => p.id === projectId)
-  const inProject = !!project && !!chat && project.coordinator_session_id === state.view
+  const inProject = !workbenchPage && !!project && !!chat && project.coordinator_session_id === state.view
   const view = state.view
   useLayoutEffect(() => {
     setChatImage(undefined)
@@ -436,7 +469,7 @@ export function App() {
     if (!rightClick) opener.focus({ preventScroll: true })
     setChatImage({ sessionId: view, src, alt: img.alt, opener, menu: rightClick ? { x: e.clientX, y: e.clientY } : undefined })
   }
-  const treeScope = info.workspaceTree ? workspaceTreeScope(project?.id, view) : undefined
+  const treeScope = !workbenchPage && info.workspaceTree ? workspaceTreeScope(project?.id, view) : undefined
   const projectWorkspace = treeScope?.kind === 'project' ? treeScope.id : undefined
   const draftKey = view ?? ''
   const draft = drafts[draftKey] ?? ''
@@ -855,11 +888,11 @@ export function App() {
     document.title = uiName
   }, [uiName])
   useEffect(() => {
-    document.body.classList.toggle('nosess', !chat && !projectWorkspace)
-    document.body.classList.toggle('art', previewing)
+    document.body.classList.toggle('nosess', !!workbenchPage || (!chat && !projectWorkspace))
+    document.body.classList.toggle('art', !workbenchPage && previewing)
     document.body.classList.toggle('proj', inProject)
     document.body.classList.toggle('side-closed', !sideOpen)
-  }, [chat, previewing, inProject, projectWorkspace, sideOpen])
+  }, [workbenchPage, chat, previewing, inProject, projectWorkspace, sideOpen])
 
   useEffect(() => {
     void refreshHistory()
@@ -1251,6 +1284,7 @@ export function App() {
 
   const openSession = (entry: HistoryEntry): Promise<void> => {
     beginNavigation()
+    setWorkbenchPage(null)
     setProjectId(undefined)
     stickToBottom.current = true
     feedTop.current = 0
@@ -1348,6 +1382,7 @@ export function App() {
     if (pending) return pending
     const target = beginNavigation(p.id)
     const current = () => navigation.current === target
+    setWorkbenchPage(null)
     setSidebarOpen(false)
     setPreview(undefined)
     setStartError(undefined)
@@ -1392,8 +1427,34 @@ export function App() {
     }))
   }
 
+  const openSchedule = useCallback(() => {
+    setSidebarOpen(false)
+    setPreview(undefined)
+    setWorkbenchPage('schedule')
+  }, [])
+
+  const openCustomize = useCallback(
+    (tab?: CustomizationTab) => {
+      setSidebarOpen(false)
+      setPreview(undefined)
+      const nextTab = tab ?? lastCustomizeTab
+      setLastCustomizeTab(nextTab)
+      setWorkbenchPage({ kind: 'customize', tab: nextTab })
+    },
+    [lastCustomizeTab],
+  )
+
   // Reload and browser navigation use the same selection paths as the sidebar.
-  const hashTarget = projectId ? `#p=${projectId}` : view ? `#s=${view}` : ''
+  const hashTarget =
+    workbenchPage === 'schedule'
+      ? '#schedule'
+      : workbenchPage?.kind === 'customize'
+        ? `#customize/${workbenchPage.tab}`
+        : projectId
+          ? `#p=${projectId}`
+          : view
+            ? `#s=${view}`
+            : ''
   useEffect(() => {
     if (restoreTo.current) return
     if (location.hash !== hashTarget) history.replaceState(null, '', hashTarget || location.pathname + location.search)
@@ -1419,6 +1480,12 @@ export function App() {
       restore(want)
     }
     const onHashChange = () => {
+      const wb = parseWorkbenchHash(location.hash)
+      if (wb) {
+        if (wb !== 'schedule') setLastCustomizeTab(wb.tab)
+        setWorkbenchPage(wb)
+        return
+      }
       const want = locationTarget()
       if (want) restore(want)
       else newChat()
@@ -1584,6 +1651,12 @@ export function App() {
 
   /** A bare `/stats`, `/config`, … or `/branch [name]`, `/fork [prompt]` runs locally instead of going to `-p`. */
   const openNative = (text: string, key: string) => {
+    const trimmed = text.trim().toLowerCase()
+    if (trimmed === '/schedule' || trimmed === '/schedules') {
+      setDrafts(d => ({ ...d, [key]: '' }))
+      openSchedule()
+      return true
+    }
     const native = nativeCommand(text)
     if (!native) return false
     if ('branch' in native || 'fork' in native) {
@@ -1661,6 +1734,10 @@ export function App() {
       const button = document.querySelector<HTMLElement>(`${scope} .footbtn[aria-label="${t('model')}"]`)
       if (!button) return false
       setTimeout(() => button.click())
+      return true
+    }
+    if (isCustomizationTab(native.dialog)) {
+      openCustomize(native.dialog)
       return true
     }
     setSettingsTab(native.tab)
@@ -1806,6 +1883,61 @@ export function App() {
       }
       // Its files could not be prepared, so the session never reached the page: stop it,
       // or it keeps running where nothing lists it.
+      if (createdId && !stateRef.current.chats[createdId]) void deleteTranscript(createdId).catch(() => {})
+    }
+  }
+
+  /** Launches a scheduled task immediately in a new live session in its configured workspace. */
+  const runScheduleNow = async (item: ScheduleItem) => {
+    const prompt = item.prompt.trim()
+    if (!prompt) return
+    const target = beginNavigation()
+    const current = () => navigation.current === target
+    const { mode, model, effort, contextWindow, profileId } = state.start
+    setWorkbenchPage(null)
+    setProjectId(undefined)
+    setStartError(undefined)
+    setTrustDir(undefined)
+    let createdId: string | undefined
+    try {
+      const created = await createSession({
+        cwd: item.cwd,
+        trust: true,
+        ...(mode !== 'default' && { permission_mode: mode }),
+        ...(model && { model }),
+        ...(effort && { effort }),
+        ...(profileId && { profile_id: profileId }),
+      })
+      const id = created.session_id
+      createdId = id
+      if (!current()) {
+        void deleteTranscript(id).catch(() => {})
+        return
+      }
+      feedTop.current = 0
+      pinToBottom()
+      dispatch({
+        type: 'created',
+        id,
+        workDir: created.work_dir,
+        title: prompt.split('\n')[0]!.slice(0, 80),
+        start: { ...state.start, cwd: item.cwd, sshHost: undefined, remoteCwd: undefined, temporary: false },
+        runs: startModel,
+        coordinatorMode: info.coordinatorMode,
+      })
+      if (info.coordinatorMode) setSideTab('agents')
+      await attach(id)
+      if (contextWindow !== undefined) changeContextWindow(id, contextWindow)
+      const uuid = newUuid()
+      dispatch({ type: 'chat', id, action: { type: 'user', text: prompt, images: [], uuid } })
+      send(id, userMessage(prompt, [], uuid))
+    } catch (err) {
+      const connectErr = t('connectFailed', { error: err instanceof Error ? err.message : String(err) })
+      if (current()) {
+        newChat({ cwd: item.cwd })
+        setDrafts(d => ({ ...d, '': prompt }))
+        setStartError(connectErr)
+      }
       if (createdId && !stateRef.current.chats[createdId]) void deleteTranscript(createdId).catch(() => {})
     }
   }
@@ -1988,6 +2120,10 @@ export function App() {
     if (isNarrow(1100) && !sidebarOpen) {
       searchOnOpen.current = true
       setSidebarOpen(true)
+    } else if (!isNarrow(1100) && sidebarCollapsed) {
+      setSidebarCollapsed(false)
+      writeStored('claude-web-sidebar-collapsed', false)
+      requestAnimationFrame(() => searchRef.current?.focus())
     } else searchRef.current?.focus()
   }
   // The sessions drawer (≤1100px) takes focus when it opens and gives it back
@@ -2163,6 +2299,7 @@ export function App() {
     temporary?: boolean
   } = {}) {
     beginNavigation()
+    setWorkbenchPage(null)
     setProjectId(undefined)
     setStartError(undefined)
     setSidebarOpen(false)
@@ -2172,6 +2309,7 @@ export function App() {
 
   const useSkill = (name: string) => {
     setDialog(undefined)
+    setWorkbenchPage(null)
     setDraft(`/${name} `)
     setTimeout(() => document.querySelector<HTMLTextAreaElement>('.cbox textarea, .wl-box textarea')?.focus())
   }
@@ -2198,17 +2336,30 @@ export function App() {
   }
 
   const menuButton = (
-    <button
-      type="button"
-      ref={menuRef}
-      className="menu-btn"
-      aria-label={t('openSessions')}
-      aria-controls="sessions"
-      aria-expanded={sidebarOpen}
-      onClick={() => setSidebarOpen(true)}
-    >
-      ☰
-    </button>
+    <>
+      {sidebarCollapsed && (
+        <button
+          type="button"
+          className="sb-expand-btn"
+          aria-label={t('expandSidebar')}
+          title={t('expandSidebar')}
+          onClick={toggleSidebarCollapsed}
+        >
+          <PanelLeftIcon size={15} />
+        </button>
+      )}
+      <button
+        type="button"
+        ref={menuRef}
+        className="menu-btn"
+        aria-label={t('openSessions')}
+        aria-controls="sessions"
+        aria-expanded={sidebarOpen}
+        onClick={() => setSidebarOpen(true)}
+      >
+        ☰
+      </button>
+    </>
   )
 
   // Coordinators are reached through their project, not the folder list.
@@ -2531,7 +2682,35 @@ export function App() {
     return { turns, placedByAnchor }
   }, [chatItems, modPlaced, agentNotes, live, view])
 
-  const main = inProject ? null : !chat ? (
+  const main =
+    workbenchPage === 'schedule' ? (
+      <ScheduleView
+        t={t}
+        lang={lang}
+        workspace={info.workspace}
+        menuButton={menuButton}
+        onRunNow={item => void runScheduleNow(item)}
+        onCountChange={setScheduleCount}
+      />
+    ) : workbenchPage?.kind === 'customize' ? (
+      <CustomizationView
+        t={t}
+        lang={lang}
+        tab={workbenchPage.tab}
+        onTab={next => openCustomize(next)}
+        control={control}
+        sessionId={state.view ?? undefined}
+        projectId={project?.id}
+        sessionTitle={id => state.history.find(h => h.id === id)?.title}
+        openai={account.account?.provider === 'openai'}
+        menuButton={menuButton}
+        onUseSkill={useSkill}
+        onOpenSession={id => {
+          const entry = state.history.find(h => h.id === id) ?? { id, title: id, lastModified: Date.now() }
+          void openSession(entry)
+        }}
+      />
+    ) : inProject ? null : !chat ? (
     <StartPage
       t={t}
       env={env}
@@ -2903,12 +3082,23 @@ export function App() {
     )
   )
 
-  const backdropActive = Boolean(live && view && themeBackdrop?.active)
+  const backdropActive = Boolean(!workbenchPage && live && view && themeBackdrop?.active)
+  const isWorkbenchFull = Boolean(workbenchPage || (!inProject && !chat))
+  const sidebarActivePage: SidebarActivePage =
+    workbenchPage === 'schedule'
+      ? 'schedule'
+      : workbenchPage?.kind === 'customize'
+        ? 'customize'
+        : inProject
+          ? 'project'
+          : chat && view
+            ? 'session'
+            : 'new'
 
   return (
     <div
-      className={`app${backdropActive ? ' has-mod-backdrop' : ''}`}
-      data-mod-scheme={live && view ? themeBackdrop?.overrideColorScheme : undefined}
+      className={`app wb-floating${sidebarCollapsed ? ' sidebar-collapsed' : ''}${isWorkbenchFull ? ' workbench-full' : ''}${backdropActive ? ' has-mod-backdrop' : ''}`}
+      data-mod-scheme={!workbenchPage && live && view ? themeBackdrop?.overrideColorScheme : undefined}
       style={{ ...columnVars(columns), ...(backdropActive ? themeBackdrop!.vars : {}) } as CSSProperties}
     >
       {live && view && chat && (
@@ -2920,11 +3110,11 @@ export function App() {
           onBackdropChange={setThemeBackdrop}
         />
       )}
-      <ColumnDrag side="left" label={t('resizeSessions')} columns={columns} onChange={setColumns} />
-      {chat && view && !inProject && (
+      {!sidebarCollapsed && <ColumnDrag side="left" label={t('resizeSessions')} columns={columns} onChange={setColumns} />}
+      {!workbenchPage && chat && view && !inProject && (
         <ColumnDrag side="right" label={t('resizePanel')} columns={columns} onChange={setColumns} />
       )}
-      {previewing && !inProject && <ColumnDrag side="chat" label={t('resizeChat')} columns={columns} onChange={setColumns} />}
+      {!workbenchPage && previewing && !inProject && <ColumnDrag side="chat" label={t('resizeChat')} columns={columns} onChange={setColumns} />}
       <Sidebar
         t={t}
         lang={lang}
@@ -2937,10 +3127,15 @@ export function App() {
         historyMore={state.historyMore}
         folders={state.folders}
         running={state.running}
-        view={view}
+        view={workbenchPage ? null : view}
+        activePage={sidebarActivePage}
+        scheduleCount={scheduleCount}
         tempRoot={info.tempRoot}
         searchRef={searchRef}
         onNew={start => newChat(start)}
+        onSchedule={openSchedule}
+        onCustomize={() => openCustomize()}
+        onCollapseSidebar={toggleSidebarCollapsed}
         onOpen={entry => {
           setSidebarOpen(false)
           void openSession(entry)
@@ -2986,7 +3181,7 @@ export function App() {
           )
         }
         projects={sidebarProjects}
-        projectId={project?.id}
+        projectId={workbenchPage ? undefined : project?.id}
         onProject={p => void openProject(p)}
         onNewProject={() => {
           setSidebarOpen(false)
@@ -3018,7 +3213,7 @@ export function App() {
           />
         }
       />
-      {previewing && preview && (
+      {!workbenchPage && previewing && preview && (
         <section className="artview" aria-label={t('artifact')}>
           <WebPreviewContext.Provider value={webPreviewValue}>
             {view && (canvasMods[view]?.length ?? 0) > 0 && (
@@ -3165,7 +3360,7 @@ export function App() {
       >
         {main}
       </main>
-      {chat && view && !inProject && (
+      {!workbenchPage && chat && view && !inProject && (
         <SidePanel
           t={t}
           open={sheetOpen}

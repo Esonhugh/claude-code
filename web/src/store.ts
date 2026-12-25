@@ -360,9 +360,12 @@ export function appReducer(state: AppState, action: AppAction): AppState {
   }
 }
 
+export type LocationKind = 'local' | 'ssh' | 'cloud'
+
 export type FolderGroup = {
   cwd: string
   name: string
+  locationKind: LocationKind
   sshHost?: string
   remoteCwd?: string
   lastChange: number
@@ -374,20 +377,28 @@ export type SidebarGroups = { pinned: HistoryEntry[]; temporary: HistoryEntry[];
 
 const newestFirst = (a: HistoryEntry, b: HistoryEntry) => b.lastModified - a.lastModified
 
+export function detectLocationKind(cwd: string, sshHost?: string): LocationKind {
+  if (sshHost || /^ssh:/i.test(cwd)) return 'ssh'
+  if (/^(?:cloud|remote):/i.test(cwd)) return 'cloud'
+  return 'local'
+}
+
 /**
- * The sidebar's sections: pinned sessions, temporary chats (folders under
- * `tempRoot`) and the rest by folder (or `ssh:<host>` for remote SSH sessions),
- * ordered by their last change. Archived sessions show only while searching;
- * sessions moved into a project show under the project.
+ * The sidebar's sections: pinned sessions, project-less / temporary chats
+ * (folders under `tempRoot` or sessions with no folder/host) and the rest by
+ * location (local folder, `ssh:<host>`, or cloud environment), ordered by
+ * their last change. Archived sessions show only while searching; sessions
+ * moved into a project show under the project.
  */
 export function groupSidebar(
   entries: HistoryEntry[],
   { filter = '', tempRoot, folders = {} }: { filter?: string; tempRoot?: string; folders?: Record<string, number> } = {},
 ): SidebarGroups {
   const needle = filter.trim().toLowerCase()
-  const isTemp = (entry: HistoryEntry) => {
+  const isTempOrUnassigned = (entry: HistoryEntry) => {
     if (entry.sshHost) return false
-    const cwd = entry.cwd ?? ''
+    const cwd = (entry.cwd ?? '').trim()
+    if (!cwd) return true
     return !!tempRoot && (cwd === tempRoot || cwd.startsWith(`${tempRoot}/`) || cwd.startsWith(`${tempRoot}\\`))
   }
   // Archived sessions and sessions moved into a project show only in a search.
@@ -396,7 +407,7 @@ export function groupSidebar(
   const groups = new Map<string, HistoryEntry[]>()
   const temporary: HistoryEntry[] = []
   for (const entry of listed) {
-    if (isTemp(entry)) {
+    if (isTempOrUnassigned(entry)) {
       if (!entry.pinnedAt && match(entry)) temporary.push(entry)
     } else {
       const key = entry.sshHost ? `ssh:${entry.sshHost}` : (entry.cwd ?? '')
@@ -406,18 +417,25 @@ export function groupSidebar(
   const sorted = [...groups.entries()]
     .map(([key, list]) => {
       const sshHost = list[0]?.sshHost
+      const locationKind = detectLocationKind(key, sshHost)
+      const name = sshHost
+        ? `SSH · ${sshHost}`
+        : locationKind === 'cloud'
+          ? key.replace(/^(?:cloud|remote):/i, '') || key
+          : (key.split(/[\\/]/).filter(Boolean).at(-1) ?? key)
       return {
         cwd: key,
-        name: sshHost ? `SSH · ${sshHost}` : (key.split(/[\\/]/).filter(Boolean).at(-1) ?? key),
+        name,
+        locationKind,
         ...(sshHost && { sshHost, remoteCwd: list[0]?.cwd }),
-        lastChange: Math.max(sshHost ? 0 : (folders[key] ?? 0), ...list.map(e => e.lastModified)),
+        lastChange: Math.max(sshHost || locationKind === 'cloud' ? 0 : (folders[key] ?? 0), ...list.map(e => e.lastModified)),
         count: list.filter(e => !e.archived && !e.projectId).length,
         entries: list.filter(e => !e.pinnedAt && match(e)),
       }
     })
     .sort((a, b) => b.lastChange - a.lastChange)
   // Pinned sessions keep the order they have below: temporary chats, then folder by folder.
-  const pinned = [...listed.filter(isTemp), ...sorted.flatMap(g => groups.get(g.cwd)!)]
+  const pinned = [...listed.filter(isTempOrUnassigned), ...sorted.flatMap(g => groups.get(g.cwd)!)]
   return {
     pinned: pinned.filter(e => e.pinnedAt && match(e)),
     temporary,
