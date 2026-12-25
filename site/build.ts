@@ -254,7 +254,8 @@ writeFileSync(
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 ${bootLang}
 ${read(join(SITE, 'src/benchmark/scatter-head.html'))}
-<style>.back{display:block;max-width:980px;margin:16px auto 0;padding-left:max(16px,env(safe-area-inset-left,0px));font-size:13px;color:var(--ink2)}</style>
+<script>if(window.self!==window.top)document.documentElement.classList.add('embedded')</script>
+<style>.back{display:block;max-width:980px;margin:16px auto 0;padding-left:max(16px,env(safe-area-inset-left,0px));font-size:13px;color:var(--ink2)}:root.embedded .back{display:none}:root.embedded .wrap{padding-block:16px 24px}</style>
 </head>
 <body>
 <a class="back" href="./"><span class="en">← How we test</span><span class="hant">← 我們怎麼測</span><span class="hans">← 我们怎么测</span></a>

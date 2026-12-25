@@ -84,6 +84,7 @@ function route(method: string, url: URL, body: Json): Response {
   }
   if (p === '/api/projects') return json([])
   if (p === '/api/session-profiles') return json([])
+  if (p === '/api/ssh/hosts') return json({ hosts: [], supported: false, unsupported_reason: 'demo' })
   if (p === '/api/peers') return json({ peers: [{ name: 'docs-writer', ref: 'docs-writer', session_id: 'demo-peer-1', pid: 4242, kind: 'interactive', status: 'idle', address: 'uds:/tmp/claude-demo/docs-writer.sock' }] })
   if (p === '/api/prompt-history') return json({ prompts: [] })
   if (/^\/api\/(files\/[^/]+\/list|folder-files)$/.test(p)) {

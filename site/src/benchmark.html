@@ -8,7 +8,7 @@
   <p class="lede hant">網站上的每個數字都來自真實模型請求：本分支和另外六個 coding agent，在 Claude 帳號與 ChatGPT 帳號上跑同一批任務。測試套件就放在 repo 的 <code>bench/</code>，任何人都能重跑。</p>
   <p class="lede hans">网站上的每个数字都来自真实模型请求：本分支和另外六个 coding agent，在 Claude 账号与 ChatGPT 账号上跑同一批任务。测试套件就放在 repo 的 <code>bench/</code>，任何人都能重跑。</p>
   <div class="stats">
-    <div class="stat"><b>789</b><span class="en">runs, collected 2026-11-07</span><span class="hant">次 run，2026-11-07 採集</span><span class="hans">次 run，2026-11-07 采集</span></div>
+    <div class="stat"><b>2,709</b><span class="en">runs across 3 suites (Nov 2026)</span><span class="hant">次 run，三組基準（2026-11）</span><span class="hans">次 run，三组基准（2026-11）</span></div>
     <div class="stat"><b>7</b><span class="en">CLIs on the same tasks</span><span class="hant">個 CLI 跑同一批任務</span><span class="hans">个 CLI 跑同一批任务</span></div>
     <div class="stat"><b>≥ 3</b><span class="en">runs per task per CLI</span><span class="hant">每格每題至少幾次</span><span class="hans">每格每题至少几次</span></div>
     <div class="stat"><b>0</b><span class="en">mocked API calls</span><span class="hant">次假 API 請求</span><span class="hans">次假 API 请求</span></div>
@@ -87,9 +87,9 @@
   <div class="tablewrap"><table>
     <thead><tr><th><span class="en">CLI · account</span><span class="hant">CLI · 帳號</span><span class="hans">CLI · 账号</span></th><th><span class="en">Cache hit</span><span class="hant">命中率</span><span class="hans">命中率</span></th><th><span class="en">Tokens / task</span><span class="hant">token / 任務</span><span class="hans">token / 任务</span></th><th><span class="en">$ / task</span><span class="hant">$ / 任務</span><span class="hans">$ / 任务</span></th><th><span class="en">TUI 6 turns</span><span class="hant">TUI 6 輪</span><span class="hans">TUI 6 轮</span></th><th><span class="en">Start → 1st request</span><span class="hant">啟動到首個請求</span><span class="hans">启动到首个请求</span></th></tr></thead>
     <tbody>
-      <tr><td class="us"><span class="sw" style="background:var(--claude)"></span>This fork · Claude</td><td class="us">87.1%</td><td class="us">72.7k</td><td class="us">$0.078</td><td class="us">235k</td><td class="us">0.82s</td></tr>
-      <tr><td><span class="sw" style="background:var(--claude);opacity:.4"></span>Official Claude Code 2.1.319</td><td>87.3%</td><td>81.0k</td><td>$0.088</td><td>640k</td><td>0.89s</td></tr>
-      <tr><td class="us"><span class="sw" style="background:var(--gpt)"></span>This fork · ChatGPT</td><td class="us">85.3%</td><td class="us">75.9k</td><td class="us">$0.050</td><td class="us">310k</td><td class="us">0.71s</td></tr>
+      <tr><td class="us"><span class="sw" style="background:var(--claude)"></span><span class="en">This fork · Claude</span><span class="hant">本分支 · Claude</span><span class="hans">本分支 · Claude</span></td><td class="us">87.1%</td><td class="us">72.7k</td><td class="us">$0.078</td><td class="us">235k</td><td class="us">0.82s</td></tr>
+      <tr><td><span class="sw" style="background:var(--claude);opacity:.4"></span><span class="en">Official Claude Code 2.1.319</span><span class="hant">官方 Claude Code 2.1.319</span><span class="hans">官方 Claude Code 2.1.319</span></td><td>87.3%</td><td>81.0k</td><td>$0.088</td><td>640k</td><td>0.89s</td></tr>
+      <tr><td class="us"><span class="sw" style="background:var(--gpt)"></span><span class="en">This fork · ChatGPT</span><span class="hant">本分支 · ChatGPT</span><span class="hans">本分支 · ChatGPT</span></td><td class="us">85.3%</td><td class="us">75.9k</td><td class="us">$0.050</td><td class="us">310k</td><td class="us">0.71s</td></tr>
       <tr><td><span class="sw" style="background:var(--gpt);opacity:.4"></span>Codex CLI 0.167.0</td><td>88.8%</td><td>80.3k</td><td>$0.047</td><td>267k</td><td>2.59s</td></tr>
       <tr><td><span class="sw" style="background:var(--gpt);opacity:.4"></span>opencode 1.19.5</td><td>89.2%</td><td>81.5k</td><td>$0.059</td><td>170k</td><td>2.81s</td></tr>
       <tr><td><span class="sw" style="background:var(--gpt);opacity:.4"></span>pi 1.5.0</td><td>84.0%</td><td>36.5k</td><td>$0.041</td><td>80k</td><td>0.83s</td></tr>
@@ -128,7 +128,7 @@
     <div class="viz-legend"></div>
     <div class="viz-plot"></div>
   </div>
-  <p class="foot"><span class="en">Every value is also in the tables of the</span><span class="hant">所有數值也列在</span><span class="hans">所有数值也列在</span> <a href="../docs/cache-benchmark.html"><span class="en">full report</span><span class="hant">完整報告</span><span class="hans">完整报告</span></a><span class="hant">的表格裡</span><span class="hans">的表格里</span>.</p>
+  <p class="foot"><span class="en">Every value is also in the tables of the</span><span class="hant">所有數值也列在</span><span class="hans">所有数值也列在</span> <a href="../docs/cache-benchmark.html"><span class="en">full report</span><span class="hant">完整報告</span><span class="hans">完整报告</span></a><span class="en">.</span><span class="hant">的表格裡。</span><span class="hans">的表格里。</span></p>
 </div></section>
 
 <section id="public"><div class="wrap">
@@ -219,7 +219,7 @@
       <tr><td><span class="en">oh-my-pi vs pi (Claude)</span><span class="hant">oh-my-pi vs pi（Claude）</span><span class="hans">oh-my-pi vs pi（Claude）</span></td><td>+11.7 ± 6.5 pp</td></tr>
     </tbody>
   </table></div>
-  <p class="foot"><span class="en">± is one standard error of the per-task paired difference. Per-task results, failure notes and the perturbation check are in the</span><span class="hant">± 是逐題配對差的一個標準誤。逐題結果、失敗說明與擾動檢查見</span><span class="hans">± 是逐题配对差的一个标准误。逐题结果、失败说明与扰动检查见</span> <a href="../docs/cache-benchmark.html"><span class="en">full report</span><span class="hant">完整報告</span><span class="hans">完整报告</span></a>.</p>
+  <p class="foot"><span class="en">± is one standard error of the per-task paired difference. Per-task results, failure notes and the perturbation check are in the</span><span class="hant">± 是逐題配對差的一個標準誤。逐題結果、失敗說明與擾動檢查見</span><span class="hans">± 是逐题配对差的一个标准误。逐题结果、失败说明与扰动检查见</span> <a href="../docs/cache-benchmark.html"><span class="en">full report</span><span class="hant">完整報告</span><span class="hans">完整报告</span></a><span class="en">.</span><span class="hant">。</span><span class="hans">。</span></p>
 </div></section>
 
 <section id="frontierharness"><div class="wrap">
@@ -255,7 +255,7 @@
     <li>本分支平均用时较长，来自一次 run：后台命令一直不结束，<code>-p</code> 等到 10 分钟上限（757 秒）。</li>
     <li><b>对照 FrontierHarness 公布的 v1.0 结果</b>（同 20 题，Kimi K3，每格 1 次）：12 个配置通过 12–15 题，Claude Code 15 题。他们测到 Claude Code 在 K3 网关上按 token 加权的命中率只有 25%、每次通过 $18.34；直连 Anthropic API 时两边命中率约 91%、每任务 $0.055，高花费来自网关的隐式缓存。模型、沙箱、次数都不同，只看题目难易，不排名次。</li>
   </ul>
-  <p class="foot"><span class="en">± is one standard error of the per-task paired difference. Per-task results are in the</span><span class="hant">± 是逐題配對差的一個標準誤。逐題結果見</span><span class="hans">± 是逐题配对差的一个标准误。逐题结果见</span> <a href="../docs/cache-benchmark.html"><span class="en">full report</span><span class="hant">完整報告</span><span class="hans">完整报告</span></a>.</p>
+  <p class="foot"><span class="en">± is one standard error of the per-task paired difference. Per-task results are in the</span><span class="hant">± 是逐題配對差的一個標準誤。逐題結果見</span><span class="hans">± 是逐题配对差的一个标准误。逐题结果见</span> <a href="../docs/cache-benchmark.html"><span class="en">full report</span><span class="hant">完整報告</span><span class="hans">完整报告</span></a><span class="en">.</span><span class="hant">。</span><span class="hans">。</span></p>
 </div></section>
 
 <section id="cost"><div class="wrap">

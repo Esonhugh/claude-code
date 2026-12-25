@@ -13,7 +13,7 @@ export const THEMES: Record<'light' | 'dark', Theme> = {
   },
   dark: {
     bg: '#1a1a19', ink: '#f0efec', ink2: '#c3c2b7', muted: '#898781', grid: '#2c2c2a', axis: '#383835', zone: '#3987e5', zoneOp: 0.12,
-    cat: { fork: '#3987e5', official: '#d95926', codex: '#199e70', opencode: '#c98500', pi: '#d55181', omp: '#008300', dsh: '#9085e9' },
+    cat: { fork: '#3987e5', official: '#d95926', codex: '#199e70', opencode: '#c98500', pi: '#d55181', omp: '#43b649', dsh: '#9085e9' },
   },
 }
 
@@ -130,7 +130,7 @@ function legend(t: Theme, y: number, products: string[], productNames: Record<st
   const items: [string, string][] = products.map(p => [`<circle cx="0" cy="0" r="5" fill="${t.cat[p] ?? t.muted}"/>`, productNames[p] ?? p])
   const sideLabel: Record<Side, string> = { claude: 'Claude 订阅', chatgpt: 'ChatGPT 订阅', 'claude-key': 'Claude API key' }
   for (const s of sides) items.push([gray(marker(t, 0, 0, 'fork', s, s === 'chatgpt' ? 4.2 : 5)), sideLabel[s]])
-  items.push([`<line x1="-8" x2="12" y1="0" y2="0" stroke="${t.ink2}" stroke-width="1.5" stroke-dasharray="2 4" stroke-linecap="round"/>`, 'Pareto 前沿'])
+  items.push([`<line x1="-8" x2="8" y1="0" y2="0" stroke="${t.ink2}" stroke-width="1.5" stroke-dasharray="2 4" stroke-linecap="round"/>`, 'Pareto 前沿'])
   items.push([`<rect x="-6" y="-6" width="14" height="12" rx="2" fill="${t.zone}" fill-opacity="${t.zoneOp * 2.5}"/>`, '更优区域'])
   let o = ''
   let x = 24

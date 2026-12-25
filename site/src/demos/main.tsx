@@ -46,7 +46,10 @@ function useFrame(el: HTMLElement, frames: number, restart: string): number {
   const [frame, setFrame] = useState(still ? frames - 1 : 0)
   const start = useRef(0)
   useEffect(() => {
-    if (still) return
+    if (still) {
+      setFrame(frames - 1)
+      return
+    }
     let raf = 0
     let visible = false
     let pausedAt = 0
