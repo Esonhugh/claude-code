@@ -360,7 +360,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
   }
 }
 
-export type LocationKind = 'local' | 'ssh' | 'cloud'
+export type LocationKind = 'local' | 'ssh'
 
 export type FolderGroup = {
   cwd: string
@@ -379,16 +379,15 @@ const newestFirst = (a: HistoryEntry, b: HistoryEntry) => b.lastModified - a.las
 
 export function detectLocationKind(cwd: string, sshHost?: string): LocationKind {
   if (sshHost || /^ssh:/i.test(cwd)) return 'ssh'
-  if (/^(?:cloud|remote):/i.test(cwd)) return 'cloud'
   return 'local'
 }
 
 /**
  * The sidebar's sections: pinned sessions, project-less / temporary chats
  * (folders under `tempRoot` or sessions with no folder/host) and the rest by
- * location (local folder, `ssh:<host>`, or cloud environment), ordered by
- * their last change. Archived sessions show only while searching; sessions
- * moved into a project show under the project.
+ * location (local folder or `ssh:<host>`), ordered by their last change.
+ * Archived sessions show only while searching; sessions moved into a project
+ * show under the project.
  */
 export function groupSidebar(
   entries: HistoryEntry[],
@@ -420,15 +419,13 @@ export function groupSidebar(
       const locationKind = detectLocationKind(key, sshHost)
       const name = sshHost
         ? `SSH · ${sshHost}`
-        : locationKind === 'cloud'
-          ? key.replace(/^(?:cloud|remote):(?:\/\/)?/i, '') || key
-          : (key.split(/[\\/]/).filter(Boolean).at(-1) ?? key)
+        : (key.split(/[\\/]/).filter(Boolean).at(-1) ?? key)
       return {
         cwd: key,
         name,
         locationKind,
         ...(sshHost && { sshHost, remoteCwd: list[0]?.cwd }),
-        lastChange: Math.max(sshHost || locationKind === 'cloud' ? 0 : (folders[key] ?? 0), ...list.map(e => e.lastModified)),
+        lastChange: Math.max(sshHost ? 0 : (folders[key] ?? 0), ...list.map(e => e.lastModified)),
         count: list.filter(e => !e.archived && !e.projectId).length,
         entries: list.filter(e => !e.pinnedAt && match(e)),
       }

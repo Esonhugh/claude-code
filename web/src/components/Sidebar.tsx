@@ -18,7 +18,6 @@ import { detectLocationKind, type FolderGroup, groupSidebar, type HistoryEntry, 
 import {
   BriefcaseIcon,
   ClockIcon,
-  CloudIcon,
   CoordinatorGridIcon,
   FolderIcon,
   FolderOpenIcon,
@@ -81,7 +80,7 @@ type Menu = { x: number; y: number; step: 'main' | 'move' | 'confirm' } & (
 /**
  * Left column (#1807): brand + search/collapse, primary workbench nav
  * (New Conversation, Schedule, Customization), pinned sessions, collapsible
- * Projects (location-grouped local/SSH/cloud folders with Coordinator projects
+ * Projects (location-grouped local/SSH folders with Coordinator projects
  * distinguished by four-squares icon vs chat-bubble icon), collapsible Recent
  * Conversation (project-less/temporary), and the Account + Settings footer.
  */
@@ -635,8 +634,6 @@ export function Sidebar({
   const locationIcon = (kind: LocationKind, isOpenOrActive = false) =>
     kind === 'ssh' ? (
       <ServerIcon size={13} className="loc-ico" />
-    ) : kind === 'cloud' ? (
-      <CloudIcon size={13} className="loc-ico" />
     ) : isOpenOrActive ? (
       <FolderOpenIcon size={13} className="loc-ico" />
     ) : (
@@ -668,10 +665,7 @@ export function Sidebar({
   }
 
   const normCwd = (cwd: string) => cwd.replace(/[\\/]+$/, '') || cwd
-  const folderLabelOf = (cwd: string, locationKind: LocationKind) =>
-    locationKind === 'cloud'
-      ? cwd.replace(/^(?:cloud|remote):(?:\/\/)?/i, '') || cwd
-      : (cwd.split(/[\\/]/).filter(Boolean).at(-1) ?? cwd)
+  const folderLabelOf = (cwd: string) => cwd.split(/[\\/]/).filter(Boolean).at(-1) ?? cwd
 
   const pins = groups.pinned.map(e => sessRow(e, !!tempRoot && !!e.cwd?.startsWith(tempRoot), true))
   const tempRows = groups.temporary.map(e => sessRow(e, true))
@@ -694,7 +688,7 @@ export function Sidebar({
     const locationKind = detectLocationKind(rawCwd)
     const created: MergedLocationGroup = {
       cwd: rawCwd,
-      name: folderLabelOf(rawCwd, locationKind),
+      name: folderLabelOf(rawCwd),
       locationKind,
       lastChange: Math.max(folders[rawCwd] ?? 0, createdAt),
       count: 0,

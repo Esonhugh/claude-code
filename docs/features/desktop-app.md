@@ -6,7 +6,7 @@
 
 ## 这是什么
 
-`desktop/` 子项目用 Electron 把 [Claude Web](web-ui.md) 打包成 Windows、macOS 和 Linux 桌面应用。窗口采用**多卡片悬浮工作台（Floating Multi-Sheet Workbench）**界面，提供与 `claude web` 完整对齐的体验：左侧沉降导航轨集成 `New Conversation`、`Schedule`（`#schedule` 定时任务全画布）、`Customization`（`#customize` 七分栏扩展中心）、可折叠的 `Projects`（以四方块图标区分协调者项目，与本地文件夹 / SSH 主机 / 云端沙箱分组）与 `Recent Conversation`，支持桌面端一键折叠侧栏；主对话区支持任意位置触发 `/` 与 `@` 补全、文件/PR/Issue 卡片渲染与内置多标签页预览，以及右侧可左右滑动与增删的标签栏（可视化 `上下文` `/context`、交互式 xterm `Terminal` 与 `Tmux`、固定 `Worker` 首标签、`/branch` 与 `/fork` 和 [Mods](mods.md) 渲染通道）。
+`desktop/` 子项目用 Electron 把 [Claude Web](web-ui.md) 打包成 Windows、macOS 和 Linux 桌面应用。窗口采用**多卡片悬浮工作台（Floating Multi-Sheet Workbench）**界面，提供与 `claude web` 完整对齐的体验：左侧沉降导航轨集成 `New Conversation`、`Schedule`（`#schedule` 定时任务全画布）、`Customization`（`#customize` 七分栏扩展中心）、可折叠的 `Projects`（以四方块图标区分协调者项目，直接按本地文件夹 / SSH 主机位置分组）与 `Recent Conversation`，支持桌面端一键折叠侧栏；主对话区支持任意位置触发 `/` 与 `@` 补全、文件/PR/Issue 卡片渲染与内置多标签页预览，以及右侧可左右滑动与增删的标签栏（可视化 `上下文` `/context`、交互式 xterm `Terminal` 与 `Tmux`、固定 `Worker` 首标签、`/branch` 与 `/fork` 和 [Mods](mods.md) 渲染通道）。
 
 应用内带一份 `claude` binary，启动时以 `claude web --stdio` 运行它，页面与它之间的 HTTP 请求、大文件/图片流式上传、视频 `206 Partial Content` 分段拖动以及 WebSocket 会话连接均走 stdin/stdout，不监听任何端口，也不需要终端里打印的登录地址；并支持直接从起始页或侧栏连接并控制远端 **SSH 主机**上的会话与工作区。
 
@@ -18,7 +18,7 @@
 
 ## What it is
 
-The `desktop/` subproject packages [Claude Web](web-ui.md) as a Windows, macOS and Linux desktop app with Electron. The window delivers the **Floating Multi-Sheet Workbench** UI: a recessed desktop sidebar with `New Conversation`, full-canvas `Schedule` (`#schedule`), 7-tab `Customization` (`#customize`), collapsible `Projects` (distinguishing four-squares Coordinator projects from local folder / SSH host / cloud groups), `Recent Conversation`, and desktop sidebar collapse; inline mid-line `/` and `@` completions, rich file/GitHub PR/Issue mentions, and multi-tab built-in preview; plus the horizontally scrollable right-panel tab bar (visual `Context` `/context`, interactive xterm `Terminal` & `Tmux`, pinned `Worker` tab, `/branch` & `/fork`, and aligned [Mods](mods.md) rendering).
+The `desktop/` subproject packages [Claude Web](web-ui.md) as a Windows, macOS and Linux desktop app with Electron. The window delivers the **Floating Multi-Sheet Workbench** UI: a recessed desktop sidebar with `New Conversation`, full-canvas `Schedule` (`#schedule`), 7-tab `Customization` (`#customize`), collapsible `Projects` (distinguishing four-squares Coordinator projects across local folder and SSH host groups), `Recent Conversation`, and desktop sidebar collapse; inline mid-line `/` and `@` completions, rich file/GitHub PR/Issue mentions, and multi-tab built-in preview; plus the horizontally scrollable right-panel tab bar (visual `Context` `/context`, interactive xterm `Terminal` & `Tmux`, pinned `Worker` tab, `/branch` & `/fork`, and aligned [Mods](mods.md) rendering).
 
 The app ships its own `claude` binary and runs it as `claude web --stdio`: HTTP requests, chunked image/file uploads, HTTP `206 Partial Content` video range seeking, and session sockets all flow over stdin/stdout without listening on any port or opening a login URL. You can also launch and control remote **SSH host** sessions and workspaces directly from the Desktop StartPage or Sidebar.
 
@@ -31,7 +31,7 @@ It is experimental: unsigned installers for macOS arm64, Linux x64/arm64 and Win
 
 ## 這是什麼
 
-`desktop/` 子專案用 Electron 把 [Claude Web](web-ui.md) 打包成 Windows、macOS 和 Linux 桌面應用。視窗採用**多卡片懸浮工作台**介面：左側沉降導覽軌整合 `New Conversation`、全畫布 `Schedule`（`#schedule`）、七分欄 `Customization`（`#customize`）、可摺疊 `Projects`（以四方塊圖示區分協調者專案，與本地資料夾 / SSH 主機 / 雲端沙箱分組）、`Recent Conversation` 以及桌面側欄收合；主對話區支援任意位置觸發 `/` 與 `@` 補全、檔案/GitHub PR/Issue 卡片與內建多標籤頁預覽；右側提供可橫滑增刪的標籤列（視覺化 `上下文` `/context`、互動式 xterm `Terminal` 與 `Tmux`、固定 `Worker` 首標籤、`/branch` 與 `/fork` 以及 [Mods](mods.md) 渲染支援）。
+`desktop/` 子專案用 Electron 把 [Claude Web](web-ui.md) 打包成 Windows、macOS 和 Linux 桌面應用。視窗採用**多卡片懸浮工作台**介面：左側沉降導覽軌整合 `New Conversation`、全畫布 `Schedule`（`#schedule`）、七分欄 `Customization`（`#customize`）、可摺疊 `Projects`（以四方塊圖示區分協調者專案，直接依本機資料夾 / SSH 主機位置分組）、`Recent Conversation` 以及桌面側欄收合；主對話區支援任意位置觸發 `/` 與 `@` 補全、檔案/GitHub PR/Issue 卡片與內建多標籤頁預覽；右側提供可橫滑增刪的標籤列（視覺化 `上下文` `/context`、互動式 xterm `Terminal` 與 `Tmux`、固定 `Worker` 首標籤、`/branch` 與 `/fork` 以及 [Mods](mods.md) 渲染支援）。
 
 應用內帶一份 `claude` binary，啟動時以 `claude web --stdio` 執行它，HTTP 請求、分塊圖片/檔案上傳、影片 `206` 分段拖動與會話連線均經 stdin/stdout 傳輸，不監聽任何埠，也不需要終端印出的登入網址；同時支援直接從桌面端連線並操作遠端 **SSH 主機**上的會話與工作區。
 

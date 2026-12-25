@@ -58,7 +58,7 @@ const SESSIONS: DemoSession[] = [
   { id: 'demo-past-1', title: zh ? '修复 Worker 图片上传 411 报错' : 'Fix Worker 411 Content-Length image upload', cwd: WORK_DIR, lastModified: now - 18 * 60_000, files: 3 },
   { id: 'demo-past-2', title: zh ? '视频拖动与 @文件内联预览' : 'Video Range seek & inline @file preview', cwd: WORK_DIR, lastModified: now - 3600_000, files: 2 },
   { id: 'demo-ssh-1', title: zh ? 'Stdio Tunnel 认证代理回退压测' : 'Stdio Tunnel auth proxy fallback test', cwd: '/srv/ml-pipeline', sshHost: 'gpu-dev-01', lastModified: now - 2 * 3600_000, files: 1 },
-  { id: 'demo-cloud-1', title: zh ? '云端沙箱 CI 故障排查' : 'Cloud sandbox CI triage', cwd: 'cloud://sandbox-us-east/demo-app', lastModified: now - 5 * 3600_000, files: 1 },
+  { id: 'demo-local-2', title: zh ? '网关限流配置与压测脚本排查' : 'Gateway rate-limit config & load test triage', cwd: '/home/demo/projects/api-gateway', lastModified: now - 5 * 3600_000, files: 1 },
   { id: 'demo-temp-1', title: zh ? '临时问答：对比两次构建产物大小' : 'Quick note: compare build bundle sizes', cwd: `${TEMP_ROOT}/chat-quick`, lastModified: now - 45 * 60_000, files: 0 },
 ]
 
@@ -505,9 +505,9 @@ function route(method: string, url: URL, body: Json): Response {
       'demo-ssh-1': zh
         ? '已验证 ControlMaster -R Unix Socket 到 CLAUDE_CODE_SSH_STDIO_PROXY=1 的两级回退。'
         : 'Verified two-tier fallback from ControlMaster -R Unix Socket to CLAUDE_CODE_SSH_STDIO_PROXY=1.',
-      'demo-cloud-1': zh
-        ? '已定位云端沙箱测试超时原因并清理临时构建产物。'
-        : 'Isolated cloud sandbox CI timeout and cleaned stale build artifacts.',
+      'demo-local-2': zh
+        ? '已排查网关令牌桶限流阈值并补充压测基线脚本。'
+        : 'Audited gateway token-bucket rate limits and updated load-test baselines.',
     }
     return json({ snippet: map[id] ?? (zh ? '点击继续查看完整对话记录与工作区上下文。' : 'Open to inspect the full conversation transcript and workspace context.') })
   }
@@ -539,7 +539,7 @@ function extAnswer(path: string): unknown {
     return {
       files: [
         { id: 'mem-1', kind: 'project', title: 'CLAUDE.md', where: `${WORK_DIR}/CLAUDE.md`, modified: now - 7200_000, body: '# Project Conventions\n\n- Run `bun test` and `tsc --noEmit` before opening a PR.\n- Keep Web bundle under 6.00 MiB.\n' },
-        { id: 'mem-2', kind: 'user', title: 'workbench-preferences.md', where: '/home/demo/.claude/memory/workbench-preferences.md', modified: now - 3600_000, body: '# UI Preferences\n\n- Prefer Clay floating sheets with collapsible Projects rail.\n- Separate Coordinator projects (grid icon) from folder/SSH/cloud chats.\n' },
+        { id: 'mem-2', kind: 'user', title: 'workbench-preferences.md', where: '/home/demo/.claude/memory/workbench-preferences.md', modified: now - 3600_000, body: '# UI Preferences\n\n- Prefer Clay floating sheets with collapsible Projects rail.\n- Separate Coordinator projects (grid icon) from local folder & SSH host chats.\n' },
       ],
       autoMemory: true,
       sqlite: true,

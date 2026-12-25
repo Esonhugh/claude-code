@@ -93,14 +93,6 @@ export function ServerIcon(props: IconProps) {
   )
 }
 
-export function CloudIcon(props: IconProps) {
-  return (
-    <svg {...svgBase(props.size ?? 14, props)}>
-      <path d="M4.5 12.25h7.25a2.5 2.5 0 0 0 .45-4.96A3.75 3.75 0 0 0 5 6.3a2.75 2.75 0 0 0-.5 5.95Z" />
-    </svg>
-  )
-}
-
 export function MessageIcon(props: IconProps) {
   return (
     <svg {...svgBase(props.size ?? 14, props)}>

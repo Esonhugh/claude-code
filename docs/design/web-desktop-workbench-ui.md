@@ -10,7 +10,7 @@
 2. **精简四段式左侧栏**：
    - 顶栏：品牌区 + 搜索切换（`Ctrl+K` 可展开，`Esc` 清空收起）+ 桌面端侧栏折叠按钮；
    - 主操作轨：`**New Conversation**`、`Schedule`、`Customization`；
-   - 工作空间分区：`Pinned` → 可整体折叠的 `Projects`（直接按 **本地文件夹 / SSH 主机 / 云端沙箱** 位置分组；同一位置下以 **四方块图标** 标识协调者项目与协调者会话、以 **对话框图标** 标识普通对话） → 可折叠的 `Recent Conversation`（临时/无归属对话）；
+   - 工作空间分区：`Pinned` → 可整体折叠的 `Projects`（直接按 **本地文件夹 / SSH 主机** 位置分组；同一位置下以 **四方块图标** 标识协调者项目与协调者会话、以 **对话框图标** 标识普通对话） → 可折叠的 `Recent Conversation`（临时/无归属对话）；
    - 底部：账号信息卡片 + `⚙` 设置快捷按钮。
 3. **全画布管理工作区**：将分散的扩展弹窗统一收口为七分栏 `CustomizationView`（`#customize/<tab>`），并新增完整 CRUD 的 `ScheduleView`（`#schedule`）。
 4. **零功能回退**：完整保留会话与项目的右键上下文菜单（快捷键 `U/P/R/C/B/E/A/D/S`）、悬停详情卡片、拖放分栏、三语国际化（`zh-Hans` / `zh-Hant` / `en`）与浅/深色 + 配色主题系统。
@@ -28,8 +28,8 @@
 
 | 模块 | 文件 | 职责 |
 | --- | --- | --- |
-| 矢量图标集 | `web/src/components/Icons.tsx` | 统一提供 `PlusCircleIcon`、`ClockIcon`、`ToolboxIcon`、`BriefcaseIcon`、`CoordinatorGridIcon`（四方块）、`FolderIcon`、`FolderOpenIcon`、`ServerIcon`、`CloudIcon`、`MessageIcon`、`GearIcon`、`PanelLeftIcon` 等 1.5px 线性图标 |
-| 左侧导航栏 | `web/src/components/Sidebar.tsx` | 四段式导航、可展开/收起搜索框、可折叠 `Projects`（`data-section="pj"`，直接按本地/SSH/云位置分组，本地目录展开/活跃时显示打开或绿色文件夹，目录 `+` 支持新建普通对话或预填路径新建 Coordinator 专项，行首以四方块图标区分协调者项目/会话与普通对话框会话）与 `Recent Conversation`（`data-section="temp"`）、桌面端侧栏折叠以及完整右键菜单 |
+| 矢量图标集 | `web/src/components/Icons.tsx` | 统一提供 `PlusCircleIcon`、`ClockIcon`、`ToolboxIcon`、`BriefcaseIcon`、`CoordinatorGridIcon`（四方块）、`FolderIcon`、`FolderOpenIcon`、`ServerIcon`、`MessageIcon`、`GearIcon`、`PanelLeftIcon` 等 1.5px 线性图标 |
+| 左侧导航栏 | `web/src/components/Sidebar.tsx` | 四段式导航、可展开/收起搜索框、可折叠 `Projects`（`data-section="pj"`，直接按本地目录/SSH 主机位置分组，本地目录展开/活跃时显示打开或绿色文件夹，目录 `+` 支持新建普通对话或预填路径新建 Coordinator 专项，行首以四方块图标区分协调者项目/会话与普通对话框会话）与 `Recent Conversation`（`data-section="temp"`）、桌面端侧栏折叠以及完整右键菜单 |
 | 自定义工作区 | `web/src/components/CustomizationView.tsx` | 路由 `#customize[/<tab>]`，左分栏切换 `plugins` / `mcp` / `skills` / `hooks` / `mods` / `channels` / `memory` 七大标签，右侧全画布复用对应真实数据面板 |
 | 定时任务工作区 | `web/src/components/ScheduleView.tsx` | 路由 `#schedule`，按目标项目/目录筛选、Cron 预设与 5 段表达式校验、新建/编辑/删除与一键“立即运行” |
 | 后端定时任务接口 | `src/web/schedules.ts`、`src/web/webServer.ts` | 提供 `/api/schedules` CRUD，直接读写目标工作目录或项目下的 `.claude/scheduled_tasks.json`，支持工作目录信任与路径边界校验 |

@@ -6,7 +6,7 @@
 
 ## 这是什么
 
-`claude web` 在本机起一个网页服务并打开浏览器，提供类 Claude Desktop / Codex Desktop 风格的**悬浮多画布工作台**体验：左侧是可折叠的悬浮导航栏（`新对话`、`定时任务`、`自定义`、整体可折叠且直接按本地/SSH/云端位置分组并通过四方块/对话框图标区分 Coordinator 专项与普通对话的 `项目` 区、无项目的 `最近对话` 以及底部账号与设置）；中间是主画布（带径向点阵与双层悬浮输入卡的起始页、对话流与底部渐隐悬浮输入坞，或全画布的 `定时任务` / `自定义` 7 分栏工作区）；活跃对话时右侧展开可编辑、可左右滑动的详情标签栏（`Status`、`上下文` 可视化仪表盘、`会话文件`、`工作区文件`、`Agent`、交互式 PTY `终端`、`Tmux`、`内置浏览器`、`监视器`、工作流及 `Mods` 面板；项目或协调者模式下首标签固定为不可关闭的 `Worker`）。页面背后跑的还是本机的 claude：每个会话是一个 `claude -p` 子进程，工具、权限、MCP、skills、插件、hooks 和终端里一样，凭据只留在本机，浏览器拿不到。
+`claude web` 在本机起一个网页服务并打开浏览器，提供类 Claude Desktop / Codex Desktop 风格的**悬浮多画布工作台**体验：左侧是可折叠的悬浮导航栏（`新对话`、`定时任务`、`自定义`、整体可折叠且直接按本地目录/SSH 主机位置分组并通过四方块/对话框图标区分 Coordinator 专项与普通对话的 `项目` 区、无项目的 `最近对话` 以及底部账号与设置）；中间是主画布（带径向点阵与双层悬浮输入卡的起始页、对话流与底部渐隐悬浮输入坞，或全画布的 `定时任务` / `自定义` 7 分栏工作区）；活跃对话时右侧展开可编辑、可左右滑动的详情标签栏（`Status`、`上下文` 可视化仪表盘、`会话文件`、`工作区文件`、`Agent`、交互式 PTY `终端`、`Tmux`、`内置浏览器`、`监视器`、工作流及 `Mods` 面板；项目或协调者模式下首标签固定为不可关闭的 `Worker`）。页面背后跑的还是本机的 claude：每个会话是一个 `claude -p` 子进程，工具、权限、MCP、skills、插件、hooks 和终端里一样，凭据只留在本机，浏览器拿不到。
 
 和终端相比，网页适合这些事：
 
@@ -14,7 +14,7 @@
 - 看文件与多媒体：上传或引用 PDF、Word、Excel、CSV、Markdown、HTML、图片、音视频（支持 HTTP `206` Range 拖动定位与分块无 `Content-Length` 上传），点一下在中间预览。
 - 管全量扩展与定时任务：无需在窄弹窗里翻找，左侧直达全画布 **定时任务（`#schedule`）** 控制台与 **自定义（`#customize/<tab>`）** 7 分栏工作区（Plugins / MCP / Skills / Hooks / Mods / Channels / 记忆）。
 - 看后台与远端：subagent（`Agent`）、workflow、team 成员、交互式 PTY 终端 / `Tmux`、多标签内置浏览器、`监视器`和后台 shell 都在右侧标签栏里；起始页支持直接选择 `~/.ssh/config` 主机在远端执行。
-- 管多个会话与项目：支持置顶、按本地目录 / SSH 主机 / 云端位置自动分组、悬停看详情、右键重命名 / 分支（`/branch`）/ 退出运行中的进程（`Exit`）/ 封存 / 删除，以及将工作交给 Coordinator 项目拆派多个 worker 并行做，见 [Claude Web 项目](web-projects.md)。
+- 管多个会话与项目：支持置顶、按本地目录 / SSH 主机自动分组、悬停看详情、右键重命名 / 分支（`/branch`）/ 退出运行中的进程（`Exit`）/ 封存 / 删除，以及将工作交给 Coordinator 项目拆派多个 worker 并行做，见 [Claude Web 项目](web-projects.md)。
 
 想先看一遍实际界面，见按操作顺序截图的 [Claude Web 界面导览](web-ui-tour.md)。想在独立窗口里用、不占本机端口，见 [桌面应用](desktop-app.md)。
 
@@ -24,7 +24,7 @@
 
 ## What it is
 
-`claude web` starts a local web server and opens a **floating multi-sheet workbench** inspired by Claude Desktop and Codex Desktop: a collapsible left rail (`New Conversation`, full-canvas `Schedule` console, 7-tab `Customization` workspace, a collapsible `Projects` section grouping directly by Local folder / SSH host / Cloud target and distinguishing Coordinator projects from normal chats via four-square vs chat icons, `Recent Conversation` for project-less threads, plus Account and Settings); a floating center canvas (radial dot-matrix StartPage with two-tier composer card, warm conversational feed with sticky gradient dock, or full-canvas workbench views); and an editable, horizontally scrollable right-panel tab bar during active sessions (`Status`, visual `Context` inspector & wide dashboard, `Files`, `Workspace`, untranslated `Agent`, interactive PTY `Terminal`, untranslated `Tmux`, multi-tab `Browser`, `Monitor`, `Workflow`, `Background Tasks`, `Mods`, and Mod panes—with a pinned non-closable `Worker` tab first in Project/Coordinator mode). Behind the page it is still your local claude: each session is a `claude -p` child process with the same tools, permissions, MCP servers, skills, plugins and hooks as in the terminal, and credentials stay on your machine where the browser cannot reach them.
+`claude web` starts a local web server and opens a **floating multi-sheet workbench** inspired by Claude Desktop and Codex Desktop: a collapsible left rail (`New Conversation`, full-canvas `Schedule` console, 7-tab `Customization` workspace, a collapsible `Projects` section grouping directly by Local folder or SSH host and distinguishing Coordinator projects from normal chats via four-square vs chat icons, `Recent Conversation` for project-less threads, plus Account and Settings); a floating center canvas (radial dot-matrix StartPage with two-tier composer card, warm conversational feed with sticky gradient dock, or full-canvas workbench views); and an editable, horizontally scrollable right-panel tab bar during active sessions (`Status`, visual `Context` inspector & wide dashboard, `Files`, `Workspace`, untranslated `Agent`, interactive PTY `Terminal`, untranslated `Tmux`, multi-tab `Browser`, `Monitor`, `Workflow`, `Background Tasks`, `Mods`, and Mod panes—with a pinned non-closable `Worker` tab first in Project/Coordinator mode). Behind the page it is still your local claude: each session is a `claude -p` child process with the same tools, permissions, MCP servers, skills, plugins and hooks as in the terminal, and credentials stay on your machine where the browser cannot reach them.
 
 Compared with the terminal, the web UI is better for:
 
@@ -32,7 +32,7 @@ Compared with the terminal, the web UI is better for:
 - Reviewing files & media: upload or reference PDF, Word, Excel, CSV, Markdown, HTML, images, and seekable audio/video (`206 Partial Content` streaming, plus chunked/no-`Content-Length` uploads for workers and pastes).
 - Managing schedules & customization in full canvas: dedicated `#schedule` cron console (over `.claude/scheduled_tasks.json`, with presets and Run Now) and `#customize/<tab>` split workspace (`Plugins / MCP / Skills / Hooks / Mods / Channels / Memory`).
 - Watching background & remote SSH work: subagents (`Agent`), workflows, team members, interactive PTY `Terminal` (including SSH sessions), `Tmux`, multi-tab built-in `Browser`, `Monitor`, and StartPage `~/.ssh/config` host selection.
-- Managing many sessions & projects: pin, group automatically by Local folder / SSH host / Cloud target, hover for details, right-click to rename, branch (`/branch`), exit (`Exit`), archive or delete, or delegate parallel work through Coordinator projects ([Claude Web projects](web-projects.md)).
+- Managing many sessions & projects: pin, group automatically by Local folder or SSH host, hover for details, right-click to rename, branch (`/branch`), exit (`Exit`), archive or delete, or delegate parallel work through Coordinator projects ([Claude Web projects](web-projects.md)).
 
 To see the real UI first, read the step-by-step [Claude Web tour](web-ui-tour.md). For a separate window that listens on no port, see the [desktop app](desktop-app.md).
 
@@ -43,7 +43,7 @@ To see the real UI first, read the step-by-step [Claude Web tour](web-ui-tour.md
 
 ## 這是什麼
 
-`claude web` 在本機啟動網頁服務並開啟瀏覽器，提供類 Claude Desktop / Codex Desktop 風格的**懸浮多畫布工作台**體驗：左側為可摺疊的懸浮導覽列（`新對話`、`定時任務`、`自訂`、整體可摺疊並直接依本機/SSH/雲端位置分組、以四方塊/對話框圖示區分 Coordinator 專項與一般對話的 `專案` 區、無專案的 `最近對話`，以及底部帳號與設定）；中間為主畫布（帶徑向點陣與雙層懸浮輸入卡的起始頁、對話流與底部漸隱懸浮輸入塢，或全畫布的 `定時任務` / `自訂` 7 分欄工作區）；活躍對話時右側展開可編輯、可左右滑動的詳情標籤列（`狀態`、`上下文` 視覺化儀表板、`工作階段檔案`、`工作區檔案`、`Agent`、互動式 PTY `終端機`、`Tmux`、多標籤內建瀏覽器、`監視器`、工作流程及 `Mods` 面板；專案或協調者模式下首標籤固定為不可關閉的 `Worker`）。頁面背後跑的仍是本機的 claude，憑據只留在本機。
+`claude web` 在本機啟動網頁服務並開啟瀏覽器，提供類 Claude Desktop / Codex Desktop 風格的**懸浮多畫布工作台**體驗：左側為可摺疊的懸浮導覽列（`新對話`、`定時任務`、`自訂`、整體可摺疊並直接依本機目錄/SSH 主機位置分組、以四方塊/對話框圖示區分 Coordinator 專項與一般對話的 `專案` 區、無專案的 `最近對話`，以及底部帳號與設定）；中間為主畫布（帶徑向點陣與雙層懸浮輸入卡的起始頁、對話流與底部漸隱懸浮輸入塢，或全畫布的 `定時任務` / `自訂` 7 分欄工作區）；活躍對話時右側展開可編輯、可左右滑動的詳情標籤列（`狀態`、`上下文` 視覺化儀表板、`工作階段檔案`、`工作區檔案`、`Agent`、互動式 PTY `終端機`、`Tmux`、多標籤內建瀏覽器、`監視器`、工作流程及 `Mods` 面板；專案或協調者模式下首標籤固定為不可關閉的 `Worker`）。頁面背後跑的仍是本機的 claude，憑據只留在本機。
 
 和終端相比，網頁適合這些事：
 
@@ -51,7 +51,7 @@ To see the real UI first, read the step-by-step [Claude Web tour](web-ui-tour.md
 - 看檔案與多媒體：支援 PDF、Office、HTML、圖片與可拖動進度的影音串流（HTTP `206` Range 與分塊上傳）。
 - 全畫布管理擴充與排程：左側直達 `#schedule` 定時任務工作台與 `#customize/<tab>` 7 分欄自訂工作區。
 - 看後台與遠端 SSH：subagent（`Agent`）、workflow、互動式 PTY 終端機（含 SSH）、`Tmux`、多標籤內建瀏覽器與起始頁 SSH 主機選擇。
-- 管理多個會話與專案：置頂、依本機目錄 / SSH 主機 / 雲端分組、右鍵選單（重新命名 / 分支 / 退出 / 封存 / 刪除），以及透過 Coordinator 專案派工給多個 worker，見 [Claude Web 專案](web-projects.md)。
+- 管理多個會話與專案：置頂、依本機目錄 / SSH 主機分組、右鍵選單（重新命名 / 分支 / 退出 / 封存 / 刪除），以及透過 Coordinator 專案派工給多個 worker，見 [Claude Web 專案](web-projects.md)。
 
 想先看一遍實際介面，見按操作順序截圖的 [Claude Web 介面導覽](web-ui-tour.md)。想在獨立視窗裡用、不佔本機埠，見 [桌面應用](desktop-app.md)。
 
@@ -60,7 +60,7 @@ To see the real UI first, read the step-by-step [Claude Web tour](web-ui-tour.md
 ## 什么时候用
 
 - 回复里有表格、公式、图，或者要对照着看文档、预览音视频与网页。
-- 想在统一工作台里同时管理多个本地 / SSH / 云端会话、Coordinator 项目、定时任务以及 MCP / Skills / Plugins / Hooks / Mods / Channels。
+- 想在统一工作台里同时管理多个本地 / SSH 会话、Coordinator 项目、定时任务以及 MCP / Skills / Plugins / Hooks / Mods / Channels。
 - 在同一个局域网里的另一台设备（比如平板、手机）上看进度、批准工具调用（需要显式打开局域网访问，见“安全模型”）。
 
 ## 快速上手
@@ -141,7 +141,7 @@ Sessions start in ~/.claude/web/workspace and run with your local credentials an
 
 1. **顶部主操作轨**：`+ 新对话`（`New Conversation`）、`定时任务`（`Schedule`）、`自定义`（`Customization`）。后两项直接把右侧悬浮主画布切换为全画布工作区，不再挤在旧版小弹窗里。
 2. **置顶（Pinned）**：右键置顶的重要会话固定在顶部，刷新后保持。
-3. **项目（Projects，可整体折叠）**：直接按目标工作区位置分组并显示位置图标——本地目录显示文件夹图标（展开或当前选中时切换为打开文件夹，组内存在活跃运行对话或运行中专项时高亮为**绿色打开文件夹**）、SSH 远端显示主机图标、`cloud://` / `remote:` 远端环境显示云朵图标；点击任意本地文件夹右侧的 `+` 可弹出快捷菜单，一键**新建对话（`N`）**或在该目录下**新建专项（Coordinator，`C`，自动预填目录路径）**。同一位置下以行首图标区分对话类型——**协调者专项与协调者模式会话**使用专属**四方块图标**（右侧默认固定 `Worker` 面板），**普通对话**使用极简**对话框图标**。
+3. **项目（Projects，可整体折叠）**：直接按目标工作区位置分组并显示位置图标——本地目录显示文件夹图标（展开或当前选中时切换为打开文件夹，组内存在活跃运行对话或运行中专项时高亮为**绿色打开文件夹**）、SSH 远端显示主机图标；点击任意本地文件夹右侧的 `+` 可弹出快捷菜单，一键**新建对话（`N`）**或在该目录下**新建专项（Coordinator，`C`，自动预填目录路径）**。同一位置下以行首图标区分对话类型——**协调者专项与协调者模式会话**使用专属**四方块图标**（右侧默认固定 `Worker` 面板），**普通对话**使用极简**对话框图标**。
 4. **最近对话（Recent Conversation）**：归置不属于任何目录或项目的临时会话。
 5. **最底部**：用户信息卡片与 `⚙` 设置快捷入口，点开进入认证切换、设置、统计、快捷键与退出登录。
 

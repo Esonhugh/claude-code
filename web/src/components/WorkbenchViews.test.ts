@@ -67,7 +67,6 @@ describe('Sidebar flat Projects grouping (#1807)', () => {
           { id: 's-coord', title: 'Coord session', cwd: '/work/repo', lastModified: 11 },
           { id: 's-idle', title: 'Idle repo chat', cwd: '/work/other', lastModified: 7 },
           { id: 's-ssh', title: 'SSH chat', cwd: '/srv/app', sshHost: 'gpu-01', lastModified: 9 },
-          { id: 's-cloud', title: 'Cloud chat', cwd: 'cloud://sandbox-us/app', lastModified: 8 },
           { id: 's-temp', title: 'Quick chat', cwd: '/tmp/web/temp/chat-1', lastModified: 12 },
         ],
         historyMore: false,
@@ -115,8 +114,9 @@ describe('Sidebar flat Projects grouping (#1807)', () => {
     expect(html).not.toContain('data-section="dirs"')
     // Exactly one New project "+" button
     expect(html.match(/aria-label="newProject"/g)?.length).toBe(1)
-    // Cloud prefix stripped cleanly in visible heading (no leading //)
-    expect(html).toContain('<b>sandbox-us/app</b>')
+    // Only local folders and SSH hosts appear under Projects
+    expect(html).toContain('<b>SSH · gpu-01</b>')
+    expect(html).toContain('<b>repo</b>')
     // Compact non-truncated version subtitle
     expect(html).toContain('v2.1.302 · web')
     // Coordinator project & coordinator session render four-squares icon; normal chat renders chat icon
