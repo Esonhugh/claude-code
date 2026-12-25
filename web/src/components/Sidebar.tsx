@@ -783,17 +783,6 @@ export function Sidebar({
         section('coord', t('navCoordinatorProjects'), projectRows.length ? projectRows : <p className="note sb-empty-sub">{t('newProject')}</p>, {
           sub: true,
           icon: <CoordinatorGridIcon size={12} />,
-          extra: (
-            <button
-              type="button"
-              className="proj-new"
-              aria-label={t('newProject')}
-              title={t('newProject')}
-              onClick={onNewProject}
-            >
-              +
-            </button>
-          ),
         })}
       {dirs.length > 0 &&
         section('dirs', t('navWorkspaces'), dirs, {
@@ -859,6 +848,14 @@ export function Sidebar({
           onFocus={() => setSearchOpen(true)}
           onBlur={() => {
             if (!filter) setSearchOpen(false)
+          }}
+          onKeyDown={e => {
+            if (e.key === 'Escape') {
+              e.stopPropagation()
+              setFilter('')
+              setSearchOpen(false)
+              e.currentTarget.blur()
+            }
           }}
           onChange={e => setFilter(e.target.value)}
         />

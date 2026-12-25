@@ -693,7 +693,10 @@ export function StartPage({
               <FootMenu
                 menuClass="pop wl-pick"
                 fixed
-                buttonProps={{ title: options.temporary ? t('temporaryChats') : (cwd ?? '') }}
+                buttonProps={{
+                  title: options.temporary ? t('temporaryChats') : (cwd ?? ''),
+                  'data-picker': 'folder',
+                } as Record<string, string>}
                 button={
                   <>
                     {options.temporary ? <MessageIcon size={13} className="env-ico" /> : <FolderIcon size={13} className="env-ico" />}{' '}

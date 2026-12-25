@@ -890,7 +890,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
 
       await page.reload()
       await page.locator('.session-row', { hasText: 'Renamed chat' }).waitFor({ timeout: 15_000 })
-      await page.getByRole('button', { name: '+ New session' }).click()
+      await page.getByRole('button', { name: 'New Conversation' }).click()
       await page.locator('.wl-hi').waitFor()
       expect(errors).toEqual([])
     } finally {
@@ -1013,6 +1013,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await page.evaluate(() =>
         addEventListener('contextmenu', e => document.body.setAttribute('data-cm', String(e.defaultPrevented))),
       )
+      await page.getByRole('button', { name: 'Search', exact: true }).click()
       const search = page.getByLabel('Search sessions', { exact: true })
       await search.click({ button: 'right' })
       expect(await page.locator('body').getAttribute('data-cm')).toBe('false')
@@ -2138,6 +2139,9 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       expect(await tip.textContent()).toMatch(/\d/)
       await close()
 
+      // Hooks, Skills, and Memory now live inside the full-canvas Customization workbench.
+      const cust = page.locator('.cust-view')
+
       // Hooks: read-only like the TUI's /hooks; a hook added to web's settings.json by hand is listed.
       const userSettings = join(home, '.claude', 'web', 'settings.json')
       const before = readJson(userSettings)
@@ -2145,42 +2149,41 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
         userSettings,
         JSON.stringify({ ...before, hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'echo e2e-hook' }] }] } }),
       )
-      await page.locator('.snav button', { hasText: 'Hooks' }).click()
-      await dialog.locator('.hookrow', { hasText: 'echo e2e-hook' }).waitFor()
-      await dialog.locator('[data-hooks-readonly]').waitFor()
-      expect(await dialog.locator('.hookrow button').count()).toBe(0)
+      await page.locator('[data-nav="customize"]').click()
+      await cust.waitFor()
+      await cust.locator('[data-cust-tab="hooks"]').click()
+      await cust.locator('.hookrow', { hasText: 'echo e2e-hook' }).waitFor()
+      await cust.locator('[data-hooks-readonly]').waitFor()
+      expect(await cust.locator('.hookrow button').count()).toBe(0)
       writeFileSync(userSettings, JSON.stringify(before))
-      await close()
 
       // Skills: preview SKILL.md and turn the skill off in local settings.
       const localSettings = join(workspace, '.claude', 'settings.local.json')
-      await page.locator('.snav button', { hasText: 'Skills' }).click()
-      await dialog.locator('#skill-q').fill('e2e-skill')
-      await dialog.locator('[data-skill="e2e-skill"]').click()
-      await dialog.locator('.memview', { hasText: 'E2E_SKILL_BODY' }).waitFor()
-      const toggle = dialog.locator('.acts [role=switch]')
+      await cust.locator('[data-cust-tab="skills"]').click()
+      await cust.locator('#skill-q').fill('e2e-skill')
+      await cust.locator('[data-skill="e2e-skill"]').click()
+      await cust.locator('.memview', { hasText: 'E2E_SKILL_BODY' }).waitFor()
+      const toggle = cust.locator('.acts [role=switch]')
       expect(await toggle.getAttribute('aria-checked')).toBe('true')
       await toggle.click()
       await page.waitForFunction(
-        () => document.querySelector('.dialog .acts [role=switch]')?.getAttribute('aria-checked') === 'false',
+        () => document.querySelector('.cust-view .acts [role=switch]')?.getAttribute('aria-checked') === 'false',
       )
       expect(readJson(localSettings).skillOverrides).toEqual({ 'e2e-skill': 'off' })
       await toggle.click()
       await page.waitForFunction(
-        () => document.querySelector('.dialog .acts [role=switch]')?.getAttribute('aria-checked') === 'true',
+        () => document.querySelector('.cust-view .acts [role=switch]')?.getAttribute('aria-checked') === 'true',
       )
       expect(readJson(localSettings).skillOverrides?.['e2e-skill']).toBeUndefined()
-      await close()
 
       // Memory: the user CLAUDE.md is listed and shown in the viewer.
-      await page.locator('.snav button', { hasText: 'Memory' }).click()
-      const userMemory = dialog.locator('#memlist button', { hasText: 'User instructions' })
+      await cust.locator('[data-cust-tab="memory"]').click()
+      const userMemory = cust.locator('#memlist button', { hasText: 'User instructions' })
       await userMemory.waitFor({ timeout: 15_000 })
       await userMemory.click()
-      await dialog.locator('.memview', { hasText: 'E2E_MEMORY_MARKER' }).waitFor()
-      await dialog.locator('#mem-q').fill('E2E_MEMORY')
-      await dialog.locator('.memview mark', { hasText: 'E2E_MEMORY' }).waitFor()
-      await close()
+      await cust.locator('.memview', { hasText: 'E2E_MEMORY_MARKER' }).waitFor()
+      await cust.locator('#mem-q').fill('E2E_MEMORY')
+      await cust.locator('.memview mark', { hasText: 'E2E_MEMORY' }).waitFor()
       expect(errors).toEqual([])
     } finally {
       await browser.close()
@@ -2568,12 +2571,12 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await box.fill('')
 
       // A menu closed with Esc gives focus back to its button.
-      const folder = page.locator('.wl-bar .footbtn', { hasText: '⌂' })
+      const folder = page.locator('.wl-bar [data-picker="folder"]')
       await folder.click()
       await page.getByLabel('Search folders', { exact: true }).waitFor()
       await page.keyboard.press('Escape')
       expect(await page.locator('.wl-pick').count()).toBe(0)
-      expect(await page.evaluate(() => document.activeElement?.textContent?.includes('⌂') ?? false)).toBe(true)
+      expect(await page.evaluate(() => document.activeElement?.getAttribute('data-picker') === 'folder')).toBe(true)
 
       // Shortcuts: ? opens the list, Ctrl+K focuses search, Ctrl+Shift+O starts over.
       await page.locator('.welcome').click({ position: { x: 5, y: 5 } })
@@ -2586,8 +2589,8 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await page.keyboard.press('Escape')
 
       // A dialog keeps Tab inside, Esc closes it, and focus returns to the opener.
-      const hooks = page.locator('#sessions nav button', { hasText: 'Hooks' })
-      await hooks.focus()
+      const settingsBtn = page.locator('#sessions .foot-settings')
+      await settingsBtn.focus()
       await page.keyboard.press('Enter')
       await page.locator('.dialog').waitFor()
       for (let i = 0; i < 25; i++) {
@@ -2600,7 +2603,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       }
       await page.keyboard.press('Escape')
       await page.locator('.dialog').waitFor({ state: 'detached' })
-      expect(await focused()).toContain('Hooks')
+      expect(await focused()).toContain('Settings')
 
       // The account menu: Esc from the Auth submenu returns to the account button; a dialog
       // opened from the menu returns there too. Settings persist after a reload.
@@ -2720,7 +2723,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Search sessions')
       expect(await noScroll()).toBe(true)
       // A dialog opened from the drawer hands focus back to the menu button once both are closed.
-      await page.locator('#sessions nav button', { hasText: 'Hooks' }).click()
+      await page.locator('#sessions .foot-settings').click()
       await page.locator('.dialog').waitFor()
       expect(await inside('.dialog > div')).toBe(true)
       await page.keyboard.press('Tab')
@@ -3342,6 +3345,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await row.click({ button: 'right' })
       await page.locator('.ctxmenu').getByRole('menuitem', { name: /Archive/ }).click()
       await row.waitFor({ state: 'detached', timeout: 15_000 })
+      await page.getByRole('button', { name: 'Search', exact: true }).click()
       await search.fill('EMPTY_ATTACH')
       await row.click({ button: 'right' })
       await page.locator('.ctxmenu').getByRole('menuitem', { name: /Unarchive/ }).click()
@@ -3370,6 +3374,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await page.reload()
       await page.locator('.wl-hi').waitFor()
       expect(await project.count()).toBe(0)
+      await page.getByRole('button', { name: 'Search', exact: true }).click()
       await search.fill('archive targ')
       await page.locator('.pjrow.archived', { hasText: 'Archive target' }).click()
       await page.locator('.ctxmenu').getByRole('menuitem', { name: /Unarchive/ }).click()
@@ -3380,7 +3385,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await page.locator('#projview .pv-head b', { hasText: 'Archive target' }).waitFor({ timeout: 30_000 })
 
       // An approval leaves with the socket that could answer it, and is asked again once reconnected.
-      await page.getByRole('button', { name: 'New session' }).first().click()
+      await page.getByRole('button', { name: 'New Conversation' }).first().click()
       await page.getByLabel('Message', { exact: true }).fill('please DENYME')
       await page.getByLabel('Message', { exact: true }).press('Enter')
       const asking = page.getByRole('dialog').getByText('Claude wants to run a command')
@@ -3575,7 +3580,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await dialog.getByRole('button', { name: 'Create project' }).click()
       await page.locator('#projview .pv-head b', { hasText: 'Move target' }).waitFor({ timeout: 30_000 })
 
-      await page.getByRole('button', { name: 'New session' }).first().click()
+      await page.getByRole('button', { name: 'New Conversation' }).first().click()
       const input = page.getByLabel('Message', { exact: true })
       await input.fill('MOVE_ME please')
       await input.press('Enter')
@@ -3605,6 +3610,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await page.locator('.ctxmenu').getByRole('menuitem', { name: /Move to project/ }).click()
       await page.locator('.ctxmenu').getByRole('button', { name: 'Move target' }).click()
       await row.waitFor({ state: 'detached', timeout: 15_000 })
+      await page.getByRole('button', { name: 'Search', exact: true }).click()
       await page.getByLabel('Search sessions').fill(title)
       await row.waitFor({ timeout: 15_000 })
       await page.getByLabel('Search sessions').fill('')
@@ -4079,7 +4085,7 @@ describe.skipIf(!binary || process.platform === 'darwin')('claude web account (b
       expect(await input.isDisabled()).toBe(true)
       expect(await input.getAttribute('placeholder')).toBe('Sign in to send messages')
       expect(await page.getByRole('button', { name: 'Send' }).isDisabled()).toBe(true)
-      await page.getByRole('button', { name: '+ New session' }).click()
+      await page.getByRole('button', { name: 'New Conversation' }).click()
       const startInput = page.getByLabel('Message', { exact: true })
       await page.getByText('Not signed in').waitFor()
       expect(await startInput.isDisabled()).toBe(true)
