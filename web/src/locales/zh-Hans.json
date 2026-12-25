@@ -916,5 +916,7 @@
   "schedPresetWeekly": "每周一 09:00",
   "schedSaved": "定时任务已保存",
   "schedDeleted": "定时任务已删除",
-  "schedDeleteConfirm": "确认删除该定时任务？"
+  "schedDeleteConfirm": "确认删除该定时任务？",
+  "newChatInFolder": "新建对话",
+  "newCoordinatorInFolder": "新建专项（Coordinator）"
 }

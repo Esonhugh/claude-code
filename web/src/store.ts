@@ -421,7 +421,7 @@ export function groupSidebar(
       const name = sshHost
         ? `SSH · ${sshHost}`
         : locationKind === 'cloud'
-          ? key.replace(/^(?:cloud|remote):/i, '') || key
+          ? key.replace(/^(?:cloud|remote):(?:\/\/)?/i, '') || key
           : (key.split(/[\\/]/).filter(Boolean).at(-1) ?? key)
       return {
         cwd: key,

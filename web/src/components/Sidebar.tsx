@@ -14,13 +14,14 @@ import {
 import { tilde } from '../files'
 import type { Lang } from '../i18n'
 import type { SessionEnv } from '../protocol'
-import { groupSidebar, type HistoryEntry, type LocationKind } from '../store'
+import { detectLocationKind, type FolderGroup, groupSidebar, type HistoryEntry, type LocationKind } from '../store'
 import {
   BriefcaseIcon,
   ClockIcon,
   CloudIcon,
   CoordinatorGridIcon,
   FolderIcon,
+  FolderOpenIcon,
   GearIcon,
   MessageIcon,
   PanelLeftIcon,
@@ -74,14 +75,15 @@ function when(ts: number, lang: Lang, t: T, today = false): string {
 type Menu = { x: number; y: number; step: 'main' | 'move' | 'confirm' } & (
   | { kind: 'sess'; entry: HistoryEntry }
   | { kind: 'pj'; project: SidebarProject }
+  | { kind: 'folder-add'; cwd: string; name: string }
 )
 
 /**
  * Left column (#1807): brand + search/collapse, primary workbench nav
  * (New Conversation, Schedule, Customization), pinned sessions, collapsible
- * Projects (separating Coordinator projects from location-grouped local/SSH/cloud
- * conversations), collapsible Recent Conversation (project-less/temporary),
- * and the Account + Settings footer.
+ * Projects (location-grouped local/SSH/cloud folders with Coordinator projects
+ * distinguished by four-squares icon vs chat-bubble icon), collapsible Recent
+ * Conversation (project-less/temporary), and the Account + Settings footer.
  */
 export function Sidebar({
   t,
@@ -95,6 +97,7 @@ export function Sidebar({
   historyMore,
   folders,
   running,
+  coordinatorSessions,
   view,
   activePage,
   scheduleCount,
@@ -133,6 +136,7 @@ export function Sidebar({
   historyMore: boolean
   folders: Record<string, number>
   running: Record<string, boolean>
+  coordinatorSessions?: Record<string, boolean>
   view: string | null
   activePage?: SidebarActivePage
   scheduleCount?: number
@@ -159,7 +163,7 @@ export function Sidebar({
   /** The project shown, if any. */
   projectId?: string
   onProject: (project: Project) => void
-  onNewProject: () => void
+  onNewProject: (cwd?: string) => void
   onProjectSettings: (project: Project) => void
   /** A project was renamed (`project`), or archived or deleted (none). */
   onProjectChanged: (id: string, project?: Project) => void
@@ -181,13 +185,14 @@ export function Sidebar({
   const q = filter.trim().toLowerCase()
   const groups = groupSidebar(history, { filter, tempRoot, folders })
   const activeEntry = history.find(h => h.id === view)
-  const activeCwd = activeEntry?.sshHost ? `ssh:${activeEntry.sshHost}` : activeEntry?.cwd
+  const activeProject = projects.find(p => p.id === projectId)
+  const activeCwd = activeEntry?.sshHost ? `ssh:${activeEntry.sshHost}` : (activeEntry?.cwd ?? activeProject?.cwd)
 
   useEffect(() => () => clearTimeout(flashTimer.current), [])
-  // Opening a session expands its folder once; the folder can still be collapsed after.
+  // Opening a session or project expands its folder once; the folder can still be collapsed after.
   useEffect(() => {
     if (activeCwd !== undefined) setCollapsed(c => (c[activeCwd] === false ? c : { ...c, [activeCwd]: false }))
-  }, [view, activeCwd])
+  }, [view, projectId, activeCwd])
 
   const flash = (text: string) => {
     setFlashText(text)
@@ -361,6 +366,13 @@ export function Sidebar({
   }
   const menuAction = (action: string) => {
     if (!menu) return
+    if (menu.kind === 'folder-add') {
+      const cwd = menu.cwd
+      closeMenu()
+      if (action === 'new-chat') onNew({ cwd, sshHost: undefined, remoteCwd: undefined })
+      else if (action === 'new-coord') onNewProject(cwd)
+      return
+    }
     if (action === 'back' || action === 'cancel') return setMenu({ ...menu, step: 'main' })
     if (action === 'move' || action === 'delete') return setMenu({ ...menu, step: action === 'move' ? 'move' : 'confirm' })
     if (menu.kind === 'pj') projectAction(menu.project, action)
@@ -378,20 +390,22 @@ export function Sidebar({
       }
       if (menu.step !== 'main' || e.metaKey || e.ctrlKey || e.altKey) return
       const keys: Record<string, string> =
-        menu.kind === 'pj'
-          ? menu.project.archived_at
-            ? { a: 'unarchive' }
-            : { r: 'rename', s: 'settings', a: 'archive', d: 'delete' }
-          : {
-              u: 'unread',
-              p: 'pin',
-              r: 'rename',
-              c: 'config',
-              ...(onBranch && !menu.entry.sshHost ? { b: 'branch' } : {}),
-              ...(running[menu.entry.id] ? { e: 'exit' } : {}),
-              a: menu.entry.archived ? 'unarchive' : 'archive',
-              d: 'delete',
-            }
+        menu.kind === 'folder-add'
+          ? { n: 'new-chat', c: 'new-coord' }
+          : menu.kind === 'pj'
+            ? menu.project.archived_at
+              ? { a: 'unarchive' }
+              : { r: 'rename', s: 'settings', a: 'archive', d: 'delete' }
+            : {
+                u: 'unread',
+                p: 'pin',
+                r: 'rename',
+                c: 'config',
+                ...(onBranch && !menu.entry.sshHost ? { b: 'branch' } : {}),
+                ...(running[menu.entry.id] ? { e: 'exit' } : {}),
+                a: menu.entry.archived ? 'unarchive' : 'archive',
+                d: 'delete',
+              }
       const action = keys[e.key.toLowerCase()]
       if (!action) return
       e.preventDefault()
@@ -450,7 +464,16 @@ export function Sidebar({
       { k: 'ID', v: entry.id, mono: true },
     ]
     const label = entry.label === 'id' ? ' mono sid' : entry.label === 'message' ? ' untitled' : ''
-    const dot = live ? <span className="live" /> : entry.unread ? <span className="ud" /> : <SessionChatIcon />
+    const isCoord = !!coordinatorSessions?.[entry.id]
+    const dot = live ? (
+      <span className="live" />
+    ) : entry.unread ? (
+      <span className="ud" />
+    ) : isCoord ? (
+      <CoordinatorGridIcon size={13} className="pjico-svg" />
+    ) : (
+      <SessionChatIcon />
+    )
     const pinLabel = pinned ? t('unpinSession') : t('pinSession')
     return (
       <div className="srow" key={entry.id}>
@@ -593,11 +616,13 @@ export function Sidebar({
     </div>
   )
 
-  const locationIcon = (kind: LocationKind) =>
+  const locationIcon = (kind: LocationKind, isOpenOrActive = false) =>
     kind === 'ssh' ? (
       <ServerIcon size={13} className="loc-ico" />
     ) : kind === 'cloud' ? (
       <CloudIcon size={13} className="loc-ico" />
+    ) : isOpenOrActive ? (
+      <FolderOpenIcon size={13} className="loc-ico" />
     ) : (
       <FolderIcon size={13} className="loc-ico" />
     )
@@ -626,15 +651,64 @@ export function Sidebar({
     )
   }
 
+  const normCwd = (cwd: string) => cwd.replace(/[\\/]+$/, '') || cwd
+  const folderLabelOf = (cwd: string, locationKind: LocationKind) =>
+    locationKind === 'cloud'
+      ? cwd.replace(/^(?:cloud|remote):(?:\/\/)?/i, '') || cwd
+      : (cwd.split(/[\\/]/).filter(Boolean).at(-1) ?? cwd)
+
   const pins = groups.pinned.map(e => sessRow(e, !!tempRoot && !!e.cwd?.startsWith(tempRoot), true))
-  const projectRows = [
-    ...projects.filter(p => !q || `${p.name}${p.cwd}`.toLowerCase().includes(q)).map(projectRow),
-    ...(q ? archivedProjects.filter(p => `${p.name}${p.cwd}`.toLowerCase().includes(q)).map(archivedRow) : []),
-  ]
   const tempRows = groups.temporary.map(e => sessRow(e, true))
-  const dirs = groups.folders.map((g, i) => {
-    const opened = !!q || isOpen(g.cwd, i < OPEN_FOLDERS)
+  const matchingProjects = projects.filter(p => !q || `${p.name}${p.cwd}`.toLowerCase().includes(q))
+  const matchingArchivedProjects = q ? archivedProjects.filter(p => `${p.name}${p.cwd}`.toLowerCase().includes(q)) : []
+
+  type MergedLocationGroup = FolderGroup & {
+    projects: SidebarProject[]
+    archivedProjects: Project[]
+  }
+  const mergedMap = new Map<string, MergedLocationGroup>()
+  for (const g of groups.folders) {
+    const k = g.sshHost ? g.cwd : normCwd(g.cwd)
+    mergedMap.set(k, { ...g, projects: [], archivedProjects: [] })
+  }
+  const ensureGroupForCwd = (rawCwd: string, createdAt: number): MergedLocationGroup => {
+    const key = normCwd(rawCwd)
+    const existing = mergedMap.get(key)
+    if (existing) return existing
+    const locationKind = detectLocationKind(rawCwd)
+    const created: MergedLocationGroup = {
+      cwd: rawCwd,
+      name: folderLabelOf(rawCwd, locationKind),
+      locationKind,
+      lastChange: Math.max(folders[rawCwd] ?? 0, createdAt),
+      count: 0,
+      entries: [],
+      projects: [],
+      archivedProjects: [],
+    }
+    mergedMap.set(key, created)
+    return created
+  }
+  for (const p of matchingProjects) {
+    const g = ensureGroupForCwd(p.cwd, p.created_at)
+    g.projects.push(p)
+    g.lastChange = Math.max(g.lastChange, p.created_at)
+  }
+  for (const p of matchingArchivedProjects) {
+    const g = ensureGroupForCwd(p.cwd, p.created_at)
+    g.archivedProjects.push(p)
+  }
+  const mergedGroups = [...mergedMap.values()].sort((a, b) => b.lastChange - a.lastChange)
+
+  const projectLocationGroups = mergedGroups.map((g, i) => {
+    const hasProjects = g.projects.length > 0 || g.archivedProjects.length > 0
+    const opened = !!q || isOpen(g.cwd, i < OPEN_FOLDERS || hasProjects)
+    const hasRunning =
+      g.entries.some(e => running[e.id]) || g.projects.some(p => p.running || (p.tasksRunning ?? 0) > 0)
+    const isCurrentGroup =
+      (!!view && g.entries.some(e => e.id === view)) || (!!projectId && g.projects.some(p => p.id === projectId))
     const name = g.name || g.cwd
+    const totalCount = g.projects.length + g.count
     const tip: Tip = {
       t: name,
       rows: [
@@ -645,7 +719,7 @@ export function Sidebar({
             ]
           : [{ k: t('tipFolder'), v: tilde(g.cwd) }]),
         { k: t('tipLastModified'), v: when(g.lastChange, lang, t) },
-        { k: t('tipSessions'), v: t('tipSessionCount', { n: String(g.count) }) },
+        { k: t('tipSessions'), v: t('tipSessionCount', { n: String(totalCount) }) },
       ],
     }
     return (
@@ -653,42 +727,60 @@ export function Sidebar({
         <div className="proj-h">
           <button
             type="button"
-            className="proj-t"
+            className={`proj-t${hasRunning ? ' live-loc' : isCurrentGroup ? ' active-loc' : ''}`}
             aria-expanded={opened}
+            data-live={hasRunning ? 'true' : undefined}
+            data-active={isCurrentGroup ? 'true' : undefined}
             {...tipAttr(tip)}
-            onClick={() => toggle(g.cwd, i < OPEN_FOLDERS)}
+            onClick={() => toggle(g.cwd, i < OPEN_FOLDERS || hasProjects)}
           >
             <span className="caret" aria-hidden="true">
               <ChevronIcon open={opened} />
             </span>
-            <span className="proj-loc-ico" aria-hidden="true">
-              {locationIcon(g.locationKind)}
+            <span
+              className={`proj-loc-ico${hasRunning ? ' live' : isCurrentGroup ? ' active' : ''}`}
+              aria-hidden="true"
+            >
+              {locationIcon(g.locationKind, opened || hasRunning || isCurrentGroup)}
             </span>
             <b>{name}</b>
-            <span className="cnt">{g.count}</span>
+            <span className="cnt">{totalCount}</span>
           </button>
           <button
             type="button"
             className="proj-new"
             aria-label={t('newInFolder', { name })}
             title={t('newInThisFolder')}
-            onClick={() =>
+            aria-haspopup={g.locationKind === 'local' ? 'menu' : undefined}
+            onClick={e => {
+              if (g.locationKind === 'local' && g.cwd) {
+                e.stopPropagation()
+                const r = e.currentTarget.getBoundingClientRect()
+                openMenu(e, { kind: 'folder-add', cwd: g.cwd, name }, { x: r.right, y: r.bottom + 4 })
+                return
+              }
               onNew(
                 g.sshHost
                   ? { sshHost: g.sshHost, remoteCwd: g.remoteCwd, temporary: false }
                   : { cwd: g.cwd || undefined, sshHost: undefined, remoteCwd: undefined },
               )
-            }
+            }}
           >
             +
           </button>
         </div>
-        {opened && <div className="proj-entries">{g.entries.map(e => sessRow(e, false))}</div>}
+        {opened && (
+          <div className="proj-entries">
+            {g.projects.map(projectRow)}
+            {g.archivedProjects.map(archivedRow)}
+            {g.entries.map(e => sessRow(e, false))}
+          </div>
+        )}
       </div>
     )
   })
 
-  const empty = !pins.length && !tempRows.length && !dirs.length && !projectRows.length
+  const empty = !pins.length && !tempRows.length && !projectLocationGroups.length
 
   const menuItem = (action: string, ico: string, label: string, key: string, bad = false) => (
     <button type="button" className={`mi${bad ? ' bad' : ''}`} role="menuitem" onClick={() => menuAction(action)}>
@@ -699,6 +791,26 @@ export function Sidebar({
   )
   const menuBody = () => {
     if (!menu) return null
+    if (menu.kind === 'folder-add') {
+      return (
+        <>
+          <button type="button" className="mi" role="menuitem" onClick={() => menuAction('new-chat')}>
+            <span className="ico-svg" aria-hidden="true">
+              <MessageIcon size={13} />
+            </span>
+            {t('newChatInFolder')}
+            <kbd>N</kbd>
+          </button>
+          <button type="button" className="mi" role="menuitem" onClick={() => menuAction('new-coord')}>
+            <span className="ico-svg" aria-hidden="true">
+              <CoordinatorGridIcon size={13} />
+            </span>
+            {t('newCoordinatorInFolder')}
+            <kbd>C</kbd>
+          </button>
+        </>
+      )
+    }
     const name = menu.kind === 'pj' ? menu.project.name : menu.entry.title
     if (menu.step === 'confirm') {
       return (
@@ -773,22 +885,20 @@ export function Sidebar({
   }
 
   const appLabel = isDesktop() ? 'claude desktop' : 'claude web'
+  const shortAppLabel = isDesktop() ? 'desktop' : 'web'
+  const fullSubtitle = env.version ? `v${env.version} · ${appLabel}` : appLabel
+  const compactSubtitle = env.version ? `v${env.version} · ${shortAppLabel}` : appLabel
   const showSearchInput = searchOpen || filter.length > 0
   const effectivePage: SidebarActivePage =
     activePage ?? (projectId ? 'project' : view ? 'session' : 'new')
 
   const projectsBody = (
-    <div className="sb-projects-split">
-      {(projectRows.length > 0 || !q) &&
-        section('coord', t('navCoordinatorProjects'), projectRows.length ? projectRows : <p className="note sb-empty-sub">{t('newProject')}</p>, {
-          sub: true,
-          icon: <CoordinatorGridIcon size={12} />,
-        })}
-      {dirs.length > 0 &&
-        section('dirs', t('navWorkspaces'), dirs, {
-          sub: true,
-          icon: <FolderIcon size={12} />,
-        })}
+    <div className="sb-projects-list">
+      {projectLocationGroups.length > 0 ? (
+        projectLocationGroups
+      ) : (
+        <p className="note sb-empty-sub">{t('noSessionsInFolder')}</p>
+      )}
     </div>
   )
 
@@ -804,7 +914,7 @@ export function Sidebar({
         )}
         <div className="wordmark">
           <b>{uiName}</b>
-          <small>{env.version ? `v${env.version} · ${appLabel}` : appLabel}</small>
+          <small title={fullSubtitle}>{compactSubtitle}</small>
         </div>
         <div className="head-acts">
           <button
@@ -905,7 +1015,7 @@ export function Sidebar({
 
       <div className="history" ref={historyRef} role="navigation" aria-label={t('sessionGroup')}>
         {pins.length > 0 && section('pin', t('sbPinned'), pins)}
-        {(projectRows.length > 0 || dirs.length > 0 || !q) &&
+        {(projectLocationGroups.length > 0 || !q) &&
           section('pj', t('navProjects'), projectsBody, {
             icon: <BriefcaseIcon size={13} />,
             extra: (
@@ -914,7 +1024,7 @@ export function Sidebar({
                 className="proj-new"
                 aria-label={t('newProject')}
                 title={t('newProject')}
-                onClick={onNewProject}
+                onClick={() => onNewProject()}
               >
                 +
               </button>

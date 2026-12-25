@@ -916,5 +916,7 @@
   "schedPresetWeekly": "Mondays 9:00",
   "schedSaved": "Schedule saved",
   "schedDeleted": "Schedule deleted",
-  "schedDeleteConfirm": "Delete this scheduled task?"
+  "schedDeleteConfirm": "Delete this scheduled task?",
+  "newChatInFolder": "New conversation",
+  "newCoordinatorInFolder": "New Coordinator project"
 }

@@ -61,10 +61,11 @@ type DemoProject = {
   instructions: string
   coordinator_session_id: string
   coordinator_model: string | null
-  task_model: string | null
-  task_effort: string | null
+  worker_model: string | null
+  worker_effort: string | null
   permission_mode: string
   created_at: number
+  updated_at: number
   archived_at: number | null
   running: boolean
   task_count: number
@@ -80,10 +81,11 @@ const PROJECTS: DemoProject[] = [
     instructions: zh ? '保持测试通过，所有公开路由兼容旧版客户端。' : 'Keep all unit tests passing and preserve backward-compatible REST endpoints.',
     coordinator_session_id: 'demo-coord-gateway',
     coordinator_model: null,
-    task_model: null,
-    task_effort: null,
+    worker_model: null,
+    worker_effort: null,
     permission_mode: 'default',
     created_at: now - 3 * 86400_000,
+    updated_at: now - 15 * 60_000,
     archived_at: null,
     running: true,
     task_count: 3,
@@ -97,10 +99,11 @@ const PROJECTS: DemoProject[] = [
     instructions: zh ? '参考 Claude Desktop 与 Codex Desktop 保持悬浮多画布层次。' : 'Maintain floating multi-sheet surfaces inspired by Claude Desktop and Codex Desktop.',
     coordinator_session_id: 'demo-coord-workbench',
     coordinator_model: null,
-    task_model: null,
-    task_effort: null,
+    worker_model: null,
+    worker_effort: null,
     permission_mode: 'default',
     created_at: now - 86400_000,
+    updated_at: now - 2 * 3600_000,
     archived_at: null,
     running: false,
     task_count: 2,
@@ -301,10 +304,11 @@ function route(method: string, url: URL, body: Json): Response {
       instructions: String(body.instructions || ''),
       coordinator_session_id: `demo-coord-${id}`,
       coordinator_model: null,
-      task_model: null,
-      task_effort: null,
+      worker_model: null,
+      worker_effort: null,
       permission_mode: 'default',
       created_at: Date.now(),
+      updated_at: Date.now(),
       archived_at: null,
       running: false,
       task_count: 0,

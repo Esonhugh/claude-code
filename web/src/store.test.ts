@@ -80,11 +80,13 @@ describe('groupSidebar', () => {
       { id: 'loc', title: 'Local', cwd: '/work/repo', lastModified: 3 },
       { id: 'ssh1', title: 'SSH', cwd: '/srv/gpu', sshHost: 'gpu-01', lastModified: 4 },
       { id: 'cld1', title: 'Cloud', cwd: 'cloud:Sandbox-A', lastModified: 5 },
-      { id: 'free', title: 'Freeform', lastModified: 6 },
+      { id: 'cld2', title: 'CloudSlash', cwd: 'cloud://sandbox-us-east/demo-app', lastModified: 6 },
+      { id: 'free', title: 'Freeform', lastModified: 7 },
     ]
     const groups = groupSidebar(entries, { tempRoot: '/tmp/temp' })
     expect(groups.temporary.map(e => e.id)).toEqual(['free'])
     expect(groups.folders.map(g => ({ name: g.name, locationKind: g.locationKind }))).toEqual([
+      { name: 'sandbox-us-east/demo-app', locationKind: 'cloud' },
       { name: 'Sandbox-A', locationKind: 'cloud' },
       { name: 'SSH · gpu-01', locationKind: 'ssh' },
       { name: 'repo', locationKind: 'local' },

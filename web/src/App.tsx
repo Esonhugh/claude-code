@@ -384,7 +384,7 @@ export function App() {
       .then(data => setScheduleCount(data.schedules.length))
       .catch(() => {})
   }, [])
-  const [projectDialog, setProjectDialog] = useState<'new' | Project>()
+  const [projectDialog, setProjectDialog] = useState<{ kind: 'new'; cwd?: string } | Project>()
   const [sessionConfigFor, setSessionConfigFor] = useState<HistoryEntry>()
   const pendingRequests = useRef(new Map<string, { id: string; settle: (response: Record<string, unknown>) => void }>())
   // The last session's models, with the provider they came from: another provider's list is stale.
@@ -3127,6 +3127,11 @@ export function App() {
         historyMore={state.historyMore}
         folders={state.folders}
         running={state.running}
+        coordinatorSessions={Object.fromEntries(
+          Object.entries(state.chats)
+            .filter(([, c]) => c.coordinatorMode)
+            .map(([id]) => [id, true]),
+        )}
         view={workbenchPage ? null : view}
         activePage={sidebarActivePage}
         scheduleCount={scheduleCount}
@@ -3183,9 +3188,9 @@ export function App() {
         projects={sidebarProjects}
         projectId={workbenchPage ? undefined : project?.id}
         onProject={p => void openProject(p)}
-        onNewProject={() => {
+        onNewProject={cwd => {
           setSidebarOpen(false)
-          setProjectDialog('new')
+          setProjectDialog({ kind: 'new', cwd })
         }}
         onProjectSettings={p => {
           setSidebarOpen(false)
@@ -3498,20 +3503,21 @@ export function App() {
       {projectDialog && (
         <ProjectDialog
           t={t}
-          project={projectDialog === 'new' ? undefined : projectDialog}
-          workspace={info.workspace}
+          project={'kind' in projectDialog ? undefined : projectDialog}
+          workspace={'kind' in projectDialog ? (projectDialog.cwd ?? info.workspace) : info.workspace}
           models={models}
           inheritModel={
-            projectDialog === 'new'
+            'kind' in projectDialog
               ? undefined
               : ((inProject && project?.id === projectDialog.id ? chat?.model : undefined) ?? projectDialog.coordinator_model ?? undefined)
           }
           onClose={() => setProjectDialog(undefined)}
           onSaved={saved => {
+            const wasNew = 'kind' in projectDialog
             setProjectDialog(undefined)
             setProjects(list => [saved, ...list.filter(x => x.id !== saved.id)])
             // A new project starts with the coordinator's input box focused.
-            if (projectDialog === 'new') {
+            if (wasNew) {
               const opened = openProject(saved)
               const target = navigation.current
               void opened.then(() => requestAnimationFrame(() => {

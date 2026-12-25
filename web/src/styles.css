@@ -934,8 +934,9 @@ a.btn { text-decoration: none; color: var(--fg); display: inline-block }
 .sbtip { pointer-events: auto; user-select: text; cursor: text; position: fixed; z-index: 40; min-width: 170px; max-width: 280px; gap: 3px; font-size: 12px }
 .sbtip i.mono { font-size: 11px; overflow-wrap: anywhere } .sbtip span { align-items: baseline } .history .sess .t.untitled { color: var(--muted) } .history .sess .t.sid { font-size: 11.5px; color: var(--muted) }
 .sbtip b { font-weight: 500; font-size: 13px; overflow-wrap: anywhere } .sbtip span { justify-content: flex-start; color: var(--muted) } .sbtip span em { font-style: normal; flex: none; white-space: nowrap } .sbtip span i { display: block; min-width: 0; font-style: normal; color: var(--fg); overflow-wrap: anywhere }
-.ctxmenu { position: fixed; left: 0; top: 0; right: auto; bottom: auto; z-index: 45; width: 200px; padding: 6px; display: flex; flex-direction: column; gap: 1px; max-height: none }
-.ctxmenu .mi kbd { margin-left: auto; font-family: var(--f-mono); font-size: 11px; color: var(--muted) }
+.ctxmenu { position: fixed; left: 0; top: 0; right: auto; bottom: auto; z-index: 45; min-width: 200px; width: max-content; max-width: min(290px, calc(100vw - 16px)); overflow-x: hidden; padding: 6px; display: flex; flex-direction: column; gap: 1px; max-height: none }
+.ctxmenu .mi { gap: 10px }
+.ctxmenu .mi kbd { margin-left: auto; font-family: var(--f-mono); font-size: 11px; color: var(--muted); flex: none }
 .ctxmenu .mi .chev { margin-left: auto; color: var(--muted) }
 .ctxmenu .mi.bad, .ctxmenu .mi.bad .ico { color: var(--bad) }
 .ctxmenu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; width: 100% }
@@ -2143,9 +2144,7 @@ body.art .app.wb-floating {
 }
 .sessions .sb-h > button:first-child:hover { background: var(--sheet-hover); color: var(--fg) }
 .sb-h-ico { display: inline-flex; align-items: center; justify-content: center; color: var(--muted); flex: none }
-.sb-projects-split { display: flex; flex-direction: column; gap: 6px; padding-left: 6px }
-.sb-sub { display: flex; flex-direction: column; gap: 1px }
-.sb-sub > .sb-h > button:first-child { font-size: 11px; font-weight: 500; padding: 3px 6px; opacity: 0.9 }
+.sb-projects-list { display: flex; flex-direction: column; gap: 2px }
 .sb-empty-sub { padding: 4px 10px 6px; margin: 0; font-size: 11.5px; opacity: 0.72 }
 
 .history .proj-t {
@@ -2155,9 +2154,14 @@ body.art .app.wb-floating {
   column-gap: 6px;
 }
 .history .proj-t:hover { background: var(--sheet-hover) }
-.history .proj-t .proj-loc-ico { display: inline-flex; align-items: center; justify-content: center; color: var(--muted) }
+.history .proj-t .proj-loc-ico { display: inline-flex; align-items: center; justify-content: center; color: var(--muted); transition: color 120ms ease }
+.history .proj-t .proj-loc-ico.live { color: var(--ok) }
+.history .proj-t .proj-loc-ico.active { color: var(--accent) }
+.history .proj-t.live-loc b,
+.history .proj-t.active-loc b { color: var(--fg) }
 .history .proj-t .cnt { grid-column: 4; grid-row: 1 }
 .history .proj .sess { margin-left: 12px }
+.ctxmenu .mi .ico-svg { display: inline-flex; align-items: center; justify-content: center; width: 16px; color: var(--muted); flex: none }
 
 .history .sess {
   padding: 5px 8px;

@@ -74,6 +74,14 @@ export function FolderIcon(props: IconProps) {
   )
 }
 
+export function FolderOpenIcon(props: IconProps) {
+  return (
+    <svg {...svgBase(props.size ?? 14, props)}>
+      <path d="M2 5.25A1.25 1.25 0 0 1 3.25 4h2.8l1.2 1.35h4.5A1.25 1.25 0 0 1 13 6.6v.65M2 12.25 3.35 7.6A1.25 1.25 0 0 1 4.55 6.7h9.2a1 1 0 0 1 .96 1.28l-1.26 4.27a1.25 1.25 0 0 1-1.2.9H3.15a1.15 1.15 0 0 1-1.15-1.15Z" />
+    </svg>
+  )
+}
+
 export function ServerIcon(props: IconProps) {
   return (
     <svg {...svgBase(props.size ?? 14, props)}>
