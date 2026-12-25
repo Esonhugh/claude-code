@@ -50,7 +50,7 @@ import { ContextPane } from './ContextPane'
 import { type DetailTabItem, DetailTabs, useCompactDetailPanel } from './DetailTabs'
 import { Dialog } from './Dialog'
 import { AgentConversation, FilesContext, joinTurns, Message, modelName, QuoteContext, QuoteOnSelect, replyPrompt, type SentMessage, useUnread } from './Message'
-import { MOD_CLIENT, ModPaneTab, ModsTab, ModToasts } from './Mods'
+import { buildPlacedGroups, MOD_CLIENT, ModAbovePromptBand, ModPaneTab, ModsTab, ModToasts, ModView } from './Mods'
 import { WORKER_MODELS } from './ProjectDialog'
 import { FilesPane, NewTabPicker } from './SidePanel'
 import { mergeSkills, useEnabledSkills } from './StartPage'
@@ -1207,22 +1207,41 @@ export function ProjectView({
     const { key, vars } = taskNoteText(note, chat.tasks[note.taskId] ?? (row && { description: row.title, durationMs: row.duration_ms }))
     return t(key, vars)
   }
-  // A task notice under a message ends its turn there.
-  const feed = joinTurns(chat.items, id => notes.has(id)).map(({ item, ids }) => (
-    <Fragment key={item.id}>
-      <Message
-        item={item}
-        lastId={ids.at(-1)}
-        t={t}
-        fallbackModel={chatModel}
-        models={models}
-        streaming={chat.busy && ids.includes(chat.streamingId ?? '')}
-        role={item.kind === 'assistant' ? t('coordinatorRole') : undefined}
-        taskCard={taskCard}
-      />
-      {notes.get(ids.at(-1)!)?.map(note => <Note key={noteKey(note)} text={noteText(note)} />)}
-    </Fragment>
-  ))
+  // A task notice or placed Mod card under a message ends its turn there.
+  const placedGroups = buildPlacedGroups(chat.items, chat.mods.placed, id => notes.has(id))
+  const turns = joinTurns(chat.items, placedGroups.splitAfter)
+  const placedByAnchor = onModsRequest && chat.mods.placed.length ? placedGroups.group(turns) : undefined
+  const renderPlaced = (anchor: string) =>
+    onModsRequest &&
+    placedByAnchor?.get(anchor)?.map(row => (
+      <div key={`placed:${row.requestId}`} className="mod-placed">
+        <ModView request={onModsRequest} component="Placed" instanceId={row.requestId} mods={chat.mods} t={t} rows={12} />
+      </div>
+    ))
+  const feed = (
+    <>
+      {turns.map(({ item, ids }) => {
+        const tail = ids.at(-1)!
+        return (
+          <Fragment key={item.id}>
+            <Message
+              item={item}
+              lastId={tail}
+              t={t}
+              fallbackModel={chatModel}
+              models={models}
+              streaming={chat.busy && ids.includes(chat.streamingId ?? '')}
+              role={item.kind === 'assistant' ? t('coordinatorRole') : undefined}
+              taskCard={taskCard}
+            />
+            {renderPlaced(tail)}
+            {notes.get(tail)?.map(note => <Note key={noteKey(note)} text={noteText(note)} />)}
+          </Fragment>
+        )
+      })}
+      {renderPlaced('')}
+    </>
+  )
 
   const lanes = TASK_LANES.map(({ key, states }) => {
     const list = tasks.filter(x => (states as readonly TaskState[]).includes(x.state))
@@ -1270,7 +1289,7 @@ export function ProjectView({
       id="projview"
       data-show={show}
       aria-label={t('projectsSection')}
-      style={width ? ({ '--pvl': `${width}px` } as CSSProperties) : undefined}
+      style={width ? ({ '--pvl': `min(${width}px, calc(100% - 320px))` } as CSSProperties) : undefined}
     >
       <div
         className="pv-chat"
@@ -1327,6 +1346,14 @@ export function ProjectView({
         </QuoteContext.Provider>
         <div className="composer">
           <ModToasts toasts={chat.mods.toasts} />
+          {onModsRequest && (
+            <ModAbovePromptBand
+              request={onModsRequest}
+              mods={chat.mods}
+              t={t}
+              isWorking={chat.busy}
+            />
+          )}
           {chat.mode === 'elsewhere' && (
             <div className="notice" role="status">
               {t('openElsewhere')}
@@ -1382,7 +1409,7 @@ export function ProjectView({
           />
         </div>
       </div>
-      <aside className="pv-side" aria-label={t('panel')}>
+      {!wide && (
         <div
           className="pv-drag"
           role="separator"
@@ -1393,6 +1420,8 @@ export function ProjectView({
           onPointerDown={drag}
           onKeyDown={dragKey}
         />
+      )}
+      <aside className="pv-side" aria-label={t('panel')}>
         <div className="pv-tabs-bar">
           {menuButton}
           <DetailTabs<ProjectTab>

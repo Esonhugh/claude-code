@@ -166,7 +166,7 @@ export function ScheduleView({
     <section className="wb-view sched-view" aria-label={t('navSchedule')}>
       <div className="sched-inner">
         <header className="sched-head">
-          <div className="sched-head-left">
+          <div className="sched-title-row">
             {menuButton}
             <div>
               <h1>{t('navSchedule')}</h1>

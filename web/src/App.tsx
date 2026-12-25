@@ -48,6 +48,7 @@ import { PanelLeftIcon } from './components/Icons'
 import type { ContextUsage } from './components/Settings'
 import { AgentsContext, ChatContext, FilesContext, joinTurns, Message, modelOption, QuoteContext, QuoteOnSelect, replyPrompt, TeamBar } from './components/Message'
 import {
+  buildPlacedGroups,
   canvasTabMods,
   closeCanvasTab,
   MOD_CLIENT,
@@ -100,7 +101,6 @@ import {
   mergeTaskNotes,
   type ModelOption,
   type ModPane,
-  type ModPlacedRow,
   type PromptDecoration,
   newUuid,
   permissionResponse,
@@ -226,45 +226,6 @@ function mergeModelLists(primary: ModelOption[], extra: ModelOption[]): ModelOpt
   if (!extra.length) return primary
   const seen = new Set(primary.map(m => m.value))
   return [...primary, ...extra.filter(m => !seen.has(m.value))]
-}
-
-function buildPlacedGroups(
-  items: readonly { id: string; kind: string; parts?: string[] }[],
-  placed: readonly ModPlacedRow[],
-  agentNotesHas: (id: string) => boolean,
-) {
-  const rawToItemId = new Map<string, string>()
-  const splitIds = new Set<string>()
-  for (const item of items) {
-    rawToItemId.set(item.id, item.id)
-    if (item.kind === 'assistant' && item.parts) {
-      for (const part of item.parts) rawToItemId.set(part, item.id)
-    }
-  }
-  for (const row of placed) {
-    const itemId = row.afterUuid ? rawToItemId.get(row.afterUuid) : undefined
-    if (itemId) splitIds.add(itemId)
-  }
-  return {
-    splitAfter: (id: string) => agentNotesHas(id) || splitIds.has(id),
-    group: (turns: { ids: string[] }[]) => {
-      const itemToLastId = new Map<string, string>()
-      for (const turn of turns) {
-        const lastId = turn.ids.at(-1)
-        if (!lastId) continue
-        for (const id of turn.ids) itemToLastId.set(id, lastId)
-      }
-      const byAnchor = new Map<string, ModPlacedRow[]>()
-      for (const row of placed) {
-        const itemId = row.afterUuid ? rawToItemId.get(row.afterUuid) : undefined
-        const anchor = (itemId && itemToLastId.get(itemId)) ?? ''
-        const list = byAnchor.get(anchor)
-        if (list) list.push(row)
-        else byAnchor.set(anchor, [row])
-      }
-      return byAnchor
-    },
-  }
 }
 
 export function App() {
@@ -2845,7 +2806,7 @@ export function App() {
             )}
             {chat.items.length > 0 && (
               <div className="export">
-                <FootMenu button={t('export')}>
+                <FootMenu fixed right menuClass="pop footmenu export-menu" button={t('export')}>
                   {close => (
                     <>
                       <button
@@ -3124,6 +3085,21 @@ export function App() {
   )
 
   const backdropActive = Boolean(!workbenchPage && live && view && themeBackdrop?.active)
+  const modScheme = !workbenchPage && live && view ? themeBackdrop?.overrideColorScheme : undefined
+  const modGlassVars = backdropActive ? themeBackdrop?.vars : undefined
+  useEffect(() => {
+    const root = document.documentElement
+    if (modScheme) root.dataset.modScheme = modScheme
+    else delete root.dataset.modScheme
+    root.classList.toggle('has-mod-backdrop', backdropActive)
+    const keys = modGlassVars ? Object.keys(modGlassVars) : []
+    for (const k of keys) root.style.setProperty(k, modGlassVars![k]!)
+    return () => {
+      delete root.dataset.modScheme
+      root.classList.remove('has-mod-backdrop')
+      for (const k of keys) root.style.removeProperty(k)
+    }
+  }, [backdropActive, modScheme, modGlassVars])
   const isWorkbenchFull = Boolean(workbenchPage || (!inProject && !chat))
   const sidebarActivePage: SidebarActivePage =
     workbenchPage === 'schedule'
@@ -3139,10 +3115,10 @@ export function App() {
   return (
     <div
       className={`app wb-floating${sidebarCollapsed ? ' sidebar-collapsed' : ''}${isWorkbenchFull ? ' workbench-full' : ''}${backdropActive ? ' has-mod-backdrop' : ''}`}
-      data-mod-scheme={!workbenchPage && live && view ? themeBackdrop?.overrideColorScheme : undefined}
+      data-mod-scheme={modScheme}
       style={{ ...columnVars(columns), ...(backdropActive ? themeBackdrop!.vars : {}) } as CSSProperties}
     >
-      {live && view && chat && (
+      {!workbenchPage && live && view && chat && (
         <ModThemeLayer
           key={`theme:${view}`}
           request={modsRequest}

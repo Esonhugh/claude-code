@@ -13,7 +13,7 @@ import {
 } from 'react'
 import type { MessageKey } from '../i18n'
 import { CodeBlock, Markdown } from '../markdown/Markdown'
-import type { ModPane, ModsState, ModToast } from '../protocol'
+import type { ModPane, ModPlacedRow, ModsState, ModToast } from '../protocol'
 import type { HostRequest } from './BackgroundPanes'
 import { ModClient, ModClientSite } from './ModClient'
 
@@ -80,11 +80,34 @@ const TEXT_WEIGHTS: Readonly<Record<string, number>> = {
   bold: 700,
 }
 
-/** A terminal colour name, `#hex` or `rgb()`, as CSS; anything else is dropped. */
+const SEMANTIC_INK: Readonly<Record<string, string>> = {
+  diffadded: 'var(--mod-green, #1a7f37)',
+  diffaddedword: 'var(--mod-green, #1a7f37)',
+  diffaddeddimmed: 'var(--mod-green, #1a7f37)',
+  diffremoved: 'var(--mod-red, #d1242f)',
+  diffremovedword: 'var(--mod-red, #d1242f)',
+  diffremoveddimmed: 'var(--mod-red, #d1242f)',
+  success: 'var(--ok, #1f8a4c)',
+  error: 'var(--bad, #c0392b)',
+  warning: 'var(--warn, #a86a00)',
+  subtle: 'var(--muted)',
+  secondarytext: 'var(--muted)',
+  muted: 'var(--muted)',
+  text: 'var(--fg)',
+  claude: 'var(--accent)',
+  suggestion: 'var(--accent)',
+  permission: 'var(--perm-edit, var(--accent))',
+  autoaccept: 'var(--perm-auto, var(--warn))',
+  planmode: 'var(--perm-plan, var(--mod-cyan, #1b7c83))',
+}
+
+/** A terminal colour name, semantic theme token, `#hex` or `rgb()`, as CSS; anything else is dropped. */
 export function modColor(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
-  const name = value.toLowerCase().replace(/^ansi:/, '').replace(/bright$/, '')
+  const lower = value.toLowerCase()
+  const name = lower.replace(/^ansi:/, '').replace(/bright$/, '')
   if (INK[name]) return `var(--mod-${name}, ${INK[name]})`
+  if (SEMANTIC_INK[lower]) return SEMANTIC_INK[lower]
   if (/^#[0-9a-f]{3,8}$/i.test(value) || /^rgba?\([\d\s.,%]+\)$/i.test(value)) return value
   return undefined
 }
@@ -130,7 +153,8 @@ export function modStyle(type: string, p: Record<string, unknown> = {}): CSSProp
       flexGrow: typeof p.flexGrow === 'number' ? p.flexGrow : undefined,
       flexShrink: typeof p.flexShrink === 'number' ? p.flexShrink : undefined,
       width: across(p.width),
-      minWidth: across(p.minWidth),
+      minWidth: across(p.minWidth) ?? 0,
+      maxWidth: '100%',
       height: down(p.height),
       minHeight: down(p.minHeight),
       columnGap: across(p.columnGap ?? p.gap),
@@ -165,12 +189,12 @@ export function modStyle(type: string, p: Record<string, unknown> = {}): CSSProp
   const lines = [p.underline && 'underline', p.strikethrough && 'line-through'].filter(Boolean)
   if (lines.length) style.textDecoration = lines.join(' ')
   if (p.dimColor) style.opacity = 0.6
-  if (p.inverse) Object.assign(style, { background: fg ?? 'var(--fg)', color: bg ?? 'var(--surface)' })
+  if (p.inverse) Object.assign(style, { background: fg ?? 'var(--fg)', color: bg ?? 'var(--on-accent, #ffffff)' })
   if (type === 'Text' && typeof p.wrap === 'string') {
     if (p.wrap === 'truncate' || p.wrap === 'truncate-end' || p.wrap === 'end' || p.wrap === 'truncate-middle' || p.wrap === 'middle') {
-      Object.assign(style, { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'pre', minWidth: 0 })
+      Object.assign(style, { display: 'inline-block', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'pre', minWidth: 0 })
     } else if (p.wrap === 'truncate-start') {
-      Object.assign(style, { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'pre', minWidth: 0, direction: 'rtl', textAlign: 'left' })
+      Object.assign(style, { display: 'inline-block', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'pre', minWidth: 0, direction: 'rtl', textAlign: 'left' })
     }
   }
   return style
@@ -238,9 +262,16 @@ function ModHoverBox({ node, p, children }: { node: Extract<Node, object>; p: Re
   const parentLocal = useContext(LocalHoverContext)
   const hasBoxKey = typeof p.key === 'string' && p.key.length > 0
   const localValue = hasBoxKey ? selfHovered : parentLocal
-  const style = node.hover && active ? { ...modStyle(node.type, p), ...modStyle(node.type, node.hover) } : modStyle(node.type, p)
+  const baseStyle = modStyle(node.type, p)
+  const isRow = baseStyle.flexDirection === 'row' || baseStyle.flexDirection === 'row-reverse'
+  const hasButtons = Array.isArray(node.children) && node.children.some(c => typeof c === 'object' && c !== null && c.type === 'Button')
+  if (isRow && p.flexWrap === undefined && hasButtons) {
+    baseStyle.flexWrap = 'wrap'
+    baseStyle.rowGap ??= '4px'
+  }
+  const style = node.hover && active ? { ...baseStyle, ...modStyle(node.type, node.hover) } : baseStyle
   const box = (
-    <div style={style} {...handlers}>
+    <div className="mod-box" style={style} {...handlers}>
       {children}
     </div>
   )
@@ -249,9 +280,19 @@ function ModHoverBox({ node, p, children }: { node: Extract<Node, object>; p: Re
 
 function ModHoverText({ node, p, children }: { node: Extract<Node, object>; p: Record<string, unknown>; children: ReactNode }) {
   const { active, handlers } = useHoverState(node)
-  const style = node.hover && active ? { ...modStyle('Text', p), ...modStyle('Text', node.hover) } : modStyle('Text', p)
+  const base = modStyle('Text', p)
+  const isShortBadge =
+    typeof p.wrap !== 'string' &&
+    Array.isArray(node.children) &&
+    node.children.length === 1 &&
+    typeof node.children[0] === 'string' &&
+    node.children[0].trim().length > 0 &&
+    node.children[0].trim().length <= 16 &&
+    !/\s/.test(node.children[0].trim())
+  if (isShortBadge) base.flexShrink = 0
+  const style = node.hover && active ? { ...base, ...modStyle('Text', node.hover) } : base
   return (
-    <span style={style} {...handlers}>
+    <span className="mod-text" style={style} {...handlers}>
       {children}
     </span>
   )
@@ -395,8 +436,12 @@ function ModCode({ p }: { p: Record<string, unknown> }) {
   const head = path ? `${path}${startLine !== undefined ? `:${startLine}` : ''}` : startLine !== undefined ? `line ${startLine}` : undefined
   if (p.format === 'diff') {
     return (
-      <div className="code">
-        {head && <div className="mod-code-head">{head}</div>}
+      <div className="code mod-code">
+        {head && (
+          <div className="mod-code-head" title={head}>
+            {head}
+          </div>
+        )}
         <pre>
           {source.split('\n').map((line, idx) => {
             const cls = line.startsWith('+') && !line.startsWith('+++')
@@ -417,8 +462,12 @@ function ModCode({ p }: { p: Record<string, unknown> }) {
     )
   }
   return (
-    <div>
-      {head && <div className="mod-code-head">{head}</div>}
+    <div className="mod-code">
+      {head && (
+        <div className="mod-code-head" title={head}>
+          {head}
+        </div>
+      )}
       <CodeBlock code={source} lang={typeof p.language === 'string' ? p.language : null} streaming={false} />
     </div>
   )
@@ -575,6 +624,32 @@ function isEditableEventTarget(el: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable
 }
 
+export function modRenderProps(
+  component: 'Pane' | 'AbovePrompt' | 'Placed',
+  grid: Grid,
+  extra?: { title?: string; isWorking?: boolean; isCollapsed?: boolean },
+): Record<string, unknown> {
+  const props: Record<string, unknown> = {
+    bodyColumns: grid.columns,
+    maxRows: grid.rows,
+  }
+  if (extra?.isWorking !== undefined) props.isWorking = extra.isWorking
+  if (extra?.isCollapsed !== undefined) props.isCollapsed = extra.isCollapsed
+  if (extra?.title !== undefined) props.title = extra.title
+  if (component === 'AbovePrompt') {
+    props.hasSurvey = false
+  } else if (component === 'Pane') {
+    props.isFocused = true
+    props.placement = 'dock'
+    props.scroll = { offset: 0, bodyRows: grid.rows }
+    props.view = {}
+  } else if (component === 'Placed') {
+    props.placement = 'inline'
+    props.view = {}
+  }
+  return props
+}
+
 /**
  * A Mod's drawing of one render site (`Pane`, `AbovePrompt`, `Placed`), asked of the session
  * and drawn again whenever the session says it changed or the space it has does.
@@ -625,24 +700,7 @@ export function ModView({
   useEffect(() => {
     if (!grid) return
     const mine = ++latest.current
-    const props: Record<string, unknown> = {
-      bodyColumns: grid.columns,
-      maxRows: grid.rows,
-    }
-    if (isWorking !== undefined) props.isWorking = isWorking
-    if (isCollapsed !== undefined) props.isCollapsed = isCollapsed
-    if (title !== undefined) props.title = title
-    if (component === 'AbovePrompt') {
-      props.hasSurvey = false
-    } else if (component === 'Pane') {
-      props.isFocused = true
-      props.placement = 'side'
-      props.scroll = false
-      props.view = 'pane'
-    } else if (component === 'Placed') {
-      props.placement = 'placed'
-      props.view = 'inline'
-    }
+    const props = modRenderProps(component, grid, { title, isWorking, isCollapsed })
     request({
       subtype: 'ui_render',
       surface: MOD_SURFACE,
@@ -1354,4 +1412,44 @@ export function ModSite({
       </ModHoverContext.Provider>
     </div>
   )
+}
+
+/** Splits turns after anchored Mod Placed cards and groups placed rows by anchor id. */
+export function buildPlacedGroups(
+  items: readonly { id: string; kind: string; parts?: string[] }[],
+  placed: readonly ModPlacedRow[],
+  extraSplit: (id: string) => boolean,
+) {
+  const rawToItemId = new Map<string, string>()
+  const splitIds = new Set<string>()
+  for (const item of items) {
+    rawToItemId.set(item.id, item.id)
+    if (item.kind === 'assistant' && item.parts) {
+      for (const part of item.parts) rawToItemId.set(part, item.id)
+    }
+  }
+  for (const row of placed) {
+    const itemId = row.afterUuid ? rawToItemId.get(row.afterUuid) : undefined
+    if (itemId) splitIds.add(itemId)
+  }
+  return {
+    splitAfter: (id: string) => extraSplit(id) || splitIds.has(id),
+    group: (turns: { ids: string[] }[]) => {
+      const itemToLastId = new Map<string, string>()
+      for (const turn of turns) {
+        const lastId = turn.ids.at(-1)
+        if (!lastId) continue
+        for (const id of turn.ids) itemToLastId.set(id, lastId)
+      }
+      const byAnchor = new Map<string, ModPlacedRow[]>()
+      for (const row of placed) {
+        const itemId = row.afterUuid ? rawToItemId.get(row.afterUuid) : undefined
+        const anchor = (itemId && itemToLastId.get(itemId)) ?? ''
+        const list = byAnchor.get(anchor)
+        if (list) list.push(row)
+        else byAnchor.set(anchor, [row])
+      }
+      return byAnchor
+    },
+  }
 }

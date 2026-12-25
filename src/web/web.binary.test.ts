@@ -1949,7 +1949,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await page.getByRole('button', { name: 'Project settings' }).click()
       const settings = page.locator('.dialog')
       await settings.locator('.pj-model').click()
-      const taskMenu = settings.locator('[role=menu]')
+      const taskMenu = page.locator('[role=menu]')
       const unreachable = await taskMenu.evaluate((menu: HTMLElement) => {
         menu.scrollTop = 0
         const box = menu.getBoundingClientRect()
@@ -2755,7 +2755,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await page.locator('.feed').getByText('Hello from the fake model').waitFor({ timeout: 30_000 })
       expect(await noScroll()).toBe(true)
       for (const [trigger, menu] of [
-        [page.locator('.export .footbtn'), '.export [role="menu"]'],
+        [page.locator('.export .footbtn'), '.export-menu[role="menu"]'],
         [page.getByLabel('Model', { exact: true }), '.composer [role="menu"]'],
         [page.locator('.footbtn.perm'), '.composer [role="menu"]'],
         [page.getByLabel('Add a file or skill'), '.composer .pop'],
@@ -4498,15 +4498,25 @@ export function register(on) {
       const backdropStyles = await page.evaluate(() => {
         const app = document.querySelector<HTMLElement>('.app')!
         const feed = document.querySelector<HTMLElement>('.feed')!
+        const sessions = document.querySelector<HTMLElement>('.sessions')!
+        const side = document.querySelector<HTMLElement>('.side')!
         return {
           glassBlur: app.style.getPropertyValue('--mod-glass-blur'),
+          rootScheme: document.documentElement.dataset.modScheme,
+          rootHasBackdrop: document.documentElement.classList.contains('has-mod-backdrop'),
           appBg: getComputedStyle(app).backgroundColor,
           feedBg: getComputedStyle(feed).backgroundColor,
+          sessionsBlur: getComputedStyle(sessions).backdropFilter,
+          sideBlur: getComputedStyle(side).backdropFilter,
         }
       })
       expect(backdropStyles.glassBlur).toBe('14px')
+      expect(backdropStyles.rootScheme).toBe('dark')
+      expect(backdropStyles.rootHasBackdrop).toBe(true)
       expect(backdropStyles.appBg).toBe('rgba(0, 0, 0, 0)')
       expect(backdropStyles.feedBg).toBe('rgba(0, 0, 0, 0)')
+      expect(backdropStyles.sessionsBlur).toContain('blur(14px)')
+      expect(backdropStyles.sideBlur).toContain('blur(14px)')
 
       // 3. Auto-focused self-framed Pane tab + plain hotkey button
       const modTab = page.getByRole('tab', { name: 'Demo Pane' })
@@ -4527,8 +4537,15 @@ export function register(on) {
       const placed = page.locator('.feed .mod-placed')
       await showing(placed.getByText('PLACED_ROW_OK').waitFor({ timeout: 20_000 }), placed)
 
-      // 5. Closing mod tab sends ui_close to Mods runtime
-      await page.getByRole('button', { name: 'Close Demo Pane' }).click()
+      // 5. Open on canvas keeps .meta unclipped inside narrow .main column, and closing canvas sends ui_close
+      await page.locator('.mod-pane.self-framed header button').click()
+      await page.locator('.artview .mod-canvas-view').waitFor({ timeout: 10_000 })
+      const metaOverflow = await page.evaluate(() => {
+        const meta = document.querySelector<HTMLElement>('.main > .meta')!
+        return meta.scrollWidth - meta.clientWidth
+      })
+      expect(metaOverflow).toBeLessThanOrEqual(1)
+      await page.locator('.artview .arthead button[aria-label="Close"]').click()
       await showing(band.getByText('closed=demo-pane').waitFor({ timeout: 20_000 }), band)
       expect(errors).toEqual([])
     } finally {

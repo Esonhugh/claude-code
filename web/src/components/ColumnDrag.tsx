@@ -19,10 +19,10 @@ export function columnVars(columns: Columns): Record<string, string> {
   return {
     ...(columns.left && { '--left-w': `min(${columns.left}px, calc(100vw - 700px))` }),
     ...(columns.right && {
-      '--right-w': `max(280px, min(${columns.right}px, calc(100vw - var(--left-w, 220px) - 420px)))`,
+      '--right-w': `max(280px, min(${columns.right}px, calc(100vw - var(--left-w, 244px) - 420px)))`,
     }),
     ...(columns.chat && {
-      '--chat-w': `max(340px, min(${columns.chat}px, calc(100vw - var(--left-w, 220px) - 420px)))`,
+      '--chat-w': `max(340px, min(${columns.chat}px, calc(100vw - var(--left-w, 244px) - 420px)))`,
     }),
   }
 }
@@ -59,7 +59,10 @@ export function ColumnDrag({
     const handle = e.currentTarget
     handle.classList.add('on')
     handle.setPointerCapture(e.pointerId)
-    const move = (ev: globalThis.PointerEvent) => set(side === 'left' ? ev.clientX : window.innerWidth - ev.clientX)
+    const app = handle.closest<HTMLElement>('.app')
+    const pad = app ? parseFloat(getComputedStyle(app).paddingLeft) || 0 : 0
+    const move = (ev: globalThis.PointerEvent) =>
+      set(side === 'left' ? ev.clientX - pad : window.innerWidth - ev.clientX - pad)
     const up = () => {
       handle.classList.remove('on')
       handle.removeEventListener('pointermove', move)

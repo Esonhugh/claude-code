@@ -942,7 +942,7 @@ export function PluginsBody({ z, flash, control, lang, openai }: ExtProps & { op
 const SURFACES: Record<string, string> = { Pane: '右侧面板' }
 
 /** Mods: plugins with hook modules; on/off, reload, and the entry module's source. */
-export function ModsBody({ z, flash, control }: ExtProps) {
+export function ModsBody({ z, lang, flash, control }: ExtProps) {
   const [mods, setMods] = useState<Mod[]>()
   const [error, setError] = useState<string>()
   const [edit, setEdit] = useState<{ mod: Mod; source: string }>()
@@ -1017,7 +1017,7 @@ export function ModsBody({ z, flash, control }: ExtProps) {
             </small>
             <small className="clamp">
               {z('界面：')}
-              {m.surfaces.length ? m.surfaces.map(s => z(SURFACES[s] ?? s)).join(z('、')) : '—'}
+              {m.surfaces.length ? m.surfaces.map(s => z(SURFACES[s] ?? s)).join(lang === 'en' ? ', ' : '、') : '—'}
               {' · '}
               {z('事件：')}
               <span className="mono">{m.events.length ? m.events.join(', ') : '—'}</span>
