@@ -16,7 +16,6 @@ import type { Lang } from '../i18n'
 import type { SessionEnv } from '../protocol'
 import { detectLocationKind, type FolderGroup, groupSidebar, type HistoryEntry, type LocationKind } from '../store'
 import {
-  BriefcaseIcon,
   ClockIcon,
   CoordinatorGridIcon,
   FolderIcon,
@@ -1028,7 +1027,6 @@ export function Sidebar({
         {pins.length > 0 && section('pin', t('sbPinned'), pins)}
         {(projectLocationGroups.length > 0 || !q) &&
           section('pj', t('navProjects'), projectsBody, {
-            icon: <BriefcaseIcon size={13} />,
             extra: (
               <button
                 type="button"
@@ -1047,7 +1045,6 @@ export function Sidebar({
             t('navRecentConversations'),
             tempRows.length > 0 ? tempRows : <p className="note sb-empty-sub">{t('noSessionsInFolder')}</p>,
             {
-              icon: <MessageIcon size={13} />,
               extra: (
                 <button
                   type="button"

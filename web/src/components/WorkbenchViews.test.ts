@@ -112,6 +112,8 @@ describe('Sidebar flat Projects grouping (#1807)', () => {
     // No redundant nested Coordinator or Folders & Hosts sub-sections
     expect(html).not.toContain('data-section="coord"')
     expect(html).not.toContain('data-section="dirs"')
+    // Drawer headers (Projects / Recent Conversation) stay clean without decorative icons
+    expect(html).not.toContain('class="sb-h-ico"')
     // Exactly one New project "+" button
     expect(html.match(/aria-label="newProject"/g)?.length).toBe(1)
     // Only local folders and SSH hosts appear under Projects

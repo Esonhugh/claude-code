@@ -274,6 +274,10 @@ describe('Mods floating workbench glass & overflow CSS invariants', () => {
     expect(css).toContain('@media (min-width: 2100px)')
     expect(css).toContain('@media (max-width: 960px) and (min-width: 761px)')
     expect(css).toContain('@media (max-height: 640px)')
+    // Sidebar typography ladder: drawer bar (13.5px) > folder heading (12.5px) > session row (12px)
+    expect(css).toMatch(/\.sessions \.sb-h > button:first-child\s*\{[^}]*font-size:\s*13\.5px/)
+    expect(css).toMatch(/\.history \.proj-t b\s*\{[^}]*font-size:\s*12\.5px/)
+    expect(css).toMatch(/\.history \.sess\s*\{[^}]*font-size:\s*12px/)
   })
 })
 
