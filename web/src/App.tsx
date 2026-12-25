@@ -75,6 +75,7 @@ import {
   dataUrlFile,
   filesBase,
   IMAGE_TYPES,
+  joinWorkspacePath,
   mentionPath,
   readAsDataUrl,
   sessionFiles,
@@ -513,10 +514,7 @@ export function App() {
   const openFile = useCallback(
     (path: string, line?: number, endLine?: number) => {
       if (!view) return
-      const target =
-        /^(\/|[A-Za-z]:[\\/])/.test(path) || !chatCwd
-          ? path
-          : `${chatCwd.replace(/[\\/]+$/, '')}/${path.replace(/^\.\/+/, '')}`
+      const target = joinWorkspacePath(path, chatCwd)
       setPreview(prev => ({
         sessionId: view,
         path: target,
@@ -528,14 +526,11 @@ export function App() {
     },
     [view, chatCwd],
   )
-  const canUseWorkspaceTree = Boolean(info.workspaceTree && (inProject || !chatSshHost))
+  const canUseWorkspaceTree = Boolean(info.workspaceTree && (inProject || !chatSshHost || chat?.mode === 'live'))
   const revealInWorkspace = useCallback(
     (path: string) => {
       if (!view) return
-      const target =
-        /^(\/|[A-Za-z]:[\\/])/.test(path) || !chatCwd
-          ? path
-          : `${chatCwd.replace(/[\\/]+$/, '')}/${path.replace(/^\.\/+/, '')}`
+      const target = joinWorkspacePath(path, chatCwd)
       const rel = workspaceRelativePath(target, chatCwd)
       const destTab: 'workspace' | 'files' = canUseWorkspaceTree && rel ? 'workspace' : 'files'
       setPreview(undefined)
@@ -604,7 +599,7 @@ export function App() {
             },
             base: filesBase(view),
             cwd: chatCwd,
-            revealInWorkspace,
+            revealInWorkspace: canUseWorkspaceTree ? revealInWorkspace : undefined,
             showFiles: () => {
               if (inProject) {
                 setProjectTabReq(prev => ({ tab: 'files', seq: (prev?.seq ?? 0) + 1 }))
@@ -615,7 +610,7 @@ export function App() {
             },
           }
         : {},
-    [view, openFile, chatCwd, revealInWorkspace, selectSideTab, openPanel, t, inProject],
+    [view, openFile, chatCwd, canUseWorkspaceTree, revealInWorkspace, selectSideTab, openPanel, t, inProject],
   )
   const webPreviewValue = useMemo(() => {
     const target = (href: string) => previewTarget(href, { uiOrigin: location.origin, origins: info.previewOrigins })
@@ -643,14 +638,14 @@ export function App() {
       openInBrowser: view ? openInBrowser : undefined,
       browserCanOpen,
       openFile: view ? openFile : undefined,
-      revealInWorkspace: view ? revealInWorkspace : undefined,
+      revealInWorkspace: view && canUseWorkspaceTree ? revealInWorkspace : undefined,
       cwd: chatCwd,
       knownFiles,
       openInBrowserLabel: t('openInBrowser'),
       revealInWorkspaceLabel: t('locateInWorkspace'),
       openExternalLabel: t('openExternal'),
     }
-  }, [view, info.previewOrigins, isDesktopBrowser, openInBrowser, openFile, revealInWorkspace, chatCwd, knownFiles, t])
+  }, [view, info.previewOrigins, isDesktopBrowser, openInBrowser, openFile, canUseWorkspaceTree, revealInWorkspace, chatCwd, knownFiles, t])
   useEffect(() => {
     if (preview && !('mod' in preview)) setCanvasFile(f => ({ ...f, [preview.sessionId]: preview }))
   }, [preview])
@@ -3134,7 +3129,7 @@ export function App() {
           tab={sideTab}
           tabRequest={sideTabReq}
           setTab={selectSideTab}
-          workspaceTreeSupported={info.workspaceTree && !chatSshHost}
+          workspaceTreeSupported={canUseWorkspaceTree}
           previewOrigins={info.previewOrigins}
           fallbackCwd={historyCwd}
           sessionId={view}

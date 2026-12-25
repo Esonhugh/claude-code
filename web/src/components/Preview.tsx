@@ -1525,7 +1525,9 @@ function ErrorNote({ error, t }: { error: unknown; t: T }) {
         ? t('fileNotFound')
         : status === 501
           ? t('noConverter')
-          : t('previewFailed')}
+          : status === 503
+            ? t('sshFileOffline')
+            : t('previewFailed')}
     </div>
   )
 }

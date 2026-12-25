@@ -195,6 +195,57 @@ export type SDKControlSSHFileSuggestionsResponse = {
   incomplete: boolean
 }
 
+export type SSHWorkspaceTreeEntry = {
+  name: string
+  type: 'directory' | 'file'
+}
+
+export type SDKControlSSHListTreeRequest = {
+  subtype: 'ssh_list_tree'
+  version: 1
+  dir: string
+  ssh_remote_token: string
+}
+
+export type SDKControlSSHListTreeResponse = {
+  entries: SSHWorkspaceTreeEntry[]
+  truncated: boolean
+}
+
+export type SDKControlSSHReadFileRequest = {
+  subtype: 'ssh_read_file'
+  version: 1
+  path: string
+  offset?: number
+  length?: number
+  ssh_remote_token: string
+}
+
+export type SDKControlSSHReadFileResponse = {
+  size: number
+  offset: number
+  data_base64: string
+  eof: boolean
+  resolved_path?: string
+}
+
+export type SDKControlSSHUploadFileRequest = {
+  subtype: 'ssh_upload_file'
+  version: 1
+  name: string
+  chunk_base64: string
+  offset: number
+  total_size: number
+  upload_path?: string
+  ssh_remote_token: string
+}
+
+export type SDKControlSSHUploadFileResponse = {
+  path: string
+  name: string
+  size: number
+}
+
 export type SDKControlSetModelRequest = {
   subtype: 'set_model'
   model: string

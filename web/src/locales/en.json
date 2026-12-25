@@ -874,5 +874,6 @@
   "envRemoteDir": "Remote directory",
   "envRemoteDirPh": "Remote path (e.g. ~/projects or /srv/app)",
   "envRemoteHomeHint": "Default (~ home directory)",
-  "tipSshHost": "SSH Host"
+  "tipSshHost": "SSH Host",
+  "sshFileOffline": "SSH session is offline. Resume the session to preview remote files."
 }

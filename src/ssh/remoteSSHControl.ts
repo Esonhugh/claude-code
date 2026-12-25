@@ -1,6 +1,9 @@
 import type {
   SDKControlRequest,
   SDKControlSSHFileSuggestionsRequest,
+  SDKControlSSHListTreeRequest,
+  SDKControlSSHReadFileRequest,
+  SDKControlSSHUploadFileRequest,
   StdoutMessage,
 } from '../entrypoints/sdk/controlTypes.js'
 import type { ToolPermissionContext } from '../Tool.js'
@@ -8,8 +11,11 @@ import type { AppState } from '../state/AppState.js'
 import {
   SDKControlReplayHistoryRequestSchema,
   SDKControlSSHFileSuggestionsRequestSchema,
+  SDKControlSSHListTreeRequestSchema,
   SDKControlSSHPermissionsRequestSchema,
+  SDKControlSSHReadFileRequestSchema,
   SDKControlSSHUpdatePermissionsRequestSchema,
+  SDKControlSSHUploadFileRequestSchema,
 } from '../entrypoints/sdk/controlSchemas.js'
 import type {
   SDKControlSSHPermissionUpdate,
@@ -18,6 +24,12 @@ import type {
 } from '../entrypoints/sdk/controlTypes.js'
 import type { Message } from '../types/message.js'
 import { errorMessage } from '../utils/errors.js'
+import {
+  queryRemoteWorkspaceTree,
+  readRemoteFileSlice,
+  uploadRemoteFileChunk,
+  type RemoteFileAccessDependencies,
+} from './remoteFileAccess.js'
 import {
   assertManagedSSHCapability,
   queryRemoteFileSuggestions,
@@ -41,6 +53,21 @@ type QueryFileSuggestions = (
   dependencies: RemoteFileSuggestionDependencies,
 ) => ReturnType<typeof queryRemoteFileSuggestions>
 
+type QueryWorkspaceTree = (
+  request: SDKControlSSHListTreeRequest,
+  dependencies: RemoteFileAccessDependencies,
+) => ReturnType<typeof queryRemoteWorkspaceTree>
+
+type ReadFileSlice = (
+  request: SDKControlSSHReadFileRequest,
+  dependencies: RemoteFileAccessDependencies,
+) => ReturnType<typeof readRemoteFileSlice>
+
+type UploadFileChunk = (
+  request: SDKControlSSHUploadFileRequest,
+  dependencies: RemoteFileAccessDependencies,
+) => ReturnType<typeof uploadRemoteFileChunk>
+
 export class ManagedSSHControlService {
   private readonly activeFileRequests = new Map<string, AbortController>()
 
@@ -51,6 +78,9 @@ export class ManagedSSHControlService {
       getSessionId: () => string
       enqueue: (message: StdoutMessage) => void
       queryFileSuggestions?: QueryFileSuggestions
+      queryWorkspaceTree?: QueryWorkspaceTree
+      readFileSlice?: ReadFileSlice
+      uploadFileChunk?: UploadFileChunk
       getToolPermissionContext?: () => ToolPermissionContext
       setAppState?: (f: (prev: AppState) => AppState) => void
     },
@@ -63,6 +93,18 @@ export class ManagedSSHControlService {
     }
     if (message.request.subtype === 'ssh_file_suggestions') {
       this.handleFileSuggestions(message)
+      return true
+    }
+    if (message.request.subtype === 'ssh_list_tree') {
+      this.handleListTree(message)
+      return true
+    }
+    if (message.request.subtype === 'ssh_read_file') {
+      this.handleReadFile(message)
+      return true
+    }
+    if (message.request.subtype === 'ssh_upload_file') {
+      this.handleUploadFile(message)
       return true
     }
     if (message.request.subtype === 'ssh_permissions') {
@@ -207,6 +249,49 @@ export class ManagedSSHControlService {
     }
   }
 
+  private runAsyncRequest(
+    requestId: string,
+    run: (signal: AbortSignal) => Promise<Record<string, unknown>>,
+  ): void {
+    const previous = this.activeFileRequests.get(requestId)
+    previous?.abort()
+    const controller = new AbortController()
+    this.activeFileRequests.set(requestId, controller)
+    void run(controller.signal)
+      .then(response => {
+        if (
+          controller.signal.aborted ||
+          this.activeFileRequests.get(requestId) !== controller
+        ) {
+          return
+        }
+        this.sendSuccess(requestId, response)
+      })
+      .catch(error => {
+        if (
+          controller.signal.aborted ||
+          this.activeFileRequests.get(requestId) !== controller
+        ) {
+          return
+        }
+        this.sendError(requestId, errorMessage(error))
+      })
+      .finally(() => {
+        if (this.activeFileRequests.get(requestId) === controller) {
+          this.activeFileRequests.delete(requestId)
+        }
+      })
+  }
+
+  private fileAccessDependencies(signal: AbortSignal): RemoteFileAccessDependencies {
+    return {
+      signal,
+      sessionId: this.options.getSessionId(),
+      getHistory: this.options.getHistory,
+      getToolPermissionContext: this.options.getToolPermissionContext,
+    }
+  }
+
   private handleFileSuggestions(message: SDKControlRequest): void {
     let request: SDKControlSSHFileSuggestionsRequest
     try {
@@ -219,36 +304,62 @@ export class ManagedSSHControlService {
       this.sendError(message.request_id, errorMessage(error))
       return
     }
-
-    const previous = this.activeFileRequests.get(message.request_id)
-    previous?.abort()
-    const controller = new AbortController()
-    this.activeFileRequests.set(message.request_id, controller)
     const query = this.options.queryFileSuggestions ?? queryRemoteFileSuggestions
-    void query(request, { signal: controller.signal })
-      .then(response => {
-        if (
-          controller.signal.aborted ||
-          this.activeFileRequests.get(message.request_id) !== controller
-        ) {
-          return
-        }
-        this.sendSuccess(message.request_id, response)
-      })
-      .catch(error => {
-        if (
-          controller.signal.aborted ||
-          this.activeFileRequests.get(message.request_id) !== controller
-        ) {
-          return
-        }
-        this.sendError(message.request_id, errorMessage(error))
-      })
-      .finally(() => {
-        if (this.activeFileRequests.get(message.request_id) === controller) {
-          this.activeFileRequests.delete(message.request_id)
-        }
-      })
+    this.runAsyncRequest(message.request_id, signal => query(request, { signal }))
+  }
+
+  private handleListTree(message: SDKControlRequest): void {
+    let request: SDKControlSSHListTreeRequest
+    try {
+      request = SDKControlSSHListTreeRequestSchema().parse(message.request)
+      assertManagedSSHCapability(
+        request.ssh_remote_token,
+        this.options.environment,
+      )
+    } catch (error) {
+      this.sendError(message.request_id, errorMessage(error))
+      return
+    }
+    const query = this.options.queryWorkspaceTree ?? queryRemoteWorkspaceTree
+    this.runAsyncRequest(message.request_id, signal =>
+      query(request, this.fileAccessDependencies(signal)),
+    )
+  }
+
+  private handleReadFile(message: SDKControlRequest): void {
+    let request: SDKControlSSHReadFileRequest
+    try {
+      request = SDKControlSSHReadFileRequestSchema().parse(message.request)
+      assertManagedSSHCapability(
+        request.ssh_remote_token,
+        this.options.environment,
+      )
+    } catch (error) {
+      this.sendError(message.request_id, errorMessage(error))
+      return
+    }
+    const readSlice = this.options.readFileSlice ?? readRemoteFileSlice
+    this.runAsyncRequest(message.request_id, signal =>
+      readSlice(request, this.fileAccessDependencies(signal)),
+    )
+  }
+
+  private handleUploadFile(message: SDKControlRequest): void {
+    let request: SDKControlSSHUploadFileRequest
+    try {
+      request = SDKControlSSHUploadFileRequestSchema().parse(message.request)
+      assertManagedSSHCapability(
+        request.ssh_remote_token,
+        this.options.environment,
+      )
+    } catch (error) {
+      this.sendError(message.request_id, errorMessage(error))
+      return
+    }
+    const uploadChunk = this.options.uploadFileChunk ?? uploadRemoteFileChunk
+    this.runAsyncRequest(message.request_id, signal =>
+      uploadChunk(request, this.fileAccessDependencies(signal)),
+    )
   }
 
   private sendSuccess(
