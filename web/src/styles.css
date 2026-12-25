@@ -1948,12 +1948,6 @@ body.art .app.wb-floating {
     box-shadow: var(--sheet-shadow);
     overflow: hidden;
   }
-  .app.wb-floating.has-mod-backdrop {
-    background: transparent;
-  }
-  .app.wb-floating.has-mod-backdrop > .main {
-    background: var(--mod-glass-main-bg, transparent);
-  }
 }
 @media (min-width: 1101px) {
   .app.wb-floating.sidebar-collapsed > .sessions { display: none }
@@ -2581,4 +2575,68 @@ body.art .app.wb-floating {
 .sched-form .btns { justify-content: flex-end }
 @media (max-width: 760px) {
   .sched-view { padding: 18px 16px }
+}
+
+/* Mods rendering parity inside floating multi-sheet workbench */
+.app.wb-floating .composer .mod-band-wrap { margin-bottom: 6px }
+.app.wb-floating .mod-pane { border-color: var(--hairline); border-radius: 12px }
+.app.wb-floating .canvas-tabs {
+  background: var(--sheet-soft);
+  border-bottom-color: var(--hairline);
+}
+.app.wb-floating .mod-toast {
+  border-color: var(--hairline-strong);
+  border-radius: 12px;
+  background: var(--sheet);
+  box-shadow: var(--sheet-shadow);
+}
+.app.wb-floating.has-mod-backdrop {
+  background: transparent;
+}
+.app.wb-floating.has-mod-backdrop > .main,
+.app.wb-floating.has-mod-backdrop > .projview > .pv-chat {
+  background: var(--mod-glass-main-bg, transparent);
+  border-color: color-mix(in srgb, var(--fg) 14%, transparent);
+}
+.app.wb-floating.has-mod-backdrop .feed,
+.app.wb-floating.has-mod-backdrop .welcome {
+  background: transparent;
+}
+.app.wb-floating.has-mod-backdrop > .sessions,
+.app.wb-floating.has-mod-backdrop > .side,
+.app.wb-floating.has-mod-backdrop > .artview,
+.app.wb-floating.has-mod-backdrop > .projview > .pv-side,
+.app.wb-floating.has-mod-backdrop .meta,
+.app.wb-floating.has-mod-backdrop .pv-head,
+.app.wb-floating.has-mod-backdrop .side-tabs-bar,
+.app.wb-floating.has-mod-backdrop .pv-tabs-bar,
+.app.wb-floating.has-mod-backdrop .teambar,
+.app.wb-floating.has-mod-backdrop .wb-view,
+.app.wb-floating.has-mod-backdrop .cust-rail {
+  background: var(--mod-glass-bg, color-mix(in srgb, var(--surface) 60%, transparent));
+  backdrop-filter: blur(var(--mod-glass-blur, 16px));
+  -webkit-backdrop-filter: blur(var(--mod-glass-blur, 16px));
+  border-color: color-mix(in srgb, var(--fg) 14%, transparent);
+}
+.app.wb-floating.has-mod-backdrop .main > .composer,
+.app.wb-floating.has-mod-backdrop .pv-chat > .composer {
+  margin-top: 0;
+  padding-top: 8px;
+  background: var(--mod-glass-bg, color-mix(in srgb, var(--bg) 55%, transparent));
+  backdrop-filter: blur(var(--mod-glass-blur, 16px));
+  -webkit-backdrop-filter: blur(var(--mod-glass-blur, 16px));
+}
+.app.wb-floating.has-mod-backdrop .cbox,
+.app.wb-floating.has-mod-backdrop .wl-composer-card {
+  background: var(--mod-glass-box-bg, var(--mod-glass-bg, color-mix(in srgb, var(--surface) 64%, transparent)));
+  backdrop-filter: blur(var(--mod-glass-blur, 16px));
+  -webkit-backdrop-filter: blur(var(--mod-glass-blur, 16px));
+}
+.app.wb-floating.has-mod-backdrop .msg.user .bubble {
+  background: color-mix(in srgb, var(--user-bubble) 78%, transparent);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+@media (max-width: 760px) {
+  .app.wb-floating.has-mod-backdrop { background: transparent }
 }

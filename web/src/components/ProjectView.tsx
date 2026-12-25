@@ -50,7 +50,7 @@ import { ContextPane } from './ContextPane'
 import { type DetailTabItem, DetailTabs, useCompactDetailPanel } from './DetailTabs'
 import { Dialog } from './Dialog'
 import { AgentConversation, FilesContext, joinTurns, Message, modelName, QuoteContext, QuoteOnSelect, replyPrompt, type SentMessage, useUnread } from './Message'
-import { MOD_CLIENT, ModPaneTab, ModsTab } from './Mods'
+import { MOD_CLIENT, ModPaneTab, ModsTab, ModToasts } from './Mods'
 import { WORKER_MODELS } from './ProjectDialog'
 import { FilesPane, NewTabPicker } from './SidePanel'
 import { mergeSkills, useEnabledSkills } from './StartPage'
@@ -1326,6 +1326,7 @@ export function ProjectView({
         </div>
         </QuoteContext.Provider>
         <div className="composer">
+          <ModToasts toasts={chat.mods.toasts} />
           {chat.mode === 'elsewhere' && (
             <div className="notice" role="status">
               {t('openElsewhere')}

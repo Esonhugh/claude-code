@@ -120,6 +120,7 @@ export function Sidebar({
   onNewProject,
   onProjectSettings,
   onProjectChanged,
+  onProjectExited,
   archivedProjects,
   onProjectRestored,
   onSessionConfig,
@@ -167,6 +168,8 @@ export function Sidebar({
   onProjectSettings: (project: Project) => void
   /** A project was renamed (`project`), or archived or deleted (none). */
   onProjectChanged: (id: string, project?: Project) => void
+  /** A running project coordinator process was stopped without archiving or deleting the project. */
+  onProjectExited?: (projectId: string, sessionId: string) => void
   /** Listed only while searching, where they can be unarchived. */
   archivedProjects: Project[]
   onProjectRestored: (project: Project) => void
@@ -347,11 +350,20 @@ export function Sidebar({
       fail,
     )
   }
-  const projectAction = (project: Project, action: string) => {
+  const isProjectRunning = (p: SidebarProject) =>
+    Boolean(p.running || (p.coordinator_session_id && running[p.coordinator_session_id]) || (p.tasksRunning ?? 0) > 0)
+  const projectAction = (project: SidebarProject, action: string) => {
     closeMenu()
     if (action === 'rename') setRenaming(project.id)
     else if (action === 'settings') onProjectSettings(project)
-    else if (action === 'unarchive') {
+    else if (action === 'exit') {
+      const sid = project.coordinator_session_id
+      if (!sid) return
+      stopSession(sid).then(() => {
+        onProjectExited?.(project.id, sid)
+        flash(t('flashExited', { name: project.name }))
+      }, fail)
+    } else if (action === 'unarchive') {
       unarchiveProject(project.id).then(restored => {
         onProjectRestored(restored)
         flash(t('flashUnarchived', { name: project.name }))
@@ -395,7 +407,13 @@ export function Sidebar({
           : menu.kind === 'pj'
             ? menu.project.archived_at
               ? { a: 'unarchive' }
-              : { r: 'rename', s: 'settings', a: 'archive', d: 'delete' }
+              : {
+                  r: 'rename',
+                  s: 'settings',
+                  ...(isProjectRunning(menu.project) && menu.project.coordinator_session_id ? { e: 'exit' } : {}),
+                  a: 'archive',
+                  d: 'delete',
+                }
             : {
                 u: 'unread',
                 p: 'pin',
@@ -579,7 +597,7 @@ export function Sidebar({
               </span>
               <span className="sess-text">{p.name}</span>
             </span>
-            {run > 0 && <span className="live pj-live" aria-hidden="true" />}
+            {isProjectRunning(p) && <span className="live pj-live" aria-hidden="true" />}
             {needs > 0 && (
               <span className="pjn" title={t('tipNeedsYou')}>
                 {needs}
@@ -704,7 +722,7 @@ export function Sidebar({
     const hasProjects = g.projects.length > 0 || g.archivedProjects.length > 0
     const opened = !!q || isOpen(g.cwd, i < OPEN_FOLDERS || hasProjects)
     const hasRunning =
-      g.entries.some(e => running[e.id]) || g.projects.some(p => p.running || (p.tasksRunning ?? 0) > 0)
+      g.entries.some(e => running[e.id]) || g.projects.some(isProjectRunning)
     const isCurrentGroup =
       (!!view && g.entries.some(e => e.id === view)) || (!!projectId && g.projects.some(p => p.id === projectId))
     const name = g.name || g.cwd
@@ -852,6 +870,7 @@ export function Sidebar({
           {menuItem('rename', '✎', t('renameLabel'), 'R')}
           {menuItem('settings', '⚙', t('projectSettings'), 'S')}
           <hr />
+          {isProjectRunning(menu.project) && menu.project.coordinator_session_id && menuItem('exit', '⏻', t('exitSession'), 'E')}
           {menuItem('archive', '▣', t('archive'), 'A')}
           {menuItem('delete', '⌫', t('deleteLabel'), 'D', true)}
         </>

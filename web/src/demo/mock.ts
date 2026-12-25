@@ -53,6 +53,7 @@ type DemoSession = {
   projectId?: string
 }
 
+const RUNNING_SESSIONS = new Set<string>(['demo-past-1'])
 const SESSIONS: DemoSession[] = [
   { id: 'demo-past-1', title: zh ? '修复 Worker 图片上传 411 报错' : 'Fix Worker 411 Content-Length image upload', cwd: WORK_DIR, lastModified: now - 18 * 60_000, files: 3 },
   { id: 'demo-past-2', title: zh ? '视频拖动与 @文件内联预览' : 'Video Range seek & inline @file preview', cwd: WORK_DIR, lastModified: now - 3600_000, files: 2 },
@@ -66,7 +67,7 @@ type DemoProject = {
   name: string
   cwd: string
   instructions: string
-  coordinator_session_id: string
+  coordinator_session_id: string | null
   coordinator_model: string | null
   worker_model: string | null
   worker_effort: string | null
@@ -233,11 +234,17 @@ function route(method: string, url: URL, body: Json): Response {
   const sessMatch = /^\/api\/sessions\/([^/]+)$/.exec(p)
   if (sessMatch && method === 'DELETE') {
     const id = decodeURIComponent(sessMatch[1]!)
+    RUNNING_SESSIONS.delete(id)
+    const owner = PROJECTS.find(pr => pr.coordinator_session_id === id)
+    if (owner) {
+      owner.running = false
+      owner.running_tasks = 0
+    }
     if (url.searchParams.get('transcript') === '1') {
       const idx = SESSIONS.findIndex(s => s.id === id)
       if (idx >= 0) SESSIONS.splice(idx, 1)
     }
-    return json({ ok: true })
+    return new Response(null, { status: 204 })
   }
   if (p === '/api/sessions' && method === 'POST') {
     const id = uid('demo')
@@ -246,9 +253,20 @@ function route(method: string, url: URL, body: Json): Response {
     const rawCwd = typeof body.cwd === 'string' && body.cwd.trim() ? body.cwd : sshHost ? '~' : WORK_DIR
     const cwd = isTemp ? `${TEMP_ROOT}/chat-${id.slice(-4)}` : sshHost ? rawCwd : expandDemoCwd(rawCwd)
     SESSIONS.unshift({ id, title: zh ? '新对话' : 'New conversation', cwd, sshHost, lastModified: Date.now() })
+    RUNNING_SESSIONS.add(id)
     return json({ session_id: id, work_dir: cwd, ...(sshHost ? { ssh_host: sshHost } : {}) })
   }
-  if (p === '/api/sessions') return json(SESSIONS.filter(s => s.id === 'demo-past-1').map(s => ({ id: s.id, attached: false, work_dir: s.cwd })))
+  if (p === '/api/sessions') {
+    const list = [
+      ...SESSIONS.filter(s => RUNNING_SESSIONS.has(s.id)).map(s => ({ id: s.id, attached: false, work_dir: s.cwd })),
+      ...PROJECTS.filter(pr => pr.running && pr.coordinator_session_id).map(pr => ({
+        id: pr.coordinator_session_id,
+        attached: false,
+        work_dir: pr.cwd,
+      })),
+    ]
+    return json(list)
+  }
   if (p === '/api/usage') {
     return json({ subscription_type: provider === 'anthropic' ? 'max' : 'pro', rate_limits: { five_hour: { utilization: 0.18 }, seven_day: { utilization: 0.41 } } })
   }
@@ -313,7 +331,7 @@ function route(method: string, url: URL, body: Json): Response {
       name: String(body.name || 'New Project'),
       cwd,
       instructions: String(body.instructions || ''),
-      coordinator_session_id: `demo-coord-${id}`,
+      coordinator_session_id: null,
       coordinator_model: null,
       worker_model: typeof body.worker_model === 'string' ? body.worker_model : null,
       worker_effort: typeof body.worker_effort === 'string' ? body.worker_effort : null,
@@ -332,10 +350,20 @@ function route(method: string, url: URL, body: Json): Response {
   const projCoord = /^\/api\/projects\/([^/]+)\/(?:coordinator|open)$/.exec(p)
   if (projCoord && method === 'POST') {
     const pr = PROJECTS.find(x => x.id === decodeURIComponent(projCoord[1]!))
+    if (pr) {
+      const fresh = !pr.coordinator_session_id
+      pr.coordinator_session_id ??= `demo-coord-${pr.id}`
+      pr.running = true
+      return json({
+        session_id: pr.coordinator_session_id,
+        work_dir: pr.cwd,
+        fresh,
+      })
+    }
     return json({
-      session_id: pr?.coordinator_session_id ?? 'demo-coord-gateway',
-      work_dir: pr?.cwd ?? WORK_DIR,
-      fresh: !pr?.task_count,
+      session_id: 'demo-coord-gateway',
+      work_dir: WORK_DIR,
+      fresh: false,
     })
   }
   const projUnarchive = /^\/api\/projects\/([^/]+)\/unarchive$/.exec(p)
@@ -350,6 +378,8 @@ function route(method: string, url: URL, body: Json): Response {
   if (projTasks && method === 'GET') {
     const pid = decodeURIComponent(projTasks[1]!)
     if (pid !== 'proj-gateway') return json([])
+    const pr = PROJECTS.find(x => x.id === pid)
+    const liveTask = !!pr?.running
     return json([
       {
         id: 'task-1',
@@ -387,8 +417,8 @@ function route(method: string, url: URL, body: Json): Response {
         model: 'claude-sonnet-5-5',
         effort: 'high',
         worktree: null,
-        state: 'running',
-        stop_reason: null,
+        state: liveTask ? 'running' : 'stopped',
+        stop_reason: liveTask ? null : 'exited',
         error: null,
         summary: null,
         tokens: 1850,
@@ -398,7 +428,7 @@ function route(method: string, url: URL, body: Json): Response {
         approval_id: null,
         created_at: now - 10_000,
         started_at: now - 10_000,
-        finished_at: null,
+        finished_at: liveTask ? null : now - 2_000,
         reviewed_at: null,
       },
     ])

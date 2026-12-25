@@ -1375,7 +1375,11 @@ export function App() {
     return () => window.removeEventListener('focus', onFocus)
   })
 
-  /** Shows a project: starts or resumes its coordinator and attaches to it. */
+  /**
+   * Shows a project: attaches if its coordinator is already running, starts the initial
+   * coordinator for a brand-new project, or opens a stopped project read-only until the user
+   * focuses the composer or sends a message (matching normal sessions).
+   */
   const openProject = (p: Project): Promise<void> => {
     const previous = navigation.current
     const pending = previous.projectId === p.id && opening.current.get(`p:${previous.sequence}`)
@@ -1389,6 +1393,37 @@ export function App() {
     setProjectId(p.id)
     // Reselecting the open project keeps its view (and the task drafts in it) mounted.
     if (previous.projectId !== p.id) dispatch({ type: 'view', id: null })
+    const existingId = p.coordinator_session_id
+    if (existingId) {
+      return openOnce(`p:${target.sequence}`, async () => {
+        const live = (await listRunning().catch(() => [])).find(r => r.id === existingId)
+        if (!current()) return
+        setProjects(list => list.map(x => (x.id === p.id ? { ...x, running: !!live } : x)))
+        dispatch({ type: 'view', id: existingId })
+        const existingChat = stateRef.current.chats[existingId]
+        const empty = () => {
+          if (current()) dispatch({ type: 'loaded', id: existingId, messages: [], start: 0, workDir: p.cwd })
+        }
+        if (!existingChat || existingChat.mode === 'connecting') {
+          dispatch({ type: 'mode', id: existingId, mode: live ? 'connecting' : 'readonly', workDir: p.cwd })
+          await loadInto(existingId, undefined, current).catch(empty)
+        } else if (!live && existingChat.mode !== 'readonly') {
+          dispatch({ type: 'mode', id: existingId, mode: 'readonly', workDir: p.cwd })
+        }
+        if (!current() || !live) return
+        if (sockets.current.has(existingId)) return
+        if (live.attached) {
+          dispatch({ type: 'mode', id: existingId, mode: 'elsewhere' })
+          return
+        }
+        dispatch({ type: 'mode', id: existingId, mode: 'connecting', workDir: live.work_dir })
+        await attach(existingId, current).catch(err => {
+          if (!current()) return
+          dispatch({ type: 'mode', id: existingId, mode: 'readonly' })
+          setStartError(t('connectFailed', { error: err instanceof Error ? err.message : String(err) }))
+        })
+      })
+    }
     let selected: string | undefined
     return openOnce(`p:${target.sequence}`, () => finishCoordinatorOpen(current, {
       open: () => openCoordinator(p.id),
@@ -1530,6 +1565,10 @@ export function App() {
     // focus, a message sent at once) waits for that open: asking for the session itself, it would
     // find this page's own socket and take it for another tab (#1383).
     await opening.current.get(`s:${id}`)?.catch(() => {})
+    const ownerPre = projectsRef.current.find(p => p.coordinator_session_id === id)
+    if (ownerPre && navigation.current.projectId === ownerPre.id) {
+      await opening.current.get(`p:${navigation.current.sequence}`)?.catch(() => {})
+    }
     if (sockets.current.has(id)) return true
     const current = stateRef.current.chats[id]
     if (!current || current.mode === 'live') return true
@@ -1557,8 +1596,10 @@ export function App() {
         chatProvider === 'openai' || chatProvider === 'gemini' ? chatProvider : 'anthropic'
       const carry = !chatProvider || !provider || chatAuthProvider === provider
       const spawned = !running && !owner
-      if (owner) await openCoordinator(owner.id)
-      else {
+      if (owner) {
+        await openCoordinator(owner.id)
+        setProjects(list => list.map(x => (x.id === owner.id ? { ...x, running: true } : x)))
+      } else {
         const resumeSshHost = current.sshHost ?? entry?.sshHost
         await createSession({
           resume: id,
@@ -3205,6 +3246,24 @@ export function App() {
           setProjects(list => (changed ? list.map(x => (x.id === id ? changed : x)) : list.filter(x => x.id !== id)))
           if (!changed && id === projectId) newChat()
           if (!changed) void refreshHistory()
+        }}
+        onProjectExited={(pid, sid) => {
+          const sock = sockets.current.get(sid)
+          sockets.current.delete(sid)
+          sock?.close()
+          for (const [requestId, pending] of pendingRequests.current) {
+            if (pending.id !== sid) continue
+            pendingRequests.current.delete(requestId)
+            pending.settle({ subtype: 'error', error: t('sessionEnded') })
+          }
+          dispatch({ type: 'exited', id: sid })
+          setProjects(list => list.map(x => (x.id === pid ? { ...x, running: false, running_tasks: 0 } : x)))
+          void listProjects()
+            .then(all => {
+              setProjects(all.filter(x => x.archived_at === null))
+              setArchivedProjects(all.filter(x => x.archived_at !== null))
+            })
+            .catch(() => {})
         }}
         account={
           <AccountCard

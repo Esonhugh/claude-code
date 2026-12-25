@@ -2041,11 +2041,27 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       expect(project!.worker_model).toBe('haiku')
       const sessionId = project!.coordinator_session_id
 
-      // Stop the coordinator, reload and reopen: the same session resumes with its history.
-      await page.evaluate(async (id: string) => fetch(`/api/sessions/${id}`, { method: 'DELETE' }), sessionId)
+      // Right-click Exit stops the coordinator process without archiving/deleting the project;
+      // reloading and reopening stays read-only until focusing/sending in the composer resumes it.
+      await page.locator('.pjrow', { hasText: 'E2E project' }).click({ button: 'right' })
+      await page.locator('.ctxmenu').getByRole('menuitem', { name: /Exit/ }).click()
+      await page.waitForFunction(
+        async (id: string) =>
+          !((await (await fetch('/api/sessions')).json()) as { id: string }[]).some(s => s.id === id),
+        sessionId,
+        { timeout: 15_000 },
+      )
       await page.goto(new URL(signInUrl).origin)
       await page.locator('.pjrow', { hasText: 'E2E project' }).click()
       await page.locator('.pv-chat').getByText('please DISPATCH_TWO').waitFor({ timeout: 30_000 })
+      // Opening a stopped project stays read-only until the user interacts with its composer.
+      expect(
+        await page.evaluate(
+          async (id: string) =>
+            ((await (await fetch('/api/sessions')).json()) as { id: string }[]).some(s => s.id === id),
+          sessionId,
+        ),
+      ).toBe(false)
       const seen = coordinatorSeen.length
       const again = page.locator('.pv-chat').getByLabel('Message', { exact: true })
       await again.fill('AFTER_RESUME')
@@ -4476,11 +4492,21 @@ export function register(on) {
       expect(await toggle.textContent()).toBe('[-]')
       expect(await band.getAttribute('hidden')).toBeNull()
 
-      // 2. Backdrop Svg + frosted glass vars on .app
+      // 2. Backdrop Svg + frosted glass vars on .app (floating workbench must not cover backdrop with opaque sheets)
       await page.locator('.app.has-mod-backdrop').waitFor({ timeout: 20_000 })
       await page.locator('.mod-backdrop img.mod-svg[alt="demo-backdrop"]').waitFor({ timeout: 20_000 })
-      const glassBlur = await page.locator('.app').evaluate(el => (el as HTMLElement).style.getPropertyValue('--mod-glass-blur'))
-      expect(glassBlur).toBe('14px')
+      const backdropStyles = await page.evaluate(() => {
+        const app = document.querySelector<HTMLElement>('.app')!
+        const feed = document.querySelector<HTMLElement>('.feed')!
+        return {
+          glassBlur: app.style.getPropertyValue('--mod-glass-blur'),
+          appBg: getComputedStyle(app).backgroundColor,
+          feedBg: getComputedStyle(feed).backgroundColor,
+        }
+      })
+      expect(backdropStyles.glassBlur).toBe('14px')
+      expect(backdropStyles.appBg).toBe('rgba(0, 0, 0, 0)')
+      expect(backdropStyles.feedBg).toBe('rgba(0, 0, 0, 0)')
 
       // 3. Auto-focused self-framed Pane tab + plain hotkey button
       const modTab = page.getByRole('tab', { name: 'Demo Pane' })

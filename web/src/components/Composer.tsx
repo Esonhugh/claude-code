@@ -1158,7 +1158,17 @@ export function InputBox({
       {palette}
       {plusMenu}
       <Attachments t={t} files={files} setFiles={setFiles} />
-      <div className="cbox">
+      <div
+        className="cbox"
+        onMouseDown={e => {
+          const target = e.target as HTMLElement
+          if (target.closest('button, a, input, textarea, select, [role="menu"], [role="listbox"]')) return
+          if (box.current && document.activeElement !== box.current) {
+            e.preventDefault()
+            box.current.focus()
+          }
+        }}
+      >
         {inputs}
         {quote && (
           <div className="cquote">
