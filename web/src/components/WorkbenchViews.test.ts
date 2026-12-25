@@ -123,6 +123,8 @@ describe('Sidebar flat Projects grouping (#1807)', () => {
     expect(html).toContain('Gateway Refactor')
     expect(html).toContain('pjico-svg')
     expect(html).toContain('sess-ico')
+    // Running session keeps leading chat icon and puts the green live dot at the trailing end (.sess-trail)
+    expect(html).toContain('<span class="sess-trail" aria-hidden="true"><span class="live"></span></span>')
     // Live folder renders green open folder state; currently viewed folder renders active open state
     expect(html).toContain('data-live="true"')
     expect(html).toContain('proj-loc-ico live')

@@ -1900,24 +1900,24 @@ body.proj.art .artview { position: fixed; z-index: 24; inset: 0 0 0 var(--left-w
 
 /* Floating multi-sheet grid shell */
 .app.wb-floating {
-  grid-template-columns: var(--left-w, 248px) minmax(0, 1fr) var(--right-w, clamp(300px, 28vw, 420px));
+  grid-template-columns: var(--left-w, 244px) minmax(0, 1fr) var(--right-w, clamp(288px, 24vw, 372px));
   background: var(--tray);
   padding: 8px;
   gap: 8px;
 }
 body.nosess .app.wb-floating,
 .app.wb-floating.workbench-full {
-  grid-template-columns: var(--left-w, 248px) minmax(0, 1fr);
+  grid-template-columns: var(--left-w, 244px) minmax(0, 1fr);
 }
 body.proj .app.wb-floating {
-  grid-template-columns: var(--left-w, 248px) minmax(0, 1fr);
+  grid-template-columns: var(--left-w, 244px) minmax(0, 1fr);
 }
 body.art .app.wb-floating {
-  grid-template-columns: var(--left-w, 248px) minmax(0, 1fr) var(--chat-w, clamp(340px, 30vw, 460px));
+  grid-template-columns: var(--left-w, 244px) minmax(0, 1fr) var(--chat-w, clamp(340px, 30vw, 460px));
 }
 @media (min-width: 761px) {
   body.side-closed:not(.art):not(.proj):not(.nosess) .app.wb-floating {
-    grid-template-columns: var(--left-w, 248px) minmax(0, 1fr);
+    grid-template-columns: var(--left-w, 244px) minmax(0, 1fr);
   }
   .app.wb-floating > .sessions,
   .app.wb-floating > .main,
@@ -1937,8 +1937,12 @@ body.art .app.wb-floating {
     background: var(--sheet);
   }
   .app.wb-floating > .projview {
+    grid-template-columns: var(--pvl, clamp(460px, 56%, 740px)) minmax(0, 1fr);
     background: transparent;
     gap: 8px;
+  }
+  .app.wb-floating > .projview.wide {
+    grid-template-columns: minmax(0, 1fr);
   }
   .app.wb-floating > .projview > .pv-chat,
   .app.wb-floating > .projview > .pv-side {
@@ -1952,7 +1956,7 @@ body.art .app.wb-floating {
 @media (min-width: 1101px) {
   .app.wb-floating.sidebar-collapsed > .sessions { display: none }
   .app.wb-floating.sidebar-collapsed {
-    grid-template-columns: minmax(0, 1fr) var(--right-w, clamp(300px, 28vw, 420px));
+    grid-template-columns: minmax(0, 1fr) var(--right-w, clamp(288px, 24vw, 372px));
   }
   body.nosess .app.wb-floating.sidebar-collapsed,
   body.proj .app.wb-floating.sidebar-collapsed,
@@ -1963,7 +1967,10 @@ body.art .app.wb-floating {
   body.art .app.wb-floating.sidebar-collapsed {
     grid-template-columns: minmax(0, 1fr) var(--chat-w, clamp(340px, 30vw, 460px));
   }
-  .col-drag.left { left: calc(var(--left-w, 248px) + 8px) }
+  .app.wb-floating.sidebar-collapsed .col-drag.left { display: none }
+  .app.wb-floating .col-drag.left { left: calc(var(--left-w, 244px) + 8px) }
+  .app.wb-floating .col-drag.right { right: calc(var(--right-w, clamp(288px, 24vw, 372px)) + 8px) }
+  .app.wb-floating .col-drag.chat { right: calc(var(--chat-w, clamp(340px, 30vw, 460px)) + 8px) }
 }
 @media (max-width: 1100px) {
   .app.wb-floating {
@@ -2147,20 +2154,23 @@ body.art .app.wb-floating {
   grid-template-columns: 12px 14px minmax(0, 1fr) auto;
   column-gap: 6px;
 }
+.history .proj-t b { font-size: 13px; font-weight: 600 }
 .history .proj-t:hover { background: var(--sheet-hover) }
 .history .proj-t .proj-loc-ico { display: inline-flex; align-items: center; justify-content: center; color: var(--muted); transition: color 120ms ease }
 .history .proj-t .proj-loc-ico.live { color: var(--ok) }
 .history .proj-t .proj-loc-ico.active { color: var(--accent) }
 .history .proj-t.live-loc b,
 .history .proj-t.active-loc b { color: var(--fg) }
-.history .proj-t .cnt { grid-column: 4; grid-row: 1 }
+.history .proj-t .cnt { grid-column: 4; grid-row: 1; font-size: 11px }
 .history .proj .sess { margin-left: 12px }
 .ctxmenu .mi .ico-svg { display: inline-flex; align-items: center; justify-content: center; width: 16px; color: var(--muted); flex: none }
 
 .history .sess {
   padding: 5px 8px;
   border-radius: 9px;
-  font-size: 12.8px;
+  font-size: 12.5px;
+  column-gap: 6px;
+  align-items: center;
   transition: background-color 110ms ease;
 }
 .history .sess:hover { background: var(--sheet-hover) }
@@ -2180,6 +2190,15 @@ body.art .app.wb-floating {
   vertical-align: 0;
   flex: none;
 }
+.history .sess .sess-trail {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  justify-self: end;
+  flex: none;
+}
+.history .sess .sess-trail .live,
+.history .sess .sess-trail .ud,
 .history .sess .t .live,
 .history .sess .t .ud { margin-right: 0 }
 .sess-text {
@@ -2192,9 +2211,12 @@ body.art .app.wb-floating {
 .history .sess.pjrow {
   grid-template-columns: minmax(0, 1fr) auto auto;
   column-gap: 6px;
+  font-size: 12.5px;
 }
 .pjico-svg { display: block; color: var(--muted); flex: none }
-.pjrow[aria-current="true"] .pjico-svg { color: var(--accent) }
+.pjrow[aria-current="true"] .pjico-svg,
+.session-row[aria-current="true"] .sess-ico,
+.session-row[aria-current="true"] .pjico-svg { color: var(--accent) }
 .pj-live { margin-right: 0 !important; justify-self: end }
 .pjrow .pjn { grid-column: auto }
 .sessions .foot {
@@ -2213,6 +2235,20 @@ body.art .app.wb-floating {
   border-radius: 9px;
 }
 
+/* Harmonized workbench typography scale (hero > body > primary nav/folders > rows > meta > micro) */
+.app.wb-floating {
+  --fs-hero: 26px;
+  --fs-title: 20px;
+  --fs-body: 14.5px;
+  --fs-ui: 13px;
+  --fs-row: 12.5px;
+  --fs-meta: 12px;
+  --fs-micro: 11px;
+}
+.app.wb-floating .wordmark b { font-size: 14.5px }
+.app.wb-floating .wordmark small { font-size: var(--fs-micro) }
+.app.wb-floating .sessions .snav .snav-item { font-size: var(--fs-ui); font-weight: 500 }
+
 /* StartPage: radial dot-matrix canvas & two-tier floating composer card */
 .app.wb-floating .welcome { background: var(--sheet) }
 .wl-dots {
@@ -2227,11 +2263,15 @@ body.art .app.wb-floating {
 .app.wb-floating .wl-col { position: relative; z-index: 1; gap: 14px }
 .app.wb-floating .wl-hi {
   font-family: Georgia, "Iowan Old Style", "Songti SC", "Noto Serif SC", var(--f-ui);
-  font-size: 31px;
+  font-size: var(--fs-hero);
   font-weight: 500;
-  letter-spacing: -0.02em;
-  margin-bottom: 12px;
+  letter-spacing: -0.015em;
+  margin-bottom: 10px;
 }
+.app.wb-floating .wl-box textarea { font-size: var(--fs-body); line-height: 1.55 }
+.app.wb-floating .wl-bar .footbtn,
+.app.wb-floating .crow .footbtn { font-size: var(--fs-row) }
+.app.wb-floating .wl-recent .rh { font-size: var(--fs-meta) }
 .wl-composer-card {
   background: var(--sheet);
   border: 1px solid var(--hairline-strong);
@@ -2259,11 +2299,17 @@ body.art .app.wb-floating {
 .wl-composer-card > .wl-bar .footbtn { border-radius: 9px }
 .wl-composer-card > .wl-bar .footbtn:hover,
 .wl-composer-card > .wl-bar .footbtn[aria-expanded="true"] { background: var(--sheet-hover) }
+.app.wb-floating .wl-cards {
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+}
 .app.wb-floating .wl-card {
   border-color: var(--hairline);
   border-radius: 14px;
   background: var(--sheet);
   box-shadow: var(--rail-shadow);
+  padding: 10px 12px;
+  gap: 6px;
   transition: border-color 140ms ease, transform 140ms ease, box-shadow 140ms ease;
 }
 .app.wb-floating .wl-card:hover {
@@ -2271,7 +2317,15 @@ body.art .app.wb-floating {
   transform: translateY(-1px);
   box-shadow: var(--sheet-shadow);
 }
-.app.wb-floating .wl-card .sn { background: var(--sheet-soft); border-radius: 8px }
+.app.wb-floating .wl-card b { font-size: var(--fs-ui) }
+.app.wb-floating .wl-card small { font-size: var(--fs-micro) }
+.app.wb-floating .wl-card .sn {
+  background: var(--sheet-soft);
+  border-radius: 8px;
+  font-size: var(--fs-meta);
+  line-height: 1.5;
+  height: calc(3 * 1.5em + 12px);
+}
 
 /* Active Chat conversational rhythm & floating sticky composer dock */
 .app.wb-floating .meta {
@@ -2280,15 +2334,20 @@ body.art .app.wb-floating {
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
   padding: 9px 18px;
+  font-size: var(--fs-meta);
 }
-.app.wb-floating .meta .chip {
+.app.wb-floating .meta .chip,
+.app.wb-floating .pv-head .chip {
   border-color: var(--hairline);
   background: var(--sheet-soft);
+  font-size: var(--fs-meta);
 }
+.app.wb-floating .pv-head b { font-size: 13.5px }
 .app.wb-floating .feed {
   background: var(--sheet);
   padding: 24px 24px 36px;
   gap: 20px;
+  font-size: var(--fs-body);
 }
 .app.wb-floating .msg.user .bubble {
   background: var(--user-bubble);
@@ -2296,9 +2355,10 @@ body.art .app.wb-floating {
   border: 1px solid var(--hairline);
   padding: 10px 15px;
   border-radius: 18px 18px 4px 18px;
-  line-height: 1.6;
+  line-height: 1.62;
+  font-size: var(--fs-body);
 }
-.app.wb-floating .msg.assistant { line-height: 1.66 }
+.app.wb-floating .msg.assistant { font-size: var(--fs-body); line-height: 1.68 }
 .app.wb-floating .main > .composer,
 .app.wb-floating .pv-chat > .composer {
   position: relative;
@@ -2312,11 +2372,6 @@ body.art .app.wb-floating {
     transparent 100%
   );
 }
-.app.wb-floating.has-mod-backdrop .main > .composer {
-  margin-top: 0;
-  padding-top: 8px;
-  background: var(--mod-glass-bg, color-mix(in srgb, var(--bg) 55%, transparent));
-}
 .app.wb-floating .cbox {
   border-color: var(--hairline-strong);
   border-radius: 22px;
@@ -2325,12 +2380,49 @@ body.art .app.wb-floating {
   box-shadow: var(--composer-shadow);
   transition: border-color 160ms ease, box-shadow 180ms ease;
 }
+.app.wb-floating .cbox textarea { font-size: var(--fs-body); line-height: 1.55 }
 .app.wb-floating .cbox:focus-within {
   border-color: color-mix(in srgb, var(--accent) 46%, var(--hairline-strong));
   box-shadow: var(--composer-shadow), 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent);
 }
 .app.wb-floating .side-tabs-bar,
 .app.wb-floating .pv-tabs-bar { border-bottom-color: var(--hairline) }
+.app.wb-floating .tabs button[role="tab"] { font-size: var(--fs-row) }
+.app.wb-floating .side,
+.app.wb-floating .pv-side { font-size: var(--fs-row) }
+.app.wb-floating .side .card {
+  border-color: var(--hairline);
+  border-radius: 12px;
+  background: var(--sheet-soft);
+  padding: 10px 12px;
+  gap: 6px;
+}
+.app.wb-floating .side .card .title { font-size: var(--fs-ui) }
+.app.wb-floating .side .card .sub { font-size: var(--fs-meta) }
+.app.wb-floating .side .btn {
+  font-size: var(--fs-meta);
+  padding: 4px 10px;
+  border-radius: 8px;
+}
+.app.wb-floating .pjlist { padding: 12px 16px; gap: 8px }
+.app.wb-floating .pjcard {
+  font-size: var(--fs-row);
+  padding: 10px 12px;
+  border-radius: 12px;
+  border-color: var(--hairline);
+  background: var(--sheet);
+  box-shadow: var(--rail-shadow);
+  gap: 3px 9px;
+}
+.app.wb-floating .pjcard .tt { font-size: var(--fs-ui) }
+.app.wb-floating .pjcard .sm { font-size: var(--fs-meta) }
+.app.wb-floating .pjcard .mt { font-size: var(--fs-micro) }
+.app.wb-floating .cust-head h1,
+.app.wb-floating .sched-title-row h1 { font-size: var(--fs-title) }
+@media (max-width: 760px) {
+  .app.wb-floating .wl-hi { font-size: 21px }
+  .app.wb-floating .wl-cards { grid-template-columns: minmax(0, 1fr) }
+}
 
 /* Full-canvas Workbench views (Customization & Schedule) */
 .wb-view {

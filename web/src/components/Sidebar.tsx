@@ -483,15 +483,7 @@ export function Sidebar({
     ]
     const label = entry.label === 'id' ? ' mono sid' : entry.label === 'message' ? ' untitled' : ''
     const isCoord = !!coordinatorSessions?.[entry.id]
-    const dot = live ? (
-      <span className="live" />
-    ) : entry.unread ? (
-      <span className="ud" />
-    ) : isCoord ? (
-      <CoordinatorGridIcon size={13} className="pjico-svg" />
-    ) : (
-      <SessionChatIcon />
-    )
+    const leadIcon = isCoord ? <CoordinatorGridIcon size={13} className="pjico-svg" /> : <SessionChatIcon />
     const pinLabel = pinned ? t('unpinSession') : t('pinSession')
     return (
       <div className="srow" key={entry.id}>
@@ -514,9 +506,15 @@ export function Sidebar({
             onContextMenu={e => openMenu(e, { kind: 'sess', entry })}
           >
             <span className={`t session-title${label}`}>
-              <span className="lead" aria-hidden="true">{dot}</span>
+              <span className="lead" aria-hidden="true">{leadIcon}</span>
               <span className="sess-text">{entry.title}</span>
             </span>
+            {(live || entry.unread) && (
+              <span className="sess-trail" aria-hidden="true">
+                {entry.unread && <span className="ud" />}
+                {live && <span className="live" />}
+              </span>
+            )}
           </button>
         )}
         {renaming !== entry.id && (
