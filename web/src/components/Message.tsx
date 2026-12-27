@@ -516,7 +516,7 @@ export const ChatContext = createContext<{
     /** The reply answers a prompt that can be rewound to (Retry and Rewind need one). */
     hasPrompt: (id: string) => boolean
     retry: (id: string) => void
-    fork: (id: string) => void
+    fork?: (id: string) => void
     rewind: (id: string) => void
   }
   /** Control requests to the live session (MCP Apps read their resource and call tools with it). */
@@ -1705,8 +1705,8 @@ function MessageView({
               {t('retry')}
             </button>
           )}
-          {turn && (
-            <button type="button" onClick={() => turn.fork(lastId ?? item.id)}>
+          {turn?.fork && (
+            <button type="button" onClick={() => turn.fork!(lastId ?? item.id)}>
               {t('forkHere')}
             </button>
           )}

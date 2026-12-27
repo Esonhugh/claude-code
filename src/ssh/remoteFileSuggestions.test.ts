@@ -3,6 +3,8 @@ import { describe, it } from 'bun:test'
 import type { SDKControlSSHFileSuggestionsRequest } from '../entrypoints/sdk/controlTypes.js'
 import {
   assertManagedSSHCapability,
+  captureManagedSSHRuntimeEnv,
+  consumeManagedSSHPermissionBootstrap,
   queryRemoteFileSuggestions,
 } from './remoteFileSuggestions.js'
 
@@ -38,6 +40,34 @@ describe('remote SSH file suggestions', () => {
         }),
       /only available in managed SSH sessions/,
     )
+  })
+
+  it('captures and scrubs CLAUDE_CODE_SSH_REMOTE_TOKEN and permission bootstrap from env', () => {
+    const keys = [
+      'CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST',
+      'CLAUDE_CODE_SSH_REMOTE',
+      'CLAUDE_CODE_SSH_REMOTE_TOKEN',
+      'CLAUDE_CODE_SSH_PERMISSION_BOOTSTRAP',
+    ] as const
+    const saved = Object.fromEntries(keys.map(k => [k, process.env[k]]))
+    try {
+      process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST = '1'
+      process.env.CLAUDE_CODE_SSH_REMOTE = '1'
+      process.env.CLAUDE_CODE_SSH_REMOTE_TOKEN = 'captured-secret-token'
+      process.env.CLAUDE_CODE_SSH_PERMISSION_BOOTSTRAP = 'eyJydWxlcyI6W119'
+
+      captureManagedSSHRuntimeEnv()
+      assert.equal(process.env.CLAUDE_CODE_SSH_REMOTE_TOKEN, undefined)
+      assert.equal(process.env.CLAUDE_CODE_SSH_PERMISSION_BOOTSTRAP, undefined)
+      assert.doesNotThrow(() => assertManagedSSHCapability('captured-secret-token'))
+      assert.equal(consumeManagedSSHPermissionBootstrap(), 'eyJydWxlcyI6W119')
+      assert.equal(consumeManagedSSHPermissionBootstrap(), undefined)
+    } finally {
+      for (const k of keys) {
+        if (saved[k] === undefined) delete process.env[k]
+        else process.env[k] = saved[k]
+      }
+    }
   })
 
   it('returns bounded built-in fuzzy results without command hooks', async () => {

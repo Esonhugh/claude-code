@@ -184,4 +184,26 @@ describe('SSH stdio auth proxy tunnel', () => {
       bridge.stop()
     }
   })
+
+  it('clears CLAUDE_CODE_SSH_STDIO_PROXY on bridge start so nested child processes do not inherit it', async () => {
+    const prevProxy = process.env.CLAUDE_CODE_SSH_STDIO_PROXY
+    const prevSocket = process.env.ANTHROPIC_UNIX_SOCKET
+    process.env.CLAUDE_CODE_SSH_STDIO_PROXY = '1'
+    const stdin = new PassThrough()
+    const bridge = await startRemoteStdioProxyBridge(readableToStrings(stdin), {
+      writeLine: () => {},
+      registerExitCleanup: false,
+    })
+    try {
+      assert.equal(process.env.CLAUDE_CODE_SSH_STDIO_PROXY, undefined)
+      assert.equal(process.env.ANTHROPIC_UNIX_SOCKET, bridge.socketPath)
+    } finally {
+      bridge.stop()
+      stdin.end()
+      if (prevProxy === undefined) delete process.env.CLAUDE_CODE_SSH_STDIO_PROXY
+      else process.env.CLAUDE_CODE_SSH_STDIO_PROXY = prevProxy
+      if (prevSocket === undefined) delete process.env.ANTHROPIC_UNIX_SOCKET
+      else process.env.ANTHROPIC_UNIX_SOCKET = prevSocket
+    }
+  })
 })

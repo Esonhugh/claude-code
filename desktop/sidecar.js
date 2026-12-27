@@ -165,7 +165,9 @@ export function startSidecar({ command, args = ['web', '--stdio'], env, appOrigi
           controller.error(new Error('aborted'))
         }
       })
-      const headers = toServerHeaders(request.headers)
+      const headers = toServerHeaders(request.headers).filter(
+        ([key, val]) => key.toLowerCase() !== 'content-length' || val.trim() !== '',
+      )
       if (body !== undefined && !headers.some(([key]) => key.toLowerCase() === 'content-length')) {
         headers.push(['content-length', String(body.byteLength)])
       }

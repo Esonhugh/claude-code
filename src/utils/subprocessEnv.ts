@@ -50,6 +50,24 @@ const GHA_SUBPROCESS_SCRUB = [
   'OVERRIDE_GITHUB_TOKEN',
   'DEFAULT_WORKFLOW_TOKEN',
   'SSH_SIGNING_KEY',
+  'CLAUDE_CODE_SSH_REMOTE_TOKEN',
+  'CLAUDE_CODE_SSH_PERMISSION_BOOTSTRAP',
+  'CLAUDE_CODE_SSH_STDIO_PROXY',
+  'ANTHROPIC_UNIX_SOCKET',
+  'CLAUDE_CODE_OPENAI_UNIX_SOCKET',
+  'CLAUDE_CODE_GEMINI_UNIX_SOCKET',
+] as const
+
+// SSH remote runtime internals that child tools, hooks, MCP servers, and LSP servers must never inherit.
+const ALWAYS_STRIP_SSH_SUBPROCESS_ENV = [
+  'CLAUDE_CODE_SSH_REMOTE_TOKEN',
+  'CLAUDE_CODE_SSH_PERMISSION_BOOTSTRAP',
+  'CLAUDE_CODE_SSH_STDIO_PROXY',
+  'CLAUDE_CODE_SSH_REMOTE',
+  'CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST',
+  'ANTHROPIC_UNIX_SOCKET',
+  'CLAUDE_CODE_OPENAI_UNIX_SOCKET',
+  'CLAUDE_CODE_GEMINI_UNIX_SOCKET',
 ] as const
 
 // Name patterns for credential-looking env vars, after official's scrub for
@@ -113,18 +131,27 @@ export function subprocessEnv(): NodeJS.ProcessEnv {
   // proxy is disabled or not registered (non-CCR), so this is a no-op outside
   // CCR containers.
   const proxyEnv = _getUpstreamProxyEnv?.() ?? {}
+  const scrubGha = isEnvTruthy(process.env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB)
+  const hasSshInternalVars = ALWAYS_STRIP_SSH_SUBPROCESS_ENV.some(
+    key => process.env[key] !== undefined,
+  )
 
-  if (!isEnvTruthy(process.env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB)) {
+  if (!scrubGha && !hasSshInternalVars) {
     return Object.keys(proxyEnv).length > 0
       ? { ...process.env, ...proxyEnv }
       : process.env
   }
   const env = { ...process.env, ...proxyEnv }
-  for (const k of GHA_SUBPROCESS_SCRUB) {
+  for (const k of ALWAYS_STRIP_SSH_SUBPROCESS_ENV) {
     delete env[k]
-    // GitHub Actions auto-creates INPUT_<NAME> for `with:` inputs, duplicating
-    // secrets like INPUT_ANTHROPIC_API_KEY. No-op for vars that aren't action inputs.
-    delete env[`INPUT_${k}`]
+  }
+  if (scrubGha) {
+    for (const k of GHA_SUBPROCESS_SCRUB) {
+      delete env[k]
+      // GitHub Actions auto-creates INPUT_<NAME> for `with:` inputs, duplicating
+      // secrets like INPUT_ANTHROPIC_API_KEY. No-op for vars that aren't action inputs.
+      delete env[`INPUT_${k}`]
+    }
   }
   return env
 }

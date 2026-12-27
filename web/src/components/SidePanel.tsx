@@ -320,9 +320,9 @@ function StatusPane({
   // The socket lives only as long as the session process.
   const peer = chat.mode === 'live' ? peerAddress(data.status) : undefined
   const cwd = chat.cwd ?? chat.workDir ?? ''
-  const allPeers = usePeers(cwd, chat.busy, peer)
+  const allPeers = usePeers(chat.sshHost ? '' : cwd, chat.busy, peer)
   // Until get_status names this session's own socket, the list would still include the session itself.
-  const peers = chat.mode === 'live' && !data.status ? undefined : allPeers
+  const peers = chat.sshHost ? undefined : chat.mode === 'live' && !data.status ? undefined : allPeers
   const rounds = chat.items.filter(i => i.kind === 'user').length
   const compactions = chat.items.filter(i => i.kind === 'compact').length
   const context = chat.context
@@ -446,6 +446,7 @@ function StatusPane({
           rows={[
             [t('nameLabel'), title],
             ['ID', <SessionIdValue id={sessionId} t={t} />],
+            ...(chat.sshHost ? [[t('tipSshHost'), <span className="mono">{chat.sshHost}</span>] as [string, ReactNode]] : []),
             [t('workDir'), <span className="mono">{tilde(cwd)}</span>],
             ...(peer ? [[t('peerAddressLabel'), <SessionIdValue id={peer} t={t} />] as [string, ReactNode]] : []),
             [t('roundsLabel'), roundsText],

@@ -454,7 +454,14 @@ import { ManagedSSHControlService } from 'src/ssh/remoteSSHControl.js'
 import {
   ensureSSHPermissionOverlay,
   isManagedSSHRemoteRuntime,
+  overlayDirectories,
+  overlayToPermissionRules,
 } from 'src/ssh/managedSSHPermissions.js'
+import {
+  assertManagedSSHCapability,
+  captureManagedSSHRuntimeEnv,
+} from 'src/ssh/remoteFileSuggestions.js'
+import { shouldAllowManagedPermissionRulesOnly } from 'src/utils/permissions/permissionsLoader.js'
 import {
   headlessProfilerStartTurn,
   headlessProfilerCheckpoint,
@@ -874,6 +881,7 @@ export async function runHeadless(
     const bridge = await startRemoteStdioProxyBridge(inputPrompt)
     effectiveInputPrompt = bridge.input
   }
+  captureManagedSSHRuntimeEnv()
 
   const structuredIO = getStructuredIO(effectiveInputPrompt, options)
 
@@ -1550,12 +1558,41 @@ function runHeadlessStreaming(
   // TODO: Clean up this code to avoid passing around a mutable array.
   const mutableMessages: Message[] = initialMessages
   if (isManagedSSHRemoteRuntime()) {
-    ensureSSHPermissionOverlay([
+    const overlay = ensureSSHPermissionOverlay([
       getSettingsForSource('userSettings') ?? {},
-      getSettingsForSource('projectSettings') ?? {},
       getSettingsForSource('localSettings') ?? {},
       getSettingsForSource('flagSettings') ?? {},
     ])
+    const overlayRules = shouldAllowManagedPermissionRulesOnly()
+      ? []
+      : overlayToPermissionRules(overlay)
+    const overlayDirs = overlayDirectories(overlay)
+    if (overlayRules.length > 0 || overlayDirs.length > 0) {
+      setAppState(prev => {
+        let next = prev.toolPermissionContext
+        for (const behavior of ['allow', 'deny', 'ask'] as const) {
+          const rules = overlayRules
+            .filter(r => r.ruleBehavior === behavior)
+            .map(r => r.ruleValue)
+          if (rules.length > 0) {
+            next = applyPermissionUpdate(next, {
+              type: 'replaceRules',
+              behavior,
+              rules,
+              destination: 'sshOverlay',
+            })
+          }
+        }
+        if (overlayDirs.length > 0) {
+          next = applyPermissionUpdate(next, {
+            type: 'addDirectories',
+            directories: overlayDirs.map(d => d.path),
+            destination: 'sshOverlay',
+          })
+        }
+        return { ...prev, toolPermissionContext: next }
+      })
+    }
   }
   const managedSSHControl = new ManagedSSHControlService({
     getHistory: () => mutableMessages,
@@ -3864,22 +3901,20 @@ function runHeadlessStreaming(
             void run()
           }
         } else if (message.request.subtype === 'run_shell_command') {
-          const sshRemoteToken = process.env.CLAUDE_CODE_SSH_REMOTE_TOKEN
-          const managedByHost =
-            process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST === '1'
-          const sshRemote = process.env.CLAUDE_CODE_SSH_REMOTE === '1'
-          const capabilityPresent = Boolean(sshRemoteToken)
-          const capabilityMatches =
-            capabilityPresent &&
-            message.request.ssh_remote_token === sshRemoteToken
-          if (
-            !managedByHost ||
-            !sshRemote ||
-            !capabilityPresent ||
-            !capabilityMatches
-          ) {
+          let capabilityAuthorized = false
+          try {
+            assertManagedSSHCapability(
+              typeof message.request.ssh_remote_token === 'string'
+                ? message.request.ssh_remote_token
+                : '',
+            )
+            capabilityAuthorized = true
+          } catch {
+            capabilityAuthorized = false
+          }
+          if (!capabilityAuthorized) {
             logForDebugging(
-              `[print.ts] direct SSH shell rejected managedByHost=${managedByHost} sshRemote=${sshRemote} capabilityPresent=${capabilityPresent} capabilityMatches=${capabilityMatches}`,
+              '[print.ts] direct SSH shell rejected: missing or invalid managed SSH capability',
             )
             sendControlResponseError(
               message,

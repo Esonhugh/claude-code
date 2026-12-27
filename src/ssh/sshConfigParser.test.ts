@@ -182,4 +182,30 @@ describe('parseSSHConfigText & parseSSHConfigFile', () => {
     expect(bedrock.supported).toBe(false)
     expect(bedrock.reason).toContain('bedrock')
   })
+
+  it('parses Key = Value with spaces around = and skips conditional Include inside Match blocks', () => {
+    expect(tokenizeSSHConfigLine('HostName = 10.0.0.42')).toEqual(['HostName', '10.0.0.42'])
+    expect(tokenizeSSHConfigLine('User = "deploy user"')).toEqual(['User', 'deploy user'])
+    const dir = makeTempDir()
+    const condConf = join(dir, 'conditional.conf')
+    writeFileSync(condConf, 'Host only-on-vpn\n  HostName 10.9.9.9\n')
+    const mainCfg = join(dir, 'config')
+    writeFileSync(
+      mainCfg,
+      [
+        'Host dev-box',
+        '  HostName = 192.168.1.50',
+        '  Port = 2222',
+        'Match host *.corp',
+        `  Include ${condConf}`,
+        'Host after-match',
+        '  HostName = 192.168.1.51',
+      ].join('\n'),
+    )
+    const hosts = parseSSHConfigFile(mainCfg, { sshDir: dir, homeDir: dir })
+    expect(hosts).toEqual([
+      { alias: 'dev-box', hostName: '192.168.1.50', port: 2222 },
+      { alias: 'after-match', hostName: '192.168.1.51' },
+    ])
+  })
 })

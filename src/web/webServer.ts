@@ -99,6 +99,7 @@ import {
   readSSHMirrorSnippet,
   readSSHMirrorTranscript,
   recordSSHMirrorLine,
+  type SSHReadyInfo,
 } from './sshSessionBridge.js'
 import { type SessionConfig, sessionConfigSchema, sessionSpawnConfig, withChannelReceivers } from './sessionConfig.js'
 import { deleteTranscript, loadSidebar } from './sidebar.js'
@@ -871,6 +872,11 @@ export function startWebServer(
 
   const sshSessionTokens = new Map<string, string>()
   const sshSeenUserUuids = new Map<string, Set<string>>()
+  type SSHReadyWaiter = {
+    promise: Promise<boolean>
+    resolve: (ready: boolean) => void
+  }
+  const sshReadyWaiters = new Map<string, SSHReadyWaiter>()
   type PendingSSHControl = {
     sessionId: string
     resolve: (response: Record<string, unknown>) => void
@@ -879,6 +885,34 @@ export function startWebServer(
   }
   const sshControlRequests = new Map<string, PendingSSHControl>()
   let sshControlReqSeq = 0
+
+  function ensureSSHReadyWaiter(sessionId: string): SSHReadyWaiter {
+    let waiter = sshReadyWaiters.get(sessionId)
+    if (!waiter) {
+      let resolveFn!: (ready: boolean) => void
+      const promise = new Promise<boolean>(resolve => {
+        resolveFn = resolve
+      })
+      waiter = { promise, resolve: resolveFn }
+      sshReadyWaiters.set(sessionId, waiter)
+    }
+    return waiter
+  }
+
+  function settleSSHReadyWaiter(sessionId: string, ready: boolean): void {
+    const waiter = sshReadyWaiters.get(sessionId)
+    if (!waiter) return
+    sshReadyWaiters.delete(sessionId)
+    waiter.resolve(ready)
+  }
+
+  function rejectPendingSSHControlRequests(sessionId: string, reason: string): void {
+    for (const [reqId, pending] of [...sshControlRequests.entries()]) {
+      if (pending.sessionId !== sessionId) continue
+      sshControlRequests.delete(reqId)
+      pending.reject(new Error(reason))
+    }
+  }
 
   function sessionSSH(id: string): { sshHost: string; remoteCwd: string | null } | undefined {
     const running = sessionManager.get(id)
@@ -892,6 +926,48 @@ export function startWebServer(
   function hasLiveSSHControl(sessionId: string): boolean {
     const active = sessionManager.get(sessionId)
     return Boolean(sshSessionTokens.get(sessionId) && active && active.status !== 'stopping')
+  }
+
+  async function waitForSSHReady(
+    sessionId: string,
+    signal?: AbortSignal,
+    timeoutMs = 30_000,
+  ): Promise<boolean> {
+    if (hasLiveSSHControl(sessionId)) return true
+    const active = sessionManager.get(sessionId)
+    if (!active || active.status === 'stopping' || !active.sshHost) return false
+    if (signal?.aborted) return false
+    const waiter = ensureSSHReadyWaiter(sessionId)
+    return new Promise<boolean>(resolve => {
+      let settled = false
+      const done = (ready: boolean) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', onAbort)
+        resolve(ready && hasLiveSSHControl(sessionId))
+      }
+      const onAbort = () => done(false)
+      const timer = setTimeout(() => done(false), timeoutMs)
+      timer.unref?.()
+      signal?.addEventListener('abort', onAbort, { once: true })
+      void waiter.promise.then(ready => done(ready))
+    })
+  }
+
+  function classifySSHFileError(err: unknown): Response {
+    const msg = err instanceof Error ? err.message : String(err)
+    if (/offline|restarting/i.test(msg)) return errorResponse(503, 'SSH session is offline')
+    if (/timed out/i.test(msg)) return errorResponse(504, 'SSH file request timed out')
+    if (/aborted/i.test(msg)) return errorResponse(499, 'Request aborted')
+    if (
+      /not found|enoent|no such file|outside|denied|not allowed|not a regular|invalid path|hidden|directory|symlink/i.test(
+        msg,
+      )
+    ) {
+      return errorResponse(404, 'File not found')
+    }
+    return errorResponse(502, msg || 'Remote SSH file request failed')
   }
 
   function sendSSHControlRequest<T extends Record<string, unknown>>(
@@ -963,7 +1039,10 @@ export function startWebServer(
 
   async function queryRemoteSSHFiles(sessionId: string, query: string): Promise<string[]> {
     const trimmed = query.slice(0, 200)
-    if (trimmed.includes('\0') || !hasLiveSSHControl(sessionId)) return []
+    if (trimmed.includes('\0')) return []
+    if (!hasLiveSSHControl(sessionId) && !(await waitForSSHReady(sessionId, undefined, 5_000))) {
+      return []
+    }
     try {
       const res = await sendSSHControlRequest<{ items?: { path?: unknown }[] }>(
         sessionId,
@@ -974,6 +1053,7 @@ export function startWebServer(
           query: trimmed,
           limit: 30,
           mode: trimmed.includes('/') ? 'path' : 'fuzzy',
+          show_on_empty: true,
         },
         2_000,
       )
@@ -1048,7 +1128,7 @@ export function startWebServer(
     rawPath: string,
     download: boolean,
   ): Promise<Response> {
-    if (!hasLiveSSHControl(sessionId)) {
+    if (!hasLiveSSHControl(sessionId) && !(await waitForSSHReady(sessionId, req.signal, 15_000))) {
       return errorResponse(503, 'SSH session is offline')
     }
     const headOnly = req.method === 'HEAD'
@@ -1072,9 +1152,7 @@ export function startWebServer(
         first = await readRemoteSSHFileSlice(sessionId, rawPath, reqStart, reqLen, req.signal)
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      if (/offline/i.test(msg)) return errorResponse(503, 'SSH session is offline')
-      return errorResponse(404, 'File not found')
+      return classifySSHFileError(err)
     }
 
     const size = first.size
@@ -1121,8 +1199,8 @@ export function startWebServer(
           req.signal,
         )
         initialBuf = slice.data_base64 ? Buffer.from(slice.data_base64, 'base64') : Buffer.alloc(0)
-      } catch {
-        return errorResponse(404, 'File not found')
+      } catch (err) {
+        return classifySSHFileError(err)
       }
     } else {
       initialBuf = first.data_base64 ? Buffer.from(first.data_base64, 'base64') : Buffer.alloc(0)
@@ -1290,6 +1368,58 @@ export function startWebServer(
     })
   }
 
+  async function readBoundedUploadBody(req: Request, maxBytes: number): Promise<ArrayBuffer> {
+    const header = req.headers.get('content-length')
+    if (header !== null && header.trim() !== '') {
+      const trimmed = header.trim()
+      if (!/^\d+$/.test(trimmed)) {
+        throw new UploadError(400, 'Invalid Content-Length')
+      }
+      const declared = Number(trimmed)
+      if (!Number.isSafeInteger(declared) || declared > maxBytes) {
+        throw new UploadError(413, 'File is larger than the upload limit')
+      }
+    }
+    if (!req.body) return new ArrayBuffer(0)
+    const reader = req.body.getReader()
+    const chunks: Uint8Array[] = []
+    let total = 0
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (!value || value.byteLength === 0) continue
+        total += value.byteLength
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {})
+          throw new UploadError(413, 'File is larger than the upload limit')
+        }
+        chunks.push(value)
+      }
+    } finally {
+      reader.releaseLock()
+    }
+    if (chunks.length === 0) return new ArrayBuffer(0)
+    if (chunks.length === 1) {
+      const only = chunks[0]!
+      if (
+        only.buffer instanceof ArrayBuffer &&
+        only.byteOffset === 0 &&
+        only.byteLength === only.buffer.byteLength
+      ) {
+        return only.buffer
+      }
+      return only.slice().buffer
+    }
+    const merged = new Uint8Array(total)
+    let offset = 0
+    for (const chunk of chunks) {
+      merged.set(chunk, offset)
+      offset += chunk.byteLength
+    }
+    return merged.buffer
+  }
+
   async function handleFiles(
     req: Request,
     url: URL,
@@ -1313,20 +1443,13 @@ export function startWebServer(
       return Response.json({ files })
     }
     if (req.method === 'POST' && !pdf) {
-      // An empty file is a valid upload: only a missing or malformed length is refused.
-      const header = req.headers.get('content-length')
-      const length = header === null ? NaN : Number(header)
-      if (!Number.isInteger(length) || length < 0) {
-        return errorResponse(411, 'Content-Length required')
-      }
-      if (length > uploadLimits.fileBytes) {
-        return errorResponse(413, 'File is larger than the upload limit')
-      }
       try {
-        const uploadName = url.searchParams.get('name') ?? 'upload'
-        const body = await req.arrayBuffer()
+        const body = await readBoundedUploadBody(req, uploadLimits.fileBytes)
+        const uploadName = url.searchParams.get('name')?.trim() || 'upload'
         if (sessionSSH(id)) {
-          if (!hasLiveSSHControl(id)) return errorResponse(503, 'SSH session is offline')
+          if (!hasLiveSSHControl(id) && !(await waitForSSHReady(id, req.signal, 30_000))) {
+            return errorResponse(503, 'SSH session is offline')
+          }
           const saved = await uploadRemoteSSHFile(id, uploadName, body, req.signal)
           return Response.json(saved)
         }
@@ -1342,7 +1465,8 @@ export function startWebServer(
         if (err instanceof UploadError) return errorResponse(err.status, err.message)
         if (sessionSSH(id)) {
           const msg = err instanceof Error ? err.message : String(err)
-          if (/offline/i.test(msg)) return errorResponse(503, 'SSH session is offline')
+          if (/offline|restarting/i.test(msg)) return errorResponse(503, 'SSH session is offline')
+          if (/timed out/i.test(msg)) return errorResponse(504, 'SSH upload timed out')
           if (/limit/i.test(msg)) return errorResponse(413, msg)
           return errorResponse(502, msg)
         }
@@ -1358,7 +1482,9 @@ export function startWebServer(
     if (!file) {
       if (rawPath && sessionSSH(id)) {
         if (pdf) return errorResponse(501, 'No converter available for this file')
-        if (!hasLiveSSHControl(id)) return errorResponse(503, 'SSH session is offline')
+        if (!hasLiveSSHControl(id) && !(await waitForSSHReady(id, req.signal, 15_000))) {
+          return errorResponse(503, 'SSH session is offline')
+        }
         if (config.stdio && url.searchParams.get('resolve_only') === '1') {
           return Response.json({ file: null, remote: true })
         }
@@ -1663,16 +1789,21 @@ export function startWebServer(
         if (Object.keys(patch).length) settingRequests.set(key, { projectId, patch })
       }
     },
+    onRespawn(sessionId) {
+      sshSessionTokens.delete(sessionId)
+      rejectPendingSSHControlRequests(sessionId, 'SSH session is restarting')
+      settleSSHReadyWaiter(sessionId, false)
+      if (sessionManager.get(sessionId)?.sshHost) {
+        ensureSSHReadyWaiter(sessionId)
+      }
+    },
     exit(sessionId) {
       pendingCommandSync.delete(sessionId)
       sessionProviders.delete(sessionId)
       sshSessionTokens.delete(sessionId)
       sshSeenUserUuids.delete(sessionId)
-      for (const [reqId, pending] of [...sshControlRequests.entries()]) {
-        if (pending.sessionId !== sessionId) continue
-        sshControlRequests.delete(reqId)
-        pending.reject(new Error('SSH session is offline'))
-      }
+      settleSSHReadyWaiter(sessionId, false)
+      rejectPendingSSHControlRequests(sessionId, 'SSH session is offline')
       for (const key of [...agentSends.keys(), ...agentQueued.keys(), ...sessionSettingRequests.keys(), ...settingRequests.keys()]) {
         if (!key.startsWith(`${sessionId}:`)) continue
         agentSends.delete(key)
@@ -1778,12 +1909,16 @@ export function startWebServer(
         const mark = db().query('SELECT archived_at FROM session_meta WHERE session_id = ?').get(id) as {
           archived_at: number | null
         } | null
-        if ((mark && mark.archived_at !== null) || !hasLiveSSHControl(id)) return unavailable()
+        if (mark && mark.archived_at !== null) return unavailable()
+        if (!hasLiveSSHControl(id) && !(await waitForSSHReady(id, req.signal, 15_000))) {
+          return uncached(errorResponse(503, 'SSH session is offline'))
+        }
         const tree = await queryRemoteSSHTree(id, parts.join('/'), req.signal)
         if (tree && !req.signal.aborted && hasLiveSSHControl(id)) {
           return uncached(Response.json(tree))
         }
-        return unavailable()
+        if (!hasLiveSSHControl(id)) return uncached(errorResponse(503, 'SSH session is offline'))
+        return uncached(errorResponse(502, 'Failed to load remote workspace files'))
       }
       const session = scope === 'session' ? sessionManager.get(id) : undefined
       const binding = session && sessionTreeRoots.get(session)
@@ -2033,12 +2168,13 @@ export function startWebServer(
 
   const MAX_USER_TERMINALS = 16
   let ptyManager: PtySessionManager | undefined
+  const terminalDisplayCwds = new Map<string, string>()
   const userTerminals = () => (ptyManager ??= new PtySessionManager({ driver: createBunPtyDriver() }))
   const terminalSnapshot = (mgr: PtySessionManager, id: string) => {
     const status = mgr.status(id)
     return {
       id: status.sessionId,
-      cwd: status.cwd,
+      cwd: terminalDisplayCwds.get(id) ?? status.cwd,
       command: status.command,
       cols: status.cols,
       rows: status.rows,
@@ -2059,17 +2195,23 @@ export function startWebServer(
   async function handleTerminals(req: Request, pathname: string, local: boolean): Promise<Response> {
     if (pathname === '/api/terminals') {
       if (req.method === 'GET') {
-        return Response.json({ terminals: userTerminals().list() })
+        return Response.json({
+          terminals: userTerminals()
+            .list()
+            .map(t => ({ ...t, cwd: terminalDisplayCwds.get(t.sessionId) ?? t.cwd })),
+        })
       }
       if (req.method !== 'POST') return errorResponse(405, 'Method not allowed')
       const parsed = openTerminalBodySchema().safeParse(await readJson(req))
       if (!parsed.success) return errorResponse(400, 'Invalid request')
       const { cwd: rawCwd, session_id: sessionId, project_id: projectId, cols, rows } = parsed.data
       let targetDir: string | undefined
+      let displayCwd: string | undefined
       let sshCommand: { command: string; args: string[] } | undefined
       const sshSession = !projectId && sessionId ? sessionSSH(sessionId) : undefined
       if (sshSession) {
         if (!local) return errorResponse(403, 'SSH terminals are only available from this machine')
+        resetSettingsCache()
         let conn: ReturnType<typeof resolveSSHConnection>
         try {
           conn = resolveSSHConnection(sshSession.sshHost)
@@ -2078,8 +2220,20 @@ export function startWebServer(
         }
         const remoteDir = rawCwd?.trim() || sshSession.remoteCwd || conn.startDirectory
         const shellExec = 'exec "${SHELL:-/bin/sh}" -l'
-        const remoteInit = remoteDir ? `cd -- ${quote([remoteDir])} 2>/dev/null; ${shellExec}` : shellExec
+        let remoteInit = shellExec
+        if (remoteDir) {
+          let cdTarget: string
+          if (remoteDir === '~' || remoteDir === '~/') {
+            cdTarget = '"$HOME"'
+          } else if (remoteDir.startsWith('~/')) {
+            cdTarget = `"$HOME"/${quote([remoteDir.slice(2)])}`
+          } else {
+            cdTarget = quote([remoteDir])
+          }
+          remoteInit = `cd -- ${cdTarget} 2>/dev/null; ${shellExec}`
+        }
         targetDir = ensureDefaultWorkspace()
+        displayCwd = `ssh://${sshSession.sshHost}${remoteDir ? (remoteDir.startsWith('/') ? remoteDir : `/${remoteDir}`) : '/~'}`
         const customSshCfg = config.sshConfigPath ?? process.env.CLAUDE_CODE_SSH_CONFIG?.trim()
         sshCommand = {
           command: 'ssh',
@@ -2129,6 +2283,7 @@ export function startWebServer(
           rows,
           ...(sshCommand && { command: sshCommand.command, args: sshCommand.args }),
         })
+        if (displayCwd) terminalDisplayCwds.set(record.sessionId, displayCwd)
         return Response.json(terminalSnapshot(mgr, record.sessionId), { status: 201 })
       } catch (err) {
         return terminalError(err)
@@ -2168,6 +2323,7 @@ export function startWebServer(
     if (req.method === 'DELETE') {
       try {
         mgr.close(id)
+        terminalDisplayCwds.delete(id)
         return new Response(null, { status: 204 })
       } catch (err) {
         return terminalError(err)
@@ -2251,6 +2407,7 @@ export function startWebServer(
     if (effectiveSSHHost) {
       if (!local) return errorResponse(403, 'SSH sessions can only be started from this machine')
       if (temporary) return errorResponse(400, 'Temporary chats are not supported with SSH hosts')
+      resetSettingsCache()
       let resolvedConn: ReturnType<typeof resolveSSHConnection>
       try {
         resolvedConn = resolveSSHConnection(effectiveSSHHost)
@@ -2270,14 +2427,24 @@ export function startWebServer(
           : profileId || overrides
             ? { profile_id: profileId ?? null, overrides: overrides ?? {} }
             : undefined
-        let createdSessionId = resume ?? ''
+        const sshBox: { sessionId?: string; pendingReady?: SSHReadyInfo } = {
+          sessionId: resume,
+        }
+        const applySSHReady = (readyId: string, info: SSHReadyInfo) => {
+          if (info.sshRemoteToken) sshSessionTokens.set(readyId, info.sshRemoteToken)
+          writeSessionSSH(db(), readyId, effectiveSSHHost, info.remoteCwd || remoteCwd || null)
+          settleSSHReadyWaiter(readyId, Boolean(info.sshRemoteToken))
+        }
         const session = sessionManager.create({
           cwd: remoteCwd,
           sshHost: effectiveSSHHost,
+          ...(config.sshConfigPath && { sshConfigPath: config.sshConfigPath }),
           onSSHReady: info => {
-            if (!createdSessionId) return
-            if (info.sshRemoteToken) sshSessionTokens.set(createdSessionId, info.sshRemoteToken)
-            writeSessionSSH(db(), createdSessionId, effectiveSSHHost, info.remoteCwd || remoteCwd || null)
+            if (!sshBox.sessionId) {
+              sshBox.pendingReady = info
+              return
+            }
+            applySSHReady(sshBox.sessionId, info)
           },
           permissionMode,
           model,
@@ -2285,9 +2452,20 @@ export function startWebServer(
           resume,
           ...spawnConfig(effectiveSessionConfig(db(), stored)),
         })
-        createdSessionId = session.id
+        sshBox.sessionId = session.id
         if (spawned) {
-          writeSessionSSH(db(), session.id, effectiveSSHHost, remoteCwd || null)
+          writeSessionSSH(
+            db(),
+            session.id,
+            effectiveSSHHost,
+            sshBox.pendingReady?.remoteCwd || remoteCwd || null,
+          )
+          if (sshBox.pendingReady) {
+            applySSHReady(session.id, sshBox.pendingReady)
+            sshBox.pendingReady = undefined
+          } else if (!hasLiveSSHControl(session.id)) {
+            ensureSSHReadyWaiter(session.id)
+          }
           sessionProviders.set(session.id, getAPIProvider())
           if (!resume && stored) writeSessionConfig(db(), session.id, stored)
           if (model || effort || permissionMode) {
@@ -2639,6 +2817,9 @@ export function startWebServer(
       const prompt = typeof rawPrompt === 'string' ? rawPrompt : undefined
       if (!SESSION_ID.test(id) || (rawMessageId !== undefined && (!messageId || !/^[\w-]{1,128}$/.test(messageId)))) {
         return errorResponse(400, 'Invalid id')
+      }
+      if (sessionSSH(id)) {
+        return errorResponse(501, 'Forking SSH sessions is not supported yet')
       }
       if (rawTitle !== undefined && (title === undefined || title.trim().length > 200)) {
         return errorResponse(400, 'Invalid title')

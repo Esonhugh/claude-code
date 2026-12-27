@@ -85,6 +85,10 @@ export async function call(
   }
 
   // Already in plan mode - show the current plan
+  if (context.requestPermissionModeChange) {
+    onDone('Already in plan mode on the remote host.')
+    return null
+  }
   const planContent = getPlan()
   const planPath = getPlanFilePath()
 

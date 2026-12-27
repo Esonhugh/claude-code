@@ -11,6 +11,7 @@ import {
   previewKind,
   sessionFiles,
   splitMentions,
+  uploadFilename,
   workspaceRelativePath,
 } from './files'
 import { userMessage } from './protocol'
@@ -263,5 +264,18 @@ describe('mentioned files & workspace helpers', () => {
       prev: 'C:\\Work\\src\\extra.ts',
       next: undefined,
     })
+  })
+
+  it('derives a sensible uploadFilename when pasted images have an empty file.name', () => {
+    expect(uploadFilename({ name: 'shot.png', type: 'image/png' })).toBe('shot.png')
+    expect(uploadFilename({ name: '  diagram.webp  ', type: 'image/webp' })).toBe('diagram.webp')
+    expect(uploadFilename({ name: '', type: 'image/png' })).toBe('image.png')
+    expect(uploadFilename({ name: '   ', type: 'image/jpeg' })).toBe('image.jpg')
+    expect(uploadFilename({ name: '', type: 'image/webp' })).toBe('image.webp')
+    expect(uploadFilename({ name: '', type: 'image/svg+xml' })).toBe('image.svg')
+    expect(uploadFilename({ name: '', type: 'image/png; charset=binary' })).toBe('image.png')
+    expect(uploadFilename({ name: '', type: 'image/heic' })).toBe('image.heic')
+    expect(uploadFilename({ name: '', type: 'application/octet-stream' })).toBe('upload')
+    expect(uploadFilename({ name: '', type: '' })).toBe('upload')
   })
 })

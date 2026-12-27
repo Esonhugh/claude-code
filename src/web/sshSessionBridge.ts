@@ -23,6 +23,8 @@ const STRIPPED_FLAGS_WITH_VALUE = new Set([
   '--setting-sources',
   '--settings',
   '--add-dir',
+  '--plugin-dir',
+  '--plugin-dir-no-mcp',
 ])
 
 export function sanitizeSSHExtraArgs(args: readonly string[]): string[] {
@@ -57,6 +59,7 @@ export type SSHReadyInfo = {
 
 export function spawnSSHSessionBridge(options: {
   sshHost: string
+  sshConfigPath?: string
   sessionId: string
   cwd?: string
   localVersion: string
@@ -73,6 +76,7 @@ export function spawnSSHSessionBridge(options: {
   fileCheckpointing?: boolean
   emitSessionState?: boolean
   mcpAppsHost?: boolean
+  desktop?: boolean
   sessionArgs?: string[]
   extraEnv?: Record<string, string>
   createSessionFn?: CreateSSHSessionFn
@@ -179,6 +183,7 @@ export function spawnSSHSessionBridge(options: {
 
   const extraEnv: Record<string, string> = {
     ...options.extraEnv,
+    ...(options.desktop ? { CLAUDE_CODE_DESKTOP: '1' } : {}),
     ...(options.fileCheckpointing ? { CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: '1' } : {}),
     ...(options.emitSessionState ? { CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1' } : {}),
     ...(options.mcpAppsHost ? { CLAUDE_CODE_MCP_APPS_HOST: '1' } : {}),
@@ -190,6 +195,7 @@ export function spawnSSHSessionBridge(options: {
   void createFn(
     {
       host: options.sshHost,
+      ...(options.sshConfigPath ? { sshConfigPath: options.sshConfigPath } : {}),
       ...(options.cwd ? { cwd: options.cwd } : {}),
       localVersion: options.localVersion,
       permissionMode: options.permissionMode,
@@ -282,6 +288,8 @@ export function recordSSHMirrorLine(
   seenUserUuids: Set<string>,
 ): void {
   if (!SESSION_ID.test(sessionId)) return
+  if (line.includes('"server-ssh-')) return
+  if (from === 'child' && line.startsWith('{"type":"stream_event"')) return
   let msg: Record<string, unknown>
   try {
     msg = JSON.parse(line) as Record<string, unknown>

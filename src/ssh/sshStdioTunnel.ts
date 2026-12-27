@@ -207,6 +207,50 @@ function parseRemoteInboundFrame(line: string): RemoteInboundFrame | undefined {
  * against the local `sshAuthProxy` Unix socket and streamed back over stdin
  * without ever interleaving with normal stream-json traffic.
  */
+const MAX_STDIO_LINE_BYTES = 64 * 1024 * 1024
+
+class LineBuffer {
+  private chunks: Buffer[] = []
+  private totalBytes = 0
+
+  push(chunk: Buffer, onLine: (lineWithNewline: Buffer) => void): void {
+    let start = 0
+    while (start < chunk.length) {
+      const nl = chunk.indexOf(0x0a, start)
+      if (nl === -1) {
+        const tail = start === 0 ? chunk : chunk.subarray(start)
+        if (this.totalBytes + tail.length > MAX_STDIO_LINE_BYTES) {
+          this.chunks = []
+          this.totalBytes = 0
+          return
+        }
+        this.chunks.push(tail)
+        this.totalBytes += tail.length
+        return
+      }
+      const part = chunk.subarray(start, nl + 1)
+      start = nl + 1
+      if (this.totalBytes === 0) {
+        onLine(part)
+      } else {
+        this.chunks.push(part)
+        const line = Buffer.concat(this.chunks, this.totalBytes + part.length)
+        this.chunks = []
+        this.totalBytes = 0
+        onLine(line)
+      }
+    }
+  }
+
+  flush(): Buffer | undefined {
+    if (this.totalBytes === 0) return undefined
+    const buf = this.chunks.length === 1 ? this.chunks[0]! : Buffer.concat(this.chunks, this.totalBytes)
+    this.chunks = []
+    this.totalBytes = 0
+    return buf
+  }
+}
+
 export function attachLocalStdioProxyTunnel(
   proc: ChildProcess,
   localProxySocketPath: string,
@@ -216,44 +260,49 @@ export function attachLocalStdioProxyTunnel(
   const inFlight = new Map<string, () => void>()
 
   let realStdinEnded = false
-  const writeRawLineToRemote = (lineWithNewline: Buffer | string) => {
-    if (realStdinEnded || !proc.stdin || proc.stdin.destroyed) return
-    proc.stdin.write(lineWithNewline)
+  const writeRawLineToRemote = (lineWithNewline: Buffer | string): boolean => {
+    if (realStdinEnded || !proc.stdin || proc.stdin.destroyed) return true
+    return proc.stdin.write(lineWithNewline)
   }
 
-  const writeProxyFrame = (frame: RemoteInboundFrame) => {
-    writeRawLineToRemote(`${JSON.stringify(frame)}\n`)
+  const writeProxyFrame = (frame: RemoteInboundFrame): boolean => {
+    return writeRawLineToRemote(`${JSON.stringify(frame)}\n`)
   }
 
   // Buffer caller writes on newline boundaries so proxy response frames can
   // never interleave mid-line with user / control JSON messages.
-  let pendingStdin: Buffer = Buffer.alloc(0)
+  const pendingStdin = new LineBuffer()
   userStdin.on('data', (chunk: Buffer | string) => {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-    pendingStdin = pendingStdin.length > 0 ? Buffer.concat([pendingStdin, buf]) : buf
-    let nl = pendingStdin.indexOf(0x0a)
-    while (nl !== -1) {
-      const line = pendingStdin.subarray(0, nl + 1)
-      pendingStdin = pendingStdin.subarray(nl + 1)
+    pendingStdin.push(buf, line => {
       writeRawLineToRemote(line)
-      nl = pendingStdin.indexOf(0x0a)
-    }
+    })
   })
   userStdin.on('end', () => {
-    if (pendingStdin.length > 0) {
-      writeRawLineToRemote(pendingStdin)
-      pendingStdin = Buffer.alloc(0)
+    const tail = pendingStdin.flush()
+    if (tail && tail.length > 0) {
+      writeRawLineToRemote(tail)
     }
     realStdinEnded = true
     proc.stdin?.end()
   })
 
   const handleProxyRequest = (frame: StdioProxyRequestFrame) => {
+    // Cancel any pre-existing request with the same ID so inFlight cannot leak.
+    inFlight.get(frame.id)?.()
     if (inFlight.size >= MAX_IN_FLIGHT_REQUESTS) {
       writeProxyFrame({
         type: 'ssh_proxy_response_error',
         id: frame.id,
         error: 'Too many concurrent SSH stdio proxy requests',
+      })
+      return
+    }
+    if (frame.body_base64 && frame.body_base64.length > Math.ceil((MAX_STDIO_PROXY_BODY_BYTES * 4) / 3) + 4) {
+      writeProxyFrame({
+        type: 'ssh_proxy_response_error',
+        id: frame.id,
+        error: `SSH stdio proxy request body exceeds ${MAX_STDIO_PROXY_BODY_BYTES} bytes`,
       })
       return
     }
@@ -273,6 +322,14 @@ export function attachLocalStdioProxyTunnel(
       ? Buffer.from(frame.body_base64, 'base64')
       : undefined
     if (body !== undefined) {
+      if (body.length > MAX_STDIO_PROXY_BODY_BYTES) {
+        writeProxyFrame({
+          type: 'ssh_proxy_response_error',
+          id: frame.id,
+          error: `SSH stdio proxy request body exceeds ${MAX_STDIO_PROXY_BODY_BYTES} bytes`,
+        })
+        return
+      }
       headers['content-length'] = String(body.length)
     }
     const req = httpRequest(
@@ -292,13 +349,26 @@ export function attachLocalStdioProxyTunnel(
         })
         res.on('data', (chunk: Buffer | string) => {
           const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+          let needDrain = false
           for (let offset = 0; offset < buf.length; offset += MAX_STDIO_CHUNK_BYTES) {
             const slice = buf.subarray(offset, offset + MAX_STDIO_CHUNK_BYTES)
-            writeProxyFrame({
-              type: 'ssh_proxy_response_chunk',
-              id: frame.id,
-              chunk_base64: slice.toString('base64'),
-            })
+            if (
+              !writeProxyFrame({
+                type: 'ssh_proxy_response_chunk',
+                id: frame.id,
+                chunk_base64: slice.toString('base64'),
+              })
+            ) {
+              needDrain = true
+            }
+          }
+          if (needDrain && proc.stdin && !proc.stdin.destroyed) {
+            res.pause()
+            const resume = () => {
+              if (!settled && !res.destroyed) res.resume()
+            }
+            proc.stdin.once('drain', resume)
+            proc.stdin.once('close', resume)
           }
         })
         res.on('end', () => {
@@ -334,7 +404,7 @@ export function attachLocalStdioProxyTunnel(
     else req.end()
   }
 
-  let pendingStdout: Buffer = Buffer.alloc(0)
+  const pendingStdout = new LineBuffer()
   const dispatchStdoutLine = (lineWithNewline: Buffer) => {
     const hasMarker =
       lineWithNewline.includes(REQUEST_MARKER) ||
@@ -357,14 +427,7 @@ export function attachLocalStdioProxyTunnel(
 
   proc.stdout?.on('data', (chunk: Buffer | string) => {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-    pendingStdout = pendingStdout.length > 0 ? Buffer.concat([pendingStdout, buf]) : buf
-    let nl = pendingStdout.indexOf(0x0a)
-    while (nl !== -1) {
-      const line = pendingStdout.subarray(0, nl + 1)
-      pendingStdout = pendingStdout.subarray(nl + 1)
-      dispatchStdoutLine(line)
-      nl = pendingStdout.indexOf(0x0a)
-    }
+    pendingStdout.push(buf, dispatchStdoutLine)
   })
 
   const cancelAllInFlight = () => {
@@ -373,10 +436,8 @@ export function attachLocalStdioProxyTunnel(
   }
 
   proc.stdout?.on('end', () => {
-    if (pendingStdout.length > 0) {
-      dispatchStdoutLine(pendingStdout)
-      pendingStdout = Buffer.alloc(0)
-    }
+    const tail = pendingStdout.flush()
+    if (tail && tail.length > 0) dispatchStdoutLine(tail)
     cancelAllInFlight()
     userStdout.end()
   })
@@ -622,6 +683,9 @@ export async function startRemoteStdioProxyBridge(
   }
 
   if (options.setProviderEnv !== false) {
+    // Clear so any nested stream-json child `claude` spawned by tools/hooks
+    // does not start a second orphaned stdio bridge and deadlock.
+    delete process.env.CLAUDE_CODE_SSH_STDIO_PROXY
     if (process.env.CLAUDE_CODE_USE_OPENAI === '1') {
       process.env.CLAUDE_CODE_OPENAI_UNIX_SOCKET = socketPath
     } else if (process.env.CLAUDE_CODE_USE_GEMINI === '1') {

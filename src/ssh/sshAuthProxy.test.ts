@@ -681,4 +681,56 @@ describe('SSH auth proxy', () => {
       await rm(dir, { recursive: true, force: true })
     }
   })
+
+  it('merges anthropic-beta headers, strips content-encoding/content-length, and passes upstream url to getFetchOptions', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'claude-ssh-proxy-hardening-'))
+    const socketPath = join(dir, 'proxy.sock')
+    let seenHeaders: Headers | undefined
+    let seenProxyUrl: string | undefined
+    const proxy = await startSSHAuthProxy({
+      socketPath,
+      upstream: 'https://api.example.test',
+      getAuth: async () => ({
+        kind: 'oauth',
+        headers: {
+          authorization: 'Bearer oauth-secret',
+          'anthropic-beta': 'oauth-2025-04-20',
+        },
+      }),
+      getFetchOptions: opts => {
+        seenProxyUrl = opts?.url
+        return {}
+      },
+      fetch: async (_input, init) => {
+        seenHeaders = new Headers(init?.headers)
+        return new Response('{"ok":true}', {
+          status: 200,
+          headers: {
+            'content-type': 'application/json',
+            'content-encoding': 'gzip',
+            'content-length': '999999',
+          },
+        })
+      },
+    })
+
+    try {
+      const response = await requestUnixSocket(proxy.socketPath, {
+        'anthropic-beta': 'interleaved-thinking-2025-05-14, prompt-caching-2024-07-31',
+        'content-type': 'application/json',
+      })
+      assert.equal(response.statusCode, 200)
+      assert.equal(response.body, '{"ok":true}')
+      assert.equal(seenProxyUrl, 'https://api.example.test/v1/messages?beta=true')
+      assert.equal(
+        seenHeaders?.get('anthropic-beta'),
+        'interleaved-thinking-2025-05-14,prompt-caching-2024-07-31,oauth-2025-04-20',
+      )
+      assert.equal(response.headers['content-encoding'], undefined)
+      assert.equal(response.headers['content-length'], undefined)
+    } finally {
+      proxy.stop()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
 })

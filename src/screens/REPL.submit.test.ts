@@ -1103,7 +1103,7 @@ function harness({ active = true, gap = 'mods', input = 'submitted', mode = 'pro
     repinScroll: noop, feature: () => false,
     modsSession: { runtime: { activePublicTurnId: active ? 'turn-active' : undefined } }, awaitMods: () => mods.promise,
     awaitPendingHooks: () => hooks.promise, commands, getCurrentCommands: () => commands, queryGuard: guard, isLoading: active,
-    isExternalLoading: false, activeRemote: { isRemoteMode: remote, sendMessage: async (c: any) => { remoteMessages.push(c); return true } },
+    isExternalLoading: false, setIsExternalLoading: noop, activeRemote: { isRemoteMode: remote, sendMessage: async (c: any) => { remoteMessages.push(c); return true } },
     sshRemote: { isRemoteMode: false }, isRemoteExecutionSession: false,
     getFeatureValue_CACHED_MAY_BE_STALE: () => 'off', idleHintShownRef: { current: false },
     lastQueryCompletionTimeRef: { current: 0 }, skipIdleCheckRef: { current: false },
@@ -3002,6 +3002,8 @@ test('query refresh reloads raw REPL context with live overlays and instruction 
     onTurnComplete: undefined,
     haikuTitleSessionRef: { current: 'session' },
     getSessionId: () => 'session',
+    isRemoteExecutionSession: false,
+    activeRemote: { isRemoteMode: false, sendMessage: noop },
   })
 
   await onQueryImpl([], [], new AbortController(), true, [], 'fixture')

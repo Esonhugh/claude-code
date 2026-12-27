@@ -994,4 +994,97 @@ describe('SSHSessionManager', () => {
     assert.match(errors[0] ?? '', /Invalid stream-json output/)
     assert.equal(disconnected, 1)
   })
+
+  it('notifies onDisconnected with reason when history bootstrap fails instead of hanging', async () => {
+    const proc = createFakeProcess()
+    let written = ''
+    proc.stdin.on('data', chunk => {
+      written += String(chunk)
+    })
+    const errors: string[] = []
+    const disconnectReasons: Array<string | undefined> = []
+    const manager = new SSHSessionManager(
+      proc as never,
+      {
+        onMessage() {},
+        onPermissionRequest() {},
+        onBootstrap() {},
+        onError: error => errors.push(error.message),
+        onDisconnected: reason => disconnectReasons.push(reason),
+      },
+      'test-ssh-token',
+    )
+
+    manager.connect()
+    await nextTick()
+    const req = JSON.parse(written.trim())
+    proc.stdout.write(
+      `${JSON.stringify({
+        type: 'control_response',
+        response: {
+          subtype: 'error',
+          request_id: req.request_id,
+          error: 'corrupted transcript',
+        },
+      })}\n`,
+    )
+    await nextTick()
+
+    assert.equal(manager.isConnected(), false)
+    assert.deepEqual(errors, ['SSH history bootstrap failed: corrupted transcript'])
+    assert.deepEqual(disconnectReasons, ['SSH history bootstrap failed: corrupted transcript'])
+    assert.equal(proc.signalCode, 'SIGTERM')
+  })
+
+  it('sends end_session before SIGTERM on disconnect and serializes interrupt on permission abort', async () => {
+    const proc = createFakeProcess()
+    const written: Array<Record<string, unknown>> = []
+    proc.stdin.on('data', chunk => {
+      for (const line of String(chunk).trim().split('\n')) {
+        if (line) written.push(JSON.parse(line))
+      }
+    })
+    let permReqId: string | undefined
+    const manager = new SSHSessionManager(proc as never, {
+      onMessage() {},
+      onPermissionRequest(_req, requestId) {
+        permReqId = requestId
+      },
+    })
+
+    manager.connect()
+    proc.stdout.write(
+      `${JSON.stringify({
+        type: 'control_request',
+        request_id: 'perm-abort-1',
+        request: {
+          subtype: 'can_use_tool',
+          tool_name: 'Bash',
+          input: { command: 'rm -rf /tmp/x' },
+          tool_use_id: 'tu-1',
+        },
+      })}\n`,
+    )
+    await nextTick()
+    assert.equal(permReqId, 'perm-abort-1')
+
+    manager.respondToPermissionRequest('perm-abort-1', {
+      behavior: 'deny',
+      message: 'User aborted',
+      interrupt: true,
+    })
+    manager.disconnect()
+    await nextTick()
+
+    assert.deepEqual((written[0]?.response as Record<string, unknown>)?.response, {
+      behavior: 'deny',
+      message: 'User aborted',
+      interrupt: true,
+    })
+    assert.equal(
+      (written[1]?.request as Record<string, unknown>)?.subtype,
+      'end_session',
+    )
+    assert.equal(proc.signalCode, 'SIGTERM')
+  })
 })

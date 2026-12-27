@@ -20,9 +20,12 @@ import { safeParseJSON } from '../utils/json.js'
 import { jsonStringify } from '../utils/slowOperations.js'
 import { logForDebugging } from '../utils/debug.js'
 import { resetSettingsCache } from '../utils/settings/settingsCache.js'
+import {
+  consumeManagedSSHPermissionBootstrap,
+  getManagedSSHRemoteToken,
+} from './remoteFileSuggestions.js'
 
 const SSH_PERMISSION_OVERLAY_FILE = 'ssh-permissions.json'
-const SSH_PERMISSION_BOOTSTRAP_ENV = 'CLAUDE_CODE_SSH_PERMISSION_BOOTSTRAP'
 
 const BEHAVIORS = ['allow', 'deny', 'ask'] as const satisfies readonly PermissionBehavior[]
 
@@ -44,7 +47,7 @@ export function isManagedSSHRemoteRuntime(
   return (
     env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST === '1' &&
     env.CLAUDE_CODE_SSH_REMOTE === '1' &&
-    !!env.CLAUDE_CODE_SSH_REMOTE_TOKEN
+    !!getManagedSSHRemoteToken(env)
   )
 }
 
@@ -101,7 +104,7 @@ export function saveSSHPermissionOverlay(overlay: SSHPermissionOverlay): void {
 export function ensureSSHPermissionOverlay(settingsList: SettingsJson[]): SSHPermissionOverlay {
   const remoteEditable = extractEditablePermissionOverlay(settingsList)
   const localEditable = decodeSSHPermissionBootstrap(
-    process.env[SSH_PERMISSION_BOOTSTRAP_ENV],
+    consumeManagedSSHPermissionBootstrap(),
   )
   const existing = loadSSHPermissionOverlay()
   const merged = mergePermissionOverlays([existing, remoteEditable, localEditable])

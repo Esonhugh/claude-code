@@ -64,7 +64,9 @@ export function serveStdio<D>(
     try {
       const allowBody = frame.method !== 'GET' && frame.method !== 'HEAD'
       const body = allowBody && frame.body !== undefined ? Buffer.from(frame.body, 'base64') : undefined
-      const headers: HeaderList = [...frame.headers]
+      const headers: HeaderList = frame.headers.filter(
+        ([k, v]) => k.toLowerCase() !== 'content-length' || v.trim() !== '',
+      )
       if (body !== undefined && !headers.some(([k]) => k.toLowerCase() === 'content-length')) {
         headers.push(['content-length', String(body.byteLength)])
       }

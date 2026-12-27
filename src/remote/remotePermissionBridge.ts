@@ -94,6 +94,8 @@ export function createRemoteToolUseConfirm({
   setToolUseConfirmQueue,
   setIsLoading,
   onResolved,
+  interruptOnAbort,
+  resumeLoadingOnReject,
 }: {
   request: SDKControlPermissionRequest
   requestId: string
@@ -102,6 +104,8 @@ export function createRemoteToolUseConfirm({
   setToolUseConfirmQueue: Dispatch<SetStateAction<ToolUseConfirm[]>>
   setIsLoading: (loading: boolean) => void
   onResolved?: (toolUseId: string) => void
+  interruptOnAbort?: boolean
+  resumeLoadingOnReject?: boolean
 }): ToolUseConfirm {
   const tool =
     findToolByName(tools, request.tool_name) ?? createToolStub(request.tool_name)
@@ -140,7 +144,11 @@ export function createRemoteToolUseConfirm({
       // No-op for remote
     },
     onAbort() {
-      respond(requestId, { behavior: 'deny', message: 'User aborted' })
+      respond(requestId, {
+        behavior: 'deny',
+        message: 'User aborted',
+        ...(interruptOnAbort ? { interrupt: true } : {}),
+      })
       removeFromQueue()
     },
     onAllow(updatedInput, permissionUpdates) {
@@ -160,6 +168,9 @@ export function createRemoteToolUseConfirm({
         message: feedback ?? 'User denied permission',
       })
       removeFromQueue()
+      if (resumeLoadingOnReject) {
+        setIsLoading(true)
+      }
     },
     async recheckPermission() {
       // No-op for remote

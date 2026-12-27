@@ -103,14 +103,39 @@ export function fileUrl(
 
 export type Uploaded = { path: string; name: string; size: number }
 
+const MIME_EXT: Record<string, string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/gif': 'gif',
+  'image/webp': 'webp',
+  'image/svg+xml': 'svg',
+  'image/bmp': 'bmp',
+  'image/avif': 'avif',
+}
+
+export function uploadFilename(file: Pick<File, 'name' | 'type'>): string {
+  const trimmed = file.name.trim()
+  if (trimmed) return trimmed
+  const mime = file.type.split(';')[0]?.trim().toLowerCase() ?? ''
+  const ext = MIME_EXT[mime]
+  if (ext) return `image.${ext}`
+  if (mime.startsWith('image/')) {
+    const sub = mime.slice('image/'.length).replace(/[^a-z0-9]/g, '')
+    if (sub) return `image.${sub}`
+  }
+  return 'upload'
+}
+
 export async function uploadFile(sessionId: string, file: File): Promise<Uploaded> {
-  const res = await fetch(`${filesBase(sessionId)}?name=${encodeURIComponent(file.name)}`, {
+  const name = uploadFilename(file)
+  const res = await fetch(`${filesBase(sessionId)}?name=${encodeURIComponent(name)}`, {
     method: 'POST',
+    headers: file.type ? { 'Content-Type': file.type } : undefined,
     body: file,
   })
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string }
-    throw new Error(`${file.name}: ${body.error ?? res.statusText}`)
+    throw new Error(`${name}: ${body.error ?? res.statusText}`)
   }
   return (await res.json()) as Uploaded
 }

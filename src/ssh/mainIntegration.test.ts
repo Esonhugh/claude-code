@@ -831,12 +831,7 @@ test('keeps shell input verbatim and preserves partial output on interruption', 
 test('requires the managed SSH capability for direct shell control', () => {
   assert.match(
     printSource,
-    /process\.env\.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST === '1'/,
-  )
-  assert.match(printSource, /process\.env\.CLAUDE_CODE_SSH_REMOTE === '1'/)
-  assert.match(
-    printSource,
-    /message\.request\.ssh_remote_token === sshRemoteToken/,
+    /subtype === 'run_shell_command'[\s\S]{0,400}assertManagedSSHCapability\(/,
   )
 })
 
@@ -954,10 +949,25 @@ test('only trusts adjacent development SSH artifacts', () => {
   )
 })
 
-test('creates an abort controller before sending a remote prompt', () => {
+test('creates an abort controller and awaits SSH readiness before sending a remote prompt', () => {
   assert.match(
     replSource,
-    /const remoteAbortController = createAbortController\(\)\s+setAbortController\(remoteAbortController\)[\s\S]{0,80}await activeRemote\.sendMessage/,
+    /const remoteAbortController = createAbortController\(\)\s+setAbortController\(remoteAbortController\)[\s\S]*?await sshRemote\.waitForReady\(\s*remoteAbortController\.signal,?\s*\)[\s\S]*?await activeRemote\.sendMessage/,
+  )
+  assert.match(
+    replSource,
+    /if \(!sshRemote\.isRemoteMode && partialText\?\.trim\(\)\)/,
+  )
+})
+
+test('reports actual SSH auth transport in startup info message', () => {
+  const mainSource = readFileSync(
+    new URL('../main.tsx', import.meta.url),
+    'utf8',
+  )
+  assert.match(
+    mainSource,
+    /sshSession\.transport === 'stdio' \? 'stdio tunnel → local proxy' : 'unix socket -R → local proxy'/,
   )
 })
 
@@ -976,5 +986,19 @@ test('session plugin flags take their value and still find ssh', () => {
     assert.equal(parsed.pending.host, 'host.example')
     assert.deepEqual(parsed.pending.extraCliArgs, [flag, 'https://plugins.test/p.zip'])
     assert.deepEqual(parsed.remainingArgs, [])
+  }
+})
+
+test('rejects unsupported --init-only, --rewind-files, --from-pr, and bare --resume with claude ssh', () => {
+  for (const argv of [
+    ['ssh', 'host.example', '--init-only'],
+    ['--init-only', 'ssh', 'host.example'],
+    ['ssh', 'host.example', '--rewind-files', 'msg-1'],
+    ['ssh', 'host.example', '--from-pr', '123'],
+    ['ssh', 'host.example', '--resume'],
+    ['ssh', 'host.example', '-r'],
+  ]) {
+    const parsed = parseRootSSHArgv(argv)
+    assert.equal(parsed.type, 'error', `expected error for ${argv.join(' ')}`)
   }
 })
