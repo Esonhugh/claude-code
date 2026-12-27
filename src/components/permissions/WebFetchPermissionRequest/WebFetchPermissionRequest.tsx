@@ -1,6 +1,9 @@
 import React, { useMemo } from 'react'
 import { Box, Text, useTheme } from '../../../ink.js'
-import { WebFetchTool } from '../../../tools/WebFetchTool/WebFetchTool.js'
+import {
+  WebFetchTool,
+  webFetchToolInputToPermissionRuleContent,
+} from '../../../tools/WebFetchTool/WebFetchTool.js'
 import { shouldShowAlwaysAllowOptions } from '../../../utils/permissions/permissionsLoader.js'
 import {
   type OptionWithDescription,
@@ -11,20 +14,6 @@ import { PermissionDialog } from '../PermissionDialog.js'
 import type { PermissionRequestProps } from '../PermissionRequest.js'
 import { PermissionRuleExplanation } from '../PermissionRuleExplanation.js'
 import { logUnaryPermissionEvent } from '../utils.js'
-
-function inputToPermissionRuleContent(input: { [k: string]: unknown }): string {
-  try {
-    const parsedInput = WebFetchTool.inputSchema.safeParse(input)
-    if (!parsedInput.success) {
-      return `input:${input.toString()}`
-    }
-    const { url } = parsedInput.data
-    const hostname = new URL(url).hostname
-    return `domain:${hostname}`
-  } catch {
-    return `input:${input.toString()}`
-  }
-}
 
 export function WebFetchPermissionRequest({
   toolUseConfirm,
@@ -89,7 +78,9 @@ export function WebFetchPermissionRequest({
         break
       case 'yes-dont-ask-again-domain': {
         logUnaryPermissionEvent('tool_use_single', toolUseConfirm, 'accept')
-        const ruleContent = inputToPermissionRuleContent(toolUseConfirm.input)
+        const ruleContent = webFetchToolInputToPermissionRuleContent(
+          toolUseConfirm.input,
+        )
         const ruleValue = {
           toolName: toolUseConfirm.tool.name,
           ruleContent,

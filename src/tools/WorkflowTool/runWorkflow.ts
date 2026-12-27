@@ -185,7 +185,7 @@ function agentProgressMetrics(progress: unknown): AgentProgressMetrics | undefin
   }
 }
 
-function findAgentTool(tools: readonly Tool[]): Tool | undefined {
+export function findAgentTool(tools: readonly Tool[]): Tool | undefined {
   return tools.find(
     tool => AGENT_TOOL_NAMES.has(tool.name) || tool.aliases?.some(alias => AGENT_TOOL_NAMES.has(alias)),
   )
@@ -330,7 +330,7 @@ function mapModel(model: string | undefined): 'sonnet' | 'opus' | 'haiku' | unde
   return undefined
 }
 
-function workflowAbortStatus(reason: unknown): 'paused' | 'killed' | undefined {
+export function workflowAbortStatus(reason: unknown): 'paused' | 'killed' | undefined {
   if (reason === 'workflow-paused') return 'paused'
   if (reason === 'workflow-killed') return 'killed'
   return undefined
@@ -349,9 +349,14 @@ function workflowTeamName(context: ToolUseContext): string | undefined {
   return state.teamContext?.teamName
 }
 
-function workflowCwd(context: ToolUseContext): string {
-  if ('getCwd' in context && typeof context.getCwd === 'function') {
-    return context.getCwd()
+export function workflowCwd(context: unknown): string {
+  if (
+    context &&
+    typeof context === 'object' &&
+    'getCwd' in context &&
+    typeof (context as { getCwd?: unknown }).getCwd === 'function'
+  ) {
+    return (context as { getCwd: () => string }).getCwd()
   }
   return getCwd()
 }
@@ -403,27 +408,28 @@ function formatRunArgs(runArgs: WorkflowArgs | undefined): string {
   return JSON.stringify(runArgs, null, 2)
 }
 
-async function writeWorkflowResult(taskId: string, resultText: string): Promise<string> {
+export async function writeWorkflowResult(taskId: string, resultText: string): Promise<string> {
   const outputFile = getTaskOutputPath(taskId)
   await mkdir(dirname(outputFile), { recursive: true })
   await writeFile(outputFile, resultText)
   return outputFile
 }
 
-function escapeXmlText(value: unknown): string {
+export function escapeXmlText(value: unknown): string {
   return String(value)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
 }
 
-async function enqueueWorkflowNotification({
+export async function enqueueWorkflowNotification({
   taskId,
   toolUseId,
   summary,
   outputFile,
   resultText,
   status,
+  failures = [],
   usage,
   setAppState,
 }: {
@@ -433,6 +439,7 @@ async function enqueueWorkflowNotification({
   outputFile: string
   resultText: string
   status: 'completed' | 'failed' | 'killed'
+  failures?: string[]
   usage: { total_tokens: number; tool_uses: number; duration_ms: number }
   setAppState: ToolUseContext['setAppState']
 }): Promise<void> {
@@ -455,7 +462,7 @@ async function enqueueWorkflowNotification({
 <${OUTPUT_FILE_TAG}>${escapeXmlText(outputFile)}</${OUTPUT_FILE_TAG}>
 <${STATUS_TAG}>${status}</${STATUS_TAG}>
 <${SUMMARY_TAG}>${escapeXmlText(summary)}</${SUMMARY_TAG}>
-<result>${truncatedResult}</result>
+<result>${truncatedResult}</result>${failures.length > 0 ? `\n<failures>${escapeXmlText(failures.join('\n'))}</failures>` : ''}
 <usage><subagent_tokens>${usage.total_tokens}</subagent_tokens><tool_uses>${usage.tool_uses}</tool_uses><duration_ms>${usage.duration_ms}</duration_ms></usage>
 </${TASK_NOTIFICATION_TAG}>`
   // Like official 2.1.329, SDK hosts get task_notification as the run ends,
@@ -517,7 +524,7 @@ function latestWorkflowTaskUsage(
   }
 }
 
-function extractAgentOutput(output: AgentToolOutput): string {
+export function extractAgentOutput(output: AgentToolOutput): string {
   const text = output.content
     ?.map(block => (block.type === 'text' ? block.text ?? '' : ''))
     .filter(Boolean)

@@ -27,7 +27,7 @@ export function instructionFilesFromMemory(
 ): InstructionFile[] {
   return files.map(file => ({
     path: file.path,
-    kind: file.type === 'AutoMem' || file.type === 'TeamMem'
+    kind: file.type === 'AutoMem'
       ? 'memory'
       : file.type.toLowerCase() as InstructionFile['kind'],
     content: file.content,

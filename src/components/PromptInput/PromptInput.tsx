@@ -37,11 +37,6 @@ import {
   popAllEditable,
 } from 'src/utils/messageQueueManager.js'
 import stripAnsi from 'strip-ansi'
-import { companionReservedColumns } from '../../buddy/CompanionSprite.js'
-import {
-  findBuddyTriggerPositions,
-  useBuddyNotification,
-} from '../../buddy/useBuddyNotification.js'
 import { FastModePicker } from '../../commands/fast/fast.js'
 import { isUltrareviewEnabled } from '../../commands/review/ultrareviewEnabled.js'
 import { getNativeCSIuTerminalDisplayName } from '../../commands/terminalSetup/terminalSetup.js'
@@ -346,7 +341,6 @@ type Props = {
   isLocalJSXCommandActive?: boolean
   insertTextRef?: React.MutableRefObject<PromptInputHandle | null>
   typeaheadActiveRef?: React.MutableRefObject<boolean>
-  voiceInterimRange?: { start: number; end: number } | null
 }
 
 // Bottom slot has maxHeight="50%"; reserve lines for footer, border, status.
@@ -404,7 +398,6 @@ function PromptInput({
   isLocalJSXCommandActive = false,
   insertTextRef,
   typeaheadActiveRef,
-  voiceInterimRange,
 }: Props): React.ReactNode {
   const promptAnchor = usePromptOverlayAnchor()
   const dockColumns = React.useContext(PromptDockColumnsContext)
@@ -538,10 +531,6 @@ function PromptInput({
   const viewSelectionMode = useAppState(s => s.viewSelectionMode)
   const coordinatorTaskTargetId = useAppState(s => s.coordinatorTaskTargetId)
   const idleTeammatesExpanded = useAppState(s => s.idleTeammatesExpanded ?? false)
-  const { companion: _companion, companionMuted } = feature('BUDDY')
-    ? getGlobalConfig()
-    : { companion: undefined, companionMuted: undefined }
-  const companionFooterVisible = !!_companion && !companionMuted
   // Brief mode: BriefSpinner/BriefIdleStatus own the 2-row footprint above
   // the input. Dropping marginTop here lets the spinner sit flush against
   // the input bar. viewingAgentTaskId mirrors the gate on both (Spinner.tsx,
@@ -831,7 +820,6 @@ function PromptInput({
         bagelFooterVisible && 'bagel',
         teamsFooterVisible && 'teams',
         bridgeFooterVisible && 'bridge',
-        companionFooterVisible && 'companion',
       ].filter(Boolean) as FooterItem[],
     [
       tasksFooterVisible,
@@ -839,7 +827,6 @@ function PromptInput({
       bagelFooterVisible,
       teamsFooterVisible,
       bridgeFooterVisible,
-      companionFooterVisible,
     ],
   )
 
@@ -951,11 +938,6 @@ function PromptInput({
 
   const btwTriggers = useMemo(
     () => findBtwTriggerPositions(displayedValue),
-    [displayedValue],
-  )
-
-  const buddyTriggers = useMemo(
-    () => findBuddyTriggerPositions(displayedValue),
     [displayedValue],
   )
 
@@ -1149,17 +1131,6 @@ function PromptInput({
       })
     }
 
-    // Dim interim voice dictation text
-    if (voiceInterimRange) {
-      highlights.push({
-        start: voiceInterimRange.start,
-        end: voiceInterimRange.end,
-        color: undefined,
-        dimColor: true,
-        priority: 1,
-      })
-    }
-
     // Rainbow highlighting for ultrathink keyword (per-character cycling colors)
     if (isUltrathinkEnabled()) {
       for (const trigger of thinkTriggers) {
@@ -1216,19 +1187,6 @@ function PromptInput({
       }
     }
 
-    // Rainbow for /buddy
-    for (const trigger of buddyTriggers) {
-      for (let i = trigger.start; i < trigger.end; i++) {
-        highlights.push({
-          start: i,
-          end: i + 1,
-          color: getRainbowColor(i - trigger.start),
-          shimmerColor: getRainbowColor(i - trigger.start, true),
-          priority: 10,
-        })
-      }
-    }
-
     for (const misspelled of spellcheckHighlights) {
       if (!highlights.some(h => misspelled.start < h.end && misspelled.end > h.start)) {
         highlights.push(misspelled)
@@ -1261,12 +1219,10 @@ function PromptInput({
     tokenBudgetTriggers,
     slackChannelTriggers,
     displayedValue,
-    voiceInterimRange,
     thinkTriggers,
     ultraplanTriggers,
     ultrareviewTriggers,
     ultracodeTriggers,
-    buddyTriggers,
     spellcheckHighlights,
   ])
 
@@ -2603,12 +2559,6 @@ function PromptInput({
       },
       'footer:openSelected': () => {
         switch (footerItemSelected) {
-          case 'companion':
-            if (feature('BUDDY')) {
-              selectFooterItem(null)
-              void onSubmit('/buddy')
-            }
-            break
           case 'tasks':
             if (selectedCoordinatorTask?.type === 'idle_summary') {
               // Official 2.1.311: Enter expands the folded idle teammates in
@@ -2909,15 +2859,8 @@ function PromptInput({
     addNotification(effortNotification(effortNotificationText))
   }, [effortNotificationText, addNotification, removeNotification])
 
-  useBuddyNotification()
-
-  const companionSpeaking = feature('BUDDY')
-    ? // biome-ignore lint/correctness/useHookAtTopLevel: feature() is a compile-time constant
-      useAppState(s => s.companionReaction !== undefined)
-    : false
   const { columns, rows } = useTerminalSize()
-  const textInputColumns =
-    columns - 3 - companionReservedColumns(columns, companionSpeaking)
+  const textInputColumns = columns - 3
 
   // POC: click-to-position-cursor. Mouse tracking is only enabled inside
   // <AlternateScreen>, so this is dormant in the normal main-screen REPL.

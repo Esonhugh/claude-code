@@ -1,6 +1,5 @@
 // biome-ignore-all assist/source/organizeImports: ANT-ONLY import markers must not be reordered
 import { Box, Text, type TextProps } from '../../ink.js'
-import { feature } from 'bun:bundle'
 import * as React from 'react'
 import { useState } from 'react'
 import {
@@ -13,11 +12,6 @@ import { basename } from 'path'
 import { MessageResponse } from '../MessageResponse.js'
 import { FilePathLink } from '../FilePathLink.js'
 import { openPath } from '../../utils/browser.js'
-/* eslint-disable @typescript-eslint/no-require-imports */
-const teamMemSaved = feature('TEAMMEM')
-  ? (require('./teamMemSaved.js') as typeof import('./teamMemSaved.js'))
-  : null
-/* eslint-enable @typescript-eslint/no-require-imports */
 import { getTurnCompletionVerb } from '../../constants/turnCompletionVerbs.js'
 import { ModsRender } from '../ModsRender.js'
 import { useTerminalSize } from '../../hooks/useTerminalSize.js'
@@ -476,16 +470,11 @@ function MemorySavedMessage({
 }): React.ReactNode {
   const bg = useSelectedMessageBg()
   const { writtenPaths } = message
-  const team = feature('TEAMMEM')
-    ? teamMemSaved!.teamMemSavedPart(message)
-    : null
-  const privateCount = writtenPaths.length - (team?.count ?? 0)
-  const parts = [
+  const privateCount = writtenPaths.length
+  const parts =
     privateCount > 0
-      ? `${privateCount} ${privateCount === 1 ? 'memory' : 'memories'}`
-      : null,
-    team?.segment,
-  ].filter(Boolean)
+      ? [`${privateCount} ${privateCount === 1 ? 'memory' : 'memories'}`]
+      : []
   return (
     <Box
       flexDirection="column"
