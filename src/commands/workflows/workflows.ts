@@ -32,7 +32,7 @@ import {
   type WorkflowRunSession,
 } from '../../tools/WorkflowTool/workflowRunSessions.js'
 import { getSessionId } from '../../bootstrap/state.js'
-import { getCwd } from '../../utils/cwd.js'
+import { workflowCwd as resolveCwd } from '../../tools/WorkflowTool/runWorkflow.js'
 import { logForDebugging } from '../../utils/debug.js'
 import { persistedWorkflowTask } from './workflowsPageModel.js'
 
@@ -40,18 +40,6 @@ type WorkflowCommandContext = {
   getCwd?: () => string
   getAppState?: () => { tasks?: Record<string, unknown> }
   setAppState?: (updater: (prev: never) => never) => void
-}
-
-function resolveCwd(context: WorkflowCommandContext | unknown): string {
-  if (
-    context &&
-    typeof context === 'object' &&
-    'getCwd' in context &&
-    typeof context.getCwd === 'function'
-  ) {
-    return context.getCwd()
-  }
-  return getCwd()
 }
 
 function formatWorkflowList(discovery: WorkflowDiscoveryResult): string {

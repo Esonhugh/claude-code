@@ -263,14 +263,7 @@ async function initializeAgentMcpServers(
         )
         continue
       }
-      let isReservedName = isClaudeInChromeMCPServer(serverName)
-      if (!isReservedName && feature('CHICAGO_MCP')) {
-        const { isComputerUseMCPServer } = await import(
-          'src/utils/computerUse/common.js'
-        )
-        isReservedName = isComputerUseMCPServer(serverName)
-      }
-      if (isReservedName) {
+      if (isClaudeInChromeMCPServer(serverName)) {
         logForDebugging(
           `[Agent: ${agentDefinition.agentType}] Skipping reserved MCP server name '${serverName}' in frontmatter`,
           { level: 'warn' },

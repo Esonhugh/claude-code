@@ -322,19 +322,6 @@ import { isClaudeInChromeMCPServer } from '../../utils/claudeInChrome/common.js'
 const claudeInChromeToolRendering =
   (): typeof import('../../utils/claudeInChrome/toolRendering.js') =>
     require('../../utils/claudeInChrome/toolRendering.js')
-// Lazy: wrapper.tsx → hostAdapter.ts → executor.ts pulls both native modules
-// (@ant/computer-use-input + @ant/computer-use-swift). Runtime-gated by
-// GrowthBook tengu_malort_pedway (see gates.ts).
-const computerUseWrapper = feature('CHICAGO_MCP')
-  ? (): typeof import('../../utils/computerUse/wrapper.js') =>
-      require('../../utils/computerUse/wrapper.js')
-  : undefined
-const isComputerUseMCPServer = feature('CHICAGO_MCP')
-  ? (
-      require('../../utils/computerUse/common.js') as typeof import('../../utils/computerUse/common.js')
-    ).isComputerUseMCPServer
-  : undefined
-
 import { mkdir, readFile, unlink, writeFile } from 'fs/promises'
 import { dirname, join } from 'path'
 import { getClaudeConfigHomeDir } from '../../utils/envUtils.js'
@@ -1742,27 +1729,6 @@ export const connectToServer = memoize(
         await inProcessServer.connect(serverTransport)
         transport = clientTransport
         logMCPDebug(name, `In-process Chrome MCP server started`)
-      } else if (
-        feature('CHICAGO_MCP') &&
-        // @ts-ignore - recovered code
-        (serverRef.type === 'stdio' || !serverRef.type) &&
-        isComputerUseMCPServer!(name)
-      ) {
-        // Run the Computer Use MCP server in-process — same rationale as
-        // Chrome above. The package's CallTool handler is a stub; real
-        // dispatch goes through wrapper.tsx's .call() override.
-        const { createComputerUseMcpServerForCli } = await import(
-          '../../utils/computerUse/mcpServer.js'
-        )
-        const { createLinkedTransportPair } = await import(
-          './InProcessTransport.js'
-        )
-        // @ts-ignore - recovered code
-        inProcessServer = await createComputerUseMcpServerForCli()
-        const [clientTransport, serverTransport] = createLinkedTransportPair()
-        await inProcessServer.connect(serverTransport)
-        transport = clientTransport
-        logMCPDebug(name, `In-process Computer Use MCP server started`)
       // @ts-ignore - recovered code
       } else if (serverRef.type === 'stdio' || !serverRef.type) {
         const finalCommand =
@@ -2790,12 +2756,6 @@ export function clearFetchToolsCache(name: string): void {
   )
 }
 
-function getFetchResourcesCacheKey(client: MCPServerConnection): string {
-  return client.type === 'connected' && isHostOwnedCodexAppsConfig(client.config)
-    ? `${client.name}${CODEX_APPS_FETCH_CACHE_SUFFIX}`
-    : client.name
-}
-
 export function clearFetchResourcesCache(name: string): void {
   fetchResourcesForClient.cache.delete(name)
   fetchResourcesForClient.cache.delete(
@@ -3303,11 +3263,6 @@ export const fetchToolsForClient = memoizeWithLRU(
                     tool.name,
                   )
                 : {}),
-              ...(feature('CHICAGO_MCP') &&
-              (client.config.type === 'stdio' || !client.config.type) &&
-              isComputerUseMCPServer!(client.name)
-                ? computerUseWrapper!().getComputerUseMCPToolOverrides(tool.name)
-                : {}),
             },
           ]
         })
@@ -3351,7 +3306,7 @@ export const fetchResourcesForClient = memoizeWithLRU(
       return []
     }
   },
-  getFetchResourcesCacheKey,
+  getFetchToolsCacheKey,
   MCP_FETCH_CACHE_SIZE,
 )
 

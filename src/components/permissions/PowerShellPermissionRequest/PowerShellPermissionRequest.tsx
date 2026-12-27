@@ -2,26 +2,27 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Box, Text, useTheme } from '../../../ink.js'
 import { useKeybinding } from '../../../keybindings/useKeybinding.js'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../../../services/analytics/growthbook.js'
-import {
-  type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-  logEvent,
-} from '../../../services/analytics/index.js'
-import { sanitizeToolNameForAnalytics } from '../../../services/analytics/metadata.js'
+import { logEvent } from '../../../services/analytics/index.js'
 import { getDestructiveCommandWarning } from '../../../tools/PowerShellTool/destructiveCommandWarning.js'
 import { PowerShellTool } from '../../../tools/PowerShellTool/PowerShellTool.js'
 import { isAllowlistedCommand } from '../../../tools/PowerShellTool/readOnlyValidation.js'
-import type { PermissionUpdate } from '../../../utils/permissions/PermissionUpdateSchema.js'
 import { getCompoundCommandPrefixesStatic } from '../../../utils/powershell/staticPrefix.js'
-import { Select } from '../../CustomSelect/select.js'
 import { type UnaryEvent, usePermissionRequestLogging } from '../hooks.js'
-import { PermissionDecisionDebugInfo } from '../PermissionDecisionDebugInfo.js'
 import { PermissionDialog } from '../PermissionDialog.js'
 import type { PermissionRequestProps } from '../PermissionRequest.js'
-import { PermissionRuleExplanation } from '../PermissionRuleExplanation.js'
-import { shellSuggestionUpdates } from '../shellPermissionHelpers.js'
+import {
+  handleCommonShellPermissionSelect,
+  ShellPermissionBody,
+} from '../shellPermissionHelpers.js'
 import { useShellPermissionFeedback } from '../useShellPermissionFeedback.js'
-import { logUnaryPermissionEvent } from '../utils.js'
 import { powershellToolUseOptions } from './powershellToolUseOptions.js'
+
+const OPTION_INDEX: Record<string, number> = {
+  yes: 1,
+  'yes-apply-suggestions': 2,
+  'yes-prefix-edited': 2,
+  no: 3,
+}
 
 export function PowerShellPermissionRequest(
   props: PermissionRequestProps,
@@ -62,24 +63,12 @@ export function PowerShellPermissionRequest(
   const [showPermissionDebug, setShowPermissionDebug] = useState(false)
 
   // Editable prefix — compute static prefix locally (no LLM call).
-  // Initialize synchronously to the raw command for single-line commands so
-  // the editable input renders immediately, then refine to the extracted prefix
-  // once the AST parser resolves. Multiline commands (`# comment\n...`,
-  // foreach loops) get undefined → powershellToolUseOptions:64 hides the
-  // "don't ask again" option — those literals are one-time-use (settings
-  // corpus shows 14 multiline rules, zero match twice). For compound commands,
-  // computes a prefix per subcommand, excluding subcommands that are already
-  // auto-allowed (read-only).
   const [editablePrefix, setEditablePrefix] = useState<string | undefined>(
     command.includes('\n') ? undefined : command,
   )
   const hasUserEditedPrefix = useRef(false)
   useEffect(() => {
     let cancelled = false
-    // Filter receives ParsedCommandElement — isAllowlistedCommand works from
-    // element.name/nameType/args directly. isReadOnlyCommand(text) would need
-    // to reparse (pwsh.exe spawn per subcommand) and returns false without the
-    // full parsed AST, making the filter a no-op.
     getCompoundCommandPrefixesStatic(command, element =>
       isAllowlistedCommand(element, element.text),
     )
@@ -131,7 +120,6 @@ export function PowerShellPermissionRequest(
     ],
   )
 
-  // Toggle permission debug info with keybinding
   const handleToggleDebug = useCallback(() => {
     setShowPermissionDebug(prev => !prev)
   }, [])
@@ -140,96 +128,21 @@ export function PowerShellPermissionRequest(
   })
 
   function onSelect(value: string) {
-    // Map options to numeric values for analytics (strings not allowed in logEvent)
-    const optionIndex: Record<string, number> = {
-      yes: 1,
-      'yes-apply-suggestions': 2,
-      'yes-prefix-edited': 2,
-      no: 3,
-    }
     logEvent('tengu_permission_request_option_selected', {
-      option_index: optionIndex[value],
+      option_index: OPTION_INDEX[value],
     })
-
-    const toolNameForAnalytics = sanitizeToolNameForAnalytics(
-      toolUseConfirm.tool.name,
-    ) as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS
-
-    if (value === 'yes-prefix-edited') {
-      const trimmedPrefix = (editablePrefix ?? '').trim()
-      logUnaryPermissionEvent('tool_use_single', toolUseConfirm, 'accept')
-      if (!trimmedPrefix) {
-        toolUseConfirm.onAllow(toolUseConfirm.input, [])
-      } else {
-        const prefixUpdates: PermissionUpdate[] = [
-          {
-            type: 'addRules',
-            rules: [
-              {
-                toolName: PowerShellTool.name,
-                ruleContent: trimmedPrefix,
-              },
-            ],
-            behavior: 'allow',
-            destination: 'localSettings',
-          },
-        ]
-        toolUseConfirm.onAllow(toolUseConfirm.input, prefixUpdates)
-      }
-      onDone()
-      return
-    }
-
-    switch (value) {
-      case 'yes': {
-        const trimmedFeedback = acceptFeedback.trim()
-        logUnaryPermissionEvent('tool_use_single', toolUseConfirm, 'accept')
-        // Log accept submission with feedback context
-        logEvent('tengu_accept_submitted', {
-          toolName: toolNameForAnalytics,
-          isMcp: toolUseConfirm.tool.isMcp ?? false,
-          has_instructions: !!trimmedFeedback,
-          instructions_length: trimmedFeedback.length,
-          entered_feedback_mode: yesFeedbackModeEntered,
-        })
-        toolUseConfirm.onAllow(
-          toolUseConfirm.input,
-          [],
-          trimmedFeedback || undefined,
-        )
-        onDone()
-        break
-      }
-      case 'yes-apply-suggestions': {
-        logUnaryPermissionEvent('tool_use_single', toolUseConfirm, 'accept')
-        // Extract suggestions if present (works for both 'ask' and 'passthrough' behaviors)
-        const permissionUpdates =
-          'suggestions' in toolUseConfirm.permissionResult
-            ? shellSuggestionUpdates(
-                toolUseConfirm.permissionResult.suggestions || [],
-              )
-            : []
-        toolUseConfirm.onAllow(toolUseConfirm.input, permissionUpdates)
-        onDone()
-        break
-      }
-      case 'no': {
-        const trimmedFeedback = rejectFeedback.trim()
-
-        // Log reject submission with feedback context
-        logEvent('tengu_reject_submitted', {
-          toolName: toolNameForAnalytics,
-          isMcp: toolUseConfirm.tool.isMcp ?? false,
-          has_instructions: !!trimmedFeedback,
-          instructions_length: trimmedFeedback.length,
-          entered_feedback_mode: noFeedbackModeEntered,
-        })
-
-        // Process rejection (with or without feedback)
-        handleReject(trimmedFeedback || undefined)
-        break
-      }
-    }
+    handleCommonShellPermissionSelect({
+      value,
+      toolName: PowerShellTool.name,
+      toolUseConfirm,
+      editablePrefix,
+      acceptFeedback,
+      rejectFeedback,
+      yesFeedbackModeEntered,
+      noFeedbackModeEntered,
+      handleReject,
+      onDone,
+    })
   }
 
   return (
@@ -243,53 +156,21 @@ export function PowerShellPermissionRequest(
         </Text>
         <Text dimColor>{toolUseConfirm.description}</Text>
       </Box>
-      {showPermissionDebug ? (
-        <>
-          <PermissionDecisionDebugInfo
-            permissionResult={toolUseConfirm.permissionResult}
-            toolName="PowerShell"
-          />
-          {toolUseContext.options.debug && (
-            <Box justifyContent="flex-end" marginTop={1}>
-              <Text dimColor>Ctrl-D to hide debug info</Text>
-            </Box>
-          )}
-        </>
-      ) : (
-        <>
-          <Box flexDirection="column">
-            <PermissionRuleExplanation
-              permissionResult={toolUseConfirm.permissionResult}
-              toolType="command"
-            />
-            {destructiveWarning && (
-              <Box marginBottom={1}>
-                <Text color="warning">{destructiveWarning}</Text>
-              </Box>
-            )}
-            <Text>Do you want to proceed?</Text>
-            <Select
-              options={options}
-              inlineDescriptions
-              onChange={onSelect}
-              onCancel={() => handleReject()}
-              onFocus={handleFocus}
-              onInputModeToggle={handleInputModeToggle}
-            />
-          </Box>
-          <Box justifyContent="space-between" marginTop={1}>
-            <Text dimColor>
-              Esc to cancel
-              {((focusedOption === 'yes' && !yesInputMode) ||
-                (focusedOption === 'no' && !noInputMode)) &&
-                ' · Tab to amend'}
-            </Text>
-            {toolUseContext.options.debug && (
-              <Text dimColor>Ctrl+d to show debug info</Text>
-            )}
-          </Box>
-        </>
-      )}
+      <ShellPermissionBody
+        showPermissionDebug={showPermissionDebug}
+        toolName="PowerShell"
+        toolUseConfirm={toolUseConfirm}
+        debugEnabled={toolUseContext.options.debug}
+        destructiveWarning={destructiveWarning}
+        options={options}
+        focusedOption={focusedOption}
+        yesInputMode={yesInputMode}
+        noInputMode={noInputMode}
+        onSelect={onSelect}
+        onCancel={() => handleReject()}
+        onFocus={handleFocus}
+        onInputModeToggle={handleInputModeToggle}
+      />
     </PermissionDialog>
   )
 }

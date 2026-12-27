@@ -13,7 +13,6 @@ import type { ToolUseContext } from '../../Tool.js'
 import type { InProcessTeammateTaskState } from '../../tasks/InProcessTeammateTask/types.js'
 import { formatAgentId } from '../../utils/agentId.js'
 import { quote } from '../../utils/bash/shellQuote.js'
-import { isInBundledMode } from '../../utils/bundledMode.js'
 import { getCwd } from '../../utils/cwd.js'
 import { logForDebugging } from '../../utils/debug.js'
 import { errorMessage } from '../../utils/errors.js'
@@ -35,7 +34,6 @@ import { isPaneBackend } from '../../utils/swarm/backends/types.js'
 import {
   SWARM_SESSION_NAME,
   TEAM_LEAD_NAME,
-  TEAMMATE_COMMAND_ENV_VAR,
   TMUX_COMMAND,
 } from '../../utils/swarm/constants.js'
 import { It2SetupPrompt } from '../../utils/swarm/It2SetupPrompt.js'
@@ -47,6 +45,7 @@ import {
 import {
   buildInheritedCliFlags,
   buildInheritedEnvVars,
+  getTeammateCommand,
 } from '../../utils/swarm/spawnUtils.js'
 import {
   appendOrUpdateTeamMemberAsync,
@@ -159,18 +158,6 @@ async function ensureSession(sessionName: string): Promise<void> {
   }
 }
 
-/**
- * Gets the command to spawn a teammate.
- * For native builds (compiled binaries), use process.execPath.
- * For non-native (node/bun running a script), use process.argv[1].
- */
-function getTeammateCommand(): string {
-  if (process.env[TEAMMATE_COMMAND_ENV_VAR]) {
-    return process.env[TEAMMATE_COMMAND_ENV_VAR]
-  }
-  return isInBundledMode() ? process.execPath : process.argv[1]!
-}
-
 
 /**
  * Generates a unique teammate name by checking existing team members.
@@ -237,32 +224,27 @@ function releaseTeammateName(teamName: string, name: string): void {
 // Spawn Handlers
 // ============================================================================
 
-/**
- * Handle spawn operation using split-pane view (default).
- * When inside tmux: Creates teammates in a shared window with leader on left, teammates on right.
- * When outside tmux: Creates a claude-swarm session with all teammates in a tiled layout.
- */
-async function handleSpawnSplitPane(
+type PreparedSpawnIdentity = {
+  appState: AppState
+  teamName: string
+  effectivePermissionMode: PermissionMode
+  sanitizedName: string
+  teammateId: string
+  model: string
+}
+
+async function prepareSpawnIdentity(
   input: SpawnInput,
   context: ToolUseContext,
-): Promise<SpawnResult> {
-  const { setAppState, getAppState } = context
-  const {
-    name,
-    prompt,
-    agent_type,
-    cwd,
-    plan_mode_required,
-    permissionMode,
-    permissions,
-  } = input
+): Promise<PreparedSpawnIdentity> {
+  const { name, prompt, plan_mode_required, permissionMode } = input
 
   if (!name || !prompt) {
     throw new Error('name and prompt are required for spawn operation')
   }
 
   // Get team name from input or inherit from leader's team context
-  const appState = getAppState()
+  const appState = context.getAppState()
   const teamName = input.team_name || appState.teamContext?.teamName
   const effectivePermissionMode = plan_mode_required
     ? 'plan'
@@ -280,81 +262,51 @@ async function handleSpawnSplitPane(
     )
   }
 
-  const model = input.model
-
   const uniqueName = await generateUniqueTeammateName(name, teamName)
-
   // Sanitize the name to prevent @ in agent IDs (would break agentName@teamName format)
   const sanitizedName = sanitizeAgentName(uniqueName)
-
   // Generate deterministic agent ID from name and team
   const teammateId = formatAgentId(sanitizedName, teamName)
-  const workingDir = cwd || getCwd()
 
-  // Detect the appropriate backend and check if setup is needed
-  let detectionResult = await detectAndGetBackend()
-
-  // If in iTerm2 but it2 isn't set up, prompt the user
-  if (detectionResult.needsIt2Setup && context.setToolJSX) {
-    const tmuxAvailable = await isTmuxAvailable()
-
-    // Show the setup prompt and wait for user decision
-    const setupResult = await new Promise<
-      'installed' | 'use-tmux' | 'cancelled'
-    >(resolve => {
-      context.setToolJSX!({
-        jsx: React.createElement(It2SetupPrompt, {
-          onDone: resolve,
-          tmuxAvailable,
-        }),
-        shouldHidePromptInput: true,
-      })
-    })
-
-    // Clear the JSX
-    context.setToolJSX(null)
-
-    if (setupResult === 'cancelled') {
-      throw new Error('Teammate spawn cancelled - iTerm2 setup required')
-    }
-
-    // If they installed it2 or chose tmux, clear cached detection and re-fetch
-    // so the local detectionResult matches the backend that will actually
-    // spawn the pane.
-    // - 'installed': re-detect to pick up the ITermBackend (it2 is now available)
-    // - 'use-tmux': re-detect so needsIt2Setup is false (preferTmux is now saved)
-    //   and subsequent spawns skip this prompt
-    if (setupResult === 'installed' || setupResult === 'use-tmux') {
-      resetBackendDetection()
-      detectionResult = await detectAndGetBackend()
-    }
-  }
-
-  // Check if we're inside tmux to determine session naming
-  const insideTmux = await isInsideTmux()
-
-  // Assign a unique color to this teammate
-  const teammateColor = assignTeammateColor(teammateId)
-
-  // Create a pane in the swarm view
-  // - Inside tmux: splits current window (leader on left, teammates on right)
-  // - In iTerm2 with it2: uses native iTerm2 split panes
-  // - Outside both: creates claude-swarm session with tiled teammates
-  const { paneId, isFirstTeammate } = await createTeammatePaneInSwarmView(
+  return {
+    appState,
+    teamName,
+    effectivePermissionMode,
     sanitizedName,
-    teammateColor,
-  )
-
-  // Enable pane border status on first teammate when inside tmux
-  // (outside tmux, this is handled in createTeammatePaneInSwarmView)
-  if (isFirstTeammate && insideTmux) {
-    await enablePaneBorderStatus()
+    teammateId,
+    model: input.model,
   }
+}
 
-  // Build the command to spawn Claude Code with teammate identity
+function buildOutOfProcessSpawnCommand({
+  workingDir,
+  teammateId,
+  sanitizedName,
+  teamName,
+  teammateColor,
+  planModeRequired,
+  agentType,
+  effectivePermissionMode,
+  permissions,
+  model,
+  effort,
+  toolPermissionContext,
+}: {
+  workingDir: string
+  teammateId: string
+  sanitizedName: string
+  teamName: string
+  teammateColor: string
+  planModeRequired?: boolean
+  agentType?: string
+  effectivePermissionMode: PermissionMode
+  permissions?: string[]
+  model: string
+  effort?: EffortValue
+  toolPermissionContext: AppState['toolPermissionContext']
+}): string {
   // Note: We spawn without a prompt - initial instructions are sent via mailbox
   const binaryPath = getTeammateCommand()
-
   // Build teammate identity CLI args (replaces CLAUDE_CODE_* env vars)
   const teammateArgs = [
     `--agent-id ${quote([teammateId])}`,
@@ -362,8 +314,8 @@ async function handleSpawnSplitPane(
     `--team-name ${quote([teamName])}`,
     `--agent-color ${quote([teammateColor])}`,
     `--parent-session-id ${quote([getSessionId()])}`,
-    plan_mode_required ? '--plan-mode-required' : '',
-    agent_type ? `--agent-type ${quote([agent_type])}` : '',
+    planModeRequired ? '--plan-mode-required' : '',
+    agentType ? `--agent-type ${quote([agentType])}` : '',
   ]
     .filter(Boolean)
     .join(' ')
@@ -371,20 +323,26 @@ async function handleSpawnSplitPane(
   // Build CLI flags to propagate to teammate
   // Pass plan_mode_required to prevent inheriting bypass permissions
   const inheritedFlags = buildInheritedCliFlags({
-    planModeRequired: plan_mode_required,
+    planModeRequired,
     permissionMode: effectivePermissionMode,
     allowedTools: permissions,
     model,
-    effort: input.effort,
-    toolPermissionContext: appState.toolPermissionContext,
+    effort,
+    toolPermissionContext,
   })
-
   const flagsStr = inheritedFlags ? ` ${inheritedFlags}` : ''
   // Propagate env vars that teammates need but may not inherit from tmux split-window shells.
   // Includes CLAUDECODE, CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS, and API provider vars.
   const envStr = buildInheritedEnvVars()
-  const spawnCommand = `cd ${quote([workingDir])} && env ${envStr} ${quote([binaryPath])} ${teammateArgs}${flagsStr}`
+  return `cd ${quote([workingDir])} && env ${envStr} ${quote([binaryPath])} ${teammateArgs}${flagsStr}`
+}
 
+async function writeInitialMailboxInstructions(
+  sanitizedName: string,
+  prompt: string,
+  teamName: string,
+  cleanupOnFailure: () => Promise<unknown>,
+): Promise<void> {
   // Send initial instructions via mailbox before launching; the teammate's inbox
   // poller submits them as its first turn, so it must not start without them.
   const instructionsWritten = await writeToMailbox(
@@ -397,83 +355,122 @@ async function handleSpawnSplitPane(
     teamName,
   )
   if (!instructionsWritten) {
-    // Close the pane created above so the aborted spawn leaves no empty pane behind.
-    await detectionResult.backend.killPane(paneId, !insideTmux).catch(() => false)
-    throw new Error(`Failed to write initial instructions to ${sanitizedName}'s inbox — spawn aborted`)
+    await cleanupOnFailure()
+    throw new Error(
+      `Failed to write initial instructions to ${sanitizedName}'s inbox — spawn aborted`,
+    )
   }
+}
 
-  // Send the command to the new pane
-  // Use swarm socket when running outside tmux (external swarm session)
-  await sendCommandToPane(paneId, spawnCommand, !insideTmux)
+async function finalizeTeammateRegistration({
+  setAppState,
+  teamName,
+  teammateId,
+  sanitizedName,
+  agentType,
+  model,
+  prompt,
+  teammateColor,
+  planModeRequired,
+  effectivePermissionMode,
+  sessionName,
+  windowName,
+  paneId,
+  cwd,
+  backendType,
+  isSplitPane,
+  autoSetupLeader = false,
+  loopAgentId,
+  afterAppStateUpdate,
+}: {
+  setAppState: (updater: (prev: AppState) => AppState) => void
+  teamName: string
+  teammateId: string
+  sanitizedName: string
+  agentType?: string
+  model: string
+  prompt: string
+  teammateColor: string
+  planModeRequired?: boolean
+  effectivePermissionMode: PermissionMode
+  sessionName: string
+  windowName: string
+  paneId: string
+  cwd: string
+  backendType: BackendType
+  isSplitPane: boolean
+  autoSetupLeader?: boolean
+  loopAgentId?: string
+  afterAppStateUpdate?: () => void
+}): Promise<SpawnResult> {
+  setAppState(prev => {
+    const needsLeaderSetup = autoSetupLeader && !prev.teamContext?.leadAgentId
+    const leadAgentId = needsLeaderSetup
+      ? formatAgentId(TEAM_LEAD_NAME, teamName)
+      : prev.teamContext?.leadAgentId ?? ''
+    const leadEntry = needsLeaderSetup
+      ? {
+          [leadAgentId]: {
+            name: TEAM_LEAD_NAME,
+            agentType: TEAM_LEAD_NAME,
+            color: assignTeammateColor(leadAgentId),
+            tmuxSessionName: sessionName,
+            tmuxPaneId: 'leader',
+            cwd,
+            spawnedAt: Date.now(),
+          },
+        }
+      : {}
 
-  // Determine session/window names for output
-  const sessionName = insideTmux ? 'current' : SWARM_SESSION_NAME
-  const windowName = insideTmux ? 'current' : 'swarm-view'
-
-  // Track the teammate in AppState's teamContext with color
-  // If spawning without spawnTeam, set up the leader as team lead
-  setAppState(prev => ({
-    ...prev,
-    teamContext: {
-      ...prev.teamContext,
-      teamName: teamName ?? prev.teamContext?.teamName ?? 'default',
-      teamFilePath: prev.teamContext?.teamFilePath ?? '',
-      leadAgentId: prev.teamContext?.leadAgentId ?? '',
-      teammates: {
-        ...(prev.teamContext?.teammates || {}),
-        [teammateId]: {
-          name: sanitizedName,
-          agentType: agent_type,
-          color: teammateColor,
-          tmuxSessionName: sessionName,
-          tmuxPaneId: paneId,
-          cwd: workingDir,
-          spawnedAt: Date.now(),
+    return {
+      ...prev,
+      teamContext: {
+        ...prev.teamContext,
+        teamName: teamName ?? prev.teamContext?.teamName ?? 'default',
+        teamFilePath: prev.teamContext?.teamFilePath ?? '',
+        leadAgentId,
+        teammates: {
+          ...(prev.teamContext?.teammates || {}),
+          ...leadEntry,
+          [teammateId]: {
+            name: sanitizedName,
+            agentType,
+            color: teammateColor,
+            tmuxSessionName: sessionName,
+            tmuxPaneId: paneId,
+            cwd,
+            spawnedAt: Date.now(),
+          },
         },
       },
-    },
-  }))
-
-  // Register background task so teammates appear in the tasks pill/dialog
-  registerOutOfProcessTeammateTask(setAppState, {
-    teammateId,
-    sanitizedName,
-    teamName,
-    teammateColor,
-    prompt,
-    model,
-    plan_mode_required,
-    permissionMode: effectivePermissionMode,
-    paneId,
-    insideTmux,
-    backendType: detectionResult.backend.type,
-    toolUseId: context.toolUseId,
-    spawnedWith:{description:input.description,agentType:agent_type,parentAgentId:context.agentId},
-    spawnedBy:context.modSpawnedBy,
+    }
   })
+
+  afterAppStateUpdate?.()
 
   // Register agent in the team file
   await appendOrUpdateTeamMemberAsync(teamName, {
     agentId: teammateId,
     name: sanitizedName,
-    agentType: agent_type,
+    agentType,
     model,
     prompt,
     color: teammateColor,
-    planModeRequired: plan_mode_required,
+    planModeRequired,
     mode: effectivePermissionMode,
     joinedAt: Date.now(),
     tmuxPaneId: paneId,
-    cwd: workingDir,
+    cwd,
     subscriptions: [],
-    backendType: detectionResult.backend.type,
+    backendType,
   })
 
   return {
+    ...(loopAgentId !== undefined ? { loopAgentId } : {}),
     data: {
       teammate_id: teammateId,
       agent_id: teammateId,
-      agent_type,
+      agent_type: agentType,
       model,
       name: sanitizedName,
       color: teammateColor,
@@ -481,233 +478,218 @@ async function handleSpawnSplitPane(
       tmux_window_name: windowName,
       tmux_pane_id: paneId,
       team_name: teamName,
-      is_splitpane: true,
-      plan_mode_required,
+      is_splitpane: isSplitPane,
+      plan_mode_required: planModeRequired,
     },
   }
 }
 
 /**
- * Handle spawn operation using separate windows (legacy behavior).
- * Creates each teammate in its own tmux window.
+ * Handle out-of-process teammate spawn using either split-pane view (default)
+ * or separate tmux windows (legacy behavior).
  */
-async function handleSpawnSeparateWindow(
+async function handleSpawnOutOfProcess(
   input: SpawnInput,
   context: ToolUseContext,
+  useSplitPane: boolean,
 ): Promise<SpawnResult> {
-  const { setAppState, getAppState } = context
+  const { setAppState } = context
+  const { prompt, agent_type, cwd, plan_mode_required, permissions } = input
   const {
-    name,
-    prompt,
-    agent_type,
-    cwd,
-    plan_mode_required,
-    permissionMode,
-    permissions,
-  } = input
-
-  if (!name || !prompt) {
-    throw new Error('name and prompt are required for spawn operation')
-  }
-
-  // Get team name from input or inherit from leader's team context
-  const appState = getAppState()
-  const teamName = input.team_name || appState.teamContext?.teamName
-  const effectivePermissionMode = plan_mode_required
-    ? 'plan'
-    : permissionMode ?? appState.toolPermissionContext.mode
-
-  if (!teamName) {
-    throw new Error(
-      'team_name is required for spawn operation. Either provide team_name in input or call spawnTeam first to establish team context.',
-    )
-  }
-
-  if (!(await readTeamFileAsync(teamName))) {
-    throw new Error(
-      `Team "${teamName}" does not exist. Call spawnTeam first to create the team.`,
-    )
-  }
-
-  const model = input.model
-
-  const uniqueName = await generateUniqueTeammateName(name, teamName)
-
-  // Sanitize the name to prevent @ in agent IDs (would break agentName@teamName format)
-  const sanitizedName = sanitizeAgentName(uniqueName)
-
-  // Generate deterministic agent ID from name and team
-  const teammateId = formatAgentId(sanitizedName, teamName)
-  const windowName = `teammate-${sanitizeName(sanitizedName)}`
+    appState,
+    teamName,
+    effectivePermissionMode,
+    sanitizedName,
+    teammateId,
+    model,
+  } = await prepareSpawnIdentity(input, context)
   const workingDir = cwd || getCwd()
 
-  // Ensure the swarm session exists
-  await ensureSession(SWARM_SESSION_NAME)
+  let paneId: string
+  let sessionName: string
+  let windowName: string
+  let insideTmux: boolean
+  let backendType: BackendType
+  let teammateColor: ReturnType<typeof assignTeammateColor>
 
-  // Assign a unique color to this teammate
-  const teammateColor = assignTeammateColor(teammateId)
+  if (useSplitPane) {
+    // Detect the appropriate backend and check if setup is needed
+    let detectionResult = await detectAndGetBackend()
 
-  // Create a new window for this teammate
-  const createWindowResult = await execFileNoThrow(TMUX_COMMAND, [
-    'new-window',
-    '-t',
-    SWARM_SESSION_NAME,
-    '-n',
-    windowName,
-    '-P',
-    '-F',
-    '#{pane_id}',
-  ])
+    // If in iTerm2 but it2 isn't set up, prompt the user
+    if (detectionResult.needsIt2Setup && context.setToolJSX) {
+      const tmuxAvailable = await isTmuxAvailable()
 
-  if (createWindowResult.code !== 0) {
-    throw new Error(
-      `Failed to create tmux window: ${createWindowResult.stderr}`,
+      // Show the setup prompt and wait for user decision
+      const setupResult = await new Promise<
+        'installed' | 'use-tmux' | 'cancelled'
+      >(resolve => {
+        context.setToolJSX!({
+          jsx: React.createElement(It2SetupPrompt, {
+            onDone: resolve,
+            tmuxAvailable,
+          }),
+          shouldHidePromptInput: true,
+        })
+      })
+
+      context.setToolJSX(null)
+
+      if (setupResult === 'cancelled') {
+        throw new Error('Teammate spawn cancelled - iTerm2 setup required')
+      }
+
+      // Clear cached detection and re-fetch so detectionResult matches the chosen backend.
+      if (setupResult === 'installed' || setupResult === 'use-tmux') {
+        resetBackendDetection()
+        detectionResult = await detectAndGetBackend()
+      }
+    }
+
+    insideTmux = await isInsideTmux()
+    teammateColor = assignTeammateColor(teammateId)
+
+    // Create a pane in the swarm view (tmux split, iTerm2 split, or external claude-swarm session)
+    const paneResult = await createTeammatePaneInSwarmView(
+      sanitizedName,
+      teammateColor,
     )
+    paneId = paneResult.paneId
+
+    // Enable pane border status on first teammate when inside tmux
+    if (paneResult.isFirstTeammate && insideTmux) {
+      await enablePaneBorderStatus()
+    }
+
+    const spawnCommand = buildOutOfProcessSpawnCommand({
+      workingDir,
+      teammateId,
+      sanitizedName,
+      teamName,
+      teammateColor,
+      planModeRequired: plan_mode_required,
+      agentType: agent_type,
+      effectivePermissionMode,
+      permissions,
+      model,
+      effort: input.effort,
+      toolPermissionContext: appState.toolPermissionContext,
+    })
+
+    await writeInitialMailboxInstructions(sanitizedName, prompt, teamName, () =>
+      detectionResult.backend.killPane(paneId, !insideTmux).catch(() => false),
+    )
+
+    // Use swarm socket when running outside tmux (external swarm session)
+    await sendCommandToPane(paneId, spawnCommand, !insideTmux)
+
+    sessionName = insideTmux ? 'current' : SWARM_SESSION_NAME
+    windowName = insideTmux ? 'current' : 'swarm-view'
+    backendType = detectionResult.backend.type
+  } else {
+    windowName = `teammate-${sanitizeName(sanitizedName)}`
+    await ensureSession(SWARM_SESSION_NAME)
+    teammateColor = assignTeammateColor(teammateId)
+
+    const createWindowResult = await execFileNoThrow(TMUX_COMMAND, [
+      'new-window',
+      '-t',
+      SWARM_SESSION_NAME,
+      '-n',
+      windowName,
+      '-P',
+      '-F',
+      '#{pane_id}',
+    ])
+    if (createWindowResult.code !== 0) {
+      throw new Error(
+        `Failed to create tmux window: ${createWindowResult.stderr}`,
+      )
+    }
+    paneId = createWindowResult.stdout.trim()
+
+    const spawnCommand = buildOutOfProcessSpawnCommand({
+      workingDir,
+      teammateId,
+      sanitizedName,
+      teamName,
+      teammateColor,
+      planModeRequired: plan_mode_required,
+      agentType: agent_type,
+      effectivePermissionMode,
+      permissions,
+      model,
+      effort: input.effort,
+      toolPermissionContext: appState.toolPermissionContext,
+    })
+
+    await writeInitialMailboxInstructions(sanitizedName, prompt, teamName, () =>
+      execFileNoThrow(TMUX_COMMAND, [
+        'kill-window',
+        '-t',
+        `${SWARM_SESSION_NAME}:${windowName}`,
+      ]),
+    )
+
+    const sendKeysResult = await execFileNoThrow(TMUX_COMMAND, [
+      'send-keys',
+      '-t',
+      `${SWARM_SESSION_NAME}:${windowName}`,
+      spawnCommand,
+      'Enter',
+    ])
+    if (sendKeysResult.code !== 0) {
+      throw new Error(
+        `Failed to send command to tmux window: ${sendKeysResult.stderr}`,
+      )
+    }
+
+    sessionName = SWARM_SESSION_NAME
+    insideTmux = false
+    backendType = 'tmux'
   }
 
-  const paneId = createWindowResult.stdout.trim()
-
-  // Build the command to spawn Claude Code with teammate identity
-  // Note: We spawn without a prompt - initial instructions are sent via mailbox
-  const binaryPath = getTeammateCommand()
-
-  // Build teammate identity CLI args (replaces CLAUDE_CODE_* env vars)
-  const teammateArgs = [
-    `--agent-id ${quote([teammateId])}`,
-    `--agent-name ${quote([sanitizedName])}`,
-    `--team-name ${quote([teamName])}`,
-    `--agent-color ${quote([teammateColor])}`,
-    `--parent-session-id ${quote([getSessionId()])}`,
-    plan_mode_required ? '--plan-mode-required' : '',
-    agent_type ? `--agent-type ${quote([agent_type])}` : '',
-  ]
-    .filter(Boolean)
-    .join(' ')
-
-  // Build CLI flags to propagate to teammate
-  // Pass plan_mode_required to prevent inheriting bypass permissions
-  const inheritedFlags = buildInheritedCliFlags({
-    planModeRequired: plan_mode_required,
-    permissionMode: effectivePermissionMode,
-    allowedTools: permissions,
-    model,
-    effort: input.effort,
-    toolPermissionContext: appState.toolPermissionContext,
-  })
-
-  const flagsStr = inheritedFlags ? ` ${inheritedFlags}` : ''
-  // Propagate env vars that teammates need but may not inherit from tmux split-window shells.
-  // Includes CLAUDECODE, CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS, and API provider vars.
-  const envStr = buildInheritedEnvVars()
-  const spawnCommand = `cd ${quote([workingDir])} && env ${envStr} ${quote([binaryPath])} ${teammateArgs}${flagsStr}`
-
-  // Send initial instructions via mailbox before launching; the teammate's inbox
-  // poller submits them as its first turn, so it must not start without them.
-  const instructionsWritten = await writeToMailbox(
-    sanitizedName,
-    {
-      from: TEAM_LEAD_NAME,
-      text: prompt,
-      timestamp: new Date().toISOString(),
-    },
+  return finalizeTeammateRegistration({
+    setAppState,
     teamName,
-  )
-  if (!instructionsWritten) {
-    // Close the window created above so the aborted spawn leaves no empty window behind.
-    await execFileNoThrow(TMUX_COMMAND, ['kill-window', '-t', `${SWARM_SESSION_NAME}:${windowName}`])
-    throw new Error(`Failed to write initial instructions to ${sanitizedName}'s inbox — spawn aborted`)
-  }
-
-  // Send the command to the new window
-  const sendKeysResult = await execFileNoThrow(TMUX_COMMAND, [
-    'send-keys',
-    '-t',
-    `${SWARM_SESSION_NAME}:${windowName}`,
-    spawnCommand,
-    'Enter',
-  ])
-
-  if (sendKeysResult.code !== 0) {
-    throw new Error(
-      `Failed to send command to tmux window: ${sendKeysResult.stderr}`,
-    )
-  }
-
-  // Track the teammate in AppState's teamContext
-  setAppState(prev => ({
-    ...prev,
-    teamContext: {
-      ...prev.teamContext,
-      teamName: teamName ?? prev.teamContext?.teamName ?? 'default',
-      teamFilePath: prev.teamContext?.teamFilePath ?? '',
-      leadAgentId: prev.teamContext?.leadAgentId ?? '',
-      teammates: {
-        ...(prev.teamContext?.teammates || {}),
-        [teammateId]: {
-          name: sanitizedName,
-          agentType: agent_type,
-          color: teammateColor,
-          tmuxSessionName: SWARM_SESSION_NAME,
-          tmuxPaneId: paneId,
-          cwd: workingDir,
-          spawnedAt: Date.now(),
-        },
-      },
-    },
-  }))
-
-  // Register background task so tmux teammates appear in the tasks pill/dialog
-  // Separate window spawns are always outside tmux (external swarm session)
-  registerOutOfProcessTeammateTask(setAppState, {
     teammateId,
     sanitizedName,
-    teamName,
-    teammateColor,
-    prompt,
-    model,
-    plan_mode_required,
-    permissionMode: effectivePermissionMode,
-    paneId,
-    insideTmux: false,
-    backendType: 'tmux',
-    toolUseId: context.toolUseId,
-    spawnedWith:{description:input.description,agentType:agent_type,parentAgentId:context.agentId},
-    spawnedBy:context.modSpawnedBy,
-  })
-
-  // Register agent in the team file
-  await appendOrUpdateTeamMemberAsync(teamName, {
-    agentId: teammateId,
-    name: sanitizedName,
     agentType: agent_type,
     model,
     prompt,
-    color: teammateColor,
+    teammateColor,
     planModeRequired: plan_mode_required,
-    mode: effectivePermissionMode,
-    joinedAt: Date.now(),
-    tmuxPaneId: paneId,
+    effectivePermissionMode,
+    sessionName,
+    windowName,
+    paneId,
     cwd: workingDir,
-    subscriptions: [],
-    backendType: 'tmux', // This handler always uses tmux directly
-  })
-
-  return {
-    data: {
-      teammate_id: teammateId,
-      agent_id: teammateId,
-      agent_type,
-      model,
-      name: sanitizedName,
-      color: teammateColor,
-      tmux_session_name: SWARM_SESSION_NAME,
-      tmux_window_name: windowName,
-      tmux_pane_id: paneId,
-      team_name: teamName,
-      is_splitpane: false,
-      plan_mode_required,
+    backendType,
+    isSplitPane: useSplitPane,
+    afterAppStateUpdate: () => {
+      // Register background task so teammates appear in the tasks pill/dialog
+      registerOutOfProcessTeammateTask(setAppState, {
+        teammateId,
+        sanitizedName,
+        teamName,
+        teammateColor,
+        prompt,
+        model,
+        plan_mode_required,
+        permissionMode: effectivePermissionMode,
+        paneId,
+        insideTmux,
+        backendType,
+        toolUseId: context.toolUseId,
+        spawnedWith: {
+          description: input.description,
+          agentType: agent_type,
+          parentAgentId: context.agentId,
+        },
+        spawnedBy: context.modSpawnedBy,
+      })
     },
-  }
+  })
 }
 
 /**
@@ -745,7 +727,7 @@ function registerOutOfProcessTeammateTask(
     insideTmux: boolean
     backendType: BackendType
     toolUseId?: string
-    spawnedWith:NonNullable<InProcessTeammateTaskState['spawnedWith']>
+    spawnedWith: NonNullable<InProcessTeammateTaskState['spawnedWith']>
     spawnedBy?: string
   },
 ): void {
@@ -763,7 +745,7 @@ function registerOutOfProcessTeammateTask(
     ),
     type: 'in_process_teammate',
     spawnedWith,
-    ...(spawnedBy === undefined ? {} : {spawnedBy}),
+    ...(spawnedBy === undefined ? {} : { spawnedBy }),
     status: 'running',
     identity: {
       agentId: teammateId,
@@ -786,7 +768,9 @@ function registerOutOfProcessTeammateTask(
   }
 
   registerTask(taskState, setAppState)
-  logForDebugging(`[spawnTeammate] agentId=${teammateId}, taskId=${taskId}, model=${model}`)
+  logForDebugging(
+    `[spawnTeammate] agentId=${teammateId}, taskId=${taskId}, model=${model}`,
+  )
 
   // When abort is signaled, kill the pane using the backend that created it
   // (tmux kill-pane for tmux panes, it2 session close for iTerm2 native panes).
@@ -811,50 +795,15 @@ async function handleSpawnInProcess(
   input: SpawnInput,
   context: ToolUseContext,
 ): Promise<SpawnResult> {
-  const { setAppState, getAppState } = context
+  const { setAppState } = context
+  const { prompt, agent_type, plan_mode_required, permissions } = input
   const {
-    name,
-    prompt,
-    agent_type,
-    plan_mode_required,
-    permissionMode,
-    permissions,
-  } = input
-
-  if (!name || !prompt) {
-    throw new Error('name and prompt are required for spawn operation')
-  }
-
-  // Get team name from input or inherit from leader's team context
-  const appState = getAppState()
-  const teamName = input.team_name || appState.teamContext?.teamName
-  const effectivePermissionMode = plan_mode_required
-    ? 'plan'
-    : permissionMode ?? appState.toolPermissionContext.mode
-
-  if (!teamName) {
-    throw new Error(
-      'team_name is required for spawn operation. Either provide team_name in input or call spawnTeam first to establish team context.',
-    )
-  }
-
-  if (!(await readTeamFileAsync(teamName))) {
-    throw new Error(
-      `Team "${teamName}" does not exist. Call spawnTeam first to create the team.`,
-    )
-  }
-
-  const model = input.model
-
-  const uniqueName = await generateUniqueTeammateName(name, teamName)
-
-  // Sanitize the name to prevent @ in agent IDs
-  const sanitizedName = sanitizeAgentName(uniqueName)
-
-  // Generate deterministic agent ID from name and team
-  const teammateId = formatAgentId(sanitizedName, teamName)
-
-  // Assign a unique color to this teammate
+    teamName,
+    effectivePermissionMode,
+    sanitizedName,
+    teammateId,
+    model,
+  } = await prepareSpawnIdentity(input, context)
   const teammateColor = assignTeammateColor(teammateId)
 
   // Look up the complete definition so built-in, plugin, and custom agents
@@ -874,9 +823,9 @@ async function handleSpawnInProcess(
     name: sanitizedName,
     teamName,
     prompt,
-    description:input.description,
-    agentType:agent_type,
-    parentAgentId:context.agentId,
+    description: input.description,
+    agentType: agent_type,
+    parentAgentId: context.agentId,
     color: teammateColor,
     planModeRequired: plan_mode_required ?? false,
     permissionMode: effectivePermissionMode,
@@ -889,13 +838,17 @@ async function handleSpawnInProcess(
     throw new Error(result.error ?? 'Failed to spawn in-process teammate')
   }
 
-  // Debug: log what spawn returned
   logForDebugging(
     `[handleSpawnInProcess] spawn result: agentId=${teammateId}, taskId=${result.taskId}, model=${model}, hasContext=${!!result.teammateContext}, hasAbort=${!!result.abortController}`,
   )
 
   // Start the agent execution loop (fire-and-forget)
-  if (result.identity && result.taskId && result.teammateContext && result.abortController) {
+  if (
+    result.identity &&
+    result.taskId &&
+    result.teammateContext &&
+    result.abortController
+  ) {
     startInProcessTeammate({
       identity: result.identity,
       taskId: result.taskId,
@@ -919,93 +872,29 @@ async function handleSpawnInProcess(
     )
   }
 
-  // Track the teammate in AppState's teamContext
-  // Auto-register leader if spawning without prior spawnTeam call
-  setAppState(prev => {
-    const needsLeaderSetup = !prev.teamContext?.leadAgentId
-    const leadAgentId = needsLeaderSetup
-      ? formatAgentId(TEAM_LEAD_NAME, teamName)
-      : prev.teamContext!.leadAgentId
-
-    // Build teammates map, including leader if needed for inbox polling
-    const existingTeammates = prev.teamContext?.teammates || {}
-    const leadEntry = needsLeaderSetup
-      ? {
-          [leadAgentId]: {
-            name: TEAM_LEAD_NAME,
-            agentType: TEAM_LEAD_NAME,
-            color: assignTeammateColor(leadAgentId),
-            tmuxSessionName: 'in-process',
-            tmuxPaneId: 'leader',
-            cwd: getCwd(),
-            spawnedAt: Date.now(),
-          },
-        }
-      : {}
-
-    return {
-      ...prev,
-      teamContext: {
-        ...prev.teamContext,
-        teamName: teamName ?? prev.teamContext?.teamName ?? 'default',
-        teamFilePath: prev.teamContext?.teamFilePath ?? '',
-        leadAgentId,
-        teammates: {
-          ...existingTeammates,
-          ...leadEntry,
-          [teammateId]: {
-            name: sanitizedName,
-            agentType: agent_type,
-            color: teammateColor,
-            tmuxSessionName: 'in-process',
-            tmuxPaneId: 'in-process',
-            cwd: getCwd(),
-            spawnedAt: Date.now(),
-          },
-        },
-      },
-    }
-  })
-
-  // Register agent in the team file
-  await appendOrUpdateTeamMemberAsync(teamName, {
-    agentId: teammateId,
-    name: sanitizedName,
-    agentType: agent_type,
-    model,
-    prompt,
-    color: teammateColor,
-    planModeRequired: plan_mode_required,
-    mode: effectivePermissionMode,
-    joinedAt: Date.now(),
-    tmuxPaneId: 'in-process',
-    cwd: getCwd(),
-    subscriptions: [],
-    backendType: 'in-process',
-  })
-
   // Note: Do NOT send the prompt via mailbox for in-process teammates.
   // In-process teammates receive the prompt directly via startInProcessTeammate().
   // The mailbox is only needed for tmux-based teammates which poll for their initial message.
-  // Sending via both paths would cause duplicate welcome messages.
-
-  return {
+  return finalizeTeammateRegistration({
+    setAppState,
+    teamName,
+    teammateId,
+    sanitizedName,
+    agentType: agent_type,
+    model,
+    prompt,
+    teammateColor,
+    planModeRequired: plan_mode_required,
+    effectivePermissionMode,
+    sessionName: 'in-process',
+    windowName: 'in-process',
+    paneId: 'in-process',
+    cwd: getCwd(),
+    backendType: 'in-process',
+    isSplitPane: false,
+    autoSetupLeader: true,
     loopAgentId: result.identity?.resumableAgentId,
-    data: {
-      teammate_id: teammateId,
-      agent_id: teammateId,
-      agent_type,
-      model,
-      name: sanitizedName,
-      color: teammateColor,
-      tmux_session_name: 'in-process',
-      tmux_window_name: 'in-process',
-      tmux_pane_id: 'in-process',
-      team_name: teamName,
-      is_splitpane: false,
-      plan_mode_required,
-    },
-  }
+  })
 }
 
 /**
@@ -1047,11 +936,7 @@ async function handleSpawn(
 
   // Backend is available (and now cached) - proceed with pane spawning.
   // Any errors here (user cancellation, validation, etc.) propagate to the caller.
-  const useSplitPane = input.use_splitpane !== false
-  if (useSplitPane) {
-    return handleSpawnSplitPane(input, context)
-  }
-  return handleSpawnSeparateWindow(input, context)
+  return handleSpawnOutOfProcess(input, context, input.use_splitpane !== false)
 }
 
 // ============================================================================

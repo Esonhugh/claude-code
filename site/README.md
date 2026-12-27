@@ -25,4 +25,4 @@ bun build.ts --serve   # 构建并在 http://localhost:4173 预览
 
 `.github/workflows/pages.yml` 在 `dev` 上 `site/`、`docs/features/`、`web/` 有改动时构建并部署。首次使用需要在仓库 Settings → Pages 把 Source 设为 GitHub Actions，并在 Settings → Environments → `github-pages` 的部署分支里加入 `dev`。
 
-基准数据更新时同步改 `src/home.html`、`src/benchmark.html` 里的数字和 `src/benchmark/scatter-data.json`（由 `bun bench/cli.ts chart` 生成）。
+基准数据更新时同步改 `src/home.html`、`src/benchmark.html` 里的数字，以及 `src/benchmark/charts-data.json` 和 `src/benchmark/scatter-data.json`（后者为交互散点图用的扁平数组，由基准汇总数据整理生成；`bun bench/cli.ts chart` 则用于生成静态 SVG/PNG 图表与 `summary.json` 风格的原始汇总）。

@@ -17,7 +17,12 @@ import {
   isTmuxAvailable,
 } from './detection.js'
 import { registerTmuxBackend } from './registry.js'
-import type { CreatePaneResult, PaneBackend, PaneId } from './types.js'
+import {
+  type CreatePaneResult,
+  createSequentialLock,
+  type PaneBackend,
+  type PaneId,
+} from './types.js'
 
 // Track whether the first pane has been used for external swarm session
 let firstPaneUsedForExternal = false
@@ -26,7 +31,7 @@ let firstPaneUsedForExternal = false
 let cachedLeaderWindowTarget: string | null = null
 
 // Lock mechanism to prevent race conditions when spawning teammates in parallel
-let paneCreationLock: Promise<void> = Promise.resolve()
+const acquirePaneCreationLock = createSequentialLock()
 
 // Delay after pane creation to allow shell initialization (loading rc files, prompts, etc.)
 // 200ms is enough for most shell configurations including slow ones like starship/oh-my-zsh
@@ -34,22 +39,6 @@ const PANE_SHELL_INIT_DELAY_MS = 200
 
 function waitForPaneShellReady(): Promise<void> {
   return sleep(PANE_SHELL_INIT_DELAY_MS)
-}
-
-/**
- * Acquires a lock for pane creation, ensuring sequential execution.
- * Returns a release function that must be called when done.
- */
-function acquirePaneCreationLock(): Promise<() => void> {
-  let release: () => void
-  const newLock = new Promise<void>(resolve => {
-    release = resolve
-  })
-
-  const previousLock = paneCreationLock
-  paneCreationLock = newLock
-
-  return previousLock.then(() => release!)
 }
 
 /**

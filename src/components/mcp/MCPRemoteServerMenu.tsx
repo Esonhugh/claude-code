@@ -6,11 +6,10 @@ import {
 } from 'src/services/analytics/index.js'
 import type { CommandResultDisplay } from '../../commands.js'
 import { getOauthConfig } from '../../constants/oauth.js'
-import { useExitOnCtrlCDWithKeybindings } from '../../hooks/useExitOnCtrlCDWithKeybindings.js'
 import { useTerminalSize } from '../../hooks/useTerminalSize.js'
 import { setClipboard } from '../../ink/termio/osc.js'
 // eslint-disable-next-line custom-rules/prefer-use-keybindings -- raw j/k/arrow menu navigation
-import { Box, color, Link, Text, useInput, useTheme } from '../../ink.js'
+import { Box, color, Text, useInput, useTheme } from '../../ink.js'
 import { useKeybinding } from '../../keybindings/useKeybinding.js'
 import {
   AuthenticationCancelledError,
@@ -22,27 +21,23 @@ import {
   useMcpReconnect,
   useMcpToggleEnabled,
 } from '../../services/mcp/MCPConnectionManager.js'
-import {
-  describeMcpConfigFilePath,
-  excludeCommandsByServer,
-  excludeResourcesByServer,
-  excludeToolsByServer,
-  filterMcpPromptsByServer,
-} from '../../services/mcp/utils.js'
-import { useAppState, useSetAppState } from '../../state/AppState.js'
+import { describeMcpConfigFilePath } from '../../services/mcp/utils.js'
+import { useSetAppState } from '../../state/AppState.js'
 import { getOauthAccountInfo } from '../../utils/auth.js'
 import { openBrowser } from '../../utils/browser.js'
 import { errorMessage } from '../../utils/errors.js'
 import { logMCPDebug } from '../../utils/log.js'
 import { capitalize } from '../../utils/stringUtils.js'
 import { ConfigurableShortcutHint } from '../ConfigurableShortcutHint.js'
-import { Select } from '../CustomSelect/index.js'
-import { Byline } from '../design-system/Byline.js'
-import { KeyboardShortcutHint } from '../design-system/KeyboardShortcutHint.js'
 import { Spinner } from '../Spinner.js'
 import TextInput from '../TextInput.js'
-import { CapabilitiesSection } from './CapabilitiesSection.js'
 import { isHostOwnedCodexAppsConfig } from '../../services/apps/trust.js'
+import {
+  clearMcpServerFromAppState,
+  MCPCopyableAuthUrl,
+  MCPReconnectingView,
+  MCPServerMenuFrame,
+} from './MCPServerMenuShared.js'
 import type {
   ClaudeAIServerInfo,
   HTTPServerInfo,
@@ -74,11 +69,9 @@ export function MCPRemoteServerMenu({
   borderless = false,
 }: Props): React.ReactNode {
   const [theme] = useTheme()
-  const exitState = useExitOnCtrlCDWithKeybindings()
   const { columns: terminalColumns } = useTerminalSize()
   const [isAuthenticating, setIsAuthenticating] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
-  const mcp = useAppState(s => s.mcp)
   const setAppState = useSetAppState()
   const [authorizationUrl, setAuthorizationUrl] = React.useState<string | null>(
     null,
@@ -164,31 +157,7 @@ export function MCPRemoteServerMenu({
       scope: server.scope,
     })
 
-    setAppState(prev => {
-      const newClients = prev.mcp.clients.map(c =>
-        c.name === server.name ? { ...c, type: 'needs-auth' as const } : c,
-      )
-      const newTools = excludeToolsByServer(prev.mcp.tools, server.name)
-      const newCommands = excludeCommandsByServer(
-        prev.mcp.commands,
-        server.name,
-      )
-      const newResources = excludeResourcesByServer(
-        prev.mcp.resources,
-        server.name,
-      )
-
-      return {
-        ...prev,
-        mcp: {
-          ...prev.mcp,
-          clients: newClients,
-          tools: newTools,
-          commands: newCommands,
-          resources: newResources,
-        },
-      }
-    })
+    clearMcpServerFromAppState(setAppState, server.name, 'needs-auth')
 
     logEvent('tengu_claudeai_mcp_clear_auth_completed', {})
     onComplete?.(`Disconnected from ${server.name}.`)
@@ -276,12 +245,6 @@ export function MCPRemoteServerMenu({
     server.displayName ?? capitalize(String(server.name))
   const isHostOwnedCodexApps = isHostOwnedCodexAppsConfig(server.client.config)
 
-  // Count MCP prompts for this server (skills are shown in /skills, not here)
-  const serverCommandsCount = filterMcpPromptsByServer(
-    mcp.commands,
-    server.name,
-  ).length
-
   const toggleMcpServer = useMcpToggleEnabled()
 
   const handleClaudeAIAuth = React.useCallback(async () => {
@@ -295,8 +258,6 @@ export function MCPRemoteServerMenu({
       server.config.type === 'claudeai-proxy' &&
       server.config.id
     ) {
-      // Use the direct auth URL with org and server IDs
-      // Replace 'mcprs' prefix with 'mcpsrv' if present
       const serverId = server.config.id.startsWith('mcprs')
         ? 'mcpsrv' + server.config.id.slice(5)
         : server.config.id
@@ -305,7 +266,6 @@ export function MCPRemoteServerMenu({
       )
       authUrl = `${claudeAiBaseUrl}/api/organizations/${orgUuid}/mcp/start-auth/${serverId}?product_surface=${productSurface}`
     } else {
-      // Fall back to settings/connectors if we don't have the required IDs
       authUrl = `${claudeAiBaseUrl}/settings/connectors`
     }
 
@@ -334,7 +294,6 @@ export function MCPRemoteServerMenu({
         })
       }
 
-      // Return to the server list so user can continue managing other servers
       onCancel()
     } catch (err) {
       const action = wasEnabled ? 'disable' : 'enable'
@@ -361,8 +320,6 @@ export function MCPRemoteServerMenu({
     authAbortControllerRef.current = controller
 
     try {
-      // Revoke existing tokens if re-authenticating, but preserve step-up
-      // auth state so the next OAuth flow can reuse cached scope/discovery.
       if (server.isAuthenticated && server.config) {
         await revokeServerTokens(server.name, server.config, {
           preserveStepUpState: true,
@@ -398,7 +355,6 @@ export function MCPRemoteServerMenu({
             'Authentication successful, but server still requires authentication. You may need to manually restart Claude Code.',
           )
         } else {
-          // result.client.type === 'failed'
           logMCPDebug(server.name, `Reconnection failed after authentication`)
           onComplete?.(
             'Authentication successful, but server reconnection failed. You may need to manually restart Claude Code for the changes to take effect.',
@@ -406,7 +362,6 @@ export function MCPRemoteServerMenu({
         }
       }
     } catch (err) {
-      // Don't show error if it was a cancellation
       if (
         err instanceof Error &&
         !(err instanceof AuthenticationCancelledError)
@@ -432,47 +387,29 @@ export function MCPRemoteServerMenu({
     if (server.config.type === 'claudeai-proxy') return
 
     if (server.config) {
-      // First revoke the authentication tokens and clear all auth state
       await revokeServerTokens(server.name, server.config)
       logEvent('tengu_mcp_auth_config_clear', {})
 
-      // Disconnect the client and clear the cache
       await clearServerCache(server.name, {
         ...server.config,
         scope: server.scope,
       })
 
-      // Update app state to remove the disconnected server's tools, commands, and resources
-      setAppState(prev => {
-        const newClients = prev.mcp.clients.map(c =>
-          // 'failed' is a misnomer here, but we don't really differentiate between "not connected" and "failed" at the moment
-          c.name === server.name ? { ...c, type: 'failed' as const } : c,
-        )
-        const newTools = excludeToolsByServer(prev.mcp.tools, server.name)
-        const newCommands = excludeCommandsByServer(
-          prev.mcp.commands,
-          server.name,
-        )
-        const newResources = excludeResourcesByServer(
-          prev.mcp.resources,
-          server.name,
-        )
-
-        return {
-          ...prev,
-          mcp: {
-            ...prev.mcp,
-            clients: newClients,
-            tools: newTools,
-            commands: newCommands,
-            resources: newResources,
-          },
-        }
-      })
-
+      clearMcpServerFromAppState(setAppState, server.name, 'failed')
       onComplete?.(`Authentication cleared for ${server.name}.`)
     }
   }
+
+  const backShortcutHint = (
+    <Text dimColor italic>
+      <ConfigurableShortcutHint
+        action="confirm:no"
+        context="Confirmation"
+        fallback="Esc"
+        description="back"
+      />
+    </Text>
+  )
 
   if (isAuthenticating) {
     return (
@@ -483,24 +420,9 @@ export function MCPRemoteServerMenu({
           <Text> A browser window will open for authentication</Text>
         </Box>
         {authorizationUrl && (
-          <Box flexDirection="column">
-            <Box>
-              <Text dimColor>
-                If your browser doesn&apos;t open automatically, copy this URL
-                manually{' '}
-              </Text>
-              {urlCopied ? (
-                <Text color="success">(Copied!)</Text>
-              ) : (
-                <Text dimColor>
-                  <KeyboardShortcutHint shortcut="c" action="copy" parens />
-                </Text>
-              )}
-            </Box>
-            <Link url={authorizationUrl} />
-          </Box>
+          <MCPCopyableAuthUrl url={authorizationUrl} urlCopied={urlCopied} />
         )}
-        {isAuthenticating && authorizationUrl && manualCallbackSubmit && (
+        {authorizationUrl && manualCallbackSubmit && (
           <Box flexDirection="column" marginTop={1}>
             <Text dimColor>
               If the redirect page shows a connection error, paste the URL from
@@ -541,35 +463,13 @@ export function MCPRemoteServerMenu({
           <Text> A browser window will open for authentication</Text>
         </Box>
         {claudeAIAuthUrl && (
-          <Box flexDirection="column">
-            <Box>
-              <Text dimColor>
-                If your browser doesn&apos;t open automatically, copy this URL
-                manually{' '}
-              </Text>
-              {urlCopied ? (
-                <Text color="success">(Copied!)</Text>
-              ) : (
-                <Text dimColor>
-                  <KeyboardShortcutHint shortcut="c" action="copy" parens />
-                </Text>
-              )}
-            </Box>
-            <Link url={claudeAIAuthUrl} />
-          </Box>
+          <MCPCopyableAuthUrl url={claudeAIAuthUrl} urlCopied={urlCopied} />
         )}
         <Box marginLeft={3} flexDirection="column">
           <Text color="permission">
             Press <Text bold>Enter</Text> after authenticating in your browser.
           </Text>
-          <Text dimColor italic>
-            <ConfigurableShortcutHint
-              action="confirm:no"
-              context="Confirmation"
-              fallback="Esc"
-              description="back"
-            />
-          </Text>
+          {backShortcutHint}
         </Box>
       </Box>
     )
@@ -586,35 +486,17 @@ export function MCPRemoteServerMenu({
               &quot;Disconnect&quot;.
             </Text>
             {claudeAIClearAuthUrl && (
-              <Box flexDirection="column">
-                <Box>
-                  <Text dimColor>
-                    If your browser didn&apos;t open automatically, copy this
-                    URL manually{' '}
-                  </Text>
-                  {urlCopied ? (
-                    <Text color="success">(Copied!)</Text>
-                  ) : (
-                    <Text dimColor>
-                      <KeyboardShortcutHint shortcut="c" action="copy" parens />
-                    </Text>
-                  )}
-                </Box>
-                <Link url={claudeAIClearAuthUrl} />
-              </Box>
+              <MCPCopyableAuthUrl
+                url={claudeAIClearAuthUrl}
+                urlCopied={urlCopied}
+                promptText="If your browser didn't open automatically, copy this URL manually"
+              />
             )}
             <Box marginLeft={3} flexDirection="column">
               <Text color="permission">
                 Press <Text bold>Enter</Text> when done.
               </Text>
-              <Text dimColor italic>
-                <ConfigurableShortcutHint
-                  action="confirm:no"
-                  context="Confirmation"
-                  fallback="Esc"
-                  description="back"
-                />
-              </Text>
+              {backShortcutHint}
             </Box>
           </>
         ) : (
@@ -627,14 +509,7 @@ export function MCPRemoteServerMenu({
               <Text color="permission">
                 Press <Text bold>Enter</Text> to open the browser.
               </Text>
-              <Text dimColor italic>
-                <ConfigurableShortcutHint
-                  action="confirm:no"
-                  context="Confirmation"
-                  fallback="Esc"
-                  description="back"
-                />
-              </Text>
+              {backShortcutHint}
             </Box>
           </>
         )}
@@ -644,16 +519,14 @@ export function MCPRemoteServerMenu({
 
   if (isReconnecting) {
     return (
-      <Box flexDirection="column" gap={1} padding={1}>
-        <Text color="text">
-          Connecting to <Text bold>{server.name}</Text>…
-        </Text>
-        <Box>
-          <Spinner />
-          <Text> Establishing connection to MCP server</Text>
-        </Box>
-        <Text dimColor>This may take a few moments.</Text>
-      </Box>
+      <MCPReconnectingView
+        heading={
+          <>
+            Connecting to <Text bold>{server.name}</Text>…
+          </>
+        }
+        spinnerText="Establishing connection to MCP server"
+      />
     )
   }
 
@@ -661,17 +534,11 @@ export function MCPRemoteServerMenu({
 
   // If server is disabled, show Enable first as the primary action
   if (server.client.type === 'disabled') {
-    menuOptions.push({
-      label: 'Enable',
-      value: 'toggle-enabled',
-    })
+    menuOptions.push({ label: 'Enable', value: 'toggle-enabled' })
   }
 
   if (server.client.type === 'connected' && serverToolsCount > 0) {
-    menuOptions.push({
-      label: 'View tools',
-      value: 'tools',
-    })
+    menuOptions.push({ label: 'View tools', value: 'tools' })
   }
 
   if (server.config.type === 'claudeai-proxy') {
@@ -681,219 +548,103 @@ export function MCPRemoteServerMenu({
         value: 'claudeai-clear-auth',
       })
     } else if (server.client.type !== 'disabled') {
-      menuOptions.push({
-        label: 'Authenticate',
-        value: 'claudeai-auth',
-      })
+      menuOptions.push({ label: 'Authenticate', value: 'claudeai-auth' })
     }
   } else if (!isHostOwnedCodexApps) {
     if (isEffectivelyAuthenticated) {
-      menuOptions.push({
-        label: 'Re-authenticate',
-        value: 'reauth',
-      })
-      menuOptions.push({
-        label: 'Clear authentication',
-        value: 'clear-auth',
-      })
-    }
-
-    if (!isEffectivelyAuthenticated) {
-      menuOptions.push({
-        label: 'Authenticate',
-        value: 'auth',
-      })
+      menuOptions.push({ label: 'Re-authenticate', value: 'reauth' })
+      menuOptions.push({ label: 'Clear authentication', value: 'clear-auth' })
+    } else {
+      menuOptions.push({ label: 'Authenticate', value: 'auth' })
     }
   }
 
   if (server.client.type !== 'disabled') {
     if (server.client.type !== 'needs-auth') {
-      menuOptions.push({
-        label: 'Reconnect',
-        value: 'reconnectMcpServer',
-      })
+      menuOptions.push({ label: 'Reconnect', value: 'reconnectMcpServer' })
     }
-    menuOptions.push({
-      label: 'Disable',
-      value: 'toggle-enabled',
-    })
+    menuOptions.push({ label: 'Disable', value: 'toggle-enabled' })
   }
 
-  // If there are no other options, add a back option so Select handles escape
   if (menuOptions.length === 0) {
-    menuOptions.push({
-      label: 'Back',
-      value: 'back',
-    })
+    menuOptions.push({ label: 'Back', value: 'back' })
   }
 
   return (
-    <Box flexDirection="column">
-      <Box
-        flexDirection="column"
-        paddingX={1}
-        borderStyle={borderless ? undefined : 'round'}
-      >
-        <Box marginBottom={1}>
-          <Text bold>{capitalizedServerName} MCP Server</Text>
-        </Box>
-
-        <Box flexDirection="column" gap={0}>
-          <Box>
-            <Text bold>Status: </Text>
-            {server.client.type === 'disabled' ? (
-              <Text>{color('inactive', theme)(figures.radioOff)} disabled</Text>
-            ) : server.client.type === 'connected' ? (
-              <Text>{color('success', theme)(figures.tick)} connected</Text>
-            ) : server.client.type === 'pending' ? (
-              <>
-                <Text dimColor>{figures.radioOff}</Text>
-                <Text> connecting…</Text>
-              </>
-            ) : server.client.type === 'needs-auth' ? (
-              <Text>
-                {color('warning', theme)(figures.triangleUpOutline)} needs
-                authentication
-              </Text>
-            ) : (
-              <Text>{color('error', theme)(figures.cross)} failed</Text>
-            )}
-          </Box>
-
-          {server.client.type === 'failed' && server.client.error && (
-            <Box>
-              <Text bold>Error: </Text>
-              <Text color="error">{server.client.error}</Text>
-            </Box>
-          )}
-
-          {server.transport !== 'claudeai-proxy' &&
-            !isHostOwnedCodexApps && (
-            <Box>
-              <Text bold>Auth: </Text>
-              {isEffectivelyAuthenticated ? (
-                <Text>
-                  {color('success', theme)(figures.tick)} authenticated
-                </Text>
-              ) : (
-                <Text>
-                  {color('error', theme)(figures.cross)} not authenticated
-                </Text>
-              )}
-            </Box>
-          )}
-
-          <Box>
-            <Text bold>URL: </Text>
-            <Text dimColor>{server.config.url}</Text>
-          </Box>
-
-          <Box>
-            <Text bold>Config location: </Text>
-            <Text dimColor>{describeMcpConfigFilePath(server.scope)}</Text>
-          </Box>
-
-          {server.client.type === 'connected' && (
-            <CapabilitiesSection
-              serverToolsCount={serverToolsCount}
-              serverPromptsCount={serverCommandsCount}
-              serverResourcesCount={mcp.resources[server.name]?.length || 0}
-            />
-          )}
-
-          {server.client.type === 'connected' && serverToolsCount > 0 && (
-            <Box>
-              <Text bold>Tools: </Text>
-              <Text dimColor>{serverToolsCount} tools</Text>
-            </Box>
-          )}
-        </Box>
-
-        {error && (
-          <Box marginTop={1}>
-            <Text color="error">Error: {error}</Text>
-          </Box>
-        )}
-
-        {menuOptions.length > 0 && (
-          <Box marginTop={1}>
-            <Select
-              options={menuOptions}
-              onChange={async value => {
-                switch (value) {
-                  case 'tools':
-                    onViewTools()
-                    break
-                  case 'auth':
-                  case 'reauth':
-                    await handleAuthenticate()
-                    break
-                  case 'clear-auth':
-                    await handleClearAuth()
-                    break
-                  case 'claudeai-auth':
-                    await handleClaudeAIAuth()
-                    break
-                  case 'claudeai-clear-auth':
-                    handleClaudeAIClearAuth()
-                    break
-                  case 'reconnectMcpServer':
-                    setIsReconnecting(true)
-                    try {
-                      const result = await reconnectMcpServer(server.name)
-                      if (server.config.type === 'claudeai-proxy') {
-                        logEvent('tengu_claudeai_mcp_reconnect', {
-                          success: result.client.type === 'connected',
-                        })
-                      }
-                      const { message } = handleReconnectResult(
-                        result,
-                        server.name,
-                      )
-                      onComplete?.(message)
-                    } catch (err) {
-                      if (server.config.type === 'claudeai-proxy') {
-                        logEvent('tengu_claudeai_mcp_reconnect', {
-                          success: false,
-                        })
-                      }
-                      onComplete?.(handleReconnectError(err, server.name))
-                    } finally {
-                      setIsReconnecting(false)
-                    }
-                    break
-                  case 'toggle-enabled':
-                    await handleToggleEnabled()
-                    break
-                  case 'back':
-                    onCancel()
-                    break
-                }
-              }}
-              onCancel={onCancel}
-            />
-          </Box>
-        )}
-      </Box>
-
-      <Box marginTop={1}>
-        <Text dimColor italic>
-          {exitState.pending ? (
-            <>Press {exitState.keyName} again to exit</>
+    <MCPServerMenuFrame
+      title={capitalizedServerName}
+      serverName={server.name}
+      client={server.client}
+      configLocation={describeMcpConfigFilePath(server.scope)}
+      serverToolsCount={serverToolsCount}
+      borderless={borderless}
+      error={error}
+      menuOptions={menuOptions}
+      onCancel={onCancel}
+      onSelect={async value => {
+        switch (value) {
+          case 'tools':
+            onViewTools()
+            break
+          case 'auth':
+          case 'reauth':
+            await handleAuthenticate()
+            break
+          case 'clear-auth':
+            await handleClearAuth()
+            break
+          case 'claudeai-auth':
+            await handleClaudeAIAuth()
+            break
+          case 'claudeai-clear-auth':
+            handleClaudeAIClearAuth()
+            break
+          case 'reconnectMcpServer':
+            setIsReconnecting(true)
+            try {
+              const result = await reconnectMcpServer(server.name)
+              if (server.config.type === 'claudeai-proxy') {
+                logEvent('tengu_claudeai_mcp_reconnect', {
+                  success: result.client.type === 'connected',
+                })
+              }
+              const { message } = handleReconnectResult(result, server.name)
+              onComplete?.(message)
+            } catch (err) {
+              if (server.config.type === 'claudeai-proxy') {
+                logEvent('tengu_claudeai_mcp_reconnect', { success: false })
+              }
+              onComplete?.(handleReconnectError(err, server.name))
+            } finally {
+              setIsReconnecting(false)
+            }
+            break
+          case 'toggle-enabled':
+            await handleToggleEnabled()
+            break
+          case 'back':
+            onCancel()
+            break
+        }
+      }}
+    >
+      {server.transport !== 'claudeai-proxy' && !isHostOwnedCodexApps && (
+        <Box>
+          <Text bold>Auth: </Text>
+          {isEffectivelyAuthenticated ? (
+            <Text>{color('success', theme)(figures.tick)} authenticated</Text>
           ) : (
-            <Byline>
-              <KeyboardShortcutHint shortcut="↑↓" action="navigate" />
-              <KeyboardShortcutHint shortcut="Enter" action="select" />
-              <ConfigurableShortcutHint
-                action="confirm:no"
-                context="Confirmation"
-                fallback="Esc"
-                description="back"
-              />
-            </Byline>
+            <Text>
+              {color('error', theme)(figures.cross)} not authenticated
+            </Text>
           )}
-        </Text>
+        </Box>
+      )}
+
+      <Box>
+        <Text bold>URL: </Text>
+        <Text dimColor>{server.config.url}</Text>
       </Box>
-    </Box>
+    </MCPServerMenuFrame>
   )
 }

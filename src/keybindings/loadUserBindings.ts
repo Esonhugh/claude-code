@@ -22,9 +22,10 @@ import { createSignal } from '../utils/signal.js'
 import { jsonParse } from '../utils/slowOperations.js'
 import { DEFAULT_BINDINGS } from './defaultBindings.js'
 import { parseBindings } from './parser.js'
-import type { KeybindingBlock, ParsedBinding } from './types.js'
+import type { ParsedBinding } from './types.js'
 import {
   checkDuplicateKeysInJson,
+  isKeybindingBlockArray,
   type KeybindingWarning,
   validateBindings,
 } from './validate.js'
@@ -90,26 +91,6 @@ function logCustomBindingsLoadedOncePerDay(userBindingCount: number): void {
 }
 
 /**
- * Type guard to check if an object is a valid KeybindingBlock.
- */
-function isKeybindingBlock(obj: unknown): obj is KeybindingBlock {
-  if (typeof obj !== 'object' || obj === null) return false
-  const b = obj as Record<string, unknown>
-  return (
-    typeof b.context === 'string' &&
-    typeof b.bindings === 'object' &&
-    b.bindings !== null
-  )
-}
-
-/**
- * Type guard to check if an array contains only valid KeybindingBlocks.
- */
-function isKeybindingBlockArray(arr: unknown): arr is KeybindingBlock[] {
-  return Array.isArray(arr) && arr.every(isKeybindingBlock)
-}
-
-/**
  * Get the path to the user keybindings file.
  */
 export function getKeybindingsPath(): string {
@@ -121,6 +102,72 @@ export function getKeybindingsPath(): string {
  */
 function getDefaultParsedBindings(): ParsedBinding[] {
   return parseBindings(DEFAULT_BINDINGS)
+}
+
+function parseUserKeybindingsContent(
+  content: string,
+  userPath: string,
+  defaultBindings: ParsedBinding[],
+): KeybindingsLoadResult {
+  const parsed: unknown = jsonParse(content)
+
+  // Extract bindings array from object wrapper format: { "bindings": [...] }
+  if (typeof parsed !== 'object' || parsed === null || !('bindings' in parsed)) {
+    const message = 'keybindings.json must have a "bindings" array'
+    logForDebugging(`[keybindings] Invalid keybindings.json: ${message}`)
+    return {
+      bindings: defaultBindings,
+      warnings: [
+        {
+          type: 'parse_error',
+          severity: 'error',
+          message,
+          suggestion: 'Use format: { "bindings": [ ... ] }',
+        },
+      ],
+    }
+  }
+
+  const userBlocks = (parsed as { bindings: unknown }).bindings
+  // Validate structure - bindings must be an array of valid keybinding blocks
+  if (!isKeybindingBlockArray(userBlocks)) {
+    const message = !Array.isArray(userBlocks)
+      ? '"bindings" must be an array'
+      : 'keybindings.json contains invalid block structure'
+    const suggestion = !Array.isArray(userBlocks)
+      ? 'Set "bindings" to an array of keybinding blocks'
+      : 'Each block must have "context" (string) and "bindings" (object)'
+    logForDebugging(`[keybindings] Invalid keybindings.json: ${message}`)
+    return {
+      bindings: defaultBindings,
+      warnings: [{ type: 'parse_error', severity: 'error', message, suggestion }],
+    }
+  }
+
+  const userParsed = parseBindings(userBlocks)
+  logForDebugging(
+    `[keybindings] Loaded ${userParsed.length} user bindings from ${userPath}`,
+  )
+
+  // User bindings come after defaults, so they override
+  const bindings = [...defaultBindings, ...userParsed]
+
+  logCustomBindingsLoadedOncePerDay(userParsed.length)
+
+  // Run validation on user config
+  // First check for duplicate keys in raw JSON (JSON.parse silently drops earlier values)
+  const warnings = [
+    ...checkDuplicateKeysInJson(content),
+    ...validateBindings(userBlocks, bindings),
+  ]
+
+  if (warnings.length > 0) {
+    logForDebugging(
+      `[keybindings] Found ${warnings.length} validation issue(s)`,
+    )
+  }
+
+  return { bindings, warnings }
 }
 
 /**
@@ -141,77 +188,7 @@ export async function loadKeybindings(): Promise<KeybindingsLoadResult> {
 
   try {
     const content = await readFile(userPath, 'utf-8')
-    const parsed: unknown = jsonParse(content)
-
-    // Extract bindings array from object wrapper format: { "bindings": [...] }
-    let userBlocks: unknown
-    if (typeof parsed === 'object' && parsed !== null && 'bindings' in parsed) {
-      userBlocks = (parsed as { bindings: unknown }).bindings
-    } else {
-      // Invalid format - missing bindings property
-      const errorMessage = 'keybindings.json must have a "bindings" array'
-      const suggestion = 'Use format: { "bindings": [ ... ] }'
-      logForDebugging(`[keybindings] Invalid keybindings.json: ${errorMessage}`)
-      return {
-        bindings: defaultBindings,
-        warnings: [
-          {
-            type: 'parse_error',
-            severity: 'error',
-            message: errorMessage,
-            suggestion,
-          },
-        ],
-      }
-    }
-
-    // Validate structure - bindings must be an array of valid keybinding blocks
-    if (!isKeybindingBlockArray(userBlocks)) {
-      const errorMessage = !Array.isArray(userBlocks)
-        ? '"bindings" must be an array'
-        : 'keybindings.json contains invalid block structure'
-      const suggestion = !Array.isArray(userBlocks)
-        ? 'Set "bindings" to an array of keybinding blocks'
-        : 'Each block must have "context" (string) and "bindings" (object)'
-      logForDebugging(`[keybindings] Invalid keybindings.json: ${errorMessage}`)
-      return {
-        bindings: defaultBindings,
-        warnings: [
-          {
-            type: 'parse_error',
-            severity: 'error',
-            message: errorMessage,
-            suggestion,
-          },
-        ],
-      }
-    }
-
-    const userParsed = parseBindings(userBlocks)
-    logForDebugging(
-      `[keybindings] Loaded ${userParsed.length} user bindings from ${userPath}`,
-    )
-
-    // User bindings come after defaults, so they override
-    const mergedBindings = [...defaultBindings, ...userParsed]
-
-    logCustomBindingsLoadedOncePerDay(userParsed.length)
-
-    // Run validation on user config
-    // First check for duplicate keys in raw JSON (JSON.parse silently drops earlier values)
-    const duplicateKeyWarnings = checkDuplicateKeysInJson(content)
-    const warnings = [
-      ...duplicateKeyWarnings,
-      ...validateBindings(userBlocks, mergedBindings),
-    ]
-
-    if (warnings.length > 0) {
-      logForDebugging(
-        `[keybindings] Found ${warnings.length} validation issue(s)`,
-      )
-    }
-
-    return { bindings: mergedBindings, warnings }
+    return parseUserKeybindingsContent(content, userPath, defaultBindings)
   } catch (error) {
     // File doesn't exist - use defaults (user can run /keybindings to create)
     if (isENOENT(error)) {
@@ -273,67 +250,10 @@ export function loadKeybindingsSyncWithWarnings(): KeybindingsLoadResult {
   try {
     // sync IO: called from sync context (React useState initializer)
     const content = readFileSync(userPath, 'utf-8')
-    const parsed: unknown = jsonParse(content)
-
-    // Extract bindings array from object wrapper format: { "bindings": [...] }
-    let userBlocks: unknown
-    if (typeof parsed === 'object' && parsed !== null && 'bindings' in parsed) {
-      userBlocks = (parsed as { bindings: unknown }).bindings
-    } else {
-      // Invalid format - missing bindings property
-      cachedBindings = defaultBindings
-      cachedWarnings = [
-        {
-          type: 'parse_error',
-          severity: 'error',
-          message: 'keybindings.json must have a "bindings" array',
-          suggestion: 'Use format: { "bindings": [ ... ] }',
-        },
-      ]
-      return { bindings: cachedBindings, warnings: cachedWarnings }
-    }
-
-    // Validate structure - bindings must be an array of valid keybinding blocks
-    if (!isKeybindingBlockArray(userBlocks)) {
-      const errorMessage = !Array.isArray(userBlocks)
-        ? '"bindings" must be an array'
-        : 'keybindings.json contains invalid block structure'
-      const suggestion = !Array.isArray(userBlocks)
-        ? 'Set "bindings" to an array of keybinding blocks'
-        : 'Each block must have "context" (string) and "bindings" (object)'
-      cachedBindings = defaultBindings
-      cachedWarnings = [
-        {
-          type: 'parse_error',
-          severity: 'error',
-          message: errorMessage,
-          suggestion,
-        },
-      ]
-      return { bindings: cachedBindings, warnings: cachedWarnings }
-    }
-
-    const userParsed = parseBindings(userBlocks)
-    logForDebugging(
-      `[keybindings] Loaded ${userParsed.length} user bindings from ${userPath}`,
-    )
-    cachedBindings = [...defaultBindings, ...userParsed]
-
-    logCustomBindingsLoadedOncePerDay(userParsed.length)
-
-    // Run validation - check for duplicate keys in raw JSON first
-    const duplicateKeyWarnings = checkDuplicateKeysInJson(content)
-    cachedWarnings = [
-      ...duplicateKeyWarnings,
-      ...validateBindings(userBlocks, cachedBindings),
-    ]
-    if (cachedWarnings.length > 0) {
-      logForDebugging(
-        `[keybindings] Found ${cachedWarnings.length} validation issue(s)`,
-      )
-    }
-
-    return { bindings: cachedBindings, warnings: cachedWarnings }
+    const result = parseUserKeybindingsContent(content, userPath, defaultBindings)
+    cachedBindings = result.bindings
+    cachedWarnings = result.warnings
+    return result
   } catch {
     // File doesn't exist or error - use defaults (user can run /keybindings to create)
     cachedBindings = defaultBindings

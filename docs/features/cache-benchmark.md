@@ -34,7 +34,7 @@
 
 > Name: `cache-benchmark` · Area: Context and memory · [Back to index](README.md)
 
-This fork (on both a Claude account and a ChatGPT account) runs the same real tasks as the official Claude Code, Codex CLI, opencode, pi, oh-my-pi and dsh, comparing prompt cache hit rate, token usage, API-equivalent cost, multi-agent overhead, caching after long idle periods, startup speed and stability. Every request goes to a real model; no fake API is used. Data was collected on 2026-11-07: 789 runs, at least 3 per cell. Section 12 also compares pass rates on 20 public benchmark tasks (1,800 runs, 2026-11-08 to 11-09).
+This fork (on both a Claude account and a ChatGPT account) runs the same real tasks as the official Claude Code, Codex CLI, opencode, pi, oh-my-pi and dsh, comparing prompt cache hit rate, token usage, API-equivalent cost, multi-agent overhead, caching after long idle periods, startup speed and stability. Every request goes to a real model; no fake API is used. Data was collected on 2026-11-07: 789 runs, at least 3 per cell. Section 12 also compares pass rates on 20 public benchmark tasks (1,800 runs, 2026-11-08 to 11-09); Section 13 compares this fork against the official CLI on 20 Terminal-Bench tasks from FrontierHarness at medium effort (120 runs, 2026-11-11).
 
 ## Summary
 
@@ -65,7 +65,7 @@ This fork (on both a Claude account and a ChatGPT account) runs the same real ta
 
 > 英文名：`cache-benchmark` · 領域：上下文與記憶 · [返回功能索引](README.md)
 
-本 fork（Claude 帳號與 ChatGPT 帳號兩條路徑）與官方 Claude Code、Codex CLI、opencode、pi、oh-my-pi、dsh 跑同一批真實任務，比較提示快取命中率、token 用量、API 等價花費、多代理開銷、長時間閒置後的快取、啟動速度和穩定性。全部是真實模型請求，不使用假 API。資料採集於 2026-11-07，共 789 次 run，每格至少 3 次；第 12 節另用 20 道公開基準題（1,800 次 run，2026-11-08 至 11-09）比較通過率。
+本 fork（Claude 帳號與 ChatGPT 帳號兩條路徑）與官方 Claude Code、Codex CLI、opencode、pi、oh-my-pi、dsh 跑同一批真實任務，比較提示快取命中率、token 用量、API 等價花費、多代理開銷、長時間閒置後的快取、啟動速度和穩定性。全部是真實模型請求，不使用假 API。資料採集於 2026-11-07，共 789 次 run，每格至少 3 次；第 12 節另用 20 道公開基準題（1,800 次 run，2026-11-08 至 11-09）比較通過率；第 13 節用 FrontierHarness 題組的 20 道 Terminal-Bench 題，在同為 medium 的條件下比較本倉庫與官方（120 次 run，2026-11-11）。
 
 ## 摘要
 
@@ -200,7 +200,7 @@ pi 与 opencode 另用 Claude API key 跑了一组 `claude-sonnet-5-5`（见第 
 
 effort 取代理日志里请求实际携带的值；dsh 的 ChatGPT 请求没有带 effort 字段。dsh ChatGPT 账号只计成功的 32 次 run；第 11 节的平均把失败那次（约 5k token）也算进 33 次，所以那里是 130.2k / 89.8%。
 
-- Claude 侧本仓库 $0.078，比官方 $0.088 低 12%，也低于 dsh $0.083、oh-my-pi $0.091、opencode $0.119；只有 pi $0.045 更低，因为它的提示只有约 2.7k、effort low。
+- Claude 侧本仓库 $0.078，比官方 $0.088 低 11%，也低于 dsh $0.083、oh-my-pi $0.091、opencode $0.119；只有 pi $0.045 更低，因为它的提示只有约 2.7k、effort low。
 - ChatGPT 侧缓存读只收输入价的 1/20，各 CLI 差距被压小：pi $0.041、Codex $0.047、本仓库 $0.050、opencode $0.059、dsh $0.073、oh-my-pi $0.079。本仓库比 Codex 贵 6%，差在新会话第一个请求的未缓存部分（6.3k 对 2.7k）。
 - 前沿：pi（ChatGPT）$0.041 / 84.0%、Codex $0.047 / 88.8%、opencode（ChatGPT）$0.059 / 89.2%、dsh（ChatGPT）$0.073 / 89.9%、oh-my-pi（Claude API）$0.091 / 92.0%。更优区域（花费不高于中位数 $0.075 且命中率不低于中位数 87.6%）里是 Codex、opencode 与 dsh 的 ChatGPT 账号；Claude 侧的点都在中位数右边，是两种模型价目不同造成的。
 
