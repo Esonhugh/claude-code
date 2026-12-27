@@ -280,4 +280,3 @@ describe('Mods floating workbench glass & overflow CSS invariants', () => {
     expect(css).toMatch(/\.history \.sess\s*\{[^}]*font-size:\s*12px/)
   })
 })
-

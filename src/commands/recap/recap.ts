@@ -5,18 +5,12 @@ import type {
   LocalCommandCall,
   LocalJSXCommandContext,
 } from '../../types/command.js'
-import type { Message } from '../../types/message.js'
 import type { CacheSafeParams } from '../../utils/forkedAgent.js'
-import { getMessagesAfterCompactBoundary } from '../../utils/messages.js'
+import {
+  getMessagesAfterCompactBoundary,
+  stripInProgressAssistantMessage,
+} from '../../utils/messages.js'
 import { asSystemPrompt } from '../../utils/systemPromptType.js'
-
-function stripInProgressAssistantMessage(messages: Message[]): Message[] {
-  const last = messages.at(-1)
-  if (last?.type === 'assistant' && last.message.stop_reason === null) {
-    return messages.slice(0, -1)
-  }
-  return messages
-}
 
 // No turn has finished in this process yet (e.g. right after --resume):
 // rebuild the fork params from the command context, as /btw does.

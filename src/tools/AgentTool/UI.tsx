@@ -34,6 +34,7 @@ import {
   buildSubagentLookups,
   createAssistantMessage,
   EMPTY_LOOKUPS,
+  isToolResultBlockParam,
 } from '../../utils/messages.js'
 import type { ModelAlias } from '../../utils/model/aliases.js'
 import {
@@ -63,17 +64,6 @@ const MAX_PROGRESS_MESSAGES_TO_SHOW = 3
 type MessageWithContentArray = {
   type: string
   message: { content: Array<{ type: string; [key: string]: unknown }> }
-}
-
-type ToolResultContentBlock = { type: 'tool_result'; tool_use_id: string }
-
-function isToolResultContentBlock(block: unknown): block is ToolResultContentBlock {
-  return (
-    typeof block === 'object' &&
-    block !== null &&
-    (block as { type?: unknown }).type === 'tool_result' &&
-    typeof (block as { tool_use_id?: unknown }).tool_use_id === 'string'
-  )
 }
 
 function hasMessageContentArray(message: unknown): message is MessageWithContentArray {
@@ -118,7 +108,7 @@ function getSearchOrReadInfo(
   // Check tool_result (user message) - find corresponding tool use from the map
   if (message.type === 'user') {
     const content = message.message.content[0]
-    if (isToolResultContentBlock(content)) {
+    if (isToolResultBlockParam(content)) {
       const toolUse = toolUseByID.get(content.tool_use_id)
       if (toolUse) {
         return getSearchOrReadFromContent(toolUse, tools)

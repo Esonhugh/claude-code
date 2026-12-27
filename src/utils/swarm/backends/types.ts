@@ -312,3 +312,19 @@ export type TeammateExecutor = {
 export function isPaneBackend(type: BackendType): type is 'tmux' | 'iterm2' {
   return type === 'tmux' || type === 'iterm2'
 }
+
+/**
+ * Creates a FIFO async lock function that ensures sequential execution of critical sections.
+ */
+export function createSequentialLock(): () => Promise<() => void> {
+  let tail: Promise<void> = Promise.resolve()
+  return () => {
+    let release!: () => void
+    const next = new Promise<void>(resolve => {
+      release = resolve
+    })
+    const previous = tail
+    tail = next
+    return previous.then(() => release)
+  }
+}

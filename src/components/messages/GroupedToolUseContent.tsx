@@ -9,16 +9,10 @@ import {
   type Tools,
 } from '../../Tool.js'
 import type { GroupedToolUseMessage } from '../../types/message.js'
-import type { buildMessageLookups } from '../../utils/messages.js'
-
-function isToolResultBlockParam(block: unknown): block is ToolResultBlockParam {
-  return (
-    typeof block === 'object' &&
-    block !== null &&
-    (block as { type?: unknown }).type === 'tool_result' &&
-    typeof (block as { tool_use_id?: unknown }).tool_use_id === 'string'
-  )
-}
+import {
+  type buildMessageLookups,
+  isToolResultBlockParam,
+} from '../../utils/messages.js'
 
 type Props = {
   message: GroupedToolUseMessage

@@ -38,7 +38,6 @@ const NULL_RENDERING_TYPES = [
   'advisor_tool',
   'advisor_stripped',
   'mcp_instructions_delta',
-  'companion_intro',
   'token_usage',
   'ultrathink_effort',
   'max_turns_reached',

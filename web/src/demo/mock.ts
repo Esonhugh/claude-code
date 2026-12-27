@@ -197,7 +197,7 @@ function route(method: string, url: URL, body: Json): Response {
   if (p === '/api/info') {
     return json({ workspace: WORK_DIR, home: '/home/demo', temp_root: TEMP_ROOT, version: VERSION, local: true, workspace_tree: true })
   }
-  if (p === '/api/ssh-hosts') return json({ supported: true, hosts: SSH_HOSTS })
+  if (p === '/api/ssh/hosts' || p === '/api/ssh-hosts') return json({ supported: true, hosts: SSH_HOSTS })
   if (p === '/api/account' && method === 'GET') return json(account())
   if (p === '/api/account/oauth/use') {
     if (body.provider === 'openai' || body.provider === 'anthropic') provider = body.provider
@@ -518,7 +518,7 @@ function route(method: string, url: URL, body: Json): Response {
     const proj = PROJECTS.find(pr => pr.coordinator_session_id === id)
     const title = past?.title ?? proj?.name ?? (zh ? '演示会话' : 'Demo session')
     const messages = pastTranscript(title)
-    return json({ messages, start: 0, total: messages.length, cwd: past?.cwd ?? proj?.cwd ?? WORK_DIR, sshHost: past?.sshHost, title })
+    return json({ messages, start: 0, total: messages.length, cwd: past?.cwd ?? proj?.cwd ?? WORK_DIR, ssh_host: past?.sshHost, sshHost: past?.sshHost, title })
   }
   if (p.startsWith('/api/history/')) return json({ messages: [] })
   if (p.startsWith('/api/ext/')) return json(extAnswer(p.slice('/api/ext/'.length)))

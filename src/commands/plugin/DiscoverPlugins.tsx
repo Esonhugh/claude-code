@@ -15,43 +15,32 @@ import {
 } from '../../keybindings/useKeybinding.js'
 import type { LoadedPlugin } from '../../types/plugin.js'
 import { count } from '../../utils/array.js'
-import { openBrowser } from '../../utils/browser.js'
-import { logForDebugging } from '../../utils/debug.js'
 import { errorMessage } from '../../utils/errors.js'
-import { clearAllCaches } from '../../utils/plugins/cacheUtils.js'
 import {
   installPluginFromDirectSpec,
   isDirectInstallSpec,
 } from '../../utils/plugins/directInstall.js'
-import {
-  formatInstallCount,
-  getInstallCounts,
-} from '../../utils/plugins/installCounts.js'
+import { formatInstallCount } from '../../utils/plugins/installCounts.js'
 import { isPluginGloballyInstalled } from '../../utils/plugins/installedPluginsManager.js'
 import {
   createPluginId,
   detectEmptyMarketplaceReason,
   type EmptyMarketplaceReason,
-  formatFailureDetails,
   formatMarketplaceLoadingErrors,
   loadMarketplacesWithGracefulDegradation,
 } from '../../utils/plugins/marketplaceHelpers.js'
 import { loadKnownMarketplacesConfig } from '../../utils/plugins/marketplaceManager.js'
 import { ESONHUGH_MARKETPLACE_NAME } from '../../utils/plugins/esonhughMarketplace.js'
-import { installPluginFromMarketplace } from '../../utils/plugins/pluginInstallationHelpers.js'
 import { isPluginBlockedByPolicy } from '../../utils/plugins/pluginPolicy.js'
-import { plural } from '../../utils/stringUtils.js'
 import { truncateToWidth } from '../../utils/truncate.js'
 import {
-  findPluginOptionsTarget,
-  PluginOptionsFlow,
-} from './PluginOptionsFlow.js'
-import { CommandSourceNotice } from './CommandSourceNotice.js'
-import { PluginTrustWarning } from './PluginTrustWarning.js'
-import {
-  buildPluginDetailsMenuOptions,
-  extractGitHubRepo,
+  fetchAndSortPluginsByPopularity,
   type InstallablePlugin,
+  installSelectedPluginsBatch,
+  installSinglePluginFromDetails,
+  PluginDetailsView,
+  PluginInstalledOptionsView,
+  usePluginDetailsNavigation,
 } from './pluginDetailsHelpers.js'
 import type { ViewState as ParentViewState } from './types.js'
 import { usePagination } from './usePagination.js'
@@ -311,34 +300,9 @@ export function DiscoverPlugins({
           p => !p.isInstalled && !isPluginBlockedByPolicy(p.pluginId),
         )
 
-        // Fetch install counts and sort by popularity
-        try {
-          const counts = await getInstallCounts()
-          setInstallCounts(counts)
-
-          if (counts) {
-            // Sort by install count (descending), then alphabetically
-            uninstalledPlugins.sort((a, b) => {
-              const countA = counts.get(a.pluginId) ?? 0
-              const countB = counts.get(b.pluginId) ?? 0
-              if (countA !== countB) return countB - countA
-              return a.entry.name.localeCompare(b.entry.name)
-            })
-          } else {
-            // No counts available - sort alphabetically
-            uninstalledPlugins.sort((a, b) =>
-              a.entry.name.localeCompare(b.entry.name),
-            )
-          }
-        } catch (error) {
-          // Log the error, then gracefully degrade to alphabetical sort
-          logForDebugging(
-            `Failed to fetch install counts: ${errorMessage(error)}`,
-          )
-          uninstalledPlugins.sort((a, b) =>
-            a.entry.name.localeCompare(b.entry.name),
-          )
-        }
+        setInstallCounts(
+          await fetchAndSortPluginsByPopularity(uninstalledPlugins),
+        )
 
         setAvailablePlugins(uninstalledPlugins)
 
@@ -398,63 +362,17 @@ export function DiscoverPlugins({
   // Install selected plugins
   const installSelectedPlugins = async () => {
     if (selectedForInstall.size === 0) return
-
-    const pluginsToInstall = availablePlugins.filter(p =>
-      selectedForInstall.has(p.pluginId),
-    )
-
-    setInstallingPlugins(new Set(pluginsToInstall.map(p => p.pluginId)))
-
-    let successCount = 0
-    let failureCount = 0
-    const newFailedPlugins: Array<{ name: string; reason: string }> = []
-
-    for (const plugin of pluginsToInstall) {
-      const result = await installPluginFromMarketplace({
-        pluginId: plugin.pluginId,
-        entry: plugin.entry,
-        marketplaceName: plugin.marketplaceName,
-        scope: 'user',
-      })
-
-      if (result.success === true) {
-        successCount++
-      } else {
-        failureCount++
-        newFailedPlugins.push({
-          name: plugin.entry.name,
-          reason: result.error,
-        })
-      }
-    }
-
-    setInstallingPlugins(new Set())
-    setSelectedForInstall(new Set())
-    clearAllCaches()
-
-    // Handle installation results
-    if (failureCount === 0) {
-      const message =
-        `✓ Installed ${successCount} ${plural(successCount, 'plugin')}.`
-      setResult(message)
-    } else if (successCount === 0) {
-      setError(
-        `Failed to install: ${formatFailureDetails(newFailedPlugins, true)}`,
-      )
-    } else {
-      const message =
-        `✓ Installed ${successCount} of ${successCount + failureCount} plugins. ` +
-        `Failed: ${formatFailureDetails(newFailedPlugins, false)}.`
-      setResult(message)
-    }
-
-    if (successCount > 0) {
-      if (onInstallComplete) {
-        await onInstallComplete()
-      }
-    }
-
-    setParentViewState({ type: 'menu' })
+    await installSelectedPluginsBatch({
+      pluginsToInstall: availablePlugins.filter(p =>
+        selectedForInstall.has(p.pluginId),
+      ),
+      setInstallingPlugins,
+      setSelectedForInstall,
+      setResult,
+      setError,
+      onInstallComplete,
+      setParentViewState,
+    })
   }
 
   // Install single plugin from details view
@@ -462,38 +380,17 @@ export function DiscoverPlugins({
     plugin: InstallablePlugin,
     scope: 'user' | 'project' | 'local' = 'user',
   ) => {
-    setIsInstalling(true)
-    setInstallError(null)
-
-    const result = await installPluginFromMarketplace({
-      pluginId: plugin.pluginId,
-      entry: plugin.entry,
-      marketplaceName: plugin.marketplaceName,
+    await installSinglePluginFromDetails({
+      plugin,
       scope,
-      // The details view shows a command source before offering install.
-      commandSourceReviewed: true,
+      setIsInstalling,
+      setInstallError,
+      onShowOptions: (loaded, pluginId) =>
+        setViewState({ type: 'plugin-options', plugin: loaded, pluginId }),
+      setResult,
+      onInstallComplete,
+      setParentViewState,
     })
-
-    if (result.success === true) {
-      const loaded = await findPluginOptionsTarget(plugin.pluginId)
-      if (loaded) {
-        setIsInstalling(false)
-        setViewState({
-          type: 'plugin-options',
-          plugin: loaded,
-          pluginId: plugin.pluginId,
-        })
-        return
-      }
-      setResult(result.message)
-      if (onInstallComplete) {
-        await onInstallComplete()
-      }
-      setParentViewState({ type: 'menu' })
-    } else {
-      setIsInstalling(false)
-      setInstallError(result.error)
-    }
   }
 
   // Handle error state
@@ -653,83 +550,26 @@ export function DiscoverPlugins({
     },
   )
 
-  // Plugin-details navigation
-  const detailsMenuOptions = React.useMemo(() => {
-    if (!selectedPlugin) return []
-    const hasHomepage = selectedPlugin.entry.homepage
-    const githubRepo = extractGitHubRepo(selectedPlugin)
-    return buildPluginDetailsMenuOptions(hasHomepage, githubRepo)
-  }, [selectedPlugin])
-
-  useKeybindings(
-    {
-      'select:previous': () => {
-        if (detailsMenuIndex > 0) {
-          setDetailsMenuIndex(detailsMenuIndex - 1)
-        }
-      },
-      'select:next': () => {
-        if (detailsMenuIndex < detailsMenuOptions.length - 1) {
-          setDetailsMenuIndex(detailsMenuIndex + 1)
-        }
-      },
-      'select:accept': () => {
-        if (!selectedPlugin) return
-        const action = detailsMenuOptions[detailsMenuIndex]?.action
-        const hasHomepage = selectedPlugin.entry.homepage
-        const githubRepo = extractGitHubRepo(selectedPlugin)
-        if (action === 'install-user') {
-          void handleSinglePluginInstall(selectedPlugin, 'user')
-        } else if (action === 'install-project') {
-          void handleSinglePluginInstall(selectedPlugin, 'project')
-        } else if (action === 'install-local') {
-          void handleSinglePluginInstall(selectedPlugin, 'local')
-        } else if (action === 'homepage' && hasHomepage) {
-          void openBrowser(hasHomepage)
-        } else if (action === 'github' && githubRepo) {
-          void openBrowser(`https://github.com/${githubRepo}`)
-        } else if (action === 'back') {
-          setViewState('plugin-list')
-          setSelectedPlugin(null)
-        }
-      },
+  usePluginDetailsNavigation({
+    isActive: viewState === 'plugin-details',
+    selectedPlugin,
+    detailsMenuIndex,
+    setDetailsMenuIndex,
+    onInstall: handleSinglePluginInstall,
+    onBack: () => {
+      setViewState('plugin-list')
+      setSelectedPlugin(null)
     },
-    {
-      context: 'Select',
-      isActive: viewState === 'plugin-details' && !!selectedPlugin,
-    },
-  )
+  })
 
   if (typeof viewState === 'object' && viewState.type === 'plugin-options') {
-    const { plugin, pluginId } = viewState
-    function finish(msg: string): void {
-      setResult(msg)
-      if (onInstallComplete) {
-        void onInstallComplete()
-      }
-      setParentViewState({ type: 'menu' })
-    }
     return (
-      <PluginOptionsFlow
-        plugin={plugin}
-        pluginId={pluginId}
-        onDone={(outcome, detail) => {
-          switch (outcome) {
-            case 'configured':
-              finish(
-                `✓ Installed and configured ${plugin.name}.`,
-              )
-              break
-            case 'skipped':
-              finish(
-                `✓ Installed ${plugin.name}.`,
-              )
-              break
-            case 'error':
-              finish(`Installed but failed to save config: ${detail}`)
-              break
-          }
-        }}
+      <PluginInstalledOptionsView
+        plugin={viewState.plugin}
+        pluginId={viewState.pluginId}
+        setResult={setResult}
+        onInstallComplete={onInstallComplete}
+        setParentViewState={setParentViewState}
       />
     )
   }
@@ -746,83 +586,15 @@ export function DiscoverPlugins({
 
   // Plugin details view
   if (viewState === 'plugin-details' && selectedPlugin) {
-    const hasHomepage = selectedPlugin.entry.homepage
-    const githubRepo = extractGitHubRepo(selectedPlugin)
-
-    const menuOptions = buildPluginDetailsMenuOptions(hasHomepage, githubRepo)
-
     return (
-      <Box flexDirection="column">
-        <Box marginBottom={1}>
-          <Text bold>Plugin details</Text>
-        </Box>
-
-        <Box flexDirection="column" marginBottom={1}>
-          <Text bold>{selectedPlugin.entry.name}</Text>
-          <Text dimColor>from {selectedPlugin.marketplaceName}</Text>
-          {selectedPlugin.entry.version && (
-            <Text dimColor>Version: {selectedPlugin.entry.version}</Text>
-          )}
-          {selectedPlugin.entry.description && (
-            <Box marginTop={1}>
-              <Text>{selectedPlugin.entry.description}</Text>
-            </Box>
-          )}
-          {selectedPlugin.entry.author && (
-            <Box marginTop={1}>
-              <Text dimColor>
-                By:{' '}
-                {typeof selectedPlugin.entry.author === 'string'
-                  ? selectedPlugin.entry.author
-                  : selectedPlugin.entry.author.name}
-              </Text>
-            </Box>
-          )}
-        </Box>
-
-        <CommandSourceNotice entry={selectedPlugin.entry} />
-
-        <PluginTrustWarning />
-
-        {installError && (
-          <Box marginBottom={1}>
-            <Text color="error">Error: {installError}</Text>
-          </Box>
-        )}
-
-        <Box flexDirection="column">
-          {menuOptions.map((option, index) => (
-            <Box key={option.action}>
-              {detailsMenuIndex === index && <Text>{'> '}</Text>}
-              {detailsMenuIndex !== index && <Text>{'  '}</Text>}
-              <Text bold={detailsMenuIndex === index}>
-                {isInstalling && option.action.startsWith('install-')
-                  ? 'Installing…'
-                  : option.label}
-              </Text>
-            </Box>
-          ))}
-        </Box>
-
-        <Box marginTop={1}>
-          <Text dimColor>
-            <Byline>
-              <ConfigurableShortcutHint
-                action="select:accept"
-                context="Select"
-                fallback="Enter"
-                description="select"
-              />
-              <ConfigurableShortcutHint
-                action="confirm:no"
-                context="Confirmation"
-                fallback="Esc"
-                description="back"
-              />
-            </Byline>
-          </Text>
-        </Box>
-      </Box>
+      <PluginDetailsView
+        plugin={selectedPlugin}
+        detailsMenuIndex={detailsMenuIndex}
+        isInstalling={isInstalling}
+        installError={installError}
+        heading="Plugin details"
+        showMarketplaceSubtitle
+      />
     )
   }
 

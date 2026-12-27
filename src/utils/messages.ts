@@ -22,7 +22,6 @@ import {
 import { sanitizeToolNameForAnalytics } from 'src/services/analytics/metadata.js'
 import type { AgentId } from 'src/types/ids.js'
 import { formatPluginPrompt } from '../services/mods/pluginPrompt.js'
-import { companionIntroText } from '../buddy/prompt.js'
 import { NO_CONTENT_MESSAGE } from '../constants/messages.js'
 import { isAutoMemoryEnabled } from '../memdir/paths.js'
 import {
@@ -4851,14 +4850,6 @@ You have exited auto mode. The user may now want to interact more directly. You 
         createUserMessage({ content: parts.join('\n\n'), isMeta: true }),
       ])
     }
-    case 'companion_intro': {
-      return wrapMessagesInSystemReminder([
-        createUserMessage({
-          content: companionIntroText(attachment.name, attachment.species),
-          isMeta: true,
-        }),
-      ])
-    }
     case 'verify_plan_reminder': {
       // Dead code elimination: CLAUDE_CODE_VERIFY_PLAN='false' in external builds, so === 'true' check allows Bun to eliminate the string
       /* eslint-disable-next-line custom-rules/no-process-env-top-level */
@@ -6285,4 +6276,23 @@ export function wrapCommandText(
     default:
       return `The user sent a new message while you were working:\n${raw}\n\nIMPORTANT: After completing your current task, you MUST address the user's message above. Do not ignore it.`
   }
+}
+
+export function stripInProgressAssistantMessage(messages: Message[]): Message[] {
+  const lastMsg = messages.at(-1)
+  if (lastMsg?.type === 'assistant' && lastMsg.message.stop_reason === null) {
+    return messages.slice(0, -1)
+  }
+  return messages
+}
+
+export function isToolResultBlockParam(
+  block: unknown,
+): block is ToolResultBlockParam {
+  return (
+    typeof block === 'object' &&
+    block !== null &&
+    (block as { type?: unknown }).type === 'tool_result' &&
+    typeof (block as { tool_use_id?: unknown }).tool_use_id === 'string'
+  )
 }
