@@ -463,6 +463,7 @@ export function McpAppsPane({
   t: T
 }) {
   const [available, setAvailable] = useState<AppTool[]>([])
+  const [loaded, setLoaded] = useState<{ control: Control; key: string } | null>(null)
   const [paneState, setPaneState] = useState<{
     sessionId: string
     instances: McpAppInstance[]
@@ -484,10 +485,12 @@ export function McpAppsPane({
     () => (mcpServers ?? []).map(s => `${s.name}:${s.status}`).join(','),
     [mcpServers],
   )
+  const isLoaded = !control || (loaded?.control === control && loaded.key === mcpKey)
 
   useEffect(() => {
     if (!control) {
       setAvailable([])
+      setLoaded(null)
       return
     }
     let live = true
@@ -498,6 +501,7 @@ export function McpAppsPane({
         (item): item is AppServerTool & { resourceUri: string } => typeof item.resourceUri === 'string',
       )
       setAvailable(apps)
+      setLoaded({ control, key: mcpKey })
     })()
     return () => {
       live = false
@@ -505,8 +509,9 @@ export function McpAppsPane({
   }, [control, mcpKey, refreshTick, active])
 
   useEffect(() => {
+    if (!isLoaded && instances.length === 0) return
     onCountChange?.(instances.length || available.length)
-  }, [instances.length, available.length, onCountChange])
+  }, [isLoaded, instances.length, available.length, onCountChange])
 
   useEffect(() => {
     if (!openRequest || !openRequest.seq) return

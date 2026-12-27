@@ -202,6 +202,8 @@ rl.on('line', (line) => {
         await page.getByLabel('Message', { exact: true }).press('Enter')
 
         await page.locator('.mcp-app-bar').waitFor({ timeout: 25_000 })
+        await page.locator('.side-tabs-bar [role="tab"]', { hasText: 'MCP App' }).waitFor({ timeout: 10_000 })
+        expect(await page.locator('.side-tabs-bar [role="tab"][aria-selected="true"]').textContent()).toContain('Status')
         const inlineFrame = page.frameLocator('.mcp-app-wrap iframe.mcp-app')
         await inlineFrame.locator('#st', { hasText: 'READY:inline:ORIGIN=null' }).waitFor({ timeout: 15_000 })
 
