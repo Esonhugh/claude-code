@@ -214,8 +214,10 @@ export function ExitPlanModePermissionRequest({
   >({})
   const nextPasteIdRef = useRef(0)
 
-  const showClearContext =
+  const isRemote = Boolean(toolUseConfirm.isRemote)
+  const showClearContextSetting =
     useAppState(s => s.settings.showClearContextOnPlanAccept) ?? false
+  const showClearContext = !isRemote && showClearContextSetting
   const ultraplanSessionUrl = useAppState(s => s.ultraplanSessionUrl)
   const ultraplanLaunching = useAppState(s => s.ultraplanLaunching)
   // Hide the Ultraplan button while a session is active or launching —
@@ -223,7 +225,7 @@ export function ExitPlanModePermissionRequest({
   // launchUltraplan can notice the session exists and return "already polling".
   // feature() must sit directly in an if/ternary (bun:bundle DCE constraint).
   const showUltraplan = feature('ULTRAPLAN')
-    ? !ultraplanSessionUrl && !ultraplanLaunching
+    ? !isRemote && !ultraplanSessionUrl && !ultraplanLaunching
     : false
   const usage = toolUseConfirm.assistantMessage.message.usage
   const { mode, isAutoModeAvailable, isBypassPermissionsModeAvailable } =
@@ -289,10 +291,15 @@ export function ExitPlanModePermissionRequest({
   // injects plan content into input.plan for hooks/SDK, which broke the old detection
   // (see issue #10878)
   const isV2 = toolUseConfirm.tool.name === EXIT_PLAN_MODE_V2_TOOL_NAME
-  const inputPlan = isV2
-    ? undefined
-    : (toolUseConfirm.input.plan as string | undefined)
-  const planFilePath = isV2 ? getPlanFilePath() : undefined
+  const inputPlan =
+    isRemote || !isV2
+      ? (toolUseConfirm.input.plan as string | undefined)
+      : undefined
+  const planFilePath = isRemote
+    ? (toolUseConfirm.input.planFilePath as string | undefined)
+    : isV2
+      ? getPlanFilePath()
+      : undefined
 
   // Extract allowed prompts requested by the plan (Ant-only feature)
   const allowedPrompts = toolUseConfirm.input.allowedPrompts as
@@ -300,7 +307,7 @@ export function ExitPlanModePermissionRequest({
     | undefined
 
   // Get the raw plan to check if it's empty
-  const rawPlan = inputPlan ?? getPlan()
+  const rawPlan = isRemote ? inputPlan : (inputPlan ?? getPlan())
   const isEmpty = !rawPlan || rawPlan.trim() === ''
 
   // Capture the variant once on mount. GrowthBook reads from a disk cache
@@ -315,6 +322,9 @@ export function ExitPlanModePermissionRequest({
 
   const [currentPlan, setCurrentPlan] = useState(() => {
     if (inputPlan) return inputPlan
+    if (isRemote) {
+      return 'No plan content provided by remote session.'
+    }
     const plan = getPlan()
     return (
       plan ?? 'No plan found. Please write your plan to the plan file first.'
@@ -341,7 +351,7 @@ export function ExitPlanModePermissionRequest({
       logEvent('tengu_plan_external_editor_used', {})
 
       void (async () => {
-        if (isV2 && planFilePath) {
+        if (!isRemote && isV2 && planFilePath) {
           const result = await editFileInEditor(planFilePath)
           if (result.error) {
             addNotification({
@@ -367,6 +377,7 @@ export function ExitPlanModePermissionRequest({
             })
           }
           if (result.content !== null && result.content !== currentPlan) {
+            setPlanEditedLocally(true)
             setCurrentPlan(result.content)
             setShowSaveMessage(true)
           }
@@ -460,7 +471,7 @@ export function ExitPlanModePermissionRequest({
       value === 'yes-default-keep-context' ||
       isResumeAutoOption
 
-    if (value !== 'no') {
+    if (value !== 'no' && !isRemote) {
       autoNameSessionFromPlan(currentPlan, setAppState, !isKeepContextOption)
     }
 

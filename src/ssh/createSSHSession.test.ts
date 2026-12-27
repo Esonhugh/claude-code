@@ -9,9 +9,13 @@ import { PassThrough } from 'node:stream'
 import { describe, it } from 'bun:test'
 import {
   buildDirectUnixForwardProbeArgs,
+  buildReconnectExtraCliArgs,
   buildRemoteLaunchCommand,
+  buildRemoteProbeScript,
   createLocalSSHSession,
   createSSHSession,
+  parseRemoteProbeOutput,
+  portableSha256Command,
   remoteBinaryTarget,
   resolveSSHConnection,
   SSHSessionError,
@@ -1544,9 +1548,12 @@ describe('fork remote binary', () => {
     )
     assert.match(source, /const chunkChecksum = createHash\('sha256'\)/)
     assert.match(source, /proc\.stdin!\.end\(buffer\)/)
-    assert.match(source, /sha256sum "\$chunk"/)
+    assert.match(source, /portableSha256Command\('"\$chunk"'\)/)
     assert.match(source, /dd if="\$chunk" of=\$\{quote\(\[temporary\]\)\} bs=1048576 seek=\$\{seekMiB\} conv=notrunc/)
-    assert.match(source, /sha256sum \$\{quote\(\[temporary\]\)\}/)
+    assert.match(source, /portableSha256Command\(quote\(\[temporary\]\)\)/)
+    assert.match(source, /sha256sum/)
+    assert.match(source, /shasum -a 256/)
+    assert.match(source, /openssl dgst -sha256 -r/)
     assert.match(source, /test "\$actual" = "\$expected"/)
     assert.match(
       source,
@@ -1621,5 +1628,35 @@ describe('fork remote binary', () => {
     assert.equal(probeArgs.some(a => a.startsWith('ControlPersist=')), false)
     assert.equal(probeArgs.includes('/tmp/claude-ssh-123/probe.sock:/tmp/local-proxy/s'), true)
     assert.match(probeArgs.at(-1) ?? '', /rm -f -- .*probe\.sock/)
+  })
+
+  it('supports macOS Darwin probe parsing, Rosetta arm64 detection, portable sha256, and reconnect args', () => {
+    const script = buildRemoteProbeScript('/Users/dev/project')
+    assert.match(script, /Darwin/)
+    assert.match(script, /hw\.optional\.arm64/)
+
+    const rosettaProbe = parseRemoteProbeOutput(
+      'Darwin\narm64\nbsd\n/Users/dev\n/Users/dev/project\n',
+    )
+    assert.equal(rosettaProbe.platform, 'darwin-arm64')
+    assert.equal(rosettaProbe.libc, 'bsd')
+    assert.equal(remoteBinaryTarget(rosettaProbe), 'darwin-arm64')
+
+    const x64Probe = parseRemoteProbeOutput(
+      'Darwin\nx86_64\nbsd\n/Users/dev\n/Users/dev/project\n',
+    )
+    assert.equal(remoteBinaryTarget(x64Probe), 'darwin-x64')
+
+    const shaCmd = portableSha256Command('"$file"')
+    assert.match(shaCmd, /^\$\(if command -v sha256sum/)
+    assert.match(shaCmd, /sha256sum "\$file"/)
+    assert.match(shaCmd, /shasum -a 256 "\$file"/)
+    assert.match(shaCmd, /openssl dgst -sha256 -r "\$file"/)
+
+    const reArgs = buildReconnectExtraCliArgs(
+      ['--resume', 'old-id', '--session-id=drop', '--model', 'opus'],
+      'new-id',
+    )
+    assert.deepEqual(reArgs, ['--model', 'opus', '--resume', 'new-id'])
   })
 })

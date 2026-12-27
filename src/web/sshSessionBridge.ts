@@ -324,6 +324,11 @@ export function recordSSHMirrorLine(
         msg.subtype === 'compact_boundary' ||
         msg.subtype === 'local_command' ||
         msg.subtype === 'hook_notice' ||
+        msg.subtype === 'hook_response' ||
+        msg.subtype === 'goal_state_changed' ||
+        msg.subtype === 'task_started' ||
+        msg.subtype === 'task_notification' ||
+        msg.subtype === 'task_updated' ||
         msg.subtype === 'scheduled_task_fire'
       ) {
         entry = msg
@@ -333,6 +338,7 @@ export function recordSSHMirrorLine(
         type: 'result',
         ...(typeof msg.subtype === 'string' && { subtype: msg.subtype }),
         ...(msg.usage !== undefined && { usage: msg.usage }),
+        ...(typeof msg.total_cost_usd === 'number' && { total_cost_usd: msg.total_cost_usd }),
       }
     }
   }
@@ -362,6 +368,22 @@ function extractPromptText(msg: Record<string, unknown>): string | undefined {
   return parts.length ? parts.join(' ') : undefined
 }
 
+function computeMirrorRewindPoints(messages: Record<string, unknown>[]): string[] {
+  let afterCompact = 0
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i]!
+    if (m.type === 'system' && m.subtype === 'compact_boundary') afterCompact = i + 1
+  }
+  const uuids: string[] = []
+  for (let i = afterCompact; i < messages.length; i++) {
+    const m = messages[i]!
+    if (m.type !== 'user' || m.isMeta === true || m.isCompactSummary === true) continue
+    if (typeof m.uuid !== 'string' || !m.uuid) continue
+    if (extractPromptText(m)) uuids.push(m.uuid)
+  }
+  return uuids
+}
+
 export async function readSSHMirrorTranscript(
   configDir: string,
   sessionId: string,
@@ -376,6 +398,7 @@ export async function readSSHMirrorTranscript(
       cwd?: string
       ssh_host?: string
       title?: string
+      rewindPoints?: string[]
     }
   | undefined
 > {
@@ -400,6 +423,7 @@ export async function readSSHMirrorTranscript(
   }
   const end = Math.min(before ?? all.length, all.length)
   const start = Math.max(0, end - limit)
+  const rewindPoints = before === undefined ? computeMirrorRewindPoints(all) : undefined
   return {
     messages: all.slice(start, end),
     start,
@@ -407,6 +431,124 @@ export async function readSSHMirrorTranscript(
     ...(meta?.remoteCwd ? { cwd: meta.remoteCwd } : {}),
     ...(meta?.sshHost ? { ssh_host: meta.sshHost } : {}),
     title: meta?.title || firstPrompt?.slice(0, 80),
+    ...(rewindPoints && rewindPoints.length > 0 ? { rewindPoints } : {}),
+  }
+}
+
+export async function truncateSSHMirrorFromMessage(
+  configDir: string,
+  sessionId: string,
+  targetMessageUuid: string,
+): Promise<boolean> {
+  if (!SESSION_ID.test(sessionId) || !targetMessageUuid) return false
+  const filePath = sshTranscriptFile(configDir, sessionId)
+  const raw = await readFile(filePath, 'utf8').catch(() => undefined)
+  if (!raw) return false
+  const lines = raw.split('\n').filter(line => line.trim())
+  const cutIdx = lines.findIndex(line => {
+    try {
+      const parsed = JSON.parse(line) as { uuid?: unknown }
+      return parsed.uuid === targetMessageUuid
+    } catch {
+      return false
+    }
+  })
+  if (cutIdx < 0) return false
+  try {
+    mkdirSync(sshTranscriptsDir(configDir), { recursive: true })
+    const kept = lines.slice(0, cutIdx)
+    const { writeFileSync } = await import('node:fs')
+    writeFileSync(filePath, kept.length > 0 ? kept.join('\n') + '\n' : '', 'utf8')
+    return true
+  } catch {
+    return false
+  }
+}
+
+export async function writeSSHMirrorMessages(
+  configDir: string,
+  sessionId: string,
+  messages: readonly Record<string, unknown>[],
+): Promise<void> {
+  if (!SESSION_ID.test(sessionId)) return
+  const dir = sshTranscriptsDir(configDir)
+  mkdirSync(dir, { recursive: true })
+  const { writeFileSync } = await import('node:fs')
+  writeFileSync(
+    sshTranscriptFile(configDir, sessionId),
+    messages.length > 0 ? messages.map(m => JSON.stringify(m)).join('\n') + '\n' : '',
+    'utf8',
+  )
+}
+
+function sshAgentCacheDir(configDir: string, sessionId: string): string {
+  return join(sshTranscriptsDir(configDir), `${sessionId}.agents`)
+}
+
+export async function writeSSHAgentTranscriptCache(
+  configDir: string,
+  sessionId: string,
+  agentId: string,
+  messages: readonly Record<string, unknown>[],
+): Promise<void> {
+  if (!SESSION_ID.test(sessionId) || !/^[\w-]{1,128}$/.test(agentId)) return
+  try {
+    const dir = sshAgentCacheDir(configDir, sessionId)
+    mkdirSync(dir, { recursive: true })
+    const { writeFileSync } = await import('node:fs')
+    writeFileSync(join(dir, `${agentId}.json`), JSON.stringify({ messages }), 'utf8')
+  } catch {
+    // Best-effort offline cache.
+  }
+}
+
+export async function readSSHAgentTranscriptCache(
+  configDir: string,
+  sessionId: string,
+  agentId: string,
+): Promise<Record<string, unknown>[] | undefined> {
+  if (!SESSION_ID.test(sessionId) || !/^[\w-]{1,128}$/.test(agentId)) return undefined
+  const raw = await readFile(join(sshAgentCacheDir(configDir, sessionId), `${agentId}.json`), 'utf8').catch(() => undefined)
+  if (!raw) return undefined
+  try {
+    const parsed = JSON.parse(raw) as { messages?: unknown }
+    return Array.isArray(parsed.messages) ? (parsed.messages as Record<string, unknown>[]) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+export async function writeSSHAgentIssuersCache(
+  configDir: string,
+  sessionId: string,
+  issuers: Record<string, string>,
+): Promise<void> {
+  if (!SESSION_ID.test(sessionId)) return
+  try {
+    const dir = sshAgentCacheDir(configDir, sessionId)
+    mkdirSync(dir, { recursive: true })
+    const existing = (await readSSHAgentIssuersCache(configDir, sessionId)) ?? {}
+    const { writeFileSync } = await import('node:fs')
+    writeFileSync(join(dir, '_issuers.json'), JSON.stringify({ ...existing, ...issuers }), 'utf8')
+  } catch {
+    // Best-effort offline cache.
+  }
+}
+
+export async function readSSHAgentIssuersCache(
+  configDir: string,
+  sessionId: string,
+): Promise<Record<string, string> | undefined> {
+  if (!SESSION_ID.test(sessionId)) return undefined
+  const raw = await readFile(join(sshAgentCacheDir(configDir, sessionId), '_issuers.json'), 'utf8').catch(() => undefined)
+  if (!raw) return undefined
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, string>)
+      : undefined
+  } catch {
+    return undefined
   }
 }
 

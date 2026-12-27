@@ -92,7 +92,7 @@ export function BashPermissionRequest(
   // This renders sed edits like file edits with a diff view
   const sedInfo = parseSedEditCommand(command)
 
-  if (sedInfo) {
+  if (sedInfo && !toolUseConfirm.isRemote) {
     return (
       <SedEditPermissionRequest
         toolUseConfirm={toolUseConfirm}

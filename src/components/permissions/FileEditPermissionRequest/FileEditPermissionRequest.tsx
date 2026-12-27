@@ -55,7 +55,11 @@ export function FileEditPermissionRequest(
       onReject={props.onReject}
       workerBadge={props.workerBadge}
       title="Edit file"
-      subtitle={relative(getCwd(), file_path)}
+      subtitle={
+        props.toolUseConfirm.isRemote
+          ? file_path
+          : relative(getCwd(), file_path)
+      }
       question={
         <Text>
           Do you want to make this edit to{' '}
@@ -68,12 +72,15 @@ export function FileEditPermissionRequest(
           edits={[
             { old_string, new_string, replace_all: replace_all || false },
           ]}
+          skipLocalDisk={props.toolUseConfirm.isRemote}
         />
       }
       path={file_path}
       completionType="str_replace_single"
       parseInput={parseInput}
-      ideDiffSupport={ideDiffSupport}
+      ideDiffSupport={
+        props.toolUseConfirm.isRemote ? undefined : ideDiffSupport
+      }
     />
   )
 }

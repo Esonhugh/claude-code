@@ -2687,22 +2687,95 @@ export function REPL({
   >(undefined)
   const [showCostDialog, setShowCostDialog] = useState(false)
   const [conversationId, setConversationId] = useState(randomUUID())
-  const [diffController] = useState(() => isRemoteExecutionSession ? undefined : new DiffController({
-    isEnabled: () => !diffOwnershipRef.current(),
-    cwd: getCwd(),
-    notify: text => addNotification({ key: 'diff', text, priority: 'medium' }),
-    loadPreferences: root => {
-      const config = getGlobalConfig()
-      return { mode: config.diffPreferences?.[root]?.mode, open: config.diffSidebarOpen }
-    },
-    savePreferences: (root, value) => saveGlobalConfig(config => ({
-      ...config,
-      ...(value.open !== undefined ? { diffSidebarOpen: value.open } : {}),
-      ...(value.mode !== undefined ? {
-        diffPreferences: { ...config.diffPreferences, [root]: { mode: value.mode } },
-      } : {}),
-    })),
-  }))
+  const sshRemoteControlRef = useRef(sshRemote.remoteSessionControl)
+  sshRemoteControlRef.current = sshRemote.remoteSessionControl
+  const [diffController] = useState(() =>
+    isRemoteExecutionSession && !sshRemote.isRemoteMode
+      ? undefined
+      : new DiffController({
+          isEnabled: () => !diffOwnershipRef.current(),
+          cwd: getCwd(),
+          ...(sshRemote.isRemoteMode
+            ? {
+                createBackend: async ({ cwd }) => {
+                  const hunksByPath = new Map<
+                    string,
+                    import('diff').StructuredPatchHunk[]
+                  >()
+                  return {
+                    root: cwd || 'remote',
+                    async fetch(mode) {
+                      const control = sshRemoteControlRef.current
+                      if (!control) {
+                        return {
+                          kind: 'unavailable',
+                          reason: 'SSH session is not connected.',
+                        }
+                      }
+                      const res = await control.getWorkspaceDiff()
+                      if (!res.diff) {
+                        return {
+                          kind: 'unavailable',
+                          reason: 'Diff is unavailable outside a git repository.',
+                        }
+                      }
+                      hunksByPath.clear()
+                      for (const entry of res.diff.hunks) {
+                        hunksByPath.set(entry.path, entry.hunks)
+                      }
+                      return {
+                        kind: 'data',
+                        data: {
+                          root: cwd || 'remote',
+                          mode,
+                          stats: res.diff.stats,
+                          files: res.diff.perFileStats.map(file => ({
+                            path: file.path,
+                            added: file.added,
+                            removed: file.removed,
+                            isBinary: file.isBinary,
+                            renamedFrom: null,
+                            isUntracked: Boolean(file.isUntracked),
+                            isPreSession: false,
+                          })),
+                          source: { kind: 'working-tree', base: 'HEAD' },
+                          baseRef: 'HEAD',
+                          isUnborn: false,
+                          stalePaths: [],
+                          isUntrackedWithheld: false,
+                          detailsOmitted: false,
+                        },
+                      }
+                    },
+                    async fetchBody(_data, file) {
+                      if (file.isBinary) return { status: 'binary', hunks: [] }
+                      const hunks = hunksByPath.get(file.path) ?? []
+                      return {
+                        status: hunks.length > 0 ? 'ready' : 'no-body',
+                        hunks,
+                      }
+                    },
+                    async headKey() {
+                      return null
+                    },
+                  }
+                },
+              }
+            : {}),
+          notify: text => addNotification({ key: 'diff', text, priority: 'medium' }),
+          loadPreferences: root => {
+            const config = getGlobalConfig()
+            return { mode: config.diffPreferences?.[root]?.mode, open: config.diffSidebarOpen }
+          },
+          savePreferences: (root, value) => saveGlobalConfig(config => ({
+            ...config,
+            ...(value.open !== undefined ? { diffSidebarOpen: value.open } : {}),
+            ...(value.mode !== undefined ? {
+              diffPreferences: { ...config.diffPreferences, [root]: { mode: value.mode } },
+            } : {}),
+          })),
+        }),
+  )
   useEffect(() => () => diffController?.dispose(), [diffController])
   useEffect(() => { diffController?.setEnabled(!diffOwned) }, [diffController, diffOwned])
   const diffSessionId = getSessionId()
@@ -4187,9 +4260,10 @@ export function REPL({
             s.thinkingEnabled !== false ? thinkingConfig : { type: 'disabled' },
           // Merge fresh from store rather than closing over useMergedClients'
           // memoized output. initialMcpClients is a prop (session-constant).
-          mcpClients: isRemoteExecutionSession
-            ? []
-            : mergeClients(initialMcpClients, s.mcp.clients),
+          mcpClients:
+            isRemoteExecutionSession && !sshRemote.isRemoteMode
+              ? []
+              : mergeClients(initialMcpClients, s.mcp.clients),
           mcpResources: isRemoteExecutionSession ? {} : s.mcp.resources,
           ideInstallationStatus: ideInstallationStatus,
           isNonInteractiveSession: false,
@@ -4215,6 +4289,9 @@ export function REPL({
           : undefined,
         managedSSHRemotePermissions: sshRemote.isRemoteMode
           ? sshRemote.managedSSHRemotePermissions
+          : undefined,
+        remoteSessionControl: sshRemote.isRemoteMode
+          ? sshRemote.remoteSessionControl
           : undefined,
         messages,
         setMessages,
@@ -4315,7 +4392,10 @@ export function REPL({
               signal,
             )
           : undefined,
-        requestPrompt: feature('HOOK_PROMPTS') ? requestPrompt : undefined,
+        requestPrompt:
+          feature('HOOK_PROMPTS') || sshRemote.isRemoteMode
+            ? requestPrompt
+            : undefined,
         contentReplacementState: contentReplacementStateRef.current,
       }
     },
@@ -4347,6 +4427,7 @@ export function REPL({
       requestPermissionModeChange,
       sshRemote.isRemoteMode,
       sshRemote.runShellCommand,
+      sshRemote.remoteSessionControl,
     ],
   )
 
@@ -5875,15 +5956,21 @@ export function REPL({
         !isSSHBashCommand &&
         !(
           isSlashCommand &&
-          commands.find(c => {
-            const name = input.trim().slice(1).split(/\s/)[0]
+          (() => {
+            const matched = commands.find(c => {
+              const name = input.trim().slice(1).split(/\s/)[0]
+              return (
+                isCommandEnabled(c) &&
+                (c.name === name ||
+                  c.aliases?.includes(name!) ||
+                  getCommandName(c) === name)
+              )
+            })
             return (
-              isCommandEnabled(c) &&
-              (c.name === name ||
-                c.aliases?.includes(name!) ||
-                getCommandName(c) === name)
+              matched?.type === 'local-jsx' ||
+              (sshRemote.isRemoteMode && matched?.type === 'local')
             )
-          })?.type === 'local-jsx'
+          })()
         )
       ) {
         // Build content blocks when there are pasted attachments (images)
@@ -6214,6 +6301,19 @@ export function REPL({
   // stale closures.
   const rewindConversationTo = useCallback(
     (message: UserMessage) => {
+      if (sshRemote.remoteSessionControl) {
+        const prompts = messagesRef.current.filter(selectableUserMessagesFilter)
+        const lastSeen = prompts.at(-1)?.uuid ?? message.uuid
+        void sshRemote.remoteSessionControl
+          .rewindConversation(message.uuid, lastSeen)
+          .catch(error => {
+            addNotification({
+              key: 'remote-rewind-error',
+              text: `Remote rewind failed: ${error instanceof Error ? error.message : String(error)}`,
+              priority: 'high',
+            })
+          })
+      }
       applyConversationRewind(message, {
         messages: messagesRef.current,
         logEvent,
@@ -6232,7 +6332,7 @@ export function REPL({
         setAppState,
       })
     },
-    [setMessages, setAppState, diffController],
+    [setMessages, setAppState, diffController, sshRemote.remoteSessionControl, addNotification],
   )
 
   // Synchronous rewind + input population. Used directly by auto-restore on
@@ -7473,6 +7573,49 @@ export function REPL({
         dynamicMcpConfig={dynamicMcpConfig}
         isStrictMcpConfig={strictMcpConfig}
         disabled={sshRemote.isRemoteMode}
+        remoteControl={
+          sshRemote.remoteSessionControl
+            ? {
+                reconnectMcpServer: async serverName => {
+                  await sshRemote.remoteSessionControl!.reconnectMcpServer(
+                    serverName,
+                  )
+                  const updated = store
+                    .getState()
+                    .mcp.clients.find(c => c.name === serverName)
+                  return {
+                    client:
+                      updated ??
+                      ({
+                        name: serverName,
+                        type: 'connected',
+                        capabilities: {},
+                        client: null as never,
+                        config: {
+                          type: 'stdio',
+                          command: 'remote',
+                          args: [],
+                          scope: 'dynamic',
+                        },
+                        cleanup: async () => {},
+                      }),
+                    tools: store.getState().mcp.tools,
+                    commands: [],
+                    resources: [],
+                  }
+                },
+                toggleMcpServer: async serverName => {
+                  const existing = store
+                    .getState()
+                    .mcp.clients.find(c => c.name === serverName)
+                  await sshRemote.remoteSessionControl!.toggleMcpServer(
+                    serverName,
+                    existing?.type === 'disabled',
+                  )
+                },
+              }
+            : undefined
+        }
       >
         <FullscreenLayout
           terminalUiRevision={getModUiSnapshotTerminalRevision(modPanes)}
@@ -8195,7 +8338,39 @@ export function REPL({
                     messages={messages}
                     preselectedMessage={messageSelectorPreselect}
                     onPreRestore={onCancel}
+                    getDiffStats={
+                      sshRemote.remoteSessionControl
+                        ? async uuid => {
+                            const res =
+                              await sshRemote.remoteSessionControl!.rewindFiles(
+                                uuid,
+                                true,
+                              )
+                            if (!res.canRewind || !res.filesChanged?.length) {
+                              return undefined
+                            }
+                            return {
+                              filesChanged: res.filesChanged,
+                              insertions: res.insertions ?? 0,
+                              deletions: res.deletions ?? 0,
+                            }
+                          }
+                        : undefined
+                    }
                     onRestoreCode={async (message: UserMessage) => {
+                      if (sshRemote.remoteSessionControl) {
+                        const res =
+                          await sshRemote.remoteSessionControl.rewindFiles(
+                            message.uuid,
+                            false,
+                          )
+                        if (!res.canRewind) {
+                          throw new Error(
+                            res.error ?? 'Failed to rewind remote files',
+                          )
+                        }
+                        return
+                      }
                       await fileHistoryRewind(
                         (
                           updater: (prev: FileHistoryState) => FileHistoryState,

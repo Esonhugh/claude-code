@@ -66,7 +66,19 @@ export function MCPSettings({ onComplete }: Props): React.ReactNode {
     [mcpClients],
   )
 
+  const hasRemoteSSHClients = useMemo(
+    () =>
+      filteredClients.some(
+        client =>
+          Boolean(
+            (client.config as { isRemoteSSH?: boolean }).isRemoteSSH,
+          ),
+      ),
+    [filteredClients],
+  )
+
   const unapprovedProjectServers = useMemo<UnapprovedProjectServerInfo[]>(() => {
+    if (hasRemoteSSHClients) return []
     const activeNames = new Set(filteredClients.map(client => client.name))
     return getUnapprovedProjectMcpServers(activeNames).map(
       ({ name, config, approvalStatus }) => ({
@@ -83,7 +95,7 @@ export function MCPSettings({ onComplete }: Props): React.ReactNode {
         ...('url' in config ? { url: config.url } : {}),
       }),
     )
-  }, [filteredClients])
+  }, [filteredClients, hasRemoteSSHClients])
 
   React.useEffect(() => {
     let cancelled = false
@@ -94,9 +106,14 @@ export function MCPSettings({ onComplete }: Props): React.ReactNode {
           const isSSE = client.config.type === 'sse'
           const isHTTP = client.config.type === 'http'
           const isClaudeAIProxy = client.config.type === 'claudeai-proxy'
+          const isRemoteSSH = Boolean(
+            (client.config as { isRemoteSSH?: boolean }).isRemoteSSH,
+          )
           let isAuthenticated: boolean | undefined = undefined
 
-          if (isSSE || isHTTP) {
+          if ((isSSE || isHTTP) && isRemoteSSH) {
+            isAuthenticated = client.type === 'connected'
+          } else if (isSSE || isHTTP) {
             const authProvider = new ClaudeAuthProvider(
               client.name,
               client.config as McpSSEServerConfig | McpHTTPServerConfig,

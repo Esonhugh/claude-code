@@ -1002,3 +1002,14 @@ test('rejects unsupported --init-only, --rewind-files, --from-pr, and bare --res
     assert.equal(parsed.type, 'error', `expected error for ${argv.join(' ')}`)
   }
 })
+
+test('routes local SSH commands locally and exposes requestPrompt in SSH mode', () => {
+  assert.match(
+    replSource,
+    /matched\?\.type === 'local-jsx' \|\|\s*\(sshRemote\.isRemoteMode && matched\?\.type === 'local'\)/,
+  )
+  assert.match(
+    replSource,
+    /requestPrompt:\s*feature\('HOOK_PROMPTS'\) \|\| sshRemote\.isRemoteMode\s*\? requestPrompt\s*: undefined,/,
+  )
+})

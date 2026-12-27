@@ -293,6 +293,86 @@ export type ToolUseContext = {
     signal: AbortSignal,
   ) => Promise<RemoteShellCommandResult>
   managedSSHRemotePermissions?: ManagedSSHRemotePermissions
+  remoteSessionControl?: {
+    setModel: (
+      model: string | null,
+      effort?: string,
+    ) => Promise<{ model?: string }>
+    getMcpStatus: () => Promise<{
+      mcpServers?: Array<Record<string, unknown>>
+    }>
+    reconnectMcpServer: (serverName: string) => Promise<void>
+    toggleMcpServer: (serverName: string, enabled: boolean) => Promise<void>
+    getContextUsage: (
+      includeDetails?: boolean,
+    ) => Promise<import('./utils/analyzeContext.js').ContextData>
+    rewindFiles: (
+      userMessageId: string,
+      dryRun?: boolean,
+    ) => Promise<{
+      canRewind: boolean
+      error?: string
+      filesChanged?: string[]
+      insertions?: number
+      deletions?: number
+    }>
+    rewindConversation: (
+      targetMessageUuid: string,
+      lastSeenUserMessageUuid: string,
+    ) => Promise<{
+      rewound: boolean
+      targetMessageUuid?: string
+      prefillText: string | null
+      precedingAssistantUuid: string | null
+      reason?: string
+      error?: string
+    }>
+    getWorkspaceDiff: () => Promise<{
+      diff: {
+        stats: {
+          filesCount: number
+          linesAdded: number
+          linesRemoved: number
+        }
+        perFileStats: Array<{
+          path: string
+          added: number
+          removed: number
+          isBinary: boolean
+          isUntracked?: boolean
+        }>
+        hunks: Array<{
+          path: string
+          hunks: Array<{
+            oldStart: number
+            oldLines: number
+            newStart: number
+            newLines: number
+            lines: string[]
+          }>
+        }>
+      } | null
+    }>
+    setCwd: (
+      path: string,
+      options?: { trustAccepted?: boolean; trustedDirectory?: string },
+    ) => Promise<
+      | {
+          status: 'ok'
+          cwd: string
+          changed: boolean
+          transcript_relocated: boolean
+        }
+      | { status: 'needs_trust'; directory: string }
+      | {
+          status: 'rejected'
+          reason: string
+          message: string
+        }
+    >
+    clearConversation: (name?: string) => Promise<void>
+    reconnect: () => Promise<{ ok: boolean; message: string }>
+  }
   /**
    * Always-shared setAppState for session-scoped infrastructure (background
    * tasks, session hooks). Unlike setAppState, which is no-op for async agents

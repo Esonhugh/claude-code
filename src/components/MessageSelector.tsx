@@ -94,6 +94,8 @@ type Props = {
   onClose: () => void
   /** Skip pick-list, land on confirm. Caller ran skip-check first. Esc closes fully (no back-to-list). */
   preselectedMessage?: UserMessage
+  /** Remote SSH override for checking reversible file changes via rewind_files dry-run. */
+  getDiffStats?: (uuid: string) => Promise<DiffStats>
 }
 
 const MAX_VISIBLE_MESSAGES = 7
@@ -106,10 +108,11 @@ export function MessageSelector({
   onSummarize,
   onClose,
   preselectedMessage,
+  getDiffStats,
 }: Props): React.ReactNode {
   const fileHistory = useAppState(s => s.fileHistory)
   const [error, setError] = useState<string | undefined>(undefined)
-  const isFileHistoryEnabled = fileHistoryEnabled()
+  const isFileHistoryEnabled = Boolean(getDiffStats) || fileHistoryEnabled()
 
   // Add current prompt as a virtual message
   const currentUUID = useMemo(randomUUID, [])
@@ -148,15 +151,16 @@ export function MessageSelector({
   useEffect(() => {
     if (!preselectedMessage || !isFileHistoryEnabled) return
     let cancelled = false
-    void fileHistoryGetDiffStats(fileHistory, preselectedMessage.uuid).then(
-      stats => {
-        if (!cancelled) setDiffStatsForRestore(stats)
-      },
-    )
+    const statsPromise = getDiffStats
+      ? getDiffStats(preselectedMessage.uuid)
+      : fileHistoryGetDiffStats(fileHistory, preselectedMessage.uuid)
+    void statsPromise.then(stats => {
+      if (!cancelled) setDiffStatsForRestore(stats)
+    })
     return () => {
       cancelled = true
     }
-  }, [preselectedMessage, isFileHistoryEnabled, fileHistory])
+  }, [preselectedMessage, isFileHistoryEnabled, fileHistory, getDiffStats])
 
   const [isRestoring, setIsRestoring] = useState(false)
   const [restoringOption, setRestoringOption] = useState<RestoreOption | null>(
@@ -248,7 +252,9 @@ export function MessageSelector({
       return
     }
 
-    const diffStats = await fileHistoryGetDiffStats(fileHistory, message.uuid)
+    const diffStats = getDiffStats
+      ? await getDiffStats(message.uuid)
+      : await fileHistoryGetDiffStats(fileHistory, message.uuid)
     setMessageToRestore(message)
     setDiffStatsForRestore(diffStats)
   }
@@ -406,21 +412,17 @@ export function MessageSelector({
       void Promise.all(
         messageOptions.map(async (userMessage, itemIndex) => {
           if (userMessage.uuid !== currentUUID) {
-            const canRestore = fileHistoryCanRestore(
-              fileHistory,
-              userMessage.uuid,
-            )
-
-            const nextUserMessage = messageOptions.at(itemIndex + 1)
-            const diffStats = canRestore
-              ? computeDiffStatsBetweenMessages(
-                  messages,
-                  userMessage.uuid,
-                  nextUserMessage?.uuid !== currentUUID
-                    ? nextUserMessage?.uuid
-                    : undefined,
-                )
-              : undefined
+            const diffStats = getDiffStats
+              ? await getDiffStats(userMessage.uuid).catch(() => undefined)
+              : fileHistoryCanRestore(fileHistory, userMessage.uuid)
+                ? computeDiffStatsBetweenMessages(
+                    messages,
+                    userMessage.uuid,
+                    messageOptions.at(itemIndex + 1)?.uuid !== currentUUID
+                      ? messageOptions.at(itemIndex + 1)?.uuid
+                      : undefined,
+                  )
+                : undefined
 
             if (diffStats !== undefined) {
               setFileHistoryMetadata(prev => ({
@@ -438,7 +440,7 @@ export function MessageSelector({
       )
     }
     void loadFileHistoryMetadata()
-  }, [messageOptions, messages, currentUUID, fileHistory, isFileHistoryEnabled])
+  }, [messageOptions, messages, currentUUID, fileHistory, isFileHistoryEnabled, getDiffStats])
 
   const canRestoreCode =
     isFileHistoryEnabled &&

@@ -10,6 +10,7 @@ import {
   generateSuggestions,
   normalizeCaseForComparison,
 } from '../../../utils/permissions/filesystem.js'
+import type { PermissionUpdate } from '../../../utils/permissions/PermissionUpdateSchema.js'
 import type { OptionWithDescription } from '../../CustomSelect/select.js'
 /**
  * Check if a path is within the project's .claude/ folder.
@@ -75,6 +76,8 @@ export function getFilePermissionOptions({
   onAcceptFeedbackChange,
   yesInputMode = false,
   noInputMode = false,
+  isRemote = false,
+  remoteSuggestions,
 }: {
   filePath: string
   toolPermissionContext: ToolPermissionContext
@@ -83,6 +86,8 @@ export function getFilePermissionOptions({
   onAcceptFeedbackChange?: (value: string) => void
   yesInputMode?: boolean
   noInputMode?: boolean
+  isRemote?: boolean
+  remoteSuggestions?: PermissionUpdate[]
 }): PermissionOptionWithLabel[] {
   const options: PermissionOptionWithLabel[] = []
   const modeCycleShortcut = getShortcutDisplay(
@@ -111,8 +116,12 @@ export function getFilePermissionOptions({
   }
 
   // Check if this is a .claude/ folder path (project or global)
-  const inClaudeFolder = isInClaudeFolder(filePath)
-  const inGlobalClaudeFolder = isInGlobalClaudeFolder(filePath)
+  const inGlobalClaudeFolder = isRemote
+    ? /(?:^|[\\/])~[\\/]\.claude(?:[\\/]|$)/.test(filePath)
+    : isInGlobalClaudeFolder(filePath)
+  const inClaudeFolder = isRemote
+    ? !inGlobalClaudeFolder && /(?:^|[\\/])\.claude(?:[\\/]|$)/.test(filePath)
+    : isInClaudeFolder(filePath)
 
   // Option 2: For .claude/ folder, show special option instead of generic session option
   // Note: Session-level options are always shown since they only affect in-memory state,
@@ -132,11 +141,9 @@ export function getFilePermissionOptions({
   } else {
     // Option 2 names exactly the updates "yes-session" applies, like
     // official: the accept-edits switch, added directories, read rules.
-    const suggestions = generateSuggestions(
-      filePath,
-      operationType,
-      toolPermissionContext,
-    )
+    const suggestions = isRemote
+      ? (remoteSuggestions ?? [])
+      : generateSuggestions(filePath, operationType, toolPermissionContext)
     const rows: ReactNode[] = []
     if (
       suggestions.some(s => s.type === 'setMode' && s.mode === 'acceptEdits')

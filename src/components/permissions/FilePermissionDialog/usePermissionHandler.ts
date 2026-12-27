@@ -129,9 +129,13 @@ function handleAcceptSession(
   }
 
   // Generate permission updates if path is provided
-  const suggestions = path
-    ? generateSuggestions(path, operationType, toolPermissionContext)
-    : []
+  const suggestions = toolUseConfirm.isRemote
+    ? toolUseConfirm.permissionResult.behavior === 'ask'
+      ? (toolUseConfirm.permissionResult.suggestions ?? [])
+      : []
+    : path
+      ? generateSuggestions(path, operationType, toolPermissionContext)
+      : []
 
   onDone()
   // Pass permission updates directly to onAllow

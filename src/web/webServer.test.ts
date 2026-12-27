@@ -2900,7 +2900,7 @@ describe('claude web SSH host sessions (#1780)', () => {
     expect((await fetch(`${r.base}/api/history/${sid}/messages?limit=50`, { headers: { cookie } })).status).toBe(404)
   })
 
-  it('awaits delayed SSH readiness for uploads/trees, returns 501 on SSH fork, and passes show_on_empty on bare @', async () => {
+  it('awaits delayed SSH readiness for uploads/trees, forks SSH sessions, caches agent transcripts, and passes show_on_empty on bare @', async () => {
     let fireReady: (() => void) | undefined
     const childScript = `
       const rl = require('readline').createInterface({ input: process.stdin });
@@ -2941,6 +2941,48 @@ describe('claude web SSH host sessions (#1780)', () => {
                 subtype: 'success',
                 request_id: msg.request_id,
                 response: { path: '/srv/delayed/uploads/early.txt', name: msg.request.name, size: msg.request.total_size },
+              },
+            }));
+            return;
+          }
+          if (msg.request?.subtype === 'ssh_fork_session') {
+            console.log(JSON.stringify({
+              type: 'control_response',
+              response: {
+                subtype: 'success',
+                request_id: msg.request_id,
+                response: {
+                  forked: true,
+                  session_id: '11111111-2222-4333-8444-555555555555',
+                  title: 'Forked SSH',
+                  cwd: '/srv/delayed',
+                  messages: [{ type: 'user', uuid: 'u1', message: { role: 'user', content: 'hi' } }],
+                },
+              },
+            }));
+            return;
+          }
+          if (msg.request?.subtype === 'ssh_agent_transcript') {
+            console.log(JSON.stringify({
+              type: 'control_response',
+              response: {
+                subtype: 'success',
+                request_id: msg.request_id,
+                response: {
+                  found: true,
+                  messages: [{ type: 'assistant', uuid: 'a1', message: { role: 'assistant', content: 'subagent ok' } }],
+                },
+              },
+            }));
+            return;
+          }
+          if (msg.request?.subtype === 'ssh_agent_issuers') {
+            console.log(JSON.stringify({
+              type: 'control_response',
+              response: {
+                subtype: 'success',
+                request_id: msg.request_id,
+                response: { issuers: { ag1: 'tu1' } },
               },
             }));
             return;
@@ -2997,13 +3039,48 @@ describe('claude web SSH host sessions (#1780)', () => {
     const seenShowOnEmpty = listBody.files
     expect(seenShowOnEmpty).toEqual(['README.md'])
 
-    // Forking an SSH session returns 501 instead of 404
+    // Forking an SSH session delegates to ssh_fork_session and mirrors the forked transcript
+    const forkId = '11111111-2222-4333-8444-555555555555'
     const forkRes = await fetch(`${r.base}/api/history/${sid}/fork`, {
       method: 'POST',
       headers: postHeaders,
       body: JSON.stringify({}),
     })
-    expect(forkRes.status).toBe(501)
+    expect(forkRes.status).toBe(200)
+    expect(await forkRes.json()).toMatchObject({ session_id: forkId, title: 'Forked SSH', cwd: '/srv/delayed' })
+    const forkedHistoryRes = await fetch(`${r.base}/api/history/${forkId}/messages?limit=50`, { headers: { cookie } })
+    expect(forkedHistoryRes.status).toBe(200)
+    expect(await forkedHistoryRes.json()).toMatchObject({
+      cwd: '/srv/delayed',
+      ssh_host: 'orb',
+      rewindPoints: ['u1'],
+      messages: [{ type: 'user', uuid: 'u1' }],
+    })
+
+    // Live subagent transcript and issuers query remote SSH and populate local fallback cache
+    const liveAgentRes = await fetch(`${r.base}/api/history/${sid}/agents/ag1/messages`, { headers: { cookie } })
+    expect(liveAgentRes.status).toBe(200)
+    expect(await liveAgentRes.json()).toMatchObject({
+      messages: [{ type: 'assistant', uuid: 'a1' }],
+    })
+    const liveIssuersRes = await fetch(`${r.base}/api/history/${sid}/agent-issuers?tool_use_id=ag1`, { headers: { cookie } })
+    expect(liveIssuersRes.status).toBe(200)
+    expect(await liveIssuersRes.json()).toEqual({ ag1: 'tu1' })
+
+    // Stop the SSH session and verify offline fallback reads from the cached subagent transcript/issuers
+    const stopRes = await fetch(`${r.base}/api/sessions/${sid}`, {
+      method: 'DELETE',
+      headers: { cookie, origin: r.origin },
+    })
+    expect(stopRes.status).toBe(204)
+    const cachedAgentRes = await fetch(`${r.base}/api/history/${sid}/agents/ag1/messages`, { headers: { cookie } })
+    expect(cachedAgentRes.status).toBe(200)
+    expect(await cachedAgentRes.json()).toMatchObject({
+      messages: [{ type: 'assistant', uuid: 'a1' }],
+    })
+    const cachedIssuersRes = await fetch(`${r.base}/api/history/${sid}/agent-issuers?tool_use_id=ag1`, { headers: { cookie } })
+    expect(cachedIssuersRes.status).toBe(200)
+    expect(await cachedIssuersRes.json()).toEqual({ ag1: 'tu1' })
   })
 
   it('accepts chunked/HTTP2 image uploads without Content-Length while enforcing upload byte limits', async () => {

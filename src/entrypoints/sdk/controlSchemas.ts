@@ -824,6 +824,38 @@ export const SDKControlElicitationResponseSchema = lazySchema(() =>
 )
 
 
+export const SDKControlSSHAgentTranscriptRequestSchema = lazySchema(() =>
+  z.object({
+    subtype: z.literal('ssh_agent_transcript'),
+    version: z.literal(1),
+    agent_id: z.string().min(1).max(128),
+    ssh_remote_token: z.string().min(1),
+  }),
+)
+
+export const SDKControlSSHAgentIssuersRequestSchema = lazySchema(() =>
+  z.object({
+    subtype: z.literal('ssh_agent_issuers'),
+    version: z.literal(1),
+    tool_use_ids: z.array(z.string().min(1).max(128)).max(100),
+    ssh_remote_token: z.string().min(1),
+  }),
+)
+
+export const SDKControlSSHForkSessionRequestSchema = lazySchema(() =>
+  z.object({
+    subtype: z.literal('ssh_fork_session'),
+    version: z.literal(1),
+    message_id: z.string().min(1).max(128).optional(),
+    title: z.string().max(200).optional(),
+    base_title: z.string().max(200).optional(),
+    existing_titles: z.array(z.string().max(200)).max(500).optional(),
+    mode: z.enum(['branch', 'fork']).optional(),
+    prompt: z.string().optional(),
+    ssh_remote_token: z.string().min(1),
+  }),
+)
+
 // ============================================================================
 // Control Request/Response Wrappers
 // ============================================================================
@@ -843,6 +875,9 @@ export const SDKControlRequestInnerSchema = lazySchema(() =>
     SDKControlSSHListTreeRequestSchema(),
     SDKControlSSHReadFileRequestSchema(),
     SDKControlSSHUploadFileRequestSchema(),
+    SDKControlSSHAgentTranscriptRequestSchema(),
+    SDKControlSSHAgentIssuersRequestSchema(),
+    SDKControlSSHForkSessionRequestSchema(),
     SDKControlSetModelRequestSchema(),
     SDKControlSetMaxThinkingTokensRequestSchema(),
     SDKControlMcpStatusRequestSchema(),

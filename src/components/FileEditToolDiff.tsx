@@ -26,6 +26,7 @@ import { StructuredDiffList } from './StructuredDiffList.js'
 type Props = {
   file_path: string
   edits: FileEdit[]
+  skipLocalDisk?: boolean
 }
 
 type DiffData = {
@@ -39,7 +40,7 @@ export function FileEditToolDiff(props: Props): React.ReactNode {
   // while the dialog is open. useMemo on props.edits would re-read the file on
   // every render because callers pass fresh array literals.
   const [dataPromise] = useState(() =>
-    loadDiffData(props.file_path, props.edits),
+    loadDiffData(props.file_path, props.edits, props.skipLocalDisk),
   )
   return (
     <Suspense fallback={<DiffFrame placeholder />}>
@@ -96,8 +97,12 @@ function DiffFrame({
 async function loadDiffData(
   file_path: string,
   edits: FileEdit[],
+  skipLocalDisk = false,
 ): Promise<DiffData> {
   const valid = edits.filter(e => e.old_string != null && e.new_string != null)
+  if (skipLocalDisk) {
+    return diffToolInputsOnly(file_path, valid)
+  }
   const single = valid.length === 1 ? valid[0]! : undefined
 
   // SedEditPermissionRequest passes the entire file as old_string. Scanning for

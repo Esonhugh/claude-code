@@ -32,6 +32,16 @@ export type SSHFileSuggestionQuery = {
   limit: number
 }
 
+export type SSHControlElicitationRequest = {
+  subtype: 'elicitation'
+  mcp_server_name: string
+  message: string
+  mode?: 'form' | 'url'
+  url?: string
+  elicitation_id?: string
+  requested_schema?: Record<string, unknown>
+}
+
 export type SSHSessionCallbacks = {
   onMessage: (message: SDKMessage) => void
   onBootstrap?: (bootstrap: {
@@ -46,6 +56,11 @@ export type SSHSessionCallbacks = {
     requestId: string,
     toolUseId: string | undefined,
   ) => void
+  onElicitationRequest?: (
+    request: SSHControlElicitationRequest,
+    requestId: string,
+  ) => void
+  onElicitationCancelled?: (requestId: string) => void
   onConnected?: () => void
   onDisconnected?: (reason?: string) => void
   onError?: (error: Error) => void
@@ -222,6 +237,21 @@ function isPermissionRequest(
   )
 }
 
+function isElicitationRequest(
+  value: unknown,
+): value is SSHControlElicitationRequest {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'subtype' in value &&
+    value.subtype === 'elicitation' &&
+    'mcp_server_name' in value &&
+    typeof value.mcp_server_name === 'string' &&
+    'message' in value &&
+    typeof value.message === 'string'
+  )
+}
+
 export class SSHSessionManager {
   private stdoutInterface: Interface | null = null
   private connected = false
@@ -235,6 +265,7 @@ export class SSHSessionManager {
     timeout: ReturnType<typeof setTimeout>
   } | null = null
   private pendingPermissionRequests = new Map<string, string>()
+  private pendingElicitationRequests = new Set<string>()
   private pendingPermissionModeRequests = new Map<
     string,
     {
@@ -275,6 +306,15 @@ export class SSHSessionManager {
       resolve: (response: Record<string, unknown>) => void
       reject: (error: Error) => void
       timeout: ReturnType<typeof setTimeout>
+    }
+  >()
+  private pendingGenericControlRequests = new Map<
+    string,
+    {
+      resolve: (response: Record<string, unknown>) => void
+      reject: (error: Error) => void
+      timeout: ReturnType<typeof setTimeout>
+      removeAbortListener: () => void
     }
   >()
   private pendingAcknowledgements = new Map<
@@ -562,6 +602,79 @@ export class SSHSessionManager {
     })
   }
 
+  sendControlRequest<T = Record<string, unknown>>(
+    request: Record<string, unknown>,
+    options?: { timeoutMs?: number; signal?: AbortSignal },
+  ): Promise<T> {
+    if (this.callbacks.onBootstrap && !this.initialized) {
+      return Promise.reject(new Error('SSH session is not ready'))
+    }
+    if (options?.signal?.aborted) {
+      return Promise.reject(createAbortError())
+    }
+    const requestId = randomUUID()
+    const timeoutMs = options?.timeoutMs ?? CONTROL_REQUEST_TIMEOUT_MS
+    return new Promise<T>((resolve, reject) => {
+      const signal = options?.signal
+      const onAbort = () => {
+        const pending = this.pendingGenericControlRequests.get(requestId)
+        if (!pending) return
+        this.pendingGenericControlRequests.delete(requestId)
+        clearTimeout(pending.timeout)
+        pending.removeAbortListener()
+        this.write({ type: 'control_cancel_request', request_id: requestId })
+        reject(createAbortError())
+      }
+      signal?.addEventListener('abort', onAbort, { once: true })
+      const timeout = setTimeout(() => {
+        const pending = this.pendingGenericControlRequests.get(requestId)
+        if (!pending) return
+        this.pendingGenericControlRequests.delete(requestId)
+        pending.removeAbortListener()
+        this.write({ type: 'control_cancel_request', request_id: requestId })
+        reject(
+          new Error(
+            `SSH control request timed out (${String(request.subtype ?? 'unknown')})`,
+          ),
+        )
+      }, timeoutMs)
+      timeout.unref()
+      this.pendingGenericControlRequests.set(requestId, {
+        resolve: res => resolve(res as T),
+        reject,
+        timeout,
+        removeAbortListener: () =>
+          signal?.removeEventListener('abort', onAbort),
+      })
+      if (
+        !this.write({ type: 'control_request', request_id: requestId, request })
+      ) {
+        this.pendingGenericControlRequests.delete(requestId)
+        clearTimeout(timeout)
+        signal?.removeEventListener('abort', onAbort)
+        reject(new Error('SSH session is not connected'))
+      }
+    })
+  }
+
+  respondToElicitationRequest(
+    requestId: string,
+    result: {
+      action: 'accept' | 'decline' | 'cancel'
+      content?: Record<string, unknown>
+    },
+  ): void {
+    if (!this.pendingElicitationRequests.delete(requestId)) return
+    this.write({
+      type: 'control_response',
+      response: {
+        subtype: 'success',
+        request_id: requestId,
+        response: result,
+      },
+    })
+  }
+
   getFileSuggestions(
     request: SSHFileSuggestionQuery,
     signal: AbortSignal,
@@ -666,11 +779,13 @@ export class SSHSessionManager {
     this.disconnected = true
     this.clearPendingHistoryReplay()
     this.pendingPermissionRequests.clear()
+    this.pendingElicitationRequests.clear()
     this.rejectPendingPermissionModeRequests('SSH session disconnected')
     this.rejectPendingShellRequests('SSH session disconnected')
     this.rejectPendingFileSuggestionRequests('SSH session disconnected')
     this.rejectPendingPermissionsRequests('SSH session disconnected')
     this.rejectPendingTaskRequests('SSH session disconnected')
+    this.rejectPendingGenericControlRequests('SSH session disconnected')
     this.clearPendingAcknowledgements()
     this.clearExpectedPermissionResponseEchoes()
     if (this.proc.exitCode === null && this.proc.signalCode === null) {
@@ -722,6 +837,12 @@ export class SSHSessionManager {
           parsed.request.tool_use_id,
         )
         this.callbacks.onPermissionRequest(parsed.request, parsed.request_id)
+      } else if (
+        isElicitationRequest(parsed.request) &&
+        this.callbacks.onElicitationRequest
+      ) {
+        this.pendingElicitationRequests.add(parsed.request_id)
+        this.callbacks.onElicitationRequest(parsed.request, parsed.request_id)
       } else {
         this.write({
           type: 'control_response',
@@ -735,6 +856,10 @@ export class SSHSessionManager {
       return
     }
     if (parsed.type === 'control_cancel_request') {
+      if (this.pendingElicitationRequests.delete(parsed.request_id)) {
+        this.callbacks.onElicitationCancelled?.(parsed.request_id)
+        return
+      }
       const toolUseId = this.pendingPermissionRequests.get(parsed.request_id)
       this.pendingPermissionRequests.delete(parsed.request_id)
       this.callbacks.onPermissionCancelled?.(parsed.request_id, toolUseId)
@@ -810,6 +935,21 @@ export class SSHSessionManager {
         clearTimeout(pendingTask.timeout)
         if (response.subtype === 'error') pendingTask.reject(new Error(response.error))
         else pendingTask.resolve((response.response ?? {}) as Record<string, unknown>)
+        return
+      }
+
+      const pendingGeneric = this.pendingGenericControlRequests.get(requestId)
+      if (pendingGeneric) {
+        this.pendingGenericControlRequests.delete(requestId)
+        clearTimeout(pendingGeneric.timeout)
+        pendingGeneric.removeAbortListener()
+        if (response.subtype === 'error') {
+          pendingGeneric.reject(new Error(response.error))
+        } else {
+          pendingGeneric.resolve(
+            (response.response ?? {}) as Record<string, unknown>,
+          )
+        }
         return
       }
 
@@ -1053,6 +1193,15 @@ export class SSHSessionManager {
     this.pendingTaskRequests.clear()
   }
 
+  private rejectPendingGenericControlRequests(error: string): void {
+    for (const pending of this.pendingGenericControlRequests.values()) {
+      clearTimeout(pending.timeout)
+      pending.removeAbortListener()
+      pending.reject(new Error(error))
+    }
+    this.pendingGenericControlRequests.clear()
+  }
+
   private rejectPendingPermissionsRequests(error: string): void {
     for (const pending of this.pendingPermissionsRequests.values()) {
       clearTimeout(pending.timeout)
@@ -1070,11 +1219,13 @@ export class SSHSessionManager {
     this.disconnected = true
     this.clearPendingHistoryReplay()
     this.pendingPermissionRequests.clear()
+    this.pendingElicitationRequests.clear()
     this.rejectPendingPermissionModeRequests('SSH session disconnected')
     this.rejectPendingShellRequests('SSH session disconnected')
     this.rejectPendingFileSuggestionRequests('SSH session disconnected')
     this.rejectPendingPermissionsRequests('SSH session disconnected')
     this.rejectPendingTaskRequests('SSH session disconnected')
+    this.rejectPendingGenericControlRequests('SSH session disconnected')
     this.clearPendingAcknowledgements()
     this.clearExpectedPermissionResponseEchoes()
     this.stdoutInterface?.close()

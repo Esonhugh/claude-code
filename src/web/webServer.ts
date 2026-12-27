@@ -104,10 +104,16 @@ import { resolveSSHConnection, SSHSessionError } from '../ssh/createSSHSession.j
 import { checkSSHProviderSupport, discoverSSHHosts } from '../ssh/sshConfigParser.js'
 import {
   deleteSSHMirrorTranscript,
+  readSSHAgentIssuersCache,
+  readSSHAgentTranscriptCache,
   readSSHMirrorSnippet,
   readSSHMirrorTranscript,
   recordSSHMirrorLine,
   type SSHReadyInfo,
+  truncateSSHMirrorFromMessage,
+  writeSSHAgentIssuersCache,
+  writeSSHAgentTranscriptCache,
+  writeSSHMirrorMessages,
 } from './sshSessionBridge.js'
 import { type SessionConfig, sessionConfigSchema, sessionSpawnConfig, withChannelReceivers } from './sessionConfig.js'
 import { deleteTranscript, loadSidebar } from './sidebar.js'
@@ -1760,6 +1766,21 @@ export function startWebServer(
             if (ssh) writeSessionSSH(db(), sessionId, ssh.sshHost, msg.cwd)
           }
         }
+        if (from === 'child' && line.includes('"rewound":true')) {
+          const resp = parseLine(line)?.response as {
+            subtype?: unknown
+            response?: { rewound?: unknown; targetMessageUuid?: unknown }
+          } | undefined
+          const targetUuid =
+            resp?.subtype === 'success' &&
+            resp.response?.rewound === true &&
+            typeof resp.response.targetMessageUuid === 'string'
+              ? resp.response.targetMessageUuid
+              : undefined
+          if (targetUuid) {
+            void truncateSSHMirrorFromMessage(configDir, sessionId, targetUuid)
+          }
+        }
       }
       if (from === 'child' && sshControlRequests.size && line.includes('"type":"control_response"')) {
         const response = parseLine(line)?.response as {
@@ -2898,9 +2919,33 @@ export function startWebServer(
         return errorResponse(400, 'Invalid id')
       }
       const page = await readAgentTranscript(id, agentId)
-      return page
-        ? Response.json({ messages: withQueued(page.messages, agentQueued.get(`${id}:${agentId}`) ?? []) })
-        : errorResponse(404, 'Agent not found')
+      if (page) {
+        return Response.json({ messages: withQueued(page.messages, agentQueued.get(`${id}:${agentId}`) ?? []) })
+      }
+      if (sessionSSH(id)) {
+        if (await waitForSSHReady(id, req.signal, 10_000)) {
+          try {
+            const remote = await sendSSHControlRequest<{ found?: boolean; messages?: Record<string, unknown>[] }>(
+              id,
+              'agent',
+              { subtype: 'ssh_agent_transcript', version: 1, agent_id: agentId },
+              15_000,
+              req.signal,
+            )
+            if (remote.found && Array.isArray(remote.messages)) {
+              await writeSSHAgentTranscriptCache(configDir, id, agentId, remote.messages)
+              return Response.json({ messages: withQueued(remote.messages, agentQueued.get(`${id}:${agentId}`) ?? []) })
+            }
+          } catch {
+            // Fall through to offline cache.
+          }
+        }
+        const cached = await readSSHAgentTranscriptCache(configDir, id, agentId)
+        if (cached) {
+          return Response.json({ messages: withQueued(cached, agentQueued.get(`${id}:${agentId}`) ?? []) })
+        }
+      }
+      return errorResponse(404, 'Agent not found')
     }
     const issuersMatch = AGENT_ISSUERS_PATH.exec(pathname)
     if (issuersMatch && req.method === 'GET') {
@@ -2908,6 +2953,32 @@ export function startWebServer(
       const toolUseIds = url.searchParams.getAll('tool_use_id')
       if (!SESSION_ID.test(id) || toolUseIds.length > 100 || !toolUseIds.every(t => AGENT_ID.test(t))) {
         return errorResponse(400, 'Invalid id')
+      }
+      if (sessionSSH(id)) {
+        if (await waitForSSHReady(id, req.signal, 10_000)) {
+          try {
+            const remote = await sendSSHControlRequest<{ issuers?: Record<string, string> }>(
+              id,
+              'issuers',
+              { subtype: 'ssh_agent_issuers', version: 1, tool_use_ids: toolUseIds },
+              15_000,
+              req.signal,
+            )
+            const issuers = remote.issuers && typeof remote.issuers === 'object' ? remote.issuers : {}
+            if (Object.keys(issuers).length > 0) {
+              await writeSSHAgentIssuersCache(configDir, id, issuers)
+            }
+            return Response.json(issuers)
+          } catch {
+            // Fall through to offline cache.
+          }
+        }
+        const cached = (await readSSHAgentIssuersCache(configDir, id)) ?? {}
+        const picked: Record<string, string> = {}
+        for (const tid of toolUseIds) {
+          if (cached[tid]) picked[tid] = cached[tid]!
+        }
+        return Response.json(picked)
       }
       return Response.json(await findAgentIssuers(id, toolUseIds))
     }
@@ -2944,9 +3015,6 @@ export function startWebServer(
       if (!SESSION_ID.test(id) || (rawMessageId !== undefined && (!messageId || !/^[\w-]{1,128}$/.test(messageId)))) {
         return errorResponse(400, 'Invalid id')
       }
-      if (sessionSSH(id)) {
-        return errorResponse(501, 'Forking SSH sessions is not supported yet')
-      }
       if (rawTitle !== undefined && (title === undefined || title.trim().length > 200)) {
         return errorResponse(400, 'Invalid title')
       }
@@ -2967,6 +3035,123 @@ export function startWebServer(
         ...recent.map(h => h.title),
       ])
       const baseTitle = parentMeta?.title || coordProject?.name || recent.find(h => h.id === id)?.title
+      const ssh = sessionSSH(id)
+      if (ssh) {
+        const parentSettings = readSessionSettings(db(), id)
+        const parentConfig = readSessionConfig(db(), id)
+        const sameProvider = !parentSettings || parentSettings.provider === getAPIProvider()
+        const permissionMode = (sameProvider ? parentSettings?.permission_mode : undefined) ?? undefined
+        const model = (sameProvider ? parentSettings?.model : undefined) ?? undefined
+        const effort = (sameProvider ? parentSettings?.effort : undefined) ?? undefined
+        const autoCompactWindow = (sameProvider ? parentSettings?.context_window : undefined) ?? undefined
+        let spawnedTemp = false
+        if (!sessionManager.get(id)) {
+          try {
+            sessionManager.create({
+              cwd: ssh.remoteCwd ?? '',
+              sshHost: ssh.sshHost,
+              ...(config.sshConfigPath && { sshConfigPath: config.sshConfigPath }),
+              resume: id,
+              ...(permissionMode && { permissionMode }),
+              ...(model && { model }),
+              ...(effort && { effort }),
+              ...(typeof autoCompactWindow === 'number' && { autoCompactWindow }),
+              ...spawnConfig(effectiveSessionConfig(db(), parentConfig)),
+            })
+            spawnedTemp = true
+          } catch (err) {
+            if (err instanceof SessionManagerError) return errorResponse(err.status, err.message)
+            throw err
+          }
+        }
+        try {
+          const ready = await waitForSSHReady(id, req.signal, 30_000)
+          if (!ready) return errorResponse(503, 'SSH session is offline')
+          const res = await sendSSHControlRequest<{
+            forked?: boolean
+            session_id?: string
+            title?: string
+            cwd?: string
+            messages?: Record<string, unknown>[]
+          }>(
+            id,
+            'fork',
+            {
+              subtype: 'ssh_fork_session',
+              version: 1,
+              ...(messageId && { message_id: messageId }),
+              ...(title && { title }),
+              ...(baseTitle && { base_title: baseTitle }),
+              existing_titles: [...existingTitles].slice(0, 500),
+              mode: background ? 'fork' : 'branch',
+              ...(prompt !== undefined && { prompt }),
+            },
+            30_000,
+            req.signal,
+          )
+          if (!res.forked || typeof res.session_id !== 'string' || !SESSION_ID.test(res.session_id)) {
+            return errorResponse(404, messageId ? 'Message not found' : 'Session not found')
+          }
+          const forkedId = res.session_id
+          const forkedCwd = typeof res.cwd === 'string' && res.cwd ? res.cwd : ssh.remoteCwd
+          writeSessionSSH(db(), forkedId, ssh.sshHost, forkedCwd)
+          if (Array.isArray(res.messages)) {
+            await writeSSHMirrorMessages(configDir, forkedId, res.messages)
+          }
+          if (typeof res.title === 'string' && res.title) {
+            patchSessionMeta(db(), forkedId, { title: res.title })
+          }
+          if (parentSettings) {
+            const { provider, ...rest } = parentSettings
+            patchSessionSettings(db(), forkedId, provider, rest)
+          }
+          if (parentConfig) writeSessionConfig(db(), forkedId, parentConfig)
+          if (background) {
+            try {
+              sessionManager.create({
+                cwd: forkedCwd ?? '',
+                sshHost: ssh.sshHost,
+                ...(config.sshConfigPath && { sshConfigPath: config.sshConfigPath }),
+                resume: forkedId,
+                ...(permissionMode && { permissionMode }),
+                ...(model && { model }),
+                ...(effort && { effort }),
+                ...(typeof autoCompactWindow === 'number' && { autoCompactWindow }),
+                ...spawnConfig(effectiveSessionConfig(db(), parentConfig)),
+              })
+            } catch (err) {
+              if (err instanceof SessionManagerError) return errorResponse(err.status, err.message)
+              throw err
+            }
+            sessionProviders.set(forkedId, getAPIProvider())
+            const initialPrompt = prompt?.trim()
+            if (initialPrompt) {
+              sessionManager.write(
+                forkedId,
+                JSON.stringify({
+                  type: 'user',
+                  uuid: randomUUID(),
+                  session_id: '',
+                  parent_tool_use_id: null,
+                  message: { role: 'user', content: [{ type: 'text', text: initialPrompt }] },
+                }),
+              )
+            }
+          }
+          return Response.json({
+            session_id: forkedId,
+            ...(res.title && { title: res.title }),
+            ...(forkedCwd && { cwd: forkedCwd }),
+            ...(background && { running: true }),
+          })
+        } catch (err) {
+          return classifySSHFileError(err)
+        } finally {
+          if (spawnedTemp && sessionManager.canAttach(id)) {
+            void sessionManager.destroy(id)
+          }
+        }
+      }
       const tryFork = () =>
         forkSessionWithInfo(id, messageId, config.uploadsDir, {
           title,

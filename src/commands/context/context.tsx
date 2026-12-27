@@ -39,13 +39,31 @@ export async function call(
     options: { mainLoopModel, tools },
   } = context
 
+  const terminalWidth = process.stdout.columns || 80
+  if (context.remoteSessionControl) {
+    try {
+      const data = await context.remoteSessionControl.getContextUsage(true)
+      const output = await renderToAnsiString(
+        <ContextVisualization
+          data={data}
+          collapsed={isFullscreenActive() && args?.trim().toLowerCase() !== 'all'}
+        />,
+        terminalWidth,
+      )
+      onDone(output)
+    } catch (error) {
+      onDone(
+        `Failed to load remote context usage: ${error instanceof Error ? error.message : String(error)}`,
+        { display: 'system' },
+      )
+    }
+    return null
+  }
+
   const apiView = toApiView(messages)
 
   // Apply microcompact to get accurate representation of messages sent to API
   const { messages: compactedMessages } = await microcompactMessages(apiView)
-
-  // Get terminal width for responsive sizing
-  const terminalWidth = process.stdout.columns || 80
 
   const appState = getAppState()
 
