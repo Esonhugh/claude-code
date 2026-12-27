@@ -1261,6 +1261,60 @@ describe('remote SSH session', () => {
     assert.notEqual(session.proc.stdout, proc.stdout)
   })
 
+  it('falls back to stdio auth proxy tunnel when ControlMaster is absent and direct -R probe is rejected', async () => {
+    const proc = createFakeProcess()
+    const calls: string[] = []
+    let spawnedArgs: string[] | undefined
+    const session = await createSSHSession(
+      { host: 'no-mux-locked', localVersion: '1.2.3' },
+      {},
+      {
+        probeRemote: async () => probe,
+        ensureRemoteBinary: async () => '/remote/claude',
+        startProxy: async () =>
+          proxy(() => {
+            calls.push('stop')
+          }),
+        createRemoteSocketDir: () => '/tmp/claude-ssh-nomux',
+        prepareRemoteSocketDirectory: async () => {
+          calls.push('prepare')
+        },
+        forwardUnixSocket: async () => {
+          calls.push('forward-unix')
+          return { ok: false, stderr: '', noControlMaster: true }
+        },
+        probeDirectUnixForward: async () => {
+          calls.push('probe-direct')
+          return { ok: false, stderr: 'Warning: remote port forwarding failed' }
+        },
+        removeRemoteSocketDirectory: async (_connection, path) => {
+          calls.push(`remove:${path}`)
+        },
+        spawnProcess: (_command, args) => {
+          calls.push('spawn')
+          spawnedArgs = args
+          return proc as never
+        },
+        stopControlMaster: async () => {
+          calls.push('stop-control')
+        },
+        registerCleanup: () => () => {},
+      },
+    )
+
+    assert.equal(session.target, 'no-mux-locked')
+    assert.deepEqual(calls, [
+      'prepare',
+      'forward-unix',
+      'probe-direct',
+      'remove:/tmp/claude-ssh-nomux',
+      'spawn',
+    ])
+    assert.equal(spawnedArgs?.includes('-R'), false)
+    assert.match(spawnedArgs?.at(-1) ?? '', /CLAUDE_CODE_SSH_STDIO_PROXY\\?=1/)
+    assert.notEqual(session.proc.stdout, proc.stdout)
+  })
+
   it.skipIf(
     process.platform !== 'linux' || !existsSync('/usr/sbin/sshd'),
   )(

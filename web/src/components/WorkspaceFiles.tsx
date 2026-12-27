@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError, listWorkspaceTree, type FileTreeScope, type ProjectTree } from '../api'
-import { ancestorDirs, workspaceRelativePath } from '../files'
+import { ancestorDirs, joinWorkspacePath, workspaceRelativePath } from '../files'
 import type { ChatState } from '../protocol'
 import { FileIcon, FolderIcon } from './FileIcon'
 import type { T } from './ui'
@@ -208,7 +208,7 @@ export function Branch({
                 />
               )
             }
-            const target = cwd ? `${cwd.replace(/[\\/]+$/, '')}/${relPath}` : undefined
+            const target = cwd ? joinWorkspacePath(relPath, cwd) : undefined
             const revealed = Boolean(revealRel && relPath === revealRel)
             return (
               <WorkspaceFileRow

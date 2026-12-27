@@ -874,5 +874,6 @@
   "envRemoteDir": "遠端目錄",
   "envRemoteDirPh": "遠端路徑（如 ~/projects 或 /srv/app）",
   "envRemoteHomeHint": "預設目錄（遠端 ~ 主目錄）",
-  "tipSshHost": "SSH 主機"
+  "tipSshHost": "SSH 主機",
+  "sshFileOffline": "遠端 SSH 工作階段未連線，恢復工作階段後可預覽遠端檔案。"
 }

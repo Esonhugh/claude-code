@@ -228,4 +228,40 @@ describe('mentioned files & workspace helpers', () => {
       { path: '/repo/web/src/App.tsx', source: 'edited' },
     ])
   })
+
+  it('recognizes Windows backslash relative mentions/paths and deduplicates mixed slash variants in sessionFiles', () => {
+    expect(splitMentions('check @src\\gateway\\router.ts please')).toEqual([
+      { text: 'check ' },
+      { path: 'src\\gateway\\router.ts' },
+      { text: ' please' },
+    ])
+    expect(extractMarkdownFiles('Check `src\\gateway\\router.ts:14` and `.\\src\\app.ts`')).toEqual([
+      'src\\gateway\\router.ts',
+      '.\\src\\app.ts',
+    ])
+    const files = sessionFiles(
+      [
+        {
+          kind: 'assistant',
+          id: 'w1',
+          streamed: false,
+          blocks: [
+            { kind: 'tool', id: 't1', name: 'Edit', input: JSON.stringify({ file_path: 'C:\\Work\\src\\app.ts' }), result: 'ok' },
+            { kind: 'text', text: 'Updated `src/app.ts:10`, `src\\app.ts:12`, and `.\\src\\extra.ts`.' },
+          ],
+        },
+      ],
+      'C:\\Work',
+    )
+    expect(files).toEqual([
+      { path: 'C:\\Work\\src\\extra.ts', source: 'mentioned' },
+      { path: 'C:\\Work\\src\\app.ts', source: 'edited' },
+    ])
+    expect(fileNeighbors(files, 'c:/work/src/app.ts')).toEqual({
+      index: 1,
+      total: 2,
+      prev: 'C:\\Work\\src\\extra.ts',
+      next: undefined,
+    })
+  })
 })

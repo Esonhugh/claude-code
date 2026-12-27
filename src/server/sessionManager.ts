@@ -63,8 +63,8 @@ export type ChannelHold = { sessionId: string; channel: string; since: number }
 
 /** Sees every stream-json line of every session (claude web keeps a project's tasks from them). */
 export type SessionObserver = {
-  /** A line from the child's stdout (`child`) or written to its stdin by the client (`client`). */
-  line?: (sessionId: string, line: string, from: 'child' | 'client') => void
+  /** A line from the child's stdout (`child`) or written to its stdin by the client (`client`). Returning `true` for `child` consumes the line so it is not relayed to clients. */
+  line?: (sessionId: string, line: string, from: 'child' | 'client') => boolean | void
   /** The session's process ended for good (not a restart). */
   exit?: (sessionId: string) => void
 }
@@ -542,7 +542,7 @@ export class SessionManager {
       if (line.includes('"subtype":"session_state_changed"') && session.process === child) {
         this.trackTurn(session, line)
       }
-      this.observer?.line?.(id, line, 'child')
+      if (this.observer?.line?.(id, line, 'child') === true) return
       if (session.socket) {
         session.socket.send(line + '\n')
         if (session.streaming?.at(-1)?.line === line) session.streaming.at(-1)!.sent = true

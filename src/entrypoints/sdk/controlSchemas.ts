@@ -251,6 +251,60 @@ export const SDKControlSSHUpdatePermissionsRequestSchema = lazySchema(() =>
     .describe('Updates the remote-owned managed SSH permission overlay.'),
 )
 
+export const SDKControlSSHListTreeRequestSchema = lazySchema(() =>
+  z
+    .object({
+      subtype: z.literal('ssh_list_tree'),
+      version: z.literal(1),
+      dir: z
+        .string()
+        .max(2048)
+        .refine(dir => !dir.includes('\0'), 'Directory must not contain NUL'),
+      ssh_remote_token: z.string().min(1),
+    })
+    .describe('Lists bounded workspace directory entries in a managed SSH session.'),
+)
+
+export const SDKControlSSHReadFileRequestSchema = lazySchema(() =>
+  z
+    .object({
+      subtype: z.literal('ssh_read_file'),
+      version: z.literal(1),
+      path: z
+        .string()
+        .min(1)
+        .max(4096)
+        .refine(path => !path.includes('\0'), 'Path must not contain NUL'),
+      offset: z.number().int().min(0).optional(),
+      length: z.number().int().min(0).max(2 * 1024 * 1024).optional(),
+      ssh_remote_token: z.string().min(1),
+    })
+    .describe('Reads a bounded byte range of an allowed workspace file in a managed SSH session.'),
+)
+
+export const SDKControlSSHUploadFileRequestSchema = lazySchema(() =>
+  z
+    .object({
+      subtype: z.literal('ssh_upload_file'),
+      version: z.literal(1),
+      name: z
+        .string()
+        .min(1)
+        .max(255)
+        .refine(name => !name.includes('\0'), 'Filename must not contain NUL'),
+      chunk_base64: z.string().max(2 * 1024 * 1024),
+      offset: z.number().int().min(0),
+      total_size: z.number().int().min(0).max(50 * 1024 * 1024),
+      upload_path: z
+        .string()
+        .max(4096)
+        .refine(path => !path.includes('\0'), 'Upload path must not contain NUL')
+        .optional(),
+      ssh_remote_token: z.string().min(1),
+    })
+    .describe('Writes an uploaded file chunk into the remote session uploads folder in a managed SSH session.'),
+)
+
 export const SDKControlSetModelRequestSchema = lazySchema(() =>
   z
     .object({
@@ -786,6 +840,9 @@ export const SDKControlRequestInnerSchema = lazySchema(() =>
     SDKControlSSHFileSuggestionsRequestSchema(),
     SDKControlSSHPermissionsRequestSchema(),
     SDKControlSSHUpdatePermissionsRequestSchema(),
+    SDKControlSSHListTreeRequestSchema(),
+    SDKControlSSHReadFileRequestSchema(),
+    SDKControlSSHUploadFileRequestSchema(),
     SDKControlSetModelRequestSchema(),
     SDKControlSetMaxThinkingTokensRequestSchema(),
     SDKControlMcpStatusRequestSchema(),

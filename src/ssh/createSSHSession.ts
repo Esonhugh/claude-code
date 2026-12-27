@@ -124,6 +124,11 @@ export type RemoteSSHSessionDeps = {
     remoteSocketPath: string,
     localSocketPath: string,
   ) => Promise<UnixForwardResult>
+  probeDirectUnixForward?: (
+    connection: SSHConnection,
+    remoteSocketPath: string,
+    localSocketPath: string,
+  ) => Promise<{ ok: boolean; stderr?: string }>
   stopControlMaster?: typeof stopSSHControlMaster
   registerCleanup?: typeof registerCleanup
   createRemoteSocketDir?: () => string
@@ -444,6 +449,10 @@ async function createSocketDirectory(): Promise<{
 }
 
 async function defaultProxy(): Promise<SSHAuthProxy> {
+  if (process.platform === 'win32') {
+    const pipeName = `\\\\.\\pipe\\claude-ssh-${process.pid}-${randomBytes(12).toString('hex')}`
+    return startSSHAuthProxy({ socketPath: pipeName })
+  }
   const directory = await createSocketDirectory()
   try {
     const proxy = await startSSHAuthProxy({ socketPath: join(directory.path, 's') })
@@ -1027,6 +1036,39 @@ async function forwardSSHUnixSocket(
   return { ok: false, stderr }
 }
 
+async function probeDirectSSHUnixForward(
+  connection: SSHConnection,
+  remoteSocketPath: string,
+  localSocketPath: string,
+): Promise<{ ok: boolean; stderr?: string }> {
+  const result = await execFileNoThrowWithCwd(
+    'ssh',
+    [
+      ...baseSSHArgs(connection),
+      '-T',
+      '-o',
+      'ClearAllForwardings=no',
+      '-o',
+      'ExitOnForwardFailure=yes',
+      '-o',
+      'StreamLocalBindUnlink=yes',
+      '-R',
+      `${remoteSocketPath}:${localSocketPath}`,
+      '--',
+      connection.host,
+      'true',
+    ],
+    {
+      cwd: process.cwd(),
+      timeout: SSH_COMMAND_TIMEOUT_MS,
+      preserveOutputOnError: true,
+      stdin: 'ignore',
+    },
+  )
+  if (result.code === 0) return { ok: true }
+  return { ok: false, stderr: result.stderr.trim() || result.error || `exit ${result.code}` }
+}
+
 async function ensureRemoteBinary(
   connection: SSHConnection,
   probe: RemoteProbe,
@@ -1074,19 +1116,19 @@ export async function createSSHSession(
   deps: RemoteSSHSessionDeps = {},
 ): Promise<SSHSession> {
   const resolvedConnection = resolveSSHConnection(options.host)
-  const controlDirectory = await createSocketDirectory()
+  const controlDirectory = process.platform === 'win32' ? undefined : await createSocketDirectory()
   const connection = {
     ...resolvedConnection,
-    controlPath: join(controlDirectory.path, 's'),
+    ...(controlDirectory ? { controlPath: join(controlDirectory.path, 's') } : {}),
   }
   logForDebugging(
-    `[SSH] session start host=${connection.host} requestedCwd=${options.cwd ?? connection.startDirectory ?? '~'} multiplexed=true`,
+    `[SSH] session start host=${connection.host} requestedCwd=${options.cwd ?? connection.startDirectory ?? '~'} multiplexed=${Boolean(connection.controlPath)}`,
   )
   let unregisterCleanup = () => {}
   let cleanedUp = false
   const stopControlMaster = async (connection: SSHConnection) => {
     await (deps.stopControlMaster ?? stopSSHControlMaster)(connection)
-    controlDirectory.cleanup()
+    controlDirectory?.cleanup()
   }
   let cleanup = async () => {
     if (cleanedUp) return
@@ -1164,7 +1206,7 @@ export async function createSSHSession(
       deps.prepareRemoteSocketDirectory ?? prepareRemoteSocketDirectory
     )(connection, remoteSocketDir)
 
-    const unixForward: UnixForwardResult = deps.forwardUnixSocket
+    let unixForward: UnixForwardResult = deps.forwardUnixSocket
       ? await deps.forwardUnixSocket(
           connection,
           remoteSocketPath,
@@ -1172,11 +1214,24 @@ export async function createSSHSession(
         )
       : deps.spawnProcess
         ? { ok: false, stderr: '', noControlMaster: true }
-        : await forwardSSHUnixSocket(
-            connection,
-            remoteSocketPath,
-            proxy.socketPath,
-          )
+        : process.platform === 'win32'
+          ? { ok: false, stderr: 'Windows SSH client uses stdio auth proxy tunnel' }
+          : await forwardSSHUnixSocket(
+              connection,
+              remoteSocketPath,
+              proxy.socketPath,
+            )
+
+    if (!unixForward.ok && unixForward.noControlMaster && (!deps.spawnProcess || deps.probeDirectUnixForward)) {
+      const probeResult = await (deps.probeDirectUnixForward ?? probeDirectSSHUnixForward)(
+        connection,
+        remoteSocketPath,
+        proxy.socketPath,
+      )
+      if (!probeResult.ok) {
+        unixForward = { ok: false, stderr: probeResult.stderr ?? 'direct unix forward rejected' }
+      }
+    }
 
     let remoteCommand: string
     let spawnArgs: string[]

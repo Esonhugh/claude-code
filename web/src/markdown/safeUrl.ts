@@ -1,3 +1,5 @@
+import { joinWorkspacePath } from '../files'
+
 // Links in model output may only leave the page as http(s) or mailto, and
 // images may only come from inline data or this server's file API.
 
@@ -66,10 +68,7 @@ function parseLineSuffix(raw: string): { target: string; line?: number; endLine?
 }
 
 function resolveWithCwd(path: string, cwd: string | undefined): string {
-  if (!cwd || /^(\/|[A-Za-z]:[\\/])/.test(path)) return path
-  const base = cwd.replace(/[\\/]+$/, '')
-  const rel = path.replace(/^\.\/+/, '')
-  return base ? `${base}/${rel}` : rel
+  return joinWorkspacePath(path, cwd)
 }
 
 function hasTraversal(path: string): boolean {
@@ -154,17 +153,20 @@ export function parseInlineFilePath(
     return undefined
   }
   const { target, line, endLine } = parseLineSuffix(trimmed)
-  if (!target || hasTraversal(target) || target.endsWith('/')) return undefined
+  if (!target || hasTraversal(target) || /[\\/]$/.test(target)) return undefined
 
   // 1. Direct match against files already touched/known in this session (supports bare names like `Composer.tsx`).
   if (knownFiles) {
-    const exact = knownFiles.get(target)
+    const exact = knownFiles.get(target) ?? knownFiles.get(target.replace(/\\/g, '/'))
     if (exact) return { path: exact, ...(line && { line }), ...(endLine && { endLine }) }
   }
 
   // 2. Explicit path containing `/` or `\` with a filename extension (or known bare build/doc name).
   const isAbs = /^\/[^/]+\/[^/]+/.test(target) || /^[A-Za-z]:[\\/][^\\/]/.test(target)
-  const isRel = !target.startsWith('/') && /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+$/.test(target)
+  const isRel =
+    !target.startsWith('/') &&
+    !target.startsWith('\\') &&
+    /^[A-Za-z0-9_.-]+(?:[\\/][A-Za-z0-9_.-]+)+$/.test(target)
   if (!isAbs && !isRel) return undefined
   const base = target.split(/[\\/]/).at(-1) ?? ''
   if (!/\.[A-Za-z0-9]{1,12}$/.test(base) && !KNOWN_BARE_NAMES.has(base)) return undefined

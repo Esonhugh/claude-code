@@ -20,7 +20,7 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import { listTasks, loadTaskTranscript, type Project, type ProjectTask, reviewTask } from '../api'
-import { mentionPath, sessionFiles, tilde, uploadFile } from '../files'
+import { baseName, mentionPath, sessionFiles, tilde, uploadFile, workspaceRelativePath } from '../files'
 import {
   agentInputs,
   messageTarget,
@@ -43,12 +43,13 @@ import {
 import { type Approval, type ApprovalChoice, type ApprovalExtra, type Block, type ChatState, currentTodos, initialState, type Item, type ModelOption, type ModPane, reduce, type TaskNote } from '../protocol'
 import type { HistoryEntry, SessionChat } from '../store'
 import { toolMessage } from '../tools'
+import { WebPreviewContext } from '../webPreview'
 import type { HostRequest } from './BackgroundPanes'
 import { AskDock, ChatComposer, chatTools, type ComposerTools } from './Composer'
 import { ContextPane } from './ContextPane'
 import { type DetailTabItem, DetailTabs, useCompactDetailPanel } from './DetailTabs'
 import { Dialog } from './Dialog'
-import { AgentConversation, joinTurns, Message, modelName, QuoteContext, QuoteOnSelect, replyPrompt, type SentMessage, useUnread } from './Message'
+import { AgentConversation, FilesContext, joinTurns, Message, modelName, QuoteContext, QuoteOnSelect, replyPrompt, type SentMessage, useUnread } from './Message'
 import { MOD_CLIENT, ModPaneTab, ModsTab } from './Mods'
 import { WORKER_MODELS } from './ProjectDialog'
 import { FilesPane, NewTabPicker } from './SidePanel'
@@ -405,6 +406,30 @@ function TaskPane({
     const feed = feedRef.current
     if (feed && atBottom.current) feed.scrollTop = feed.scrollHeight
   }, [shown.length, unread.length, task.state])
+  const parentFiles = useContext(FilesContext)
+  const parentWeb = useContext(WebPreviewContext)
+  const workerCwd = task.worktree ?? parentWeb.cwd ?? project.cwd
+  const workerFilesCtx = useMemo(
+    () => (workerCwd === parentFiles.cwd ? parentFiles : { ...parentFiles, cwd: workerCwd }),
+    [parentFiles, workerCwd],
+  )
+  const workerWebCtx = useMemo(() => {
+    const workerFiles = sessionFiles(items, workerCwd)
+    const map = new Map(parentWeb.knownFiles)
+    const baseCounts = new Map<string, number>()
+    for (const f of workerFiles) {
+      const base = baseName(f.path)
+      baseCounts.set(base, (baseCounts.get(base) ?? 0) + 1)
+    }
+    for (const f of workerFiles) {
+      map.set(f.path, f.path)
+      const rel = workspaceRelativePath(f.path, workerCwd)
+      if (rel) map.set(rel, f.path)
+      const base = baseName(f.path)
+      if (baseCounts.get(base) === 1) map.set(base, f.path)
+    }
+    return { ...parentWeb, cwd: workerCwd, knownFiles: map }
+  }, [parentWeb, items, workerCwd])
   const live = isLive(task)
   const open = canMessage(task)
   const approval = approvals[0]
@@ -414,6 +439,8 @@ function TaskPane({
       {head}
       <QuoteOnSelect t={t} feed={feedRef} onQuote={quoteHere} />
       <QuoteContext.Provider value={quoteHere}>
+      <FilesContext.Provider value={workerFilesCtx}>
+      <WebPreviewContext.Provider value={workerWebCtx}>
       <div className="feed" ref={feedRef} onScroll={e => (atBottom.current = followScroll(e.currentTarget, atBottom.current, feedTop))}>
         <div className="pjcheck">
           <b>{task.title}</b>
@@ -454,6 +481,8 @@ function TaskPane({
           </div>
         )}
       </div>
+      </WebPreviewContext.Provider>
+      </FilesContext.Provider>
       </QuoteContext.Provider>
       <div className="composer">
         {notice && (
@@ -624,7 +653,9 @@ export function ProjectView({
   const closedSet = new Set(tabState.closed)
   const openedSet = new Set(tabState.opened)
   const modCount = Object.keys(chat.mods.status).length
-  const fileCount = useMemo(() => sessionFiles(chat.items, chat.cwd ?? chat.workDir).length, [chat.items, chat.cwd, chat.workDir])
+  const projectFilesCwd = chat.cwd ?? chat.workDir ?? project.cwd
+  const projectFiles = useMemo(() => sessionFiles(chat.items, projectFilesCwd), [chat.items, projectFilesCwd])
+  const fileCount = projectFiles.length
   const rawTabs: (DetailTabItem<ProjectTab> & { defaultOpen?: boolean; usedOpen?: boolean; icon: string })[] = [
     { id: 'tasks', label: t('pvTasks'), count: rows.length + moved.length, pinned: true, closable: false, defaultOpen: true, icon: '◈' },
     { id: 'context', label: t('sideContext'), closable: true, icon: '◔' },
@@ -1464,6 +1495,8 @@ export function ProjectView({
               <FilesPane
                 t={t}
                 chat={chat}
+                files={projectFiles}
+                cwd={projectFilesCwd}
                 onOpen={onOpenFile ?? (() => {})}
                 onRevealInWorkspace={onRevealInWorkspace}
               />

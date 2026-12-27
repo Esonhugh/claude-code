@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'fs'
+import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'fs'
 import { createServer as createNetServer } from 'net'
 import { homedir, tmpdir, userInfo } from 'os'
 import { delimiter, dirname, join, parse, sep } from 'path'
@@ -4588,6 +4588,26 @@ describe.skipIf(!binary || process.platform !== 'linux' || !existsSync('/usr/sbi
         const verMatch = /^(\S+)/.exec(verOut)?.[1] ?? ''
         const cacheVersionDir = verMatch ? join(realHome, '.cache', 'claude-ssh', verMatch) : ''
         const hadCacheBefore = cacheVersionDir ? existsSync(cacheVersionDir) : true
+        // Stage the freshly built binary with release-asset sibling names in a temp bin dir so
+        // `ensureLocalRemoteBinary` always deploys the PR binary under test (even when CI's
+        // CLAUDE_CODE_VERSION matches a published GitHub Release tag).
+        const stagedBinDir = join(home, 'bin')
+        mkdirSync(stagedBinDir, { recursive: true })
+        const stagedBinary = join(stagedBinDir, 'claude')
+        const placeBin = (dest: string) => {
+          try {
+            linkSync(binary!, dest)
+          } catch {
+            copyFileSync(binary!, dest)
+          }
+          chmodSync(dest, 0o755)
+        }
+        placeBin(stagedBinary)
+        if (verMatch) {
+          for (const target of ['linux-x64-baseline', 'linux-x64', 'linux-arm64', 'linux-x64-musl', 'linux-arm64-musl']) {
+            placeBin(join(stagedBinDir, `claude-code-v${verMatch}-${target}`))
+          }
+        }
 
         const sshd = Bun.spawn(['/usr/sbin/sshd', '-D', '-e', '-f', sshdConfig], {
           stdout: 'ignore',
@@ -4656,7 +4676,7 @@ describe.skipIf(!binary || process.platform !== 'linux' || !existsSync('/usr/sbi
         const browser = await chromium.launch()
         try {
           web = Bun.spawn(
-            [binary!, 'web', '--no-open', '--port', '0', '--workspace', localWorkspace, '--max-sessions', '6'],
+            [stagedBinary, 'web', '--no-open', '--port', '0', '--workspace', localWorkspace, '--max-sessions', '6'],
             {
               cwd: home,
               env: {
@@ -4721,17 +4741,46 @@ describe.skipIf(!binary || process.platform !== 'linux' || !existsSync('/usr/sbi
           await showing(remoteOpt.waitFor({ timeout: 15_000 }), page.locator('.composer'))
           await chatInput.fill('')
 
-          // 6. Stop live SSH process, reload page (reads mirror transcript), and send a follow-up to verify SSH --resume
+          // 5b. Verify remote SSH Workspace tree (ssh_list_tree), file preview & Range (ssh_read_file), and remote upload (ssh_upload_file)
           const hashSid = new URL(page.url()).hash.replace(/^#s=/, '')
           expect(hashSid.length).toBeGreaterThan(10)
           const signInRes = await fetch(signInUrl, { redirect: 'manual' })
           const cookie = (signInRes.headers.get('set-cookie') ?? '').split(';')[0]!
           const origin = new URL(signInUrl).origin
+
+          const remoteTreeRes = await fetch(`${origin}/api/sessions/${hashSid}/tree`, { headers: { cookie } })
+          expect(remoteTreeRes.status).toBe(200)
+          const remoteTree = (await remoteTreeRes.json()) as { entries: { name: string; type: string }[] }
+          expect(remoteTree.entries.some(e => e.name === 'remote-secret.txt' && e.type === 'file')).toBe(true)
+
+          const remoteFileUrl = `${origin}/api/files/${hashSid}?path=${encodeURIComponent(join(remoteProject, 'remote-secret.txt'))}`
+          const remoteRangeRes = await fetch(remoteFileUrl, { headers: { cookie, range: 'bytes=0-10' } })
+          expect(remoteRangeRes.status).toBe(206)
+          expect(remoteRangeRes.headers.get('accept-ranges')).toBe('bytes')
+          expect(await remoteRangeRes.text()).toBe('REMOTE_SSH_')
+
+          const remoteUploadRes = await fetch(`${origin}/api/files/${hashSid}?name=ssh-upload.txt`, {
+            method: 'POST',
+            headers: { cookie, origin, 'content-length': '15' },
+            body: 'SSH_UPLOAD_1780',
+          })
+          expect(remoteUploadRes.status).toBe(200)
+          const remoteUploaded = (await remoteUploadRes.json()) as { path: string; name: string; size: number }
+          expect(remoteUploaded.size).toBe(15)
+          const remoteUploadRead = await fetch(
+            `${origin}/api/files/${hashSid}?path=${encodeURIComponent(remoteUploaded.path)}`,
+            { headers: { cookie } },
+          )
+          expect(remoteUploadRead.status).toBe(200)
+          expect(await remoteUploadRead.text()).toBe('SSH_UPLOAD_1780')
+
+          // 6. Stop live SSH process -> offline 503 on remote file, reload page (reads mirror transcript), and resume
           const stopRes = await fetch(`${origin}/api/sessions/${hashSid}`, {
             method: 'DELETE',
             headers: { cookie, origin },
           })
           expect(stopRes.ok).toBe(true)
+          expect((await fetch(remoteFileUrl, { headers: { cookie } })).status).toBe(503)
 
           await page.reload()
           await showing(feed.getByText('SSH_E2E_VERIFIED:REMOTE_SSH_CONTENT_1780').waitFor({ timeout: 20_000 }), feed)

@@ -2,7 +2,7 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { type AgentTask, isFinished } from '../agents'
 import { getPeers, getUsage, type Peer } from '../api'
 import { type Groups, usedPanes } from '../background'
-import { type SessionFile, sessionFiles, tilde, workspaceRelativePath } from '../files'
+import { canonicalFileKey, type SessionFile, sessionFiles, tilde, workspaceRelativePath } from '../files'
 import { LocateIcon } from '../markdown/richLinks'
 import { type Block, isCompactPending, type ModelOption, type ModPane, type Todo } from '../protocol'
 import type { SessionChat } from '../store'
@@ -525,6 +525,7 @@ export function FilesPane({
   t,
   chat,
   files: providedFiles,
+  cwd: explicitCwd,
   current,
   onOpen,
   onRevealInWorkspace,
@@ -532,15 +533,17 @@ export function FilesPane({
   t: T
   chat: SessionChat
   files?: SessionFile[]
+  cwd?: string
   current?: string
   onOpen: (path: string) => void
   onRevealInWorkspace?: (path: string) => void
 }) {
-  const cwd = chat.cwd ?? chat.workDir
+  const cwd = explicitCwd ?? chat.cwd ?? chat.workDir
   const files = useMemo(
     () => providedFiles ?? sessionFiles(chat.items, cwd),
     [providedFiles, chat.items, cwd],
   )
+  const currentKey = current ? canonicalFileKey(current) : undefined
   if (!files.length) return <p className="note">{t('noFiles')}</p>
   return (
     <div className="filelist" style={{ maxHeight: 'none' }}>
@@ -551,7 +554,7 @@ export function FilesPane({
             <button
               type="button"
               className="filerow"
-              aria-current={f.path === current}
+              aria-current={currentKey !== undefined && canonicalFileKey(f.path) === currentKey}
               title={f.path}
               onClick={() => onOpen(f.path)}
             >

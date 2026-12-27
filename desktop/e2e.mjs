@@ -491,6 +491,18 @@ async function run() {
       const rMov = await fetch(movUrl, { method: 'HEAD' })
       const errOpen = await window.claudeDesktop.openLocal(${JSON.stringify(sid)}, ${JSON.stringify(realMp4File)}, false)
       const errReveal = await window.claudeDesktop.openLocal(${JSON.stringify(sid)}, ${JSON.stringify(realMp4File)}, true)
+      const up = await fetch('/api/files/' + encodeURIComponent(${JSON.stringify(sid)}) + '?name=desktop-upload.txt', {
+        method: 'POST',
+        body: 'DESKTOP_UPLOAD_OK',
+      })
+      const upMeta = await up.json().catch(() => ({}))
+      const upRead = up.ok
+        ? await fetch('/api/files/' + encodeURIComponent(${JSON.stringify(sid)}) + '?path=' + encodeURIComponent(upMeta.path || ''))
+        : null
+      const emptyUp = await fetch('/api/files/' + encodeURIComponent(${JSON.stringify(sid)}) + '?name=empty.txt', {
+        method: 'POST',
+        body: '',
+      })
       return {
         status: r.status,
         contentLength: r.headers.get('content-length'),
@@ -507,6 +519,9 @@ async function run() {
         movType: rMov.headers.get('content-type'),
         errOpen,
         errReveal,
+        upStatus: up.status,
+        upText: upRead ? await upRead.text() : '',
+        emptyUpStatus: emptyUp.status,
       }
     })()`)
     if (
@@ -525,10 +540,13 @@ async function run() {
       mediaProbe.movType !== 'video/mp4' ||
       mediaProbe.errOpen !== null ||
       mediaProbe.errReveal !== null ||
+      mediaProbe.upStatus !== 200 ||
+      mediaProbe.upText !== 'DESKTOP_UPLOAD_OK' ||
+      mediaProbe.emptyUpStatus !== 200 ||
       !samePath(openPathCalls[0], realMp4File) ||
       !samePath(showItemCalls[0], realMp4File)
     ) {
-      throw new Error(`#1770 media stdio/openLocal failed: ${JSON.stringify({ mediaProbe, openPathCalls, showItemCalls, realMp4File })}`)
+      throw new Error(`#1770 media stdio/openLocal/upload failed: ${JSON.stringify({ mediaProbe, openPathCalls, showItemCalls, realMp4File })}`)
     }
 
     // Navigate the live UI to the session and open the Workspace tab in the right sidebar.
