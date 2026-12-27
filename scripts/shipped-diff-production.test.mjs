@@ -113,6 +113,7 @@ test("actual binary packaging control embeds the latest archive as a file asset"
         arch: "arm64",
       },
       console: { log() {} },
+      assertSupportedBunVersion: () => {},
       prepareBuildDirectory: (value) => value,
       SEARCH_TOOLS_VERSION,
       searchToolsDir,
@@ -135,7 +136,7 @@ test("actual binary packaging control embeds the latest archive as a file asset"
       },
       spawnSync: (command, args, options) => {
         calls.push({ command, args, options });
-        return { status: 0 };
+        return { status: 0, stdout: "1.4.2\n" };
       },
     };
     const body = source

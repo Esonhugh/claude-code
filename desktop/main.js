@@ -1,11 +1,12 @@
 import { execFile } from 'node:child_process'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, shell, WebContentsView } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, screen, session, shell, WebContentsView } from 'electron'
 import {
   attachBuiltinBrowserGuards,
   buildAppMenuTemplate,
   buildPickDirectoryOptions,
+  computeInitialWindowBounds,
   createExternalNavigationHandler,
   createFailOnce,
   createLocalFileResponse,
@@ -310,11 +311,12 @@ app.on('web-contents-created', (_event, contents) => {
 })
 
 function createWindow() {
+  const bounds = computeInitialWindowBounds(screen.getPrimaryDisplay().workAreaSize)
   const win = new BrowserWindow({
-    width: 1280,
-    height: 860,
-    minWidth: 760,
-    minHeight: 540,
+    width: bounds.width,
+    height: bounds.height,
+    minWidth: bounds.minWidth,
+    minHeight: bounds.minHeight,
     show: false,
     autoHideMenuBar: true,
     title: 'Claude Code',

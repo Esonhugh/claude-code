@@ -6,7 +6,7 @@
 
 ## 这是什么
 
-让 Claude 在会话里**到点自动执行**一段指令，不用你每次手动输入。常见用法：
+让 Claude 在会话里**到点自动执行**一段指令，不用你每次手动输入。除了在终端里通过 `/loop` 与 `CronCreate` 排程之外，在 [Claude Web](web-ui.md) 与 [桌面应用](desktop-app.md) 左侧主导航中还提供独立的 **定时任务（`#schedule`）** 全画布工作台，可直接可视化管理各工作区 `.claude/scheduled_tasks.json` 中的周期与单次任务，并支持一键立即运行。常见用法：
 
 - 盯一个慢任务：「每 5 分钟检查一次部署状态，好了告诉我」；
 - 周期性汇报：「工作日早上 9 点汇总昨天合并的 PR」；
@@ -20,7 +20,7 @@
 
 ## What it is
 
-Have Claude **run an instruction automatically at set times** within a session, without typing it each time. Common uses:
+Have Claude **run an instruction automatically at set times** within a session, without typing it each time. Alongside terminal `/loop` and `CronCreate`, [Claude Web](web-ui.md) and the [desktop app](desktop-app.md) provide a dedicated full-canvas **Schedule (`#schedule`)** console in the left sidebar to visually inspect, create, edit, delete, and immediately run tasks stored in `.claude/scheduled_tasks.json` across workspaces and projects. Common uses:
 
 - watching a slow task: "check the deploy every 5 minutes and tell me when it is done";
 - periodic reports: "on weekdays at 9 a.m., summarise the PRs merged yesterday";
@@ -35,7 +35,7 @@ Times use standard 5-field cron expressions (minute hour day month weekday) in t
 
 ## 這是什麼
 
-讓 Claude 在會話裡**到點自動執行**一段指令，不用你每次手動輸入。常見用法：
+讓 Claude 在會話裡**到點自動執行**一段指令，不用你每次手動輸入。除了在終端裡透過 `/loop` 與 `CronCreate` 排程外，[Claude Web](web-ui.md) 與 [桌面應用](desktop-app.md) 左側主導覽也提供獨立的 **定時任務（`#schedule`）** 全畫布工作台，可直接視覺化管理各工作區 `.claude/scheduled_tasks.json` 中的週期與單次任務並一鍵立即執行。常見用法：
 
 - 盯一個慢任務：「每 5 分鐘檢查一次部署狀態，好了告訴我」；
 - 週期性彙報：「工作日早上 9 點彙總昨天合併的 PR」；
@@ -58,6 +58,16 @@ Times use standard 5-field cron expressions (minute hour day month weekday) in t
 - 间隔支持 `s`、`m`、`h`、`d`；秒会向上取整到分钟。除不尽的间隔（如 `7m`、`90m`）会取最接近的整齐值并告诉你。
 - 不写间隔时是**自定节奏**：Claude 每做完一轮，用 `ScheduleWakeup` 定下一次唤醒（60 到 3600 秒），根据情况决定快慢；想停时说一声即可。
 
+## 在 Web 与桌面端可视化管理（`#schedule`）
+
+在 `claude web` 或 Electron 桌面应用里，点击左侧导航的 **定时任务**（或在任意对话框输入 `/schedule`）即可进入全画布定时任务控制台（侧栏同步展示当前任务总数徽标）：
+
+![Web / 桌面端全画布定时任务工作台](images/web-workbench-schedule-dark.png)
+
+- **跨工作区汇总与筛选**：服务端通过 `GET /api/schedules` 自动汇总主工作区、Coordinator 项目与历史目录的 `.claude/scheduled_tasks.json`，支持按目标目录/项目筛选。
+- **可视化创建与编辑**：点击 **+ 新建定时任务** 或任务卡片上的 **编辑**，可选择目标目录（首次写入未信任目录时会先走信任确认）、使用常用 Cron 预设按钮（每小时 / 每天 9:00 / 工作日 9:00 / 每周一 9:00）或自定义 5 段 Cron 表达式，并切换周期重复 / 单次触发；所有修改经 `POST /api/schedules`、`PATCH /api/schedules/:id`、`DELETE /api/schedules/:id` 直接落盘，与 CLI 共享同一份文件。
+- **立即运行（Run now）**：点击任务卡片上的 **立即运行**，会立刻在任务所属工作区新建实时会话并发送该提示词，无需等待下一个触发窗口。
+
 ## 让 Claude 直接排程
 
 你也可以直接说「每天早上 9 点帮我……」，Claude 会调用 `CronCreate`。下图是一个每分钟执行的任务：创建后显示任务 ID 和频率，之后每到点出现 `Running scheduled task (时间)`，Claude 执行那段指令：
@@ -78,7 +88,7 @@ Claude 用 `CronList` 列出、`CronDelete` 取消任务；你也可以直接让
 
 ## 关掉会话后还要继续：`durable`
 
-默认任务只活在当前会话里，退出就没了。加 `durable: true` 会保存到项目的 `.claude/scheduled_tasks.json`，下次在这个项目打开 Claude 时继续生效：
+默认任务只活在当前会话里，退出就没了。加 `durable: true` 会保存到项目的 `.claude/scheduled_tasks.json`，下次在这个项目打开 Claude 时继续生效（在 Web 与桌面端的 `#schedule` 控制台里也可以直接看到和编辑）：
 
 ![durable 任务](images/scheduled-tasks-durable.png)
 

@@ -14,7 +14,20 @@ import {
 import { tilde } from '../files'
 import type { Lang } from '../i18n'
 import type { SessionEnv } from '../protocol'
-import { groupSidebar, type HistoryEntry } from '../store'
+import { detectLocationKind, type FolderGroup, groupSidebar, type HistoryEntry, type LocationKind } from '../store'
+import {
+  ClockIcon,
+  CoordinatorGridIcon,
+  FolderIcon,
+  FolderOpenIcon,
+  GearIcon,
+  MessageIcon,
+  PanelLeftIcon,
+  PlusCircleIcon,
+  SearchIcon,
+  ServerIcon,
+  ToolboxIcon,
+} from './Icons'
 import { ChevronIcon, Clawd, isDesktop, readStored, SessionChatIcon, type T, writeStored } from './ui'
 
 const COLLAPSED_KEY = 'claude-web-collapsed'
@@ -23,6 +36,8 @@ const OPEN_FOLDERS = 2
 
 /** A project row, with the counts its coordinator's chat has when it is loaded. */
 export type SidebarProject = Project & { tasks?: number; tasksRunning?: number; needsYou?: number }
+
+export type SidebarActivePage = 'new' | 'schedule' | 'customize' | 'session' | 'project'
 
 export type DialogKind =
   | 'mcp'
@@ -58,11 +73,15 @@ function when(ts: number, lang: Lang, t: T, today = false): string {
 type Menu = { x: number; y: number; step: 'main' | 'move' | 'confirm' } & (
   | { kind: 'sess'; entry: HistoryEntry }
   | { kind: 'pj'; project: SidebarProject }
+  | { kind: 'folder-add'; cwd: string; name: string }
 )
 
 /**
- * Left column: brand, new session, search, extension entries, then pinned
- * sessions, projects, temporary chats and recent folders, and the footer.
+ * Left column (#1807): brand + search/collapse, primary workbench nav
+ * (New Conversation, Schedule, Customization), pinned sessions, collapsible
+ * Projects (location-grouped local/SSH folders with Coordinator projects
+ * distinguished by four-squares icon vs chat-bubble icon), collapsible Recent
+ * Conversation (project-less/temporary), and the Account + Settings footer.
  */
 export function Sidebar({
   t,
@@ -76,10 +95,16 @@ export function Sidebar({
   historyMore,
   folders,
   running,
+  coordinatorSessions,
   view,
+  activePage,
+  scheduleCount,
   tempRoot,
   searchRef,
   onNew,
+  onSchedule,
+  onCustomize,
+  onCollapseSidebar,
   onOpen,
   onPatched,
   onDeleted,
@@ -93,6 +118,7 @@ export function Sidebar({
   onNewProject,
   onProjectSettings,
   onProjectChanged,
+  onProjectExited,
   archivedProjects,
   onProjectRestored,
   onSessionConfig,
@@ -109,10 +135,16 @@ export function Sidebar({
   historyMore: boolean
   folders: Record<string, number>
   running: Record<string, boolean>
+  coordinatorSessions?: Record<string, boolean>
   view: string | null
+  activePage?: SidebarActivePage
+  scheduleCount?: number
   tempRoot?: string
   searchRef: RefObject<HTMLInputElement | null>
   onNew: (start?: { cwd?: string; sshHost?: string; remoteCwd?: string; temporary?: boolean }) => void
+  onSchedule?: () => void
+  onCustomize?: () => void
+  onCollapseSidebar?: () => void
   onOpen: (entry: HistoryEntry) => void
   /** A session's marks changed on the server. */
   onPatched: (id: string, patch: Partial<HistoryEntry>) => void
@@ -130,15 +162,18 @@ export function Sidebar({
   /** The project shown, if any. */
   projectId?: string
   onProject: (project: Project) => void
-  onNewProject: () => void
+  onNewProject: (cwd?: string) => void
   onProjectSettings: (project: Project) => void
   /** A project was renamed (`project`), or archived or deleted (none). */
   onProjectChanged: (id: string, project?: Project) => void
+  /** A running project coordinator process was stopped without archiving or deleting the project. */
+  onProjectExited?: (projectId: string, sessionId: string) => void
   /** Listed only while searching, where they can be unarchived. */
   archivedProjects: Project[]
   onProjectRestored: (project: Project) => void
 }) {
   const [filter, setFilter] = useState('')
+  const [searchOpen, setSearchOpen] = useState(false)
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => readStored(COLLAPSED_KEY, {}))
   const [renaming, setRenaming] = useState<string | null>(null)
   const [menu, setMenu] = useState<Menu | null>(null)
@@ -151,13 +186,14 @@ export function Sidebar({
   const q = filter.trim().toLowerCase()
   const groups = groupSidebar(history, { filter, tempRoot, folders })
   const activeEntry = history.find(h => h.id === view)
-  const activeCwd = activeEntry?.sshHost ? `ssh:${activeEntry.sshHost}` : activeEntry?.cwd
+  const activeProject = projects.find(p => p.id === projectId)
+  const activeCwd = activeEntry?.sshHost ? `ssh:${activeEntry.sshHost}` : (activeEntry?.cwd ?? activeProject?.cwd)
 
   useEffect(() => () => clearTimeout(flashTimer.current), [])
-  // Opening a session expands its folder once; the folder can still be collapsed after.
+  // Opening a session or project expands its folder once; the folder can still be collapsed after.
   useEffect(() => {
     if (activeCwd !== undefined) setCollapsed(c => (c[activeCwd] === false ? c : { ...c, [activeCwd]: false }))
-  }, [view, activeCwd])
+  }, [view, projectId, activeCwd])
 
   const flash = (text: string) => {
     setFlashText(text)
@@ -312,11 +348,20 @@ export function Sidebar({
       fail,
     )
   }
-  const projectAction = (project: Project, action: string) => {
+  const isProjectRunning = (p: SidebarProject) =>
+    Boolean(p.running || (p.coordinator_session_id && running[p.coordinator_session_id]) || (p.tasksRunning ?? 0) > 0)
+  const projectAction = (project: SidebarProject, action: string) => {
     closeMenu()
     if (action === 'rename') setRenaming(project.id)
     else if (action === 'settings') onProjectSettings(project)
-    else if (action === 'unarchive') {
+    else if (action === 'exit') {
+      const sid = project.coordinator_session_id
+      if (!sid) return
+      stopSession(sid).then(() => {
+        onProjectExited?.(project.id, sid)
+        flash(t('flashExited', { name: project.name }))
+      }, fail)
+    } else if (action === 'unarchive') {
       unarchiveProject(project.id).then(restored => {
         onProjectRestored(restored)
         flash(t('flashUnarchived', { name: project.name }))
@@ -331,6 +376,13 @@ export function Sidebar({
   }
   const menuAction = (action: string) => {
     if (!menu) return
+    if (menu.kind === 'folder-add') {
+      const cwd = menu.cwd
+      closeMenu()
+      if (action === 'new-chat') onNew({ cwd, sshHost: undefined, remoteCwd: undefined })
+      else if (action === 'new-coord') onNewProject(cwd)
+      return
+    }
     if (action === 'back' || action === 'cancel') return setMenu({ ...menu, step: 'main' })
     if (action === 'move' || action === 'delete') return setMenu({ ...menu, step: action === 'move' ? 'move' : 'confirm' })
     if (menu.kind === 'pj') projectAction(menu.project, action)
@@ -348,20 +400,28 @@ export function Sidebar({
       }
       if (menu.step !== 'main' || e.metaKey || e.ctrlKey || e.altKey) return
       const keys: Record<string, string> =
-        menu.kind === 'pj'
-          ? menu.project.archived_at
-            ? { a: 'unarchive' }
-            : { r: 'rename', s: 'settings', a: 'archive', d: 'delete' }
-          : {
-              u: 'unread',
-              p: 'pin',
-              r: 'rename',
-              c: 'config',
-              ...(onBranch && !menu.entry.sshHost ? { b: 'branch' } : {}),
-              ...(running[menu.entry.id] ? { e: 'exit' } : {}),
-              a: menu.entry.archived ? 'unarchive' : 'archive',
-              d: 'delete',
-            }
+        menu.kind === 'folder-add'
+          ? { n: 'new-chat', c: 'new-coord' }
+          : menu.kind === 'pj'
+            ? menu.project.archived_at
+              ? { a: 'unarchive' }
+              : {
+                  r: 'rename',
+                  s: 'settings',
+                  ...(isProjectRunning(menu.project) && menu.project.coordinator_session_id ? { e: 'exit' } : {}),
+                  a: 'archive',
+                  d: 'delete',
+                }
+            : {
+                u: 'unread',
+                p: 'pin',
+                r: 'rename',
+                c: 'config',
+                ...(onBranch && !menu.entry.sshHost ? { b: 'branch' } : {}),
+                ...(running[menu.entry.id] ? { e: 'exit' } : {}),
+                a: menu.entry.archived ? 'unarchive' : 'archive',
+                d: 'delete',
+              }
       const action = keys[e.key.toLowerCase()]
       if (!action) return
       e.preventDefault()
@@ -420,7 +480,8 @@ export function Sidebar({
       { k: 'ID', v: entry.id, mono: true },
     ]
     const label = entry.label === 'id' ? ' mono sid' : entry.label === 'message' ? ' untitled' : ''
-    const dot = live ? <span className="live" /> : entry.unread ? <span className="ud" /> : <SessionChatIcon />
+    const isCoord = !!coordinatorSessions?.[entry.id]
+    const leadIcon = isCoord ? <CoordinatorGridIcon size={13} className="pjico-svg" /> : <SessionChatIcon />
     const pinLabel = pinned ? t('unpinSession') : t('pinSession')
     return (
       <div className="srow" key={entry.id}>
@@ -443,9 +504,15 @@ export function Sidebar({
             onContextMenu={e => openMenu(e, { kind: 'sess', entry })}
           >
             <span className={`t session-title${label}`}>
-              <span className="lead" aria-hidden="true">{dot}</span>
+              <span className="lead" aria-hidden="true">{leadIcon}</span>
               <span className="sess-text">{entry.title}</span>
             </span>
+            {(live || entry.unread) && (
+              <span className="sess-trail" aria-hidden="true">
+                {entry.unread && <span className="ud" />}
+                {live && <span className="live" />}
+              </span>
+            )}
           </button>
         )}
         {renaming !== entry.id && (
@@ -521,9 +588,12 @@ export function Sidebar({
             onContextMenu={e => openMenu(e, { kind: 'pj', project: p })}
           >
             <span className="t">
-              <span className="lead" aria-hidden="true">{run > 0 ? <span className="live" /> : <span className="pjico">⌗</span>}</span>
-              {p.name}
+              <span className="lead" aria-hidden="true">
+                <CoordinatorGridIcon size={13} className="pjico-svg" />
+              </span>
+              <span className="sess-text">{p.name}</span>
             </span>
+            {isProjectRunning(p) && <span className="live pj-live" aria-hidden="true" />}
             {needs > 0 && (
               <span className="pjn" title={t('tipNeedsYou')}>
                 {needs}
@@ -551,40 +621,103 @@ export function Sidebar({
         onContextMenu={e => openMenu(e, { kind: 'pj', project: p })}
       >
         <span className="t">
-          <span className="lead" aria-hidden="true"><span className="pjico">▣</span></span>
-          {p.name}
+          <span className="lead" aria-hidden="true">
+            <CoordinatorGridIcon size={13} className="pjico-svg" />
+          </span>
+          <span className="sess-text">{p.name}</span>
         </span>
       </button>
     </div>
   )
 
-  const section = (key: string, label: string, body: ReactNode, extra?: ReactNode) => {
-    const opened = isOpen(`#${key}`, true)
+  const locationIcon = (kind: LocationKind, isOpenOrActive = false) =>
+    kind === 'ssh' ? (
+      <ServerIcon size={13} className="loc-ico" />
+    ) : isOpenOrActive ? (
+      <FolderOpenIcon size={13} className="loc-ico" />
+    ) : (
+      <FolderIcon size={13} className="loc-ico" />
+    )
+
+  const section = (
+    key: string,
+    label: string,
+    body: ReactNode,
+    opts?: { extra?: ReactNode; icon?: ReactNode; sub?: boolean },
+  ) => {
+    const opened = !!q || isOpen(`#${key}`, true)
     return (
-      <div className="sb-sec">
+      <div className={opts?.sub ? 'sb-sub' : 'sb-sec'} data-section={key}>
         <div className="sb-h">
           <button type="button" aria-expanded={opened} onClick={() => toggle(`#${key}`, true)}>
             <span className="caret" aria-hidden="true">
               <ChevronIcon open={opened} />
             </span>
-            {label}
+            {opts?.icon && <span className="sb-h-ico" aria-hidden="true">{opts.icon}</span>}
+            <span>{label}</span>
           </button>
-          {extra}
+          {opts?.extra}
         </div>
-        {opened && body}
+        {opened && <div className="sb-body">{body}</div>}
       </div>
     )
   }
 
+  const normCwd = (cwd: string) => cwd.replace(/[\\/]+$/, '') || cwd
+  const folderLabelOf = (cwd: string) => cwd.split(/[\\/]/).filter(Boolean).at(-1) ?? cwd
+
   const pins = groups.pinned.map(e => sessRow(e, !!tempRoot && !!e.cwd?.startsWith(tempRoot), true))
-  const projectRows = [
-    ...projects.filter(p => !q || `${p.name}${p.cwd}`.toLowerCase().includes(q)).map(projectRow),
-    ...(q ? archivedProjects.filter(p => `${p.name}${p.cwd}`.toLowerCase().includes(q)).map(archivedRow) : []),
-  ]
   const tempRows = groups.temporary.map(e => sessRow(e, true))
-  const dirs = groups.folders.map((g, i) => {
-    const opened = !!q || isOpen(g.cwd, i < OPEN_FOLDERS)
+  const matchingProjects = projects.filter(p => !q || `${p.name}${p.cwd}`.toLowerCase().includes(q))
+  const matchingArchivedProjects = q ? archivedProjects.filter(p => `${p.name}${p.cwd}`.toLowerCase().includes(q)) : []
+
+  type MergedLocationGroup = FolderGroup & {
+    projects: SidebarProject[]
+    archivedProjects: Project[]
+  }
+  const mergedMap = new Map<string, MergedLocationGroup>()
+  for (const g of groups.folders) {
+    const k = g.sshHost ? g.cwd : normCwd(g.cwd)
+    mergedMap.set(k, { ...g, projects: [], archivedProjects: [] })
+  }
+  const ensureGroupForCwd = (rawCwd: string, createdAt: number): MergedLocationGroup => {
+    const key = normCwd(rawCwd)
+    const existing = mergedMap.get(key)
+    if (existing) return existing
+    const locationKind = detectLocationKind(rawCwd)
+    const created: MergedLocationGroup = {
+      cwd: rawCwd,
+      name: folderLabelOf(rawCwd),
+      locationKind,
+      lastChange: Math.max(folders[rawCwd] ?? 0, createdAt),
+      count: 0,
+      entries: [],
+      projects: [],
+      archivedProjects: [],
+    }
+    mergedMap.set(key, created)
+    return created
+  }
+  for (const p of matchingProjects) {
+    const g = ensureGroupForCwd(p.cwd, p.created_at)
+    g.projects.push(p)
+    g.lastChange = Math.max(g.lastChange, p.created_at)
+  }
+  for (const p of matchingArchivedProjects) {
+    const g = ensureGroupForCwd(p.cwd, p.created_at)
+    g.archivedProjects.push(p)
+  }
+  const mergedGroups = [...mergedMap.values()].sort((a, b) => b.lastChange - a.lastChange)
+
+  const projectLocationGroups = mergedGroups.map((g, i) => {
+    const hasProjects = g.projects.length > 0 || g.archivedProjects.length > 0
+    const opened = !!q || isOpen(g.cwd, i < OPEN_FOLDERS || hasProjects)
+    const hasRunning =
+      g.entries.some(e => running[e.id]) || g.projects.some(isProjectRunning)
+    const isCurrentGroup =
+      (!!view && g.entries.some(e => e.id === view)) || (!!projectId && g.projects.some(p => p.id === projectId))
     const name = g.name || g.cwd
+    const totalCount = g.projects.length + g.count
     const tip: Tip = {
       t: name,
       rows: [
@@ -595,54 +728,68 @@ export function Sidebar({
             ]
           : [{ k: t('tipFolder'), v: tilde(g.cwd) }]),
         { k: t('tipLastModified'), v: when(g.lastChange, lang, t) },
-        { k: t('tipSessions'), v: t('tipSessionCount', { n: String(g.count) }) },
+        { k: t('tipSessions'), v: t('tipSessionCount', { n: String(totalCount) }) },
       ],
     }
     return (
-      <div className="proj" key={g.cwd}>
+      <div className="proj" key={g.cwd} data-location-kind={g.locationKind}>
         <div className="proj-h">
           <button
             type="button"
-            className="proj-t"
+            className={`proj-t${hasRunning ? ' live-loc' : isCurrentGroup ? ' active-loc' : ''}`}
             aria-expanded={opened}
+            data-live={hasRunning ? 'true' : undefined}
+            data-active={isCurrentGroup ? 'true' : undefined}
             {...tipAttr(tip)}
-            onClick={() => toggle(g.cwd, i < OPEN_FOLDERS)}
+            onClick={() => toggle(g.cwd, i < OPEN_FOLDERS || hasProjects)}
           >
             <span className="caret" aria-hidden="true">
               <ChevronIcon open={opened} />
             </span>
+            <span
+              className={`proj-loc-ico${hasRunning ? ' live' : isCurrentGroup ? ' active' : ''}`}
+              aria-hidden="true"
+            >
+              {locationIcon(g.locationKind, opened || hasRunning || isCurrentGroup)}
+            </span>
             <b>{name}</b>
-            <span className="cnt">{g.count}</span>
+            <span className="cnt">{totalCount}</span>
           </button>
           <button
             type="button"
             className="proj-new"
             aria-label={t('newInFolder', { name })}
             title={t('newInThisFolder')}
-            onClick={() =>
+            aria-haspopup={g.locationKind === 'local' ? 'menu' : undefined}
+            onClick={e => {
+              if (g.locationKind === 'local' && g.cwd) {
+                e.stopPropagation()
+                const r = e.currentTarget.getBoundingClientRect()
+                openMenu(e, { kind: 'folder-add', cwd: g.cwd, name }, { x: r.right, y: r.bottom + 4 })
+                return
+              }
               onNew(
                 g.sshHost
                   ? { sshHost: g.sshHost, remoteCwd: g.remoteCwd, temporary: false }
                   : { cwd: g.cwd || undefined, sshHost: undefined, remoteCwd: undefined },
               )
-            }
+            }}
           >
             +
           </button>
         </div>
-        {opened && g.entries.map(e => sessRow(e, false))}
+        {opened && (
+          <div className="proj-entries">
+            {g.projects.map(projectRow)}
+            {g.archivedProjects.map(archivedRow)}
+            {g.entries.map(e => sessRow(e, false))}
+          </div>
+        )}
       </div>
     )
   })
 
-  const snav: { kind: DialogKind; ico: string; label: string }[] = [
-    { kind: 'mcp', ico: '⌁', label: 'MCP' },
-    { kind: 'skills', ico: '/', label: 'Skills' },
-    { kind: 'plugins', ico: '⧉', label: t('plugins') },
-    { kind: 'memory', ico: 'M', label: t('memory') },
-    { kind: 'hooks', ico: '↯', label: 'Hooks' },
-  ]
-  const empty = !pins.length && !tempRows.length && !dirs.length && !projectRows.length
+  const empty = !pins.length && !tempRows.length && !projectLocationGroups.length
 
   const menuItem = (action: string, ico: string, label: string, key: string, bad = false) => (
     <button type="button" className={`mi${bad ? ' bad' : ''}`} role="menuitem" onClick={() => menuAction(action)}>
@@ -653,6 +800,26 @@ export function Sidebar({
   )
   const menuBody = () => {
     if (!menu) return null
+    if (menu.kind === 'folder-add') {
+      return (
+        <>
+          <button type="button" className="mi" role="menuitem" onClick={() => menuAction('new-chat')}>
+            <span className="ico-svg" aria-hidden="true">
+              <MessageIcon size={13} />
+            </span>
+            {t('newChatInFolder')}
+            <kbd>N</kbd>
+          </button>
+          <button type="button" className="mi" role="menuitem" onClick={() => menuAction('new-coord')}>
+            <span className="ico-svg" aria-hidden="true">
+              <CoordinatorGridIcon size={13} />
+            </span>
+            {t('newCoordinatorInFolder')}
+            <kbd>C</kbd>
+          </button>
+        </>
+      )
+    }
     const name = menu.kind === 'pj' ? menu.project.name : menu.entry.title
     if (menu.step === 'confirm') {
       return (
@@ -694,6 +861,7 @@ export function Sidebar({
           {menuItem('rename', '✎', t('renameLabel'), 'R')}
           {menuItem('settings', '⚙', t('projectSettings'), 'S')}
           <hr />
+          {isProjectRunning(menu.project) && menu.project.coordinator_session_id && menuItem('exit', '⏻', t('exitSession'), 'E')}
           {menuItem('archive', '▣', t('archive'), 'A')}
           {menuItem('delete', '⌫', t('deleteLabel'), 'D', true)}
         </>
@@ -727,24 +895,69 @@ export function Sidebar({
   }
 
   const appLabel = isDesktop() ? 'claude desktop' : 'claude web'
+  const shortAppLabel = isDesktop() ? 'desktop' : 'web'
+  const fullSubtitle = env.version ? `v${env.version} · ${appLabel}` : appLabel
+  const compactSubtitle = env.version ? `v${env.version} · ${shortAppLabel}` : appLabel
+  const showSearchInput = searchOpen || filter.length > 0
+  const effectivePage: SidebarActivePage =
+    activePage ?? (projectId ? 'project' : view ? 'session' : 'new')
+
+  const projectsBody = (
+    <div className="sb-projects-list">
+      {projectLocationGroups.length > 0 ? (
+        projectLocationGroups
+      ) : (
+        <p className="note sb-empty-sub">{t('noSessionsInFolder')}</p>
+      )}
+    </div>
+  )
 
   return (
     <aside ref={asideRef} className={`sessions sidebar${open ? ' open' : ''}`} id="sessions" aria-label={t('sessionGroup')}>
       <div className="head">
         {brandIcon ? (
-          <span className="clawd brand-icon"><img src={brandIcon} alt="" onError={onBrandIconError} /></span>
-        ) : <Clawd />}
+          <span className="clawd brand-icon">
+            <img src={brandIcon} alt="" onError={onBrandIconError} />
+          </span>
+        ) : (
+          <Clawd />
+        )}
         <div className="wordmark">
           <b>{uiName}</b>
-          <small>{env.version ? `v${env.version} · ${appLabel}` : appLabel}</small>
+          <small title={fullSubtitle}>{compactSubtitle}</small>
+        </div>
+        <div className="head-acts">
+          <button
+            type="button"
+            className={`head-ico-btn${showSearchInput ? ' on' : ''}`}
+            aria-label={t('searchToggle')}
+            title={`${t('searchToggle')} (Ctrl+K)`}
+            onClick={() => {
+              if (showSearchInput && !filter) {
+                setSearchOpen(false)
+              } else {
+                setSearchOpen(true)
+                requestAnimationFrame(() => searchRef.current?.focus())
+              }
+            }}
+          >
+            <SearchIcon size={14} />
+          </button>
+          {onCollapseSidebar && (
+            <button
+              type="button"
+              className="head-ico-btn sb-collapse-btn"
+              aria-label={t('collapseSidebar')}
+              title={t('collapseSidebar')}
+              onClick={onCollapseSidebar}
+            >
+              <PanelLeftIcon size={14} />
+            </button>
+          )}
         </div>
       </div>
-      <div className="tools">
-        <div className="newwrap">
-          <button className="newbtn new-chat" type="button" onClick={() => onNew()}>
-            {t('newSession')}
-          </button>
-        </div>
+
+      <div className={`sb-search-wrap${showSearchInput ? ' open' : ''}`}>
         <input
           ref={searchRef}
           className="search"
@@ -752,44 +965,99 @@ export function Sidebar({
           aria-label={t('searchSessions')}
           autoComplete="off"
           value={filter}
+          onFocus={() => setSearchOpen(true)}
+          onBlur={() => {
+            if (!filter) setSearchOpen(false)
+          }}
+          onKeyDown={e => {
+            if (e.key === 'Escape') {
+              e.stopPropagation()
+              setFilter('')
+              setSearchOpen(false)
+              e.currentTarget.blur()
+            }
+          }}
           onChange={e => setFilter(e.target.value)}
         />
       </div>
+
       <nav className="snav" aria-label={t('extensions')}>
-        {snav.map(item => (
-          <button type="button" key={item.kind} onClick={() => onDialog(item.kind)}>
-            <span className="ico">{item.ico}</span>
-            {item.label}
-          </button>
-        ))}
+        <button
+          type="button"
+          className="snav-item new-chat"
+          data-nav="new"
+          aria-current={effectivePage === 'new' ? 'page' : undefined}
+          onClick={() => onNew()}
+        >
+          <span className="ico">
+            <PlusCircleIcon size={15} />
+          </span>
+          <span className="snav-label">{t('navNewConversation')}</span>
+        </button>
+        <button
+          type="button"
+          className="snav-item"
+          data-nav="schedule"
+          aria-current={effectivePage === 'schedule' ? 'page' : undefined}
+          onClick={() => onSchedule?.()}
+        >
+          <span className="ico">
+            <ClockIcon size={15} />
+          </span>
+          <span className="snav-label">{t('navSchedule')}</span>
+          {typeof scheduleCount === 'number' && scheduleCount > 0 && (
+            <span className="snav-badge">{scheduleCount}</span>
+          )}
+        </button>
+        <button
+          type="button"
+          className="snav-item"
+          data-nav="customize"
+          aria-current={effectivePage === 'customize' ? 'page' : undefined}
+          onClick={() => (onCustomize ? onCustomize() : onDialog('plugins'))}
+        >
+          <span className="ico">
+            <ToolboxIcon size={15} />
+          </span>
+          <span className="snav-label">{t('navCustomization')}</span>
+        </button>
       </nav>
+
       <div className="history" ref={historyRef} role="navigation" aria-label={t('sessionGroup')}>
         {pins.length > 0 && section('pin', t('sbPinned'), pins)}
-        {(projectRows.length > 0 || !q) &&
-          section(
-            'pj',
-            t('projectsSection'),
-            projectRows,
-            <button type="button" className="proj-new" aria-label={t('newProject')} title={t('newProject')} onClick={onNewProject}>
-              +
-            </button>,
-          )}
-        {tempRows.length > 0 &&
+        {(projectLocationGroups.length > 0 || !q) &&
+          section('pj', t('navProjects'), projectsBody, {
+            extra: (
+              <button
+                type="button"
+                className="proj-new"
+                aria-label={t('newProject')}
+                title={t('newProject')}
+                onClick={() => onNewProject()}
+              >
+                +
+              </button>
+            ),
+          })}
+        {(tempRows.length > 0 || !q) &&
           section(
             'temp',
-            t('temporaryChats'),
-            tempRows,
-            <button
-              type="button"
-              className="proj-new"
-              aria-label={t('newTempChat')}
-              title={t('newTempChat')}
-              onClick={() => onNew({ temporary: true })}
-            >
-              +
-            </button>,
+            t('navRecentConversations'),
+            tempRows.length > 0 ? tempRows : <p className="note sb-empty-sub">{t('noSessionsInFolder')}</p>,
+            {
+              extra: (
+                <button
+                  type="button"
+                  className="proj-new"
+                  aria-label={t('newTempChat')}
+                  title={t('newTempChat')}
+                  onClick={() => onNew({ temporary: true })}
+                >
+                  +
+                </button>
+              ),
+            },
           )}
-        {dirs.length > 0 && section('dirs', t('sbRecentFolders'), dirs)}
         {empty && q && <p className="note">{t('noMatchingSessions')}</p>}
         {historyMore && !q && (
           <button type="button" className="more" onClick={onMore}>
@@ -797,6 +1065,7 @@ export function Sidebar({
           </button>
         )}
       </div>
+
       <div className="foot">
         <div className="foot-main">{account}</div>
         <button
@@ -806,7 +1075,7 @@ export function Sidebar({
           title={t('settings')}
           onClick={() => onDialog('settings')}
         >
-          ⚙
+          <GearIcon size={15} />
         </button>
       </div>
       {tip &&

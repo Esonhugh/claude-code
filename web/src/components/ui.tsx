@@ -1,4 +1,5 @@
 import { type CSSProperties, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { MessageKey } from '../i18n'
 
 export type T = (key: MessageKey, vars?: Record<string, string>) => string
@@ -188,7 +189,8 @@ export function FootMenu({
       const isModelMenu = Boolean(menuRef.current?.querySelector('.mm-effort, .mm-list'))
       setPlace({
         position: 'fixed',
-        ...(right ? { left: 'auto', right: window.innerWidth - r.right } : { left: r.left }),
+        zIndex: 35,
+        ...(right ? { left: 'auto', right: window.innerWidth - r.right } : { left: r.left, right: 'auto' }),
         ...(up ? { top: 'auto', bottom: window.innerHeight - r.top + 6 } : { bottom: 'auto', top: r.bottom + 6 }),
         maxHeight: Math.min(isModelMenu ? 310 : 440, Math.max(0, (up ? above : below) - 6)),
       })
@@ -227,13 +229,16 @@ export function FootMenu({
   useEffect(() => {
     if (!open) return
     const onDown = (e: MouseEvent) => {
-      if (!wrap.current?.contains(e.target as Node)) setOpen(false)
+      const target = e.target as Node
+      if (!wrap.current?.contains(target) && !menuRef.current?.contains(target)) setOpen(false)
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation()
         // Focus inside the menu would be lost when it unmounts.
-        if (wrap.current?.contains(document.activeElement)) wrap.current.querySelector<HTMLElement>('.footbtn')?.focus()
+        if (wrap.current?.contains(document.activeElement) || menuRef.current?.contains(document.activeElement)) {
+          wrap.current?.querySelector<HTMLElement>('.footbtn')?.focus()
+        }
         setOpen(false)
       }
     }
@@ -244,6 +249,11 @@ export function FootMenu({
       window.removeEventListener('keydown', onKey, true)
     }
   }, [open])
+  const menuEl = open ? (
+    <div className={`${menuClass}${right ? ' right' : ''}`} role="menu" ref={menuRef} style={fixed ? place : undefined}>
+      {children(() => setOpen(false))}
+    </div>
+  ) : null
   return (
     <div className={`footwrap${right ? ' right' : ''}`} id={wrapId} ref={wrap}>
       <button
@@ -257,11 +267,7 @@ export function FootMenu({
       >
         {button}
       </button>
-      {open && (
-        <div className={`${menuClass}${right ? ' right' : ''}`} role="menu" ref={menuRef} style={fixed ? place : undefined}>
-          {children(() => setOpen(false))}
-        </div>
-      )}
+      {menuEl && (fixed && typeof document !== 'undefined' ? createPortal(menuEl, document.body) : menuEl)}
     </div>
   )
 }

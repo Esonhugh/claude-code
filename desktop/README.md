@@ -1,9 +1,6 @@
 # Claude Code desktop (experimental)
 
-An Electron window over `claude web`. The app starts the bundled `claude`
-binary as `claude web --stdio` and talks to it over that process's stdin and
-stdout, so it listens on no port. The page is served as `claude-app://app/`;
-session sockets go through the preload script (`window.claudeDesktop`).
+An Electron window over the `claude web` floating multi-sheet workbench (`#schedule`, 7-tab `#customize`, collapsible `Projects` separating Coordinator projects from local/SSH/cloud groups, and `Recent Conversation`). The app starts the bundled `claude` binary as `claude web --stdio` and tunnels HTTP requests (including explicit `Content-Length` image/file uploads and HTTP `206 Partial Content` video range seeking) and WebSocket session traffic over that process's stdin and stdout, so it listens on no port. The page is served as `claude-app://app/`; session sockets go through the preload script (`window.claudeDesktop`), and remote SSH host sessions are supported directly from the StartPage and Sidebar.
 
 ## Make targets
 

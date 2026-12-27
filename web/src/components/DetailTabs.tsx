@@ -59,14 +59,32 @@ export function DetailTabs<Id extends string>({
     return () => el.removeEventListener('wheel', onWheel)
   }, [])
 
+  const tabSignature = tabs.map(t => `${t.id}:${t.count ?? 0}`).join('|')
+
   useEffect(() => {
     const el = listRef.current
     if (!el) return
-    el.querySelector<HTMLElement>('.tab-item.active, [role="tab"][aria-selected="true"]')?.scrollIntoView?.({
-      block: 'nearest',
-      inline: 'nearest',
-    })
-  }, [selected, tabs.length])
+    const reveal = () => {
+      const active = el.querySelector<HTMLElement>('.tab-item.active')
+      if (!active) return
+      const lr = el.getBoundingClientRect()
+      const ir = active.getBoundingClientRect()
+      if (!lr.width || !ir.width) return
+      if (ir.right > lr.right) {
+        el.scrollLeft += Math.ceil(ir.right - lr.right) + 6
+      } else if (ir.left < lr.left) {
+        el.scrollLeft = Math.max(0, el.scrollLeft - Math.ceil(lr.left - ir.left) - 6)
+      }
+    }
+    reveal()
+    const raf = typeof requestAnimationFrame !== 'undefined' ? requestAnimationFrame(reveal) : 0
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(reveal) : undefined
+    ro?.observe(el)
+    return () => {
+      if (raf) cancelAnimationFrame(raf)
+      ro?.disconnect()
+    }
+  }, [selected, tabSignature])
 
   return (
     <>
@@ -111,6 +129,7 @@ export function DetailTabs<Id extends string>({
               aria-controls={panelId}
               aria-selected={selected === id}
               tabIndex={selected === id ? 0 : -1}
+              title={text}
               onClick={() => onSelect(id)}
             >
               {text}

@@ -81,3 +81,17 @@ describe('coordinator @task mentions', () => {
     expect(composerSrc).toContain('findSlashToken')
   })
 })
+
+describe('coordinator Mods UI & splitter layout parity', () => {
+  it('mounts ModAbovePromptBand, ModToasts, inline Placed cards, and keeps pv-drag outside pv-side', async () => {
+    const projectViewSrc = await Bun.file(new URL('./ProjectView.tsx', import.meta.url)).text()
+    expect(projectViewSrc).toContain('<ModAbovePromptBand')
+    expect(projectViewSrc).toContain('<ModToasts')
+    expect(projectViewSrc).toContain('buildPlacedGroups')
+    expect(projectViewSrc).toContain('className="mod-placed"')
+    const dragIdx = projectViewSrc.indexOf('className="pv-drag"')
+    const sideIdx = projectViewSrc.indexOf('<aside className="pv-side"')
+    expect(dragIdx).toBeGreaterThan(-1)
+    expect(sideIdx).toBeGreaterThan(dragIdx)
+  })
+})

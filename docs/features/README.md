@@ -60,7 +60,7 @@
 | 工具 | [Tmux 工具（原 Terminal）](terminal-tool.md) | 给 Claude 一个能持续交互的终端：开 REPL、操作 TUI、按 Ctrl+C，跑完自动通知；开了 Bash 沙箱时终端也在沙箱里跑 |
 |  | [Monitor 工具](monitor-tool.md) | 让 Claude 在后台盯着日志或命令输出，有新内容就自动叫醒它，不用反复 sleep 轮询 |
 |  | [Code Mode（实验性）](code-mode.md) | 设 `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1` 后，Claude 写一段 JavaScript 一次调用多个工具；每次调用照常走权限确认和 hook；以 auto / bypass 启动时脚本在后台跑 |
-|  | [定时任务：Cron、/loop 与 ScheduleWakeup](scheduled-tasks.md) | 让 Claude 按时间自动做事：「每 5 分钟看一下构建」「工作日早上 9 点汇总 PR」；`/loop` 一句话设定 |
+|  | [定时任务：Cron、/loop 与 ScheduleWakeup](scheduled-tasks.md) | 让 Claude 按时间自动做事：「每 5 分钟看一下构建」「工作日早上 9 点汇总 PR」；`/loop` 一句话设定，也可在 Web / 桌面端全画布 `#schedule` 工作区可视化增删改与一键执行 |
 |  | [终端程序状态（OSC 7501）](terminal-status.md) | 支持的终端能在标签页上显示 Claude 正在忙、在等你批准、还是已经做完，不用切回来看 |
 | 上下文与记忆 | [记忆：auto memory 与 SQLite FTS5 检索](memory.md) | Claude 把跨会话有用的事（项目约定、你的偏好）记到文件里，下次自动带上；可切换 SQLite 全文检索，提供 `Recall` / `Remember` 工具与 30 天可恢复回收站 |
 |  | [自动压缩窗口](compaction.md) | 对话太长时把早期内容压成摘要；`/autocompact` 决定多长时压缩（按模型分别保存），`/compact` 手动压缩；可换成只保留最近用户消息原文的 Codex 式压缩（`compact.mode: "codex"`），或用 `compact.keepRecentRatio` 让自动压缩原样多保留最近几轮 |
@@ -73,15 +73,15 @@
 |  | [快捷键与 Vim 模式](keybindings-vim.md) | 自己改快捷键、回合中途排队或立即插话、在输入框里用 Vim 的选择和括号跳转 |
 |  | [自定义 UI / Branding 与 Status line](branding.md) | 改界面上显示的产品名、换掉 Logo 的 ASCII 图，用自己的脚本定制底部状态栏 |
 |  | [/diff 视图](diff-view.md) | 全屏右侧 diff 面板：会话 / 未提交 / 分支三种基准、按轮次回看、把单个文件 diff 附到下一条提示 |
-|  | [Claude Web](web-ui.md) | `claude web` 在浏览器里用 Claude Code：公式、Mermaid、代码和 diff 按网页渲染，上传并预览 PDF / Office 文档、在图片和代码上直接评论，回合中途插话或立刻打断，右侧面板看状态、可视化上下文分析（`/context` 环形构成、逐轮轨迹与浏览器下钻）、agent、交互式终端、workflow 看板和后台任务，网页里切换 OAuth / API key；默认只监听本机，局域网访问需显式开启 |
-|  | [Claude Web 界面导览](web-ui-tour.md) | 按一次真实操作的顺序一步一张截图：改代码、确认命令、Status、后台 agent、`@` 发消息、排队插话、终端、workflow、文件评论、项目与任务看板、深色外观 |
-|  | [Claude Web 项目](web-projects.md) | 在 `claude web` 里建项目：协调者把活拆成任务派给多个 worker 并行做，右侧看每个任务的过程、批准、发消息、停止和审阅；项目和任务存在本机 SQLite，重启后能接着聊 |
+|  | [Claude Web](web-ui.md) | `claude web` 多卡片悬浮工作台：左侧沉降导航轨整合新对话、全画布定时任务（`#schedule`）、七分栏自定义中心（`#customize`）与可折叠项目/主机分组；支持任意位置 `/` 与 `@` 补全、文件与 GitHub PR/Issue 卡片、视频 `206` 拖动与分块上传、可视化上下文分析（`/context`）、交互式终端与 SSH 远端会话；默认只监听本机 |
+|  | [Claude Web 界面导览](web-ui-tour.md) | 按一次真实操作的顺序一步一张截图：多卡片悬浮起始页、全画布自定义与定时任务工作区、改代码、确认命令、Status、后台 agent、`@` 发消息、排队插话、终端、workflow、文件评论、项目与任务看板、深色外观 |
+|  | [Claude Web 项目](web-projects.md) | 在 `claude web` 里建项目：侧栏以四方块图标区分协调者项目与普通目录/SSH 分组，协调者把活拆成任务派给多个 worker 并行做（支持分块图片粘贴与精准 `@task` 路由），右侧看每个任务的过程、批准、发消息、停止和审阅；存在本机 SQLite，重启后可继续 |
 |  | [Claude Web 会话配置](web-session-config.md) | 每个 `claude web` 会话单独选插件（含 Mod）、MCP 服务器、channel 和是否运行 hooks，不改全局设置；常用组合存成配置方案，起始页新建会话时选用，项目协调者也可指定；Channels 弹窗显示哪个会话在接收消息 |
-|  | [桌面应用（Electron，实验性）](desktop-app.md) | 把 claude web 装成 Windows、macOS、Linux 桌面应用：自带 `claude` binary，经 `claude web --stdio` 管道通信，不占本机端口；窗口原生外观跟随网页的浅深色设置；随 GitHub Release 自动发布四平台安装包（未签名），也可从源码构建 |
+|  | [桌面应用（Electron，实验性）](desktop-app.md) | 把 claude web 多卡片悬浮工作台装成 Windows、macOS、Linux 桌面应用：自带 `claude` binary，经 `claude web --stdio` 管道通信（支持分块上传、视频 `206` 拖动与 Desktop over SSH 远端会话），不占本机端口；窗口原生外观跟随浅深色设置；随 GitHub Release 发布四平台安装包（未签名） |
 |  | [调试日志](debugging.md) | 遇到问题时打开详细日志，看清楚 Claude Code 在后台做了什么、请求发到了哪 |
 |  | [遥测与反馈](telemetry.md) | 默认不向 Anthropic 发送使用数据，`/feedback` 和问卷已删除，`claude reset-identity` 可更换 device id；需要时一个环境变量打开遥测 |
 | 远程执行 | [Direct Connect](direct-connect.md) | 在一台机器上 `claude server`，在另一处用 `claude cc://...` 连过去：工具在 server 上执行，界面和权限确认在你这边 |
-|  | [SSH Remote](ssh-remote.md) | `claude ssh 主机` 让 Claude 在远程 Linux 机器上读写文件、跑命令，界面和权限确认留在本机；API 凭据不离开本机 |
+|  | [SSH Remote](ssh-remote.md) | 通过 `claude ssh 主机` 或 Web / 桌面端 SSH 主机选择让 Claude 在远程 Linux 读写文件、跑命令；API 凭据不离开本机，认证代理采用 `ControlMaster -R` Unix Socket → `CLAUDE_CODE_SSH_STDIO_PROXY=1` Stdio Tunnel 两级回退 |
 | 插件与扩展 | [插件与 Marketplace](plugins-marketplace.md) | 从插件市场一键安装命令、skill、agent、hook 和 MCP，装完 `/reload-plugins` 立即生效；支持 `claude plugin eval` 评测、`--json` / `--accept-command`、`skills-dir` / `archive` / `command` 来源、`cc-plugin-*` 内置插件与 `.in_use` 缓存保护 |
 |  | [MCP 配置与认证](mcp.md) | 接入外部工具服务器（数据库、浏览器、内部 API 等）；配置错一条只跳过那一条，`/mcp` 查看状态、重连、登录；`claude web` 能显示 MCP Apps 界面 |
 |  | [Skills](skills.md) | 把一套做事步骤写进 SKILL.md，用 `/名字` 调用，或让 Claude 在合适时自动使用；`/skill-doctor` 找出从没用过却占提示的 skill |
@@ -152,7 +152,7 @@ An [interactive scatter plot](https://claude.ai/artifact/5c7HFWBN11ZAVcFHConfbm)
 | Tools | [Tmux tool (formerly Terminal)](terminal-tool.md) | A terminal Claude can keep interacting with: open a REPL, drive a TUI, press Ctrl+C, get notified when done; it also runs in the Bash sandbox when that is on |
 |  | [Monitor tool](monitor-tool.md) | Claude watches logs or command output in the background and is woken by each new line, instead of polling with sleep |
 |  | [Code Mode (experimental)](code-mode.md) | With `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`, Claude writes one JavaScript script that calls several tools at once; every call still goes through permission prompts and hooks; started in auto / bypass, scripts run in the background |
-|  | [Scheduled tasks: Cron, /loop and ScheduleWakeup](scheduled-tasks.md) | Claude does things on a schedule: "check the build every 5 minutes", "summarise PRs at 9 a.m. on weekdays"; `/loop` sets it up in one sentence |
+|  | [Scheduled tasks: Cron, /loop and ScheduleWakeup](scheduled-tasks.md) | Claude does things on a schedule: "check the build every 5 minutes", "summarise PRs at 9 a.m. on weekdays"; `/loop` sets it up in one sentence, and Web / Desktop add a full-canvas `#schedule` manager with CRUD and Run now |
 |  | [Terminal program status (OSC 7501)](terminal-status.md) | Terminals that support it show on the tab whether Claude is busy, waiting for approval or done, without switching back to look |
 | Context and memory | [Memory: auto memory and SQLite FTS5 search](memory.md) | Claude writes down what is useful across sessions (project conventions, your preferences) and brings it next time; SQLite full-text search adds `Recall` / `Remember` tools and a 30-day trash |
 |  | [Auto-compact window](compaction.md) | Summarises early content when a conversation gets too long; `/autocompact` sets when (saved per model), `/compact` compacts by hand; Codex-style compaction keeps only your recent messages verbatim (`compact.mode: "codex"`), or `compact.keepRecentRatio` keeps more recent rounds verbatim in auto-compact |
@@ -165,15 +165,15 @@ An [interactive scatter plot](https://claude.ai/artifact/5c7HFWBN11ZAVcFHConfbm)
 |  | [Keybindings and Vim mode](keybindings-vim.md) | Change keybindings, queue or interject mid-turn, and use Vim selection and bracket jumps in the input box |
 |  | [Custom UI / branding and status line](branding.md) | Change the product name shown in the UI, replace the ASCII logo, and customise the bottom status line with your own script |
 |  | [/diff view](diff-view.md) | A fullscreen diff panel on the right: session, uncommitted or branch baselines, review by turn, attach one file's diff to the next prompt |
-|  | [Claude Web](web-ui.md) | `claude web` puts Claude Code in the browser: math, Mermaid, code and diffs rendered as web content, PDF / Office upload and preview, comments on images and code, interject or stop mid-turn, a right panel for status, visual context inspector (`/context` token breakdown, turn trajectory & drill-down browser), agents, interactive terminal, workflow board and background tasks, OAuth / API key switching in the page; listens only on localhost unless LAN access is turned on explicitly |
-|  | [Claude Web tour](web-ui-tour.md) | One screenshot per step, in the order of a real session: change code, approve a command, Status, a background agent, `@` messages, queued interjections, the terminal, workflows, file comments, the project and task board, dark theme |
-|  | [Claude Web projects](web-projects.md) | Create a project in `claude web`: a coordinator splits the work into tasks for several workers in parallel; on the right, follow, approve, message, stop and review each task; projects and tasks live in local SQLite and survive a restart |
+|  | [Claude Web](web-ui.md) | `claude web` floating multi-sheet workbench: recessed sidebar with New Conversation, full-canvas `#schedule` & 7-tab `#customize`, collapsible Projects grouping local folders and SSH hosts (distinguishing Coordinator via four-square icons); mid-line `/` & `@` completions, file & GitHub PR/Issue cards, `206` video seek, chunked uploads, visual `/context` inspector, interactive terminal, and SSH host sessions; localhost-only by default |
+|  | [Claude Web tour](web-ui-tour.md) | One screenshot per step, in the order of a real session: floating StartPage, full-canvas Customization & Schedule workbenches, code edits, approvals, Status, background agents, `@` messages, queued interjections, terminal, workflows, file comments, projects & task board, dark theme |
+|  | [Claude Web projects](web-projects.md) | Create a project in `claude web`: four-squares Coordinator projects separated from local/SSH folder groups; the coordinator splits work across parallel workers with chunked image pastes and clean `@task` routing; persisted in local SQLite across restarts |
 |  | [Claude Web session config](web-session-config.md) | Each `claude web` session picks its own plugins (mods included), MCP servers, channels and whether hooks run, without changing global settings; save combinations as profiles, pick one on the start page or for a project coordinator; the Channels dialog shows which session receives |
-|  | [Desktop app (Electron, experimental)](desktop-app.md) | claude web as a Windows, macOS and Linux desktop app: it ships its own `claude` binary and talks to it over `claude web --stdio`, so no port is opened; the window's native appearance follows the page's light / dark setting; 4-platform installers are published to GitHub Releases (unsigned) and can also be built from source |
+|  | [Desktop app (Electron, experimental)](desktop-app.md) | Floating multi-sheet `claude web` packaged as a Windows, macOS and Linux desktop app: ships its own `claude` binary over `claude web --stdio` (with chunked uploads, `206` video seek, and Desktop over SSH remote sessions), opening no port; native appearance follows light / dark theme; unsigned 4-platform installers on GitHub Releases |
 |  | [Debug logs](debugging.md) | Turn on detailed logs when something is wrong to see what Claude Code did behind the scenes and where requests went |
 |  | [Telemetry and feedback](telemetry.md) | No usage data goes to Anthropic by default, `/feedback` and surveys are removed, and `claude reset-identity` rotates your device ID; one environment variable turns telemetry on when needed |
 | Remote execution | [Direct Connect](direct-connect.md) | Run `claude server` on one machine and `claude cc://...` from another: tools run on the server, the UI and permission prompts stay with you |
-|  | [SSH Remote](ssh-remote.md) | `claude ssh host` lets Claude read and write files and run commands on a remote Linux machine while the UI and permission prompts stay local; API credentials never leave your machine |
+|  | [SSH Remote](ssh-remote.md) | Run Claude on a remote Linux host via `claude ssh host` or Web / Desktop SSH host selection while keeping UI, approvals, and API credentials local; clean two-tier auth proxy fallback (`ControlMaster -R` Unix socket → `CLAUDE_CODE_SSH_STDIO_PROXY=1` Stdio Tunnel) |
 | Plugins and extensions | [Plugins and marketplaces](plugins-marketplace.md) | Install commands, skills, agents, hooks and MCP servers from a marketplace with `/reload-plugins`; supports `claude plugin eval`, `--json` / `--accept-command`, `skills-dir` / `archive` / `command` sources, `cc-plugin-*` built-ins and `.in_use` cache protection |
 |  | [MCP configuration and auth](mcp.md) | Connect external tool servers (databases, browsers, internal APIs and more); one bad entry only skips that entry; `/mcp` shows status, reconnects and signs in; `claude web` shows MCP Apps UIs |
 |  | [Skills](skills.md) | Write a procedure into SKILL.md and call it with `/name`, or let Claude use it when it fits; `/skill-doctor` finds skills that take prompt space but are never used |
@@ -245,7 +245,7 @@ An [interactive scatter plot](https://claude.ai/artifact/5c7HFWBN11ZAVcFHConfbm)
 | 工具 | [Tmux 工具（原 Terminal）](terminal-tool.md) | 給 Claude 一個能持續互動的終端：開 REPL、操作 TUI、按 Ctrl+C，跑完自動通知；開了 Bash 沙箱時終端也在沙箱裡跑 |
 |  | [Monitor 工具](monitor-tool.md) | 讓 Claude 在後台盯著日誌或命令輸出，有新內容就自動叫醒它，不用反覆 sleep 輪詢 |
 |  | [Code Mode（實驗性）](code-mode.md) | 設 `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1` 後，Claude 寫一段 JavaScript 一次呼叫多個工具；每次呼叫照常走權限確認和 hook；以 auto / bypass 啟動時腳本在後台跑 |
-|  | [定時任務：Cron、/loop 與 ScheduleWakeup](scheduled-tasks.md) | 讓 Claude 按時間自動做事：「每 5 分鐘看一下構建」「工作日早上 9 點彙總 PR」；`/loop` 一句話設定 |
+|  | [定時任務：Cron、/loop 與 ScheduleWakeup](scheduled-tasks.md) | 讓 Claude 按時間自動做事：「每 5 分鐘看一下構建」「工作日早上 9 點彙總 PR」；`/loop` 一句話設定，亦可在 Web / 桌面端全畫布 `#schedule` 工作區視覺化增刪改與一鍵執行 |
 |  | [終端程式狀態（OSC 7501）](terminal-status.md) | 支援的終端能在標籤頁上顯示 Claude 正在忙、在等你批准、還是已經做完，不用切回來看 |
 | 上下文與記憶 | [記憶：auto memory 與 SQLite FTS5 檢索](memory.md) | Claude 把跨會話有用的事（專案約定、你的偏好）記到檔案裡，下次自動帶上；可切換 SQLite 全文檢索，提供 `Recall` / `Remember` 工具與 30 天可恢復回收站 |
 |  | [自動壓縮視窗](compaction.md) | 對話太長時把早期內容壓成摘要；`/autocompact` 決定多長時壓縮（按模型分別儲存），`/compact` 手動壓縮；可換成只保留最近使用者訊息原文的 Codex 式壓縮（`compact.mode: "codex"`），或用 `compact.keepRecentRatio` 讓自動壓縮原樣多保留最近幾輪 |
@@ -258,15 +258,15 @@ An [interactive scatter plot](https://claude.ai/artifact/5c7HFWBN11ZAVcFHConfbm)
 |  | [快捷鍵與 Vim 模式](keybindings-vim.md) | 自己改快捷鍵、回合中途排隊或立即插話、在輸入框裡用 Vim 的選擇和括號跳轉 |
 |  | [自定義 UI / Branding 與 Status line](branding.md) | 改介面上顯示的產品名、換掉 Logo 的 ASCII 圖，用自己的腳本定製底部狀態列 |
 |  | [/diff 檢視](diff-view.md) | 全屏右側 diff 面板：會話 / 未提交 / 分支三種基準、按輪次回看、把單個檔案 diff 附到下一條提示 |
-|  | [Claude Web](web-ui.md) | `claude web` 在瀏覽器裡用 Claude Code：公式、Mermaid、程式碼和 diff 按網頁渲染，上傳並預覽 PDF / Office 文件、在圖片和程式碼上直接評論，回合中途插話或立刻打斷，右側面板看狀態、視覺化上下文分析（`/context` 環形構成、逐輪軌跡與瀏覽器下鑽）、agent、互動式終端、workflow 看板和後台任務，網頁裡切換 OAuth / API key；預設只監聽本機，區域網訪問需顯式開啟 |
-|  | [Claude Web 介面導覽](web-ui-tour.md) | 按一次真實操作的順序一步一張截圖：改程式碼、確認命令、Status、後台 agent、`@` 發訊息、排隊插話、終端、workflow、檔案評論、專案與任務看板、深色外觀 |
-|  | [Claude Web 專案](web-projects.md) | 在 `claude web` 裡建專案：協調者把活拆成任務派給多個 worker 並行做，右側看每個任務的過程、批准、發訊息、停止和審閱；專案和任務存在本機 SQLite，重啟後能接著聊 |
+|  | [Claude Web](web-ui.md) | `claude web` 多卡片懸浮工作台：左側沉降導覽軌整合新對話、全畫布定時任務（`#schedule`）、七分欄自定義中心（`#customize`）與可摺疊專案/主機分組；支援任意位置 `/` 與 `@` 補全、檔案與 GitHub PR/Issue 卡片、影片 `206` 拖動與分塊上傳、視覺化上下文分析（`/context`）、互動式終端與 SSH 遠端會話；預設只監聽本機 |
+|  | [Claude Web 介面導覽](web-ui-tour.md) | 按一次真實操作的順序一步一張截圖：多卡片懸浮起始頁、全畫布自定義與定時任務工作區、改程式碼、確認命令、Status、後台 agent、`@` 發訊息、排隊插話、終端、workflow、檔案評論、專案與任務看板、深色外觀 |
+|  | [Claude Web 專案](web-projects.md) | 在 `claude web` 裡建專案：側欄以四方塊圖示區分協調者專案與普通目錄/SSH 分組，協調者把活拆成任務派給多個 worker 並行做（支援分塊圖片貼上與精準 `@task` 路由），右側看每個任務的過程、批准、發訊息、停止和審閱；存在本機 SQLite，重啟後可繼續 |
 |  | [Claude Web 會話配置](web-session-config.md) | 每個 `claude web` 會話單獨選外掛（含 Mod）、MCP 伺服器、channel 和是否執行 hooks，不改全域設定；常用組合存成配置方案，起始頁新建會話時選用，專案協調者也可指定；Channels 彈窗顯示哪個會話在接收訊息 |
-|  | [桌面應用（Electron，實驗性）](desktop-app.md) | 把 claude web 裝成 Windows、macOS、Linux 桌面應用：自帶 `claude` binary，經 `claude web --stdio` 管道通訊，不佔本機埠；視窗原生外觀跟隨網頁的淺深色設定；隨 GitHub Release 自動發佈四平台安裝包（未簽名），也可從原始碼建置 |
+|  | [桌面應用（Electron，實驗性）](desktop-app.md) | 把 claude web 多卡片懸浮工作台裝成 Windows、macOS、Linux 桌面應用：自帶 `claude` binary，經 `claude web --stdio` 管道通訊（支援分塊上傳、影片 `206` 拖動與 Desktop over SSH 遠端會話），不佔本機埠；視窗原生外觀跟隨淺深色設定；隨 GitHub Release 發佈四平台安裝包（未簽名） |
 |  | [除錯日誌](debugging.md) | 遇到問題時開啟詳細日誌，看清楚 Claude Code 在後台做了什麼、請求發到了哪 |
 |  | [遙測與反饋](telemetry.md) | 預設不向 Anthropic 傳送使用資料，`/feedback` 和問卷已刪除，`claude reset-identity` 可更換 device id；需要時一個環境變數開啟遙測 |
 | 遠端執行 | [Direct Connect](direct-connect.md) | 在一台機器上 `claude server`，在另一處用 `claude cc://...` 連過去：工具在 server 上執行，介面和權限確認在你這邊 |
-|  | [SSH Remote](ssh-remote.md) | `claude ssh 主机` 讓 Claude 在遠端 Linux 機器上讀寫檔案、跑命令，介面和權限確認留在本機；API 憑據不離開本機 |
+|  | [SSH Remote](ssh-remote.md) | 透過 `claude ssh 主機` 或 Web / 桌面端 SSH 主機選擇讓 Claude 在遠端 Linux 讀寫檔案、跑命令；API 憑據不離開本機，認證代理採 `ControlMaster -R` Unix Socket → `CLAUDE_CODE_SSH_STDIO_PROXY=1` Stdio Tunnel 兩級回退 |
 | 插件與擴充 | [插件與 Marketplace](plugins-marketplace.md) | 從插件市場一鍵安裝命令、skill、agent、hook 和 MCP，裝完 `/reload-plugins` 立即生效；支援 `claude plugin eval` 評測、`--json` / `--accept-command`、`skills-dir` / `archive` / `command` 來源、`cc-plugin-*` 內建插件與 `.in_use` 快取保護 |
 |  | [MCP 配置與認證](mcp.md) | 接入外部工具伺服器（資料庫、瀏覽器、內部 API 等）；配置錯一條只跳過那一條，`/mcp` 檢視狀態、重連、登入；`claude web` 能顯示 MCP Apps 介面 |
 |  | [Skills](skills.md) | 把一套做事步驟寫進 SKILL.md，用 `/名字` 呼叫，或讓 Claude 在合適時自動使用；`/skill-doctor` 找出從沒用過卻佔提示的 skill |

@@ -648,3 +648,55 @@ export const inputWebTerminal = (
 
 export const closeWebTerminal = (id: string) =>
   sendJsonResult<void>(`/api/terminals/${encodeURIComponent(id)}`, 'DELETE')
+
+export type ScheduleTarget = {
+  cwd: string
+  label: string
+  projectId?: string
+  projectName?: string
+}
+
+export type ScheduleItem = {
+  id: string
+  cwd: string
+  projectId?: string
+  projectName?: string
+  cron: string
+  human: string
+  prompt: string
+  recurring: boolean
+  permanent: boolean
+  createdAt: number
+  lastFiredAt?: number
+  nextRunAt: number | null
+}
+
+export const listSchedules = () => getJson<{ schedules: ScheduleItem[]; targets: ScheduleTarget[] }>('/api/schedules')
+
+export async function createSchedule(body: {
+  cwd?: string
+  cron: string
+  prompt: string
+  recurring?: boolean
+  trust?: boolean
+}): Promise<{ schedule: ScheduleItem } | { needsTrust: string }> {
+  const res = await fetch('/api/schedules', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  if (res.status === 409) {
+    const data = (await res.json().catch(() => ({}))) as { needs_trust?: string }
+    if (data.needs_trust) return { needsTrust: data.needs_trust }
+  }
+  if (!res.ok) throw new Error(await errorText(res))
+  return { schedule: (await res.json()) as ScheduleItem }
+}
+
+export const updateSchedule = (
+  id: string,
+  body: { cwd: string; cron?: string; prompt?: string; recurring?: boolean; trust?: boolean },
+) => sendJsonResult<ScheduleItem>(`/api/schedules/${encodeURIComponent(id)}`, 'PATCH', body)
+
+export const deleteSchedule = (id: string, cwd: string) =>
+  sendJsonResult<void>(`/api/schedules/${encodeURIComponent(id)}?cwd=${encodeURIComponent(cwd)}`, 'DELETE')
