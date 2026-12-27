@@ -65,6 +65,7 @@ import {
 } from './components/Mods'
 import { ImageViewer, Preview } from './components/Preview'
 import { type BrowserOpenRequest } from './components/BuiltinBrowser'
+import { type McpAppOpenRequest } from './components/McpApp'
 import { ProjectDialog } from './components/ProjectDialog'
 import { ScheduleView } from './components/ScheduleView'
 import { SessionConfigDialog } from './components/SessionConfig'
@@ -503,7 +504,9 @@ export function App() {
   const chatCwd = chat?.cwd ?? chat?.workDir ?? project?.cwd ?? historyCwd
   const [workspaceReveal, setWorkspaceReveal] = useState<{ sessionId: string; path: string; seq: number }>()
   const [browserRequest, setBrowserRequest] = useState<(BrowserOpenRequest & { sessionId: string })>()
-  const [projectTabReq, setProjectTabReq] = useState<{ tab: 'context' | 'workspace' | 'files' | 'browser'; seq: number }>()
+  const [mcpAppRequest, setMcpAppRequest] = useState<(McpAppOpenRequest & { sessionId: string })>()
+  const mcpModelContextRef = useRef<Record<string, Record<string, string>>>({})
+  const [projectTabReq, setProjectTabReq] = useState<{ tab: 'context' | 'workspace' | 'files' | 'browser' | 'mcp-app' | 'mods'; seq: number }>()
 
   const openFile = useCallback(
     (path: string, line?: number, endLine?: number) => {
@@ -553,6 +556,20 @@ export function App() {
         setProjectTabReq(prev => ({ tab: 'browser', seq: (prev?.seq ?? 0) + 1 }))
       } else {
         selectSideTab('browser')
+        openPanel()
+      }
+    },
+    [view, inProject, selectSideTab, openPanel],
+  )
+  const openInMcpApps = useCallback(
+    (block: Extract<import('./protocol').Block, { kind: 'tool' }>) => {
+      if (!view) return
+      setPreview(undefined)
+      setMcpAppRequest(prev => ({ sessionId: view, block, seq: (prev?.seq ?? 0) + 1 }))
+      if (inProject) {
+        setProjectTabReq(prev => ({ tab: 'mcp-app', seq: (prev?.seq ?? 0) + 1 }))
+      } else {
+        selectSideTab('mcp-app')
         openPanel()
       }
     },
@@ -666,7 +683,7 @@ export function App() {
     if (lastFocusedModPane.current[activeSession] === modFocusTarget) return
     lastFocusedModPane.current[activeSession] = modFocusTarget
     openPanel()
-    selectSideTab(`mod:${modFocusTarget}`)
+    selectSideTab('mods')
   }, [state.view, inProject, modFocusTarget, modPanes, openPanel, selectSideTab])
 
   const closeCanvas = (sessionId: string, closing: { mod: string } | 'file') => {
@@ -1796,7 +1813,13 @@ export function App() {
       const busy = stateRef.current.chats[id]?.busy ?? chat.busy
       dispatch({ type: 'chat', id, action: { type: busy ? 'queue' : 'user', ...content, uuid } })
       // 'now' gets in front of the model without waiting for the turn, like the TUI's ctrl+enter.
-      send(id, { ...userMessage(content.text, content.images, uuid), ...(now && { priority: 'now' }) })
+      const extraCtx = !content.text.startsWith('/') ? Object.values(mcpModelContextRef.current[id] ?? {}) : []
+      const wireText =
+        extraCtx.length > 0
+          ? `<mcp-app-context>\n${extraCtx.join('\n\n')}\n</mcp-app-context>\n\n${content.text}`
+          : content.text
+      if (extraCtx.length > 0) delete mcpModelContextRef.current[id]
+      send(id, { ...userMessage(wireText, content.images, uuid), ...(now && { priority: 'now' }) })
     })
     chatSends.current = run.catch(() => {})
     await run
@@ -2607,6 +2630,25 @@ export function App() {
   const canRewind = !!view && !!chat && !chat.busy && chat.mode !== 'elsewhere'
   const decisions = chat?.decisions
   const rewindPoints = chat?.rewindPoints
+  const sendCommentRef = useRef(sendComment)
+  sendCommentRef.current = sendComment
+  const sendMcpMessage = useCallback(
+    (text: string) => {
+      if (view) void sendCommentRef.current(view, text)
+    },
+    [view],
+  )
+  const updateMcpModelContext = useCallback(
+    (key: string, value: string | undefined) => {
+      if (!view) return
+      const cur = { ...(mcpModelContextRef.current[view] ?? {}) }
+      if (value) cur[key] = value
+      else delete cur[key]
+      if (Object.keys(cur).length > 0) mcpModelContextRef.current[view] = cur
+      else delete mcpModelContextRef.current[view]
+    },
+    [view],
+  )
   const chatValue = useMemo(
     () => ({
       decisions,
@@ -2639,8 +2681,11 @@ export function App() {
             openPanel()
           }
         : undefined,
+      openMcpApp: view ? openInMcpApps : undefined,
+      sendMcpMessage: view ? sendMcpMessage : undefined,
+      updateMcpModelContext: view ? updateMcpModelContext : undefined,
     }),
-    [decisions, canRewind, chatSshHost, inProject, view, rewindTarget, rewindPoints, control, openPanel],
+    [decisions, canRewind, chatSshHost, inProject, view, rewindTarget, rewindPoints, control, openPanel, openInMcpApps, sendMcpMessage, updateMcpModelContext],
   )
 
   const withChat = (node: ReactNode) => (
@@ -3376,6 +3421,10 @@ export function App() {
             onRevealInWorkspace={canUseWorkspaceTree ? revealInWorkspace : undefined}
             workspaceReveal={workspaceReveal?.sessionId === view ? workspaceReveal : undefined}
             browserRequest={browserRequest?.sessionId === view ? browserRequest : undefined}
+            mcpAppRequest={mcpAppRequest?.sessionId === view ? mcpAppRequest : undefined}
+            control={control}
+            onMcpSendMessage={sendMcpMessage}
+            onMcpUpdateModelContext={updateMcpModelContext}
             panelTabRequest={projectTabReq}
             onModsRequest={modsRequest}
             onModCanvas={openModCanvas}
@@ -3434,6 +3483,10 @@ export function App() {
           onRevealInWorkspace={canUseWorkspaceTree ? revealInWorkspace : undefined}
           workspaceReveal={workspaceReveal?.sessionId === view ? workspaceReveal : undefined}
           browserRequest={browserRequest?.sessionId === view ? browserRequest : undefined}
+          mcpAppRequest={mcpAppRequest?.sessionId === view ? mcpAppRequest : undefined}
+          control={control}
+          onMcpSendMessage={sendMcpMessage}
+          onMcpUpdateModelContext={updateMcpModelContext}
           onStopTask={taskId => stopTask(view, taskId)}
           onStatusRequest={statusRequest}
           onCompact={chat.mode === 'elsewhere' ? undefined : () => void sendPrompt(view, '/compact')}

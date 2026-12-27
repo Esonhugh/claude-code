@@ -50,17 +50,19 @@ import { ContextPane } from './ContextPane'
 import { type DetailTabItem, DetailTabs, useCompactDetailPanel } from './DetailTabs'
 import { Dialog } from './Dialog'
 import { AgentConversation, FilesContext, joinTurns, Message, modelName, QuoteContext, QuoteOnSelect, replyPrompt, type SentMessage, useUnread } from './Message'
-import { buildPlacedGroups, MOD_CLIENT, ModAbovePromptBand, ModPaneTab, ModsTab, ModToasts, ModView } from './Mods'
+import { buildPlacedGroups, ModAbovePromptBand, ModsTab, ModToasts, ModView } from './Mods'
 import { WORKER_MODELS } from './ProjectDialog'
 import { FilesPane, NewTabPicker } from './SidePanel'
 import { mergeSkills, useEnabledSkills } from './StartPage'
 import { followScroll, readStored, type T, writeStored } from './ui'
 import { type BrowserOpenRequest, BuiltinBrowser } from './BuiltinBrowser'
+import { loadSessionAppTools, type McpAppOpenRequest, McpAppsPane } from './McpApp'
 import { WebTerminal } from './WebTerminal'
 import { WorkspaceFiles, workspaceActivityKey } from './WorkspaceFiles'
+import type { Control } from './extShared'
 
 type Show = 'chat' | 'tasks'
-type ProjectTab = 'tasks' | 'context' | 'workspace' | 'files' | 'terminal' | 'browser' | 'mods' | `mod:${string}` | 'new'
+type ProjectTab = 'tasks' | 'context' | 'workspace' | 'files' | 'terminal' | 'browser' | 'mcp-app' | 'mods' | 'new'
 
 /** The width of the coordinator column, kept per browser. */
 const WIDTH_KEY = 'claude-web-pv-width'
@@ -584,6 +586,10 @@ export function ProjectView({
   onRevealInWorkspace,
   workspaceReveal,
   browserRequest,
+  mcpAppRequest,
+  control,
+  onMcpSendMessage,
+  onMcpUpdateModelContext,
   panelTabRequest,
   onModsRequest,
   onModCanvas,
@@ -637,7 +643,11 @@ export function ProjectView({
   onRevealInWorkspace?: (path: string) => void
   workspaceReveal?: { path: string; seq: number }
   browserRequest?: BrowserOpenRequest
-  panelTabRequest?: { tab: 'context' | 'workspace' | 'files' | 'browser'; seq: number }
+  mcpAppRequest?: McpAppOpenRequest
+  control?: Control
+  onMcpSendMessage?: (text: string) => void
+  onMcpUpdateModelContext?: (key: string, value: string | undefined) => void
+  panelTabRequest?: { tab: 'context' | 'workspace' | 'files' | 'browser' | 'mcp-app' | 'mods'; seq: number }
   onModsRequest?: HostRequest
   onModCanvas?: (pane: ModPane) => void
   canvasMod?: string
@@ -648,11 +658,30 @@ export function ProjectView({
   const [show, setShow] = useState<Show>('chat')
   const [rightTab, setRightTab] = useState<ProjectTab>('tasks')
   const [tabState, setTabState] = useState<{ opened: string[]; closed: string[] }>({ opened: [], closed: [] })
+  const [mcpAppCount, setMcpAppCount] = useState(0)
+  const mcpStatusKey = useMemo(
+    () => (chat.env?.mcpServers ?? []).map(s => `${s.name}:${s.status}`).join(','),
+    [chat.env?.mcpServers],
+  )
+  useEffect(() => {
+    if (!control) {
+      setMcpAppCount(0)
+      return
+    }
+    let live = true
+    void loadSessionAppTools(control, false, mcpStatusKey).then(list => {
+      if (!live) return
+      setMcpAppCount(list.filter(item => typeof item.resourceUri === 'string').length)
+    })
+    return () => {
+      live = false
+    }
+  }, [control, mcpStatusKey])
   const [rows, setRows] = useState<ProjectTask[]>([])
   const compact = useCompactDetailPanel()
   const closedSet = new Set(tabState.closed)
   const openedSet = new Set(tabState.opened)
-  const modCount = Object.keys(chat.mods.status).length
+  const modCount = chat.mods.panes.length || Object.keys(chat.mods.status).length
   const projectFilesCwd = chat.cwd ?? chat.workDir ?? project.cwd
   const projectFiles = useMemo(() => sessionFiles(chat.items, projectFilesCwd), [chat.items, projectFilesCwd])
   const fileCount = projectFiles.length
@@ -665,14 +694,8 @@ export function ProjectView({
     { id: 'files', label: t('sideFiles'), count: fileCount, closable: true, icon: '◫' },
     { id: 'terminal', label: t('sideUserTerminal'), closable: true, icon: '>_' },
     { id: 'browser', label: t('sideBrowser'), closable: true, icon: '⊕' },
-    { id: 'mods', label: 'Mods', closable: true, usedOpen: modCount > 0, icon: '⧉' },
-    ...chat.mods.panes.map(x => ({
-      id: `mod:${x.id}` as ProjectTab,
-      label: x.title,
-      closable: true,
-      usedOpen: true,
-      icon: '⧉',
-    })),
+    { id: 'mcp-app', label: t('sideMcpApps'), count: mcpAppCount || undefined, closable: true, usedOpen: mcpAppCount > 0, icon: '⊞' },
+    { id: 'mods', label: t('sideMods'), count: modCount || undefined, closable: true, usedOpen: modCount > 0, icon: '⧉' },
   ]
   const visibleTabs: DetailTabItem<ProjectTab>[] = rawTabs
     .filter(x => x.pinned || (!closedSet.has(x.id) && (x.defaultOpen || x.usedOpen || openedSet.has(x.id) || x.id === rightTab)))
@@ -695,12 +718,11 @@ export function ProjectView({
     if (!modTarget || !chat.mods.panes.some(p => p.id === modTarget)) return
     if (lastModTargetRef.current === modTarget) return
     lastModTargetRef.current = modTarget
-    const tabId = `mod:${modTarget}` as ProjectTab
     setTabState(cur => ({
-      opened: cur.opened.includes(tabId) ? cur.opened : [...cur.opened, tabId],
-      closed: cur.closed.filter(x => x !== tabId),
+      opened: cur.opened.includes('mods') ? cur.opened : [...cur.opened, 'mods'],
+      closed: cur.closed.filter(x => x !== 'mods'),
     }))
-    setRightTab(tabId)
+    setRightTab('mods')
   }, [modTarget, chat.mods.panes])
 
   const lastContextReqRef = useRef<number>(contextTabRequest ?? 0)
@@ -731,10 +753,6 @@ export function ProjectView({
 
   const closeRightTab = (id: ProjectTab) => {
     if (id === 'tasks' || id === 'new') return
-    if (id.startsWith('mod:')) {
-      if (lastModTargetRef.current === id.slice(4)) lastModTargetRef.current = undefined
-      void onModsRequest?.({ subtype: 'ui_close', id: id.slice(4), client_id: MOD_CLIENT }).catch(() => {})
-    }
     const idx = visibleTabs.findIndex(x => x.id === id)
     const remaining = visibleTabs.filter(x => x.id !== id)
     setTabState(cur => ({
@@ -1552,19 +1570,33 @@ export function ProjectView({
                 />
               </div>
             )}
-            {tab === 'mods' && <ModsTab mods={chat.mods} t={t} />}
-            {onModsRequest &&
-              chat.mods.panes.map(pane => (
-                <div key={pane.id} hidden={tab !== `mod:${pane.id}`}>
-                  <ModPaneTab
-                    pane={pane}
-                    mods={chat.mods}
-                    request={onModsRequest}
-                    t={t}
-                    onCanvas={canvasMod === pane.id || !onModCanvas ? undefined : () => onModCanvas(pane)}
-                  />
-                </div>
-              ))}
+            {visibleTabs.some(x => x.id === 'mcp-app') && (
+              <div className="mcp-app-slot" hidden={tab !== 'mcp-app'}>
+                <McpAppsPane
+                  sessionId={project.coordinator_session_id ?? project.id}
+                  active={tab === 'mcp-app' && (!compact || show === 'tasks')}
+                  control={control}
+                  items={chat.items}
+                  mcpServers={chat.env?.mcpServers}
+                  openRequest={mcpAppRequest}
+                  onSendMessage={onMcpSendMessage}
+                  onUpdateModelContext={onMcpUpdateModelContext}
+                  onCountChange={setMcpAppCount}
+                  t={t}
+                />
+              </div>
+            )}
+            {(visibleTabs.some(x => x.id === 'mods') || chat.mods.panes.length > 0) && (
+              <div className="mods-slot" hidden={tab !== 'mods'}>
+                <ModsTab
+                  mods={chat.mods}
+                  request={onModsRequest}
+                  t={t}
+                  canvasMod={canvasMod}
+                  onModCanvas={onModCanvas}
+                />
+              </div>
+            )}
           </div>
         </div>
       </aside>

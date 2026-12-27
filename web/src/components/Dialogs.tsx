@@ -85,6 +85,7 @@ const TITLES: Record<DialogKind, (t: T) => string> = {
   plugins: t => t('plugins'),
   memory: t => t('memory'),
   hooks: () => 'Hooks',
+  mods: t => t('sideMods'),
   settings: t => t('settings'),
   stats: t => t('statsLabel'),
   keys: t => t('shortcuts'),
@@ -146,14 +147,8 @@ export function AppDialog({
         {kind === 'skills' && <SkillsBody {...props} onUse={onUseSkill} />}
         {kind === 'plugins' && <PluginsBody {...props} openai={settings.account?.provider === 'openai'} />}
         {kind === 'memory' && <MemoryBody {...props} projectId={projectId} onOpenSession={onOpenSession} />}
-        {kind === 'hooks' && (
-          <Tabbed
-            tabs={[
-              ['Hooks', <HooksBody {...props} />],
-              ['Mods', <ModsBody {...props} />],
-            ]}
-          />
-        )}
+        {kind === 'hooks' && <HooksBody {...props} />}
+        {kind === 'mods' && <ModsBody {...props} />}
         {kind === 'stats' && <StatsBody z={props.z} />}
         {kind === 'settings' && <SettingsBody t={t} {...settings} />}
         {kind === 'keys' && <KeysBody t={t} />}

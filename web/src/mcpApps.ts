@@ -148,3 +148,122 @@ export function callToolResult(response: Record<string, unknown>): Record<string
         )
   return { ...response, content: blocks }
 }
+
+const MAX_MODEL_CONTEXT_CHARS = 16_384
+
+export type McpAppInstance = {
+  key: string
+  serverName: string
+  toolName: string
+  resourceUri: string
+  blockId?: string
+  blockInput?: string
+  blockResult?: string
+  blockIsError?: boolean
+  blockMcp?: Record<string, unknown>
+}
+
+export type McpAppOpenRequestLike = {
+  block?: {
+    id: string
+    name: string
+    input: string
+    result?: string
+    isError?: boolean
+    mcp?: { content?: unknown[]; structuredContent?: unknown; _meta?: Record<string, unknown> }
+  }
+  tool?: { serverName: string; toolName: string; resourceUri: string }
+  newTab?: boolean
+}
+
+/** Extracts non-empty text from SEP-1865 `ui/message` `params.content`. */
+export function extractMcpMessageText(content: unknown): string | undefined {
+  const list = Array.isArray(content) ? content : content ? [content] : []
+  const parts = list
+    .filter(isObj)
+    .filter(block => block.type === 'text' && typeof block.text === 'string')
+    .map(block => (block.text as string).trim())
+    .filter(Boolean)
+  if (parts.length === 0) return undefined
+  return parts.join('\n\n')
+}
+
+/** Formats SEP-1865 `ui/update-model-context` payload, capped at 16,384 chars. */
+export function formatMcpModelContext(
+  server: string,
+  tool: string,
+  params: Record<string, unknown>,
+): string | undefined {
+  const sections: string[] = []
+  const text = extractMcpMessageText(params.content)
+  if (text) sections.push(text)
+  if (params.structuredContent !== undefined) {
+    try {
+      sections.push(JSON.stringify(params.structuredContent))
+    } catch {
+      // Ignore unserializable payloads.
+    }
+  }
+  if (sections.length === 0) return undefined
+  const header = `[${server} · ${tool}]\n`
+  const joined = `${header}${sections.join('\n\n')}`
+  return joined.length > MAX_MODEL_CONTEXT_CHARS ? joined.slice(0, MAX_MODEL_CONTEXT_CHARS) : joined
+}
+
+/** Multi-instance reducer for the right-sidebar MCP App tab bar. */
+export function applyMcpAppOpenRequest(
+  instances: readonly McpAppInstance[],
+  activeKey: string | undefined,
+  req: McpAppOpenRequestLike,
+  resolvedTool: { serverName: string; toolName: string; resourceUri: string } | undefined,
+  nextId: () => string,
+): { instances: McpAppInstance[]; activeKey: string | undefined } {
+  const target = req.tool ?? resolvedTool
+  if (!target) return { instances: [...instances], activeKey }
+  if (req.block && !req.newTab) {
+    const existing = instances.find(item => item.blockId === req.block!.id)
+    if (existing) {
+      return {
+        instances: instances.map(item =>
+          item.key === existing.key
+            ? {
+                ...item,
+                blockInput: req.block!.input,
+                blockResult: req.block!.result,
+                blockIsError: req.block!.isError,
+                blockMcp: req.block!.mcp as Record<string, unknown> | undefined,
+              }
+            : item,
+        ),
+        activeKey: existing.key,
+      }
+    }
+  }
+  if (!req.block && !req.newTab) {
+    const existing = instances.find(
+      item =>
+        !item.blockId &&
+        item.serverName === target.serverName &&
+        item.toolName === target.toolName &&
+        item.resourceUri === target.resourceUri,
+    )
+    if (existing) {
+      return { instances: [...instances], activeKey: existing.key }
+    }
+  }
+  const key = nextId()
+  const next: McpAppInstance = {
+    key,
+    serverName: target.serverName,
+    toolName: target.toolName,
+    resourceUri: target.resourceUri,
+    ...(req.block && {
+      blockId: req.block.id,
+      blockInput: req.block.input,
+      blockResult: req.block.result,
+      blockIsError: req.block.isError,
+      blockMcp: req.block.mcp as Record<string, unknown> | undefined,
+    }),
+  }
+  return { instances: [...instances, next], activeKey: key }
+}

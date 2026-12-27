@@ -94,4 +94,14 @@ describe('coordinator Mods UI & splitter layout parity', () => {
     expect(dragIdx).toBeGreaterThan(-1)
     expect(sideIdx).toBeGreaterThan(dragIdx)
   })
+
+  it('registers MCP App and Mods as peer ProjectTab entries without top-level mod:* scatter', async () => {
+    const projectViewSrc = await Bun.file(new URL('./ProjectView.tsx', import.meta.url)).text()
+    expect(projectViewSrc).toContain("id: 'mcp-app'")
+    expect(projectViewSrc).toContain("id: 'mods'")
+    expect(projectViewSrc).toContain('<McpAppsPane')
+    expect(projectViewSrc).toContain('className="mcp-app-slot"')
+    expect(projectViewSrc).toContain('className="mods-slot"')
+    expect(projectViewSrc).not.toContain('`mod:${')
+  })
 })

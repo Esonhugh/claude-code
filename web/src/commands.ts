@@ -107,11 +107,11 @@ export function recallList(prompts: readonly string[], shared: readonly string[]
 /** Slash commands the page answers with its own panel instead of sending them: name → panel (and Settings tab). */
 const NATIVE_COMMANDS: Record<
   string,
-  | { dialog: 'stats' | 'settings' | 'mcp' | 'hooks' | 'plugins' | 'memory' | 'skills' | 'keys'; tab?: 'general' | 'usage' | 'features' }
+  | { dialog: 'stats' | 'settings' | 'mcp' | 'hooks' | 'mods' | 'plugins' | 'memory' | 'skills' | 'keys'; tab?: 'general' | 'usage' | 'features' }
   | { menu: 'model' }
   | { clear: true }
   | { reload: true }
-  | { panel: 'status' | 'context' | 'files' | 'bg' | 'workflow' }
+  | { panel: 'status' | 'context' | 'files' | 'bg' | 'workflow' | 'mcp-app' | 'mods' }
   | { search: true }
   | { export: true }
   | { branch: true; title?: string }
@@ -131,6 +131,8 @@ const NATIVE_COMMANDS: Record<
   cost: { dialog: 'settings', tab: 'usage' },
   mcp: { dialog: 'mcp' },
   hooks: { dialog: 'hooks' },
+  mods: { dialog: 'mods' },
+  mod: { dialog: 'mods' },
   plugin: { dialog: 'plugins' },
   plugins: { dialog: 'plugins' },
   memory: { dialog: 'memory' },
@@ -160,6 +162,7 @@ const PAGE_ROWS = [
   { name: 'reload-plugins', key: 'cmdReloadPlugins' },
   { name: 'plugin', aliases: ['plugins'], key: 'cmdPlugin' },
   { name: 'hooks', key: 'cmdHooks' },
+  { name: 'mods', aliases: ['mod'], key: 'cmdMods' },
   { name: 'memory', key: 'cmdMemory' },
   { name: 'skills', key: 'cmdSkills' },
   { name: 'theme', key: 'cmdTheme' },

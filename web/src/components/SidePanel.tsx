@@ -12,13 +12,15 @@ import { BackgroundPane, type HostRequest, MonitorPane, TerminalsPane, useBackgr
 import { shortTokens } from './Composer'
 import { ContextPane } from './ContextPane'
 import { type DetailTabItem, DetailTabs, useCompactDetailPanel } from './DetailTabs'
-import { MOD_CLIENT, ModPaneTab, ModsTab } from './Mods'
+import { ModsTab } from './Mods'
 import { modelName } from './Message'
 import { compactHint, formatElapsed, modeOf, type T } from './ui'
 import { type BrowserOpenRequest, BuiltinBrowser } from './BuiltinBrowser'
 import { FileIcon } from './FileIcon'
+import { loadSessionAppTools, type McpAppOpenRequest, McpAppsPane } from './McpApp'
 import { WebTerminal } from './WebTerminal'
 import { WorkspaceFiles, workspaceActivityKey } from './WorkspaceFiles'
+import type { Control } from './extShared'
 
 export type SideTab =
   | 'status'
@@ -28,12 +30,12 @@ export type SideTab =
   | 'agents'
   | 'terminal'
   | 'browser'
+  | 'mcp-app'
   | 'workflow'
   | 'terminals'
   | 'monitor'
   | 'bg'
   | 'mods'
-  | `mod:${string}`
   | 'new'
 
 const runningCount = (tasks: AgentTask[]) => tasks.filter(task => !isFinished(task)).length
@@ -700,6 +702,10 @@ export function SidePanel({
   onRevealInWorkspace,
   workspaceReveal,
   browserRequest,
+  mcpAppRequest,
+  control,
+  onMcpSendMessage,
+  onMcpUpdateModelContext,
   onStopTask,
   onSendTask,
   agentInput,
@@ -739,6 +745,10 @@ export function SidePanel({
   onRevealInWorkspace?: (path: string) => void
   workspaceReveal?: { path: string; seq: number }
   browserRequest?: BrowserOpenRequest
+  mcpAppRequest?: McpAppOpenRequest
+  control?: Control
+  onMcpSendMessage?: (text: string) => void
+  onMcpUpdateModelContext?: (key: string, value: string | undefined) => void
   onStopTask: (id: string) => void
   onSendTask: (id: string, text: string, pick: AgentPick) => Promise<void>
   /** The palette, files, mode and model an agent's input box shares with the session's. */
@@ -781,11 +791,27 @@ export function SidePanel({
     })
   }, [sessionId, tabRequest, requestedTab])
 
-  const modPane = requestedTab.startsWith('mod:') ? chat.mods.panes.find(x => `mod:${x.id}` === requestedTab) : undefined
+  const [mcpAppCount, setMcpAppCount] = useState(0)
+  const mcpStatusKey = useMemo(
+    () => (chat.env?.mcpServers ?? []).map(s => `${s.name}:${s.status}`).join(','),
+    [chat.env?.mcpServers],
+  )
+  useEffect(() => {
+    if (!control) {
+      setMcpAppCount(0)
+      return
+    }
+    let live = true
+    void loadSessionAppTools(control, false, mcpStatusKey).then(list => {
+      if (!live) return
+      setMcpAppCount(list.filter(item => typeof item.resourceUri === 'string').length)
+    })
+    return () => {
+      live = false
+    }
+  }, [control, mcpStatusKey])
   const baseTab: SideTab =
-    (requestedTab === 'workspace' && !workspaceTreeSupported) || (requestedTab.startsWith('mod:') && !modPane)
-      ? 'status'
-      : requestedTab
+    requestedTab === 'workspace' && !workspaceTreeSupported ? 'status' : requestedTab
   const chatCwd = chat.cwd ?? chat.workDir ?? fallbackCwd
   const startupCwd = chat.workDir ?? chat.cwd ?? fallbackCwd
   const resolvedFiles = useMemo(
@@ -802,6 +828,7 @@ export function SidePanel({
   const closedSet = new Set(sessState.closed)
   const openedSet = new Set(sessState.opened)
   const isCoordinator = chat.coordinatorMode === true
+  const modCount = chat.mods.panes.length || Object.keys(chat.mods.status).length
 
   const rawTabs: (DetailTabItem<SideTab> & { defaultOpen?: boolean; usedOpen?: boolean; icon: string })[] = [
     ...(isCoordinator
@@ -818,18 +845,19 @@ export function SidePanel({
       : []),
     { id: 'terminal', label: t('sideUserTerminal'), closable: true, icon: '>_' },
     { id: 'browser', label: t('sideBrowser'), closable: true, icon: '⊕' },
+    { id: 'mcp-app', label: t('sideMcpApps'), count: mcpAppCount || undefined, closable: true, usedOpen: mcpAppCount > 0, icon: '⊞' },
     { id: 'workflow', label: t('sideWorkflow'), closable: true, usedOpen: used.includes('workflow'), icon: '⇄' },
     { id: 'terminals', label: t('sideTerminals'), count: terminals.length, closable: true, usedOpen: used.includes('terminals'), icon: '▣' },
     { id: 'monitor', label: t('sideMonitor'), count: monitors.length, closable: true, usedOpen: used.includes('monitor'), icon: '◉' },
     { id: 'bg', label: t('sideBg'), count: background.length, closable: true, usedOpen: used.includes('bg'), icon: '⋯' },
-    { id: 'mods', label: 'Mods', closable: true, usedOpen: Object.keys(chat.mods.status).length > 0, icon: '⧉' },
-    ...chat.mods.panes.map(x => ({
-      id: `mod:${x.id}` as SideTab,
-      label: x.title,
+    {
+      id: 'mods',
+      label: t('sideMods'),
+      count: modCount || undefined,
       closable: true,
-      usedOpen: true,
+      usedOpen: modCount > 0,
       icon: '⧉',
-    })),
+    },
   ]
 
   const visibleTabs: DetailTabItem<SideTab>[] = rawTabs
@@ -851,9 +879,6 @@ export function SidePanel({
   const closeTab = (id: SideTab | 'tmux') => {
     if (id === 'tmux' || id === 'new') return
     if (id === 'agents' && isCoordinator) return
-    if (id.startsWith('mod:')) {
-      void onModsRequest({ subtype: 'ui_close', id: id.slice(4), client_id: MOD_CLIENT }).catch(() => {})
-    }
     const idx = visibleTabs.findIndex(x => x.id === id)
     const remaining = visibleTabs.filter(x => x.id !== id)
     setTabStateBySession(prev => {
@@ -900,6 +925,8 @@ export function SidePanel({
   const openIds = new Set<string>(visibleTabs.map(x => x.id))
   const terminalOpen = visibleTabs.some(x => x.id === 'terminal')
   const browserOpen = visibleTabs.some(x => x.id === 'browser')
+  const mcpAppOpen = visibleTabs.some(x => x.id === 'mcp-app')
+  const modsOpen = visibleTabs.some(x => x.id === 'mods') || chat.mods.panes.length > 0
   const workspaceOpen = visibleTabs.some(x => x.id === 'workspace')
 
   return (
@@ -1045,19 +1072,34 @@ export function SidePanel({
         {tab === 'monitor' && (
           <MonitorPane t={t} tasks={chat.tasks} groups={bg.groups} details={bg.details} onStop={onStopTask} />
         )}
-        {tab === 'mods' && <ModsTab mods={chat.mods} t={t} />}
-        {/* Mounted while hidden so a Mod client keeps its state across tab switches. */}
-        {chat.mods.panes.map(pane => (
-          <div key={pane.id} hidden={tab !== `mod:${pane.id}`}>
-            <ModPaneTab
-              pane={pane}
+        {mcpAppOpen && (
+          <div className="mcp-app-slot" hidden={tab !== 'mcp-app'}>
+            <McpAppsPane
+              sessionId={sessionId}
+              active={tab === 'mcp-app' && (compact ? open : desktopOpen)}
+              control={control}
+              items={chat.items}
+              mcpServers={chat.env?.mcpServers}
+              openRequest={mcpAppRequest}
+              onSendMessage={onMcpSendMessage}
+              onUpdateModelContext={onMcpUpdateModelContext}
+              onCountChange={setMcpAppCount}
+              t={t}
+            />
+          </div>
+        )}
+        {/* Mounted while hidden so Mod clients keep state across tab switches. */}
+        {modsOpen && (
+          <div className="mods-slot" hidden={tab !== 'mods'}>
+            <ModsTab
               mods={chat.mods}
               request={onModsRequest}
               t={t}
-              onCanvas={canvasMod === pane.id ? undefined : () => onModCanvas(pane)}
+              canvasMod={canvasMod}
+              onModCanvas={onModCanvas}
             />
           </div>
-        ))}
+        )}
         {tab === 'bg' && (
           <BackgroundPane t={t} tasks={chat.tasks} groups={bg.groups} details={bg.details} onStop={onStopTask} />
         )}
