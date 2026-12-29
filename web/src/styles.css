@@ -1573,6 +1573,25 @@ body.proj.art .artview { position: fixed; z-index: 24; inset: 0 0 0 var(--left-w
 .builtin-browser-frame { flex: 1; width: 100%; height: 100%; min-height: 280px; border: 0; background: #fff }
 .builtin-browser-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; flex: 1; padding: 24px 16px; text-align: center }
 
+/* MCP Apps inline bar and right-sidebar peer tabs */
+.mcp-app-wrap { margin-top: 6px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); overflow: hidden }
+.mcp-app-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 10px; border-bottom: 1px solid var(--line); font-size: 11.5px; color: var(--muted) }
+.mcp-app-badge { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0 }
+.mcp-app-pin { flex: none; font-size: 11.5px; padding: 2px 8px }
+.mcp-app-wrap > .mcp-app { margin-top: 0; border: 0; border-radius: 0 }
+.mcp-app-slot:not([hidden]), .mods-slot:not([hidden]), .mods-pane-slot:not([hidden]) { display: flex; flex-direction: column; flex: 1; min-height: 0 }
+.mods-pane-host { display: flex; flex-direction: column; gap: 8px; flex: 1; min-height: 0 }
+.mcp-apps-pane { display: flex; flex-direction: column; gap: 8px; flex: 1; min-height: 0 }
+.mcp-app-instance:not([hidden]) { display: flex; flex-direction: column; flex: 1; min-height: 280px }
+.mcp-app.mcp-app-fill { flex: 1; height: 100%; min-height: 280px; margin-top: 0 }
+.mcp-app-services { display: flex; flex-direction: column; gap: 8px; padding: 6px 2px }
+.mcp-app-services-head { font-size: 11.5px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em }
+.mcp-app-service-list { display: flex; flex-direction: column; gap: 6px }
+.mcp-app-service-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface) }
+.mcp-app-service-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 12.5px }
+.mcp-app-service-uri { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.mcp-app-service-row .btn { flex: none; padding: 3px 10px; font-size: 12px }
+
 /* Collapsible source group headers in Skills dialog */
 .memlist button.skill-group-h { display: flex; align-items: center; gap: 6px; padding: 6px 8px; margin-top: 6px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 600 }
 .memlist button.skill-group-h:first-child { margin-top: 0 }

@@ -238,17 +238,21 @@ describe('Tmux in the chat details sidebar', () => {
     }
   })
 
-  it('gives each Mod pane its own tab after every built-in tab', async () => {
+  it('aggregates Mod panes as keep-alive sub-tabs inside the peer Mods tab and offers MCP App in NewTabPicker', async () => {
     const react = await import('react')
     ;(globalThis as { React?: unknown }).React ??= react
     const { renderToStaticMarkup } = await import('react-dom/server')
     const { SidePanel } = await import('./SidePanel')
     const { initialState } = await import('../protocol')
     const nop = () => {}
-    const mods = { ...initialState.mods, panes: [
-      { id: 'github-project', title: 'GitHub', plugin: 'github-project' },
-      { id: 'notes', title: 'Notes', plugin: 'notes' },
-    ] }
+    const mods = {
+      ...initialState.mods,
+      shownId: 'notes',
+      panes: [
+        { id: 'github-project', title: 'GitHub', plugin: 'github-project' },
+        { id: 'notes', title: 'Notes', plugin: 'notes' },
+      ],
+    }
     const render = (tab: string) => renderToStaticMarkup(react.createElement(SidePanel, {
       t: (key => key) as T, open: true, tab: tab as never, setTab: nop, sessionId: 's1',
       chat: { ...initialState, mods, mode: 'readonly', start: 0 }, title: 'chat', models: [], statusText: 'idle',
@@ -256,18 +260,24 @@ describe('Tmux in the chat details sidebar', () => {
       onSendTask: async () => {}, agentInput: { tools: {} as never, models: [] } as never,
       onRequest: async () => ({}), onModsRequest: async () => ({}), onModCanvas: nop, onCloseTmux: nop, onClose: nop,
     }))
-    const html = render('mod:notes')
-    const labels = [...html.matchAll(/role="tab"[^>]*>([^<]+)/g)].map(m => m[1])
-    expect(labels.slice(-2)).toEqual(['GitHub', 'Notes'])
-    expect(labels.indexOf('sideAgents')).toBeLessThan(labels.indexOf('GitHub'))
-    expect(labels).not.toContain('Mods')
-    expect(html).toMatch(/aria-selected="true"[^>]*>Notes/)
+    const html = render('mods')
+    const topTabsHtml = html.split('<div class="pane"')[0]!
+    const topLabels = [...topTabsHtml.matchAll(/role="tab"[^>]*>([^<]+)/g)].map(m => m[1])
+    expect(topLabels).toContain('sideMods')
+    expect(topLabels).not.toContain('GitHub')
+    expect(topLabels).not.toContain('Notes')
+    expect(topTabsHtml).toMatch(/aria-selected="true"[^>]*>sideMods/)
+    // Internal Mod pane sub-tabs use role="tab" with keep-alive hidden slots.
+    expect(html).toContain('class="builtin-browser-tabs mods-pane-tabs"')
+    expect(html).toMatch(/aria-selected="true"[^>]*><span class="builtin-browser-tab-title">Notes<\/span><\/button>/)
     expect(html).toContain('<span class="mono mod-plugin">notes</span>')
-    // Unselected Mod panes stay mounted but hidden, so a Mod client keeps its state across tab switches.
-    expect(html).toMatch(/<div hidden="">\s*<section class="mods-tab mod-pane"><header><b>GitHub</)
-    expect(html).not.toMatch(/<div hidden="">\s*<section class="mods-tab mod-pane"><header><b>Notes</)
-    expect(render('files')).toMatch(/<div hidden="">\s*<section class="mods-tab mod-pane"><header><b>Notes</)
-    expect(render('mod:gone')).toMatch(/aria-selected="true"[^>]*>sideStatus/)
+    expect(html).toMatch(/class="mods-pane-slot" hidden=""><section class="mods-tab mod-pane"><header><b>GitHub</)
+    expect(html).not.toMatch(/class="mods-pane-slot" hidden=""><section class="mods-tab mod-pane"><header><b>Notes</)
+    expect(render('files')).toMatch(/class="mods-slot" hidden="">/)
+    const pickerHtml = render('new')
+    expect(pickerHtml).toContain('sideMcpApps')
+    expect(pickerHtml).toContain('sideMods')
+    expect(pickerHtml).not.toContain('class="nt-lbl">GitHub<')
   })
 
   it('localizes built-in tabs and permission mode in Chinese while preserving English labels and desktop collapse button', async () => {
