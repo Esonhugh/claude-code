@@ -8,6 +8,8 @@ import { PassThrough } from 'node:stream'
 import type { SSHSession, SSHSessionOptions, SSHSessionProgress } from '../ssh/createSSHSession.js'
 import {
   deleteSSHMirrorTranscript,
+  readSSHAgentIssuersCache,
+  readSSHAgentTranscriptCache,
   readSSHMirrorSnippet,
   readSSHMirrorSummary,
   readSSHMirrorTranscript,
@@ -15,6 +17,10 @@ import {
   sanitizeSSHExtraArgs,
   spawnSSHSessionBridge,
   sshTranscriptFile,
+  truncateSSHMirrorFromMessage,
+  writeSSHAgentIssuersCache,
+  writeSSHAgentTranscriptCache,
+  writeSSHMirrorMessages,
 } from './sshSessionBridge.js'
 
 const tempDirs: string[] = []
@@ -394,5 +400,79 @@ describe('SSH mirror transcript storage', () => {
       })
       expect(summary.lastPrompt).toBe(prompt)
     }
+  })
+
+  it('mirrors hook/goal/task/cost events, computes rewindPoints, truncates, writes messages, and caches agent data', async () => {
+    const configDir = makeTempDir()
+    const sid = '66666666-4444-4444-8444-444444444444'
+    const seen = new Set<string>()
+    recordSSHMirrorLine(
+      configDir,
+      sid,
+      JSON.stringify({ type: 'user', uuid: 'u1', message: { role: 'user', content: 'first prompt' } }),
+      'client',
+      seen,
+    )
+    recordSSHMirrorLine(
+      configDir,
+      sid,
+      JSON.stringify({ type: 'system', subtype: 'hook_response', uuid: 'h1', hook_name: 'pre' }),
+      'child',
+      seen,
+    )
+    recordSSHMirrorLine(
+      configDir,
+      sid,
+      JSON.stringify({ type: 'system', subtype: 'goal_state_changed', uuid: 'g1', goal: { active: true } }),
+      'child',
+      seen,
+    )
+    recordSSHMirrorLine(
+      configDir,
+      sid,
+      JSON.stringify({ type: 'system', subtype: 'task_started', uuid: 't1', task_id: 'tk1' }),
+      'child',
+      seen,
+    )
+    recordSSHMirrorLine(
+      configDir,
+      sid,
+      JSON.stringify({ type: 'result', uuid: 'r1', total_cost_usd: 0.42 }),
+      'child',
+      seen,
+    )
+    recordSSHMirrorLine(
+      configDir,
+      sid,
+      JSON.stringify({ type: 'user', uuid: 'u2', message: { role: 'user', content: 'second prompt' } }),
+      'client',
+      seen,
+    )
+
+    const full = await readSSHMirrorTranscript(configDir, sid, undefined, 50)
+    expect(full?.messages.some(m => (m as { subtype?: string }).subtype === 'hook_response')).toBe(true)
+    expect(full?.messages.some(m => (m as { subtype?: string }).subtype === 'goal_state_changed')).toBe(true)
+    expect(full?.messages.some(m => (m as { subtype?: string }).subtype === 'task_started')).toBe(true)
+    expect(full?.rewindPoints).toEqual(['u1', 'u2'])
+
+    await truncateSSHMirrorFromMessage(configDir, sid, 'u2')
+    const afterTrunc = await readSSHMirrorTranscript(configDir, sid, undefined, 50)
+    expect(afterTrunc?.messages.some(m => (m as { uuid?: string }).uuid === 'u2')).toBe(false)
+    expect(afterTrunc?.rewindPoints).toEqual(['u1'])
+
+    const forkId = '77777777-4444-4444-8444-444444444444'
+    await writeSSHMirrorMessages(configDir, forkId, [
+      { type: 'user', uuid: 'fu1', message: { role: 'user', content: 'forked' } },
+    ])
+    const forkRead = await readSSHMirrorTranscript(configDir, forkId, undefined, 50)
+    expect(forkRead?.messages.length).toBe(1)
+
+    await writeSSHAgentTranscriptCache(configDir, sid, 'ag-1', [
+      { type: 'assistant', uuid: 'aa1', message: { role: 'assistant', content: 'cached' } },
+    ])
+    expect(await readSSHAgentTranscriptCache(configDir, sid, 'ag-1')).toHaveLength(1)
+
+    await writeSSHAgentIssuersCache(configDir, sid, { 'ag-1': 'tu-1' })
+    expect(await readSSHAgentIssuersCache(configDir, sid)).toEqual({ 'ag-1': 'tu-1' })
   })
 })

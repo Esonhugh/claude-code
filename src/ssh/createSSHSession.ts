@@ -28,6 +28,7 @@ import { quote } from '../utils/bash/shellQuote.js'
 import { isInBundledMode } from '../utils/bundledMode.js'
 import { execFileNoThrowWithCwd } from '../utils/execFileNoThrow.js'
 import { logForDebugging } from '../utils/debug.js'
+import { fileHistoryEnabled } from '../utils/fileHistory.js'
 import { registerCleanup } from '../utils/cleanupRegistry.js'
 import { getProxyFetchOptions } from '../utils/proxy.js'
 import {
@@ -71,6 +72,10 @@ export type SSHSession = {
   sshRemoteToken?: string
   createManager: (callbacks: SSHSessionCallbacks) => SSHSessionManager
   getStderrTail: () => string
+  reconnect?: (
+    options: { resumeSessionId?: string | null; cwd?: string },
+    progress?: SSHSessionProgress,
+  ) => Promise<SSHSession>
 }
 
 export type SSHSessionOptions = {
@@ -346,6 +351,9 @@ function authEnvironment(
               getSettingsForSource('flagSettings'),
             ]),
           )}`,
+          ...(fileHistoryEnabled()
+            ? ['CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING=1']
+            : []),
         ]
       : []),
     `CLAUDE_CODE_USE_OPENAI=${proxy.provider === 'openai' ? '1' : '0'}`,
@@ -483,6 +491,33 @@ async function defaultProxy(): Promise<SSHAuthProxy> {
   }
 }
 
+export function buildReconnectExtraCliArgs(
+  extraCliArgs: readonly string[] | undefined,
+  resumeSessionId: string | null | undefined,
+): string[] {
+  const filtered: string[] = []
+  const args = extraCliArgs ?? []
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!
+    if (arg === '--continue' || arg === '-c' || arg === '--fork-session') {
+      continue
+    }
+    if (arg === '--resume' || arg === '-r' || arg === '--session-id') {
+      if (i + 1 < args.length && !args[i + 1]!.startsWith('-')) i++
+      continue
+    }
+    if (
+      arg.startsWith('--resume=') ||
+      arg.startsWith('--session-id=')
+    ) {
+      continue
+    }
+    filtered.push(arg)
+  }
+  if (resumeSessionId) filtered.push('--resume', resumeSessionId)
+  return filtered
+}
+
 function createSession(
   proc: ChildProcess,
   proxy: SSHAuthProxy,
@@ -491,6 +526,7 @@ function createSession(
   sshRemoteToken?: string,
   noSessionPersistence?: boolean,
   transport: 'unix' | 'stdio' = 'unix',
+  reconnect?: SSHSession['reconnect'],
 ): SSHSession {
   const stderrLines: string[] = []
   let stderrRemainder = ''
@@ -524,6 +560,7 @@ function createSession(
     createManager: callbacks =>
       new SSHSessionManager(proc, callbacks, sshRemoteToken),
     getStderrTail: () => [...stderrLines, stderrRemainder].filter(Boolean).join('\n'),
+    ...(reconnect ? { reconnect } : {}),
   }
 }
 
@@ -582,6 +619,19 @@ export async function createLocalSSHSession(
         cwd,
         sshRemoteToken,
         options.extraCliArgs?.includes('--no-session-persistence'),
+        'unix',
+        ({ resumeSessionId, cwd: nextCwd }) =>
+          createLocalSSHSession(
+            {
+              ...options,
+              cwd: nextCwd ?? cwd,
+              extraCliArgs: buildReconnectExtraCliArgs(
+                options.extraCliArgs,
+                resumeSessionId,
+              ),
+            },
+            deps,
+          ),
       ),
       local: true,
     }
@@ -660,9 +710,9 @@ async function runSSH(
   return result.stdout
 }
 
-type RemoteProbe = {
-  platform: 'linux-x64' | 'linux-arm64'
-  libc?: 'glibc' | 'musl'
+export type RemoteProbe = {
+  platform: 'linux-x64' | 'linux-arm64' | 'darwin-arm64' | 'darwin-x64'
+  libc?: 'glibc' | 'musl' | 'bsd'
   home: string
   cwd: string
 }
@@ -675,50 +725,70 @@ type RemoteBinaryTarget =
 
 const PROBE_SENTINEL = '__CLAUDE_SSH_PROBE__'
 
-async function probeRemote(
-  connection: SSHConnection,
-  requestedCwd: string | undefined,
-): Promise<RemoteProbe> {
-  const cwd = requestedCwd ?? connection.startDirectory ?? '~'
-  logForDebugging(`[SSH] probe start host=${connection.host} cwd=${cwd}`)
-  const script = [
+export function buildRemoteProbeScript(cwd: string): string {
+  return [
     'set -eu',
     `requested=${quote([cwd])}`,
     'case "$requested" in "~") requested="$HOME" ;; "~/"*) requested="$HOME/${requested#\~/}" ;; esac',
     'cd -- "$requested"',
+    'os="$(uname -s)"',
+    'arch="$(uname -m)"',
     'libc=glibc',
-    'if (ldd --version 2>&1 || true) | grep -qi musl || [ -e /lib/ld-musl-x86_64.so.1 ] || [ -e /lib/ld-musl-aarch64.so.1 ]; then libc=musl; fi',
-    `printf "%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n" ${quote([PROBE_SENTINEL])} "$(uname -s)" "$(uname -m)" "$libc" "$HOME" "$(pwd -P)"`,
+    'if [ "$os" = "Darwin" ]; then libc=bsd; if [ "$arch" = "x86_64" ] && [ "$(sysctl -in hw.optional.arm64 2>/dev/null || echo 0)" = "1" ]; then arch="arm64"; fi; elif (ldd --version 2>&1 || true) | grep -qi musl || [ -e /lib/ld-musl-x86_64.so.1 ] || [ -e /lib/ld-musl-aarch64.so.1 ]; then libc=musl; fi',
+    `printf "%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n" ${quote([PROBE_SENTINEL])} "$os" "$arch" "$libc" "$HOME" "$(pwd -P)"`,
   ].join('; ')
-  const rawLines = (await runSSH(connection, script))
+}
+
+export function parseRemoteProbeOutput(output: string): RemoteProbe {
+  const rawLines = output
     .split('\n')
     .map(line => line.trim())
     .filter(Boolean)
   const sentinelIdx = rawLines.lastIndexOf(PROBE_SENTINEL)
   const lines = sentinelIdx >= 0 ? rawLines.slice(sentinelIdx + 1) : rawLines
-  const hasLibc = lines.length >= 5 && (lines[2] === 'glibc' || lines[2] === 'musl')
+  const hasLibc =
+    lines.length >= 5 &&
+    (lines[2] === 'glibc' || lines[2] === 'musl' || lines[2] === 'bsd')
   const [os, arch, libcRaw, home, remoteCwd] = hasLibc
-    ? [lines[0], lines[1], lines[2] as 'glibc' | 'musl', lines[3], lines[4]]
+    ? [lines[0], lines[1], lines[2] as 'glibc' | 'musl' | 'bsd', lines[3], lines[4]]
     : [lines[0], lines[1], 'glibc' as const, lines[2], lines[3]]
-  if (os !== 'Linux') {
+  if (os !== 'Linux' && os !== 'Darwin') {
     throw new SSHSessionError(`Unsupported remote operating system: ${os || 'unknown'}`)
   }
-  const platform =
-    arch === 'x86_64' || arch === 'amd64'
-      ? 'linux-x64'
-      : arch === 'aarch64' || arch === 'arm64'
-        ? 'linux-arm64'
-        : undefined
+  const platform: RemoteProbe['platform'] | undefined =
+    os === 'Darwin'
+      ? arch === 'arm64' || arch === 'aarch64'
+        ? 'darwin-arm64'
+        : arch === 'x86_64' || arch === 'amd64'
+          ? 'darwin-x64'
+          : undefined
+      : arch === 'x86_64' || arch === 'amd64'
+        ? 'linux-x64'
+        : arch === 'aarch64' || arch === 'arm64'
+          ? 'linux-arm64'
+          : undefined
   if (!platform) {
     throw new SSHSessionError(`Unsupported remote architecture: ${arch || 'unknown'}`)
   }
   if (!home?.startsWith('/') || !remoteCwd?.startsWith('/')) {
     throw new SSHSessionError('Remote probe returned invalid HOME or cwd')
   }
-  logForDebugging(
-    `[SSH] probe complete host=${connection.host} platform=${platform} libc=${libcRaw} home=${home} cwd=${remoteCwd}`,
-  )
   return { platform, libc: libcRaw, home, cwd: remoteCwd }
+}
+
+async function probeRemote(
+  connection: SSHConnection,
+  requestedCwd: string | undefined,
+): Promise<RemoteProbe> {
+  const cwd = requestedCwd ?? connection.startDirectory ?? '~'
+  logForDebugging(`[SSH] probe start host=${connection.host} cwd=${cwd}`)
+  const probe = parseRemoteProbeOutput(
+    await runSSH(connection, buildRemoteProbeScript(cwd)),
+  )
+  logForDebugging(
+    `[SSH] probe complete host=${connection.host} platform=${probe.platform} libc=${probe.libc ?? 'glibc'} home=${probe.home} cwd=${probe.cwd}`,
+  )
+  return probe
 }
 
 async function sha256File(path: string): Promise<string> {
@@ -728,12 +798,19 @@ async function sha256File(path: string): Promise<string> {
 }
 
 export function remoteBinaryTarget(probe: RemoteProbe): RemoteBinaryTarget {
+  if (probe.platform === 'darwin-arm64' || probe.platform === 'darwin-x64') {
+    return probe.platform
+  }
   if (probe.libc === 'musl') {
     return probe.platform === 'linux-x64' ? 'linux-x64-musl' : 'linux-arm64-musl'
   }
   return probe.platform === 'linux-x64'
     ? 'linux-x64-baseline'
     : probe.platform
+}
+
+export function portableSha256Command(fileVar: string): string {
+  return `$(if command -v sha256sum >/dev/null 2>&1; then sha256sum ${fileVar}; elif command -v shasum >/dev/null 2>&1; then shasum -a 256 ${fileVar}; else openssl dgst -sha256 -r ${fileVar}; fi)`
 }
 
 function releaseAssetName(
@@ -811,13 +888,25 @@ async function ensureLocalRemoteBinary(
     checksum = await getReleaseChecksum(version, assetName)
   } catch (err) {
     // For local/unreleased builds where no GitHub Release exists yet, allow deploying a matching
-    // locally-built Linux standalone binary (`linux-x64` or `process.execPath`).
-    const sameLinuxArch =
-      process.platform === 'linux' &&
-      ((process.arch === 'x64' && (target === 'linux-x64-baseline' || target === 'linux-x64')) ||
-        (process.arch === 'arm64' && target === 'linux-arm64'))
-    if (sameLinuxArch) {
-      const nativeAsset = releaseAssetName(version, process.arch === 'arm64' ? 'linux-arm64' : 'linux-x64')
+    // locally-built standalone binary (`linux-{x64,arm64}` or `darwin-{x64,arm64}` or `process.execPath`).
+    const sameNativeArch =
+      (process.platform === 'linux' &&
+        ((process.arch === 'x64' && (target === 'linux-x64-baseline' || target === 'linux-x64')) ||
+          (process.arch === 'arm64' && target === 'linux-arm64'))) ||
+      (process.platform === 'darwin' &&
+        ((process.arch === 'arm64' && target === 'darwin-arm64') ||
+          (process.arch === 'x64' && target === 'darwin-x64')))
+    if (sameNativeArch) {
+      const nativeAsset = releaseAssetName(
+        version,
+        process.platform === 'darwin'
+          ? process.arch === 'arm64'
+            ? 'darwin-arm64'
+            : 'darwin-x64'
+          : process.arch === 'arm64'
+            ? 'linux-arm64'
+            : 'linux-x64',
+      )
       const localFallbacks = [
         join(execDir, 'dist', 'release', nativeAsset),
         join(execDir, nativeAsset),
@@ -830,6 +919,12 @@ async function ensureLocalRemoteBinary(
           // Try next fallback.
         }
       }
+    }
+    if (target === 'darwin-x64') {
+      throw new SSHSessionError(
+        'Intel macOS (darwin-x64) remote hosts are not published in releases; Apple Silicon (darwin-arm64) or a local darwin-x64 binary is required',
+        { cause: err },
+      )
     }
     throw err
   }
@@ -907,7 +1002,7 @@ async function uploadBinary(
         logForDebugging(
           `[SSH] deploy chunk start host=${connection.host} chunk=${chunk + 1}/${chunkCount} attempt=${attempt}/${SSH_DEPLOY_ATTEMPTS}`,
         )
-        const command = `set -eu; chunk=${quote([`${temporary}.chunk`])}; expected=${quote([chunkChecksum])}; trap 'rm -f -- "$chunk"' EXIT HUP INT TERM; cat > "$chunk"; actual=$(sha256sum "$chunk"); actual=${'${actual%% *}'}; test "$actual" = "$expected"; dd if="$chunk" of=${quote([temporary])} bs=1048576 seek=${seekMiB} conv=notrunc 2>/dev/null; rm -f -- "$chunk"; trap - EXIT HUP INT TERM`
+        const command = `set -eu; chunk=${quote([`${temporary}.chunk`])}; expected=${quote([chunkChecksum])}; trap 'rm -f -- "$chunk"' EXIT HUP INT TERM; cat > "$chunk"; actual=${portableSha256Command('"$chunk"')}; actual=${'${actual%% *}'}; test "$actual" = "$expected"; dd if="$chunk" of=${quote([temporary])} bs=1048576 seek=${seekMiB} conv=notrunc 2>/dev/null; rm -f -- "$chunk"; trap - EXIT HUP INT TERM`
         const proc = spawn(
           'ssh',
           [...baseSSHArgs(connection), '--', connection.host, command],
@@ -968,7 +1063,7 @@ async function uploadBinary(
 
     await runSSH(
       connection,
-      `set -eu; expected=${quote([expected])}; actual=$(sha256sum ${quote([temporary])}); actual=${'${actual%% *}'}; test "$actual" = "$expected"; chmod 755 ${quote([temporary])}; mv -f -- ${quote([temporary])} ${quote([remotePath])}`,
+      `set -eu; expected=${quote([expected])}; actual=${portableSha256Command(quote([temporary]))}; actual=${'${actual%% *}'}; test "$actual" = "$expected"; chmod 755 ${quote([temporary])}; mv -f -- ${quote([temporary])} ${quote([remotePath])}`,
     )
     logForDebugging(`[SSH] deploy complete host=${connection.host}`)
   } catch (error) {
@@ -1431,6 +1526,19 @@ export async function createSSHSession(
       sshRemoteToken,
       options.extraCliArgs?.includes('--no-session-persistence'),
       transport,
+      ({ resumeSessionId, cwd: nextCwd }, reconnectProgress) =>
+        createSSHSession(
+          {
+            ...options,
+            cwd: nextCwd ?? probe.cwd,
+            extraCliArgs: buildReconnectExtraCliArgs(
+              options.extraCliArgs,
+              resumeSessionId,
+            ),
+          },
+          reconnectProgress ?? progress,
+          deps,
+        ),
     )
   } catch (error) {
     logForDebugging(

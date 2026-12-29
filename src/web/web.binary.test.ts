@@ -4837,13 +4837,31 @@ describe.skipIf(!binary || process.platform !== 'linux' || !existsSync('/usr/sbi
           expect(remoteUploadRead.status).toBe(200)
           expect(await remoteUploadRead.text()).toBe('SSH_UPLOAD_1780')
 
-          // 6. Stop live SSH process -> offline 503 on remote file, reload page (reads mirror transcript), and resume
+          // 5c. Verify real SSH fork endpoint and copied history (#1805)
+          const forkRes = await fetch(`${origin}/api/history/${hashSid}/fork`, {
+            method: 'POST',
+            headers: { cookie, origin, 'content-type': 'application/json' },
+            body: JSON.stringify({}),
+          })
+          expect(forkRes.status).toBe(200)
+          const forked = (await forkRes.json()) as { session_id: string }
+          expect(forked.session_id.length).toBeGreaterThan(10)
+          const forkedHistRes = await fetch(`${origin}/api/history/${forked.session_id}/messages?limit=50`, {
+            headers: { cookie },
+          })
+          expect(forkedHistRes.status).toBe(200)
+          const forkedHist = (await forkedHistRes.json()) as { ssh_host?: string; messages?: unknown[] }
+          expect(forkedHist.ssh_host).toBe('orb-e2e')
+          expect((forkedHist.messages ?? []).length).toBeGreaterThan(0)
+
+          // 6. Stop live SSH process -> offline 503 on remote file, Retry button beside .ssh-chip, reload page (reads mirror transcript), and resume
           const stopRes = await fetch(`${origin}/api/sessions/${hashSid}`, {
             method: 'DELETE',
             headers: { cookie, origin },
           })
           expect(stopRes.ok).toBe(true)
           expect((await fetch(remoteFileUrl, { headers: { cookie } })).status).toBe(503)
+          await page.locator('.meta button', { hasText: 'Retry' }).waitFor({ state: 'visible', timeout: 15_000 })
 
           await page.reload()
           await showing(feed.getByText('SSH_E2E_VERIFIED:REMOTE_SSH_CONTENT_1780').waitFor({ timeout: 20_000 }), feed)

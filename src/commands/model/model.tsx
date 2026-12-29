@@ -216,6 +216,29 @@ function ModelPickerWrapper({
       to_model:
         model as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
     })
+    if (context.remoteSessionControl) {
+      try {
+        const res = await context.remoteSessionControl.setModel(model, effort)
+        const effectiveModel = res.model ?? model
+        setAppState(prev => ({
+          ...prev,
+          mainLoopModel: effectiveModel,
+          mainLoopModelForSession: null,
+          ...(effort !== undefined ? { effortValue: effort } : {}),
+        }))
+        let message = `Set remote model to ${chalk.bold(renderModelLabel(effectiveModel))}`
+        if (effort !== undefined) {
+          message += ` with ${chalk.bold(effort)} effort`
+        }
+        onDone(message, { display: 'system' })
+      } catch (error) {
+        onDone(
+          `Failed to set remote model: ${error instanceof Error ? error.message : String(error)}`,
+          { display: 'system' },
+        )
+      }
+      return
+    }
     // A session-only pick rides mainLoopModelForSession so the saved default
     // (mainLoopModel → userSettings) stays as it was.
     setAppState(prev =>
@@ -315,6 +338,28 @@ function SetModelAndClose({
 
   React.useEffect(() => {
     async function handleModelChange(): Promise<void> {
+      if (context.remoteSessionControl) {
+        try {
+          const res = await context.remoteSessionControl.setModel(model)
+          const effectiveModel = res.model ?? model
+          setAppState(prev => ({
+            ...prev,
+            mainLoopModel: effectiveModel,
+            mainLoopModelForSession: null,
+            effortValue: getEffortForModel(effectiveModel),
+          }))
+          onDone(
+            `Set remote model to ${chalk.bold(renderModelLabel(effectiveModel))}`,
+            { display: 'system' },
+          )
+        } catch (error) {
+          onDone(
+            `Failed to set remote model: ${error instanceof Error ? error.message : String(error)}`,
+            { display: 'system' },
+          )
+        }
+        return
+      }
       if (model && !isModelAllowed(model)) {
         onDone(
           `Model '${model}' is not available. Your organization restricts model selection.`,

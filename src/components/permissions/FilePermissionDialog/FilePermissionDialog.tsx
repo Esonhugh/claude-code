@@ -92,7 +92,7 @@ export function FilePermissionDialog<T extends ToolInput = ToolInput>({
   usePermissionRequestLogging(toolUseConfirm, unaryEvent)
 
   const symlinkTarget = useMemo(() => {
-    if (!path || operationType === 'read') {
+    if (toolUseConfirm.isRemote || !path || operationType === 'read') {
       return null
     }
     const expandedPath = expandPath(path)
@@ -102,7 +102,7 @@ export function FilePermissionDialog<T extends ToolInput = ToolInput>({
       return resolvedPath
     }
     return null
-  }, [path, operationType])
+  }, [toolUseConfirm.isRemote, path, operationType])
 
   const fileDialogResult = useFilePermissionDialog({
     filePath: path || '',

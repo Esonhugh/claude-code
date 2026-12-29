@@ -5,10 +5,35 @@ import type { SDKMessage } from '../entrypoints/agentSdkTypes.js'
 import type { SDKControlPermissionRequest } from '../entrypoints/sdk/controlTypes.js'
 import type { RemotePermissionResponse } from './RemoteSessionManager.js'
 import { findToolByName, type Tool } from '../Tool.js'
+import { AskUserQuestionTool } from '../tools/AskUserQuestionTool/AskUserQuestionTool.js'
+import { BashTool } from '../tools/BashTool/BashTool.js'
+import { EnterPlanModeTool } from '../tools/EnterPlanModeTool/EnterPlanModeTool.js'
+import { ExitPlanModeV2Tool } from '../tools/ExitPlanModeTool/ExitPlanModeV2Tool.js'
+import { FileEditTool } from '../tools/FileEditTool/FileEditTool.js'
+import { FileReadTool } from '../tools/FileReadTool/FileReadTool.js'
+import { FileWriteTool } from '../tools/FileWriteTool/FileWriteTool.js'
+import { GlobTool } from '../tools/GlobTool/GlobTool.js'
+import { GrepTool } from '../tools/GrepTool/GrepTool.js'
+import { SkillTool } from '../tools/SkillTool/SkillTool.js'
+import { WebFetchTool } from '../tools/WebFetchTool/WebFetchTool.js'
 import type { AssistantMessage, Message } from '../types/message.js'
 import type { PermissionAskDecision } from '../types/permissions.js'
 import { isToolResultBlockParam } from '../utils/messages.js'
 import { jsonStringify } from '../utils/slowOperations.js'
+
+const REMOTE_CANONICAL_TOOLS: Tool[] = [
+  AskUserQuestionTool as unknown as Tool,
+  BashTool as unknown as Tool,
+  EnterPlanModeTool as unknown as Tool,
+  ExitPlanModeV2Tool as unknown as Tool,
+  FileEditTool as unknown as Tool,
+  FileReadTool as unknown as Tool,
+  FileWriteTool as unknown as Tool,
+  GlobTool as unknown as Tool,
+  GrepTool as unknown as Tool,
+  SkillTool as unknown as Tool,
+  WebFetchTool as unknown as Tool,
+]
 
 /**
  * Create a synthetic AssistantMessage for remote permission requests.
@@ -108,7 +133,9 @@ export function createRemoteToolUseConfirm({
   resumeLoadingOnReject?: boolean
 }): ToolUseConfirm {
   const tool =
-    findToolByName(tools, request.tool_name) ?? createToolStub(request.tool_name)
+    findToolByName(tools, request.tool_name) ??
+    findToolByName(REMOTE_CANONICAL_TOOLS, request.tool_name) ??
+    createToolStub(request.tool_name)
   const syntheticMessage = createSyntheticAssistantMessage(request, requestId)
   const description =
     // @ts-ignore - recovered code
@@ -140,6 +167,7 @@ export function createRemoteToolUseConfirm({
     toolUseID: request.tool_use_id,
     permissionResult,
     permissionPromptStartTimeMs: Date.now(),
+    isRemote: true,
     onUserInteraction() {
       // No-op for remote
     },

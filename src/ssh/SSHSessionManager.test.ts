@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import type { ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { describe, it, jest } from 'bun:test'
@@ -1086,5 +1087,135 @@ describe('SSHSessionManager', () => {
       'end_session',
     )
     assert.equal(proc.signalCode, 'SIGTERM')
+  })
+
+  it('correlates generic sendControlRequest responses, errors, and abort cancellation', async () => {
+    const proc = createFakeProcess()
+    const written: Record<string, unknown>[] = []
+    proc.stdin.on('data', chunk => {
+      for (const line of String(chunk).split('\n').filter(Boolean)) {
+        written.push(JSON.parse(line) as Record<string, unknown>)
+      }
+    })
+    const manager = new SSHSessionManager(proc as unknown as ChildProcess, {
+      onMessage() {},
+      onPermissionRequest() {},
+    })
+    manager.connect()
+    proc.stdout.write(`${JSON.stringify({ type: 'system', subtype: 'init' })}\n`)
+    await nextTick()
+
+    const okPromise = manager.sendControlRequest<{ model: string }>({
+      subtype: 'set_model',
+      model: 'claude-sonnet-4-6',
+    })
+    const okReqId = String(written.at(-1)?.request_id)
+    proc.stdout.write(
+      `${JSON.stringify({
+        type: 'control_response',
+        response: {
+          subtype: 'success',
+          request_id: okReqId,
+          response: { model: 'claude-sonnet-4-6' },
+        },
+      })}\n`,
+    )
+    assert.deepEqual(await okPromise, { model: 'claude-sonnet-4-6' })
+
+    const errPromise = manager.sendControlRequest({ subtype: 'mcp_status' })
+    const errReqId = String(written.at(-1)?.request_id)
+    proc.stdout.write(
+      `${JSON.stringify({
+        type: 'control_response',
+        response: { subtype: 'error', request_id: errReqId, error: 'boom' },
+      })}\n`,
+    )
+    await assert.rejects(() => errPromise, /boom/)
+
+    const abortController = new AbortController()
+    const abortPromise = manager.sendControlRequest(
+      { subtype: 'get_workspace_diff' },
+      { signal: abortController.signal },
+    )
+    const abortReqId = String(written.at(-1)?.request_id)
+    abortController.abort()
+    await assert.rejects(() => abortPromise, /aborted/i)
+    assert.deepEqual(written.at(-1), {
+      type: 'control_cancel_request',
+      request_id: abortReqId,
+    })
+    manager.disconnect()
+  })
+
+  it('routes elicitation control requests, responses, and cancellations', async () => {
+    const proc = createFakeProcess()
+    const written: Record<string, unknown>[] = []
+    proc.stdin.on('data', chunk => {
+      for (const line of String(chunk).split('\n').filter(Boolean)) {
+        written.push(JSON.parse(line) as Record<string, unknown>)
+      }
+    })
+    const received: Array<{ id: string; server: string }> = []
+    const cancelled: string[] = []
+    const manager = new SSHSessionManager(proc as unknown as ChildProcess, {
+      onMessage() {},
+      onPermissionRequest() {},
+      onElicitationRequest: (req, id) =>
+        received.push({ id, server: req.mcp_server_name }),
+      onElicitationCancelled: id => cancelled.push(id),
+    })
+    manager.connect()
+
+    proc.stdout.write(
+      `${JSON.stringify({
+        type: 'control_request',
+        request_id: 'el-1',
+        request: {
+          subtype: 'elicitation',
+          mcp_server_name: 'demo-mcp',
+          message: 'Enter token',
+          mode: 'form',
+          requested_schema: { type: 'object', properties: {} },
+        },
+      })}\n`,
+    )
+    await nextTick()
+    assert.deepEqual(received, [{ id: 'el-1', server: 'demo-mcp' }])
+
+    manager.respondToElicitationRequest('el-1', {
+      action: 'accept',
+      content: { token: 'abc' },
+    })
+    assert.deepEqual(written.at(-1), {
+      type: 'control_response',
+      response: {
+        subtype: 'success',
+        request_id: 'el-1',
+        response: { action: 'accept', content: { token: 'abc' } },
+      },
+    })
+
+    proc.stdout.write(
+      `${JSON.stringify({
+        type: 'control_request',
+        request_id: 'el-2',
+        request: {
+          subtype: 'elicitation',
+          mcp_server_name: 'demo-mcp',
+          message: 'Open URL',
+          mode: 'url',
+          url: 'https://example.com',
+        },
+      })}\n`,
+    )
+    proc.stdout.write(
+      `${JSON.stringify({
+        type: 'control_cancel_request',
+        request_id: 'el-2',
+      })}\n`,
+    )
+    await nextTick()
+    assert.deepEqual(cancelled, ['el-2'])
+    manager.disconnect()
   })
 })

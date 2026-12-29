@@ -135,6 +135,7 @@ import agents from './commands/agents/index.js'
 import plugin from './commands/plugin/index.js'
 import reloadPlugins from './commands/reload-plugins/index.js'
 import reloadSkills from './commands/reload-skills/index.js'
+import reconnect from './commands/reconnect/index.js'
 import rewind from './commands/rewind/index.js'
 import heapDump from './commands/heapdump/index.js'
 import mockLimits from './commands/mock-limits/index.js'
@@ -689,7 +690,7 @@ export const REMOTE_SAFE_COMMANDS: Set<Command> = new Set(
  * project metadata even though execution belongs to the managed remote child.
  */
 export function getSSHLocalCommands(): Command[] {
-  return [...REMOTE_SAFE_COMMAND_LIST, yolo, permissions, tasks].filter(
+  return [...REMOTE_SAFE_COMMAND_LIST, yolo, permissions, tasks, model, mcp, context, rewind, diff, cd, reconnect].filter(
     command =>
       meetsAvailabilityRequirement(command) && isCommandEnabled(command),
   )

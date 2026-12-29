@@ -410,4 +410,56 @@ describe('managed SSH print control service', () => {
     assert.equal(byId.get('upload-1')?.subtype, 'success')
     assert.equal(byId.get('tree-bad')?.subtype, 'error')
   })
+
+  it('rejects ssh_agent_transcript, ssh_agent_issuers, and ssh_fork_session without valid capability token', async () => {
+    const output: StdoutMessage[] = []
+    const service = new ManagedSSHControlService({
+      environment,
+      getHistory: () => [],
+      getSessionId: () => sessionId,
+      enqueue: message => output.push(message),
+    })
+
+    assert.equal(
+      service.handleRequest(
+        request('ag-1', {
+          subtype: 'ssh_agent_transcript',
+          version: 1,
+          agent_id: 'a1',
+          ssh_remote_token: 'bad',
+        }),
+      ),
+      true,
+    )
+    assert.equal(
+      service.handleRequest(
+        request('iss-1', {
+          subtype: 'ssh_agent_issuers',
+          version: 1,
+          ssh_remote_token: 'bad',
+        }),
+      ),
+      true,
+    )
+    assert.equal(
+      service.handleRequest(
+        request('fork-1', {
+          subtype: 'ssh_fork_session',
+          version: 1,
+          ssh_remote_token: 'bad',
+        }),
+      ),
+      true,
+    )
+    await new Promise(resolve => setImmediate(resolve))
+
+    const byId = new Map(
+      output
+        .filter((m): m is Extract<StdoutMessage, { type: 'control_response' }> => m.type === 'control_response')
+        .map(m => [m.response.request_id, m.response]),
+    )
+    assert.equal(byId.get('ag-1')?.subtype, 'error')
+    assert.equal(byId.get('iss-1')?.subtype, 'error')
+    assert.equal(byId.get('fork-1')?.subtype, 'error')
+  })
 })

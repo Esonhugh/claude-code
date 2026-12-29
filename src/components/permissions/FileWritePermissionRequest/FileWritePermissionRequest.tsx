@@ -56,17 +56,22 @@ export function FileWritePermissionRequest(
   const parsed = parseInput(props.toolUseConfirm.input)
   const { file_path, content } = parsed
 
+  const isRemote = Boolean(props.toolUseConfirm.isRemote)
+
   // Single read drives both UI text ("Create" vs "Overwrite") and the diff
   // shown by FileWriteToolDiff — avoids a redundant existsSync stat that would
   // block first-mount commit on slow/networked filesystems.
   const { fileExists, oldContent } = useMemo(() => {
+    if (isRemote) {
+      return { fileExists: false, oldContent: '' }
+    }
     try {
       return { fileExists: true, oldContent: readFileSync(file_path) }
     } catch (e) {
       if (!isENOENT(e)) throw e
       return { fileExists: false, oldContent: '' }
     }
-  }, [file_path])
+  }, [file_path, isRemote])
 
   const actionText = fileExists ? 'overwrite' : 'create'
 
@@ -78,7 +83,7 @@ export function FileWritePermissionRequest(
       onReject={props.onReject}
       workerBadge={props.workerBadge}
       title={fileExists ? 'Overwrite file' : 'Create file'}
-      subtitle={relative(getCwd(), file_path)}
+      subtitle={isRemote ? file_path : relative(getCwd(), file_path)}
       question={
         <Text>
           Do you want to {actionText} <Text bold>{basename(file_path)}</Text>?
@@ -95,7 +100,7 @@ export function FileWritePermissionRequest(
       path={file_path}
       completionType="write_file_single"
       parseInput={parseInput}
-      ideDiffSupport={ideDiffSupport}
+      ideDiffSupport={isRemote ? undefined : ideDiffSupport}
     />
   )
 }

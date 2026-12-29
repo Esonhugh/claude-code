@@ -319,7 +319,7 @@ export function Sidebar({
     } else if (action === 'config') {
       onSessionConfig(entry)
     } else if (action === 'branch') {
-      if (!entry.sshHost) onBranch?.(entry).catch(fail)
+      onBranch?.(entry).catch(fail)
     } else if (action === 'exit') {
       stopSession(entry.id).then(() => {
         onExited?.(entry.id)
@@ -418,7 +418,7 @@ export function Sidebar({
                 p: 'pin',
                 r: 'rename',
                 c: 'config',
-                ...(onBranch && !menu.entry.sshHost ? { b: 'branch' } : {}),
+                ...(onBranch ? { b: 'branch' } : {}),
                 ...(running[menu.entry.id] ? { e: 'exit' } : {}),
                 a: menu.entry.archived ? 'unarchive' : 'archive',
                 d: 'delete',
@@ -875,7 +875,7 @@ export function Sidebar({
         {menuItem('pin', '⇡', entry.pinnedAt ? t('unpinSession') : t('pinSession'), 'P')}
         {menuItem('rename', '✎', t('renameLabel'), 'R')}
         {menuItem('config', '⚙', t('sessionConfig'), 'C')}
-        {onBranch && !menu.entry.sshHost && menuItem('branch', '⑂', t('branchSession'), 'B')}
+        {onBranch && menuItem('branch', '⑂', t('branchSession'), 'B')}
         <button
           type="button"
           className="mi"

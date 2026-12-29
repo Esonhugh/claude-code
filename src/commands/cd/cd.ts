@@ -69,6 +69,53 @@ export function addCwdToAdditionalWorkingDirectories(
 }
 
 export async function call(args: string, context: LocalJSXCommandContext) {
+  if (context.remoteSessionControl) {
+    const path = parseCdPath(args)
+    if (!path) return { type: 'text' as const, value: 'Usage: /cd <path>' }
+    let res = await context.remoteSessionControl.setCwd(path)
+    if (res.status === 'needs_trust') {
+      if (!context.requestPrompt) {
+        return {
+          type: 'text' as const,
+          value: `Remote directory ${res.directory} is not yet trusted. Confirm trust on the remote host before switching.`,
+        }
+      }
+      let answer
+      try {
+        answer = await context.requestPrompt('remote_cd_trust', res.directory)({
+          prompt: 'remote_cd_trust',
+          message: `Trust remote directory ${res.directory}?`,
+          options: [
+            { key: 'trust', label: `Yes, trust ${res.directory}` },
+            { key: 'cancel', label: 'Cancel' },
+          ],
+        })
+      } catch {
+        return { type: 'text' as const, value: 'Directory change cancelled.' }
+      }
+      if (answer.selected !== 'trust') {
+        return { type: 'text' as const, value: 'Directory change cancelled.' }
+      }
+      res = await context.remoteSessionControl.setCwd(path, {
+        trustAccepted: true,
+        trustedDirectory: res.directory,
+      })
+    }
+    if (res.status === 'ok') {
+      addCwdToAdditionalWorkingDirectories(context, res.cwd)
+      return {
+        type: 'text' as const,
+        value: `Changed remote directory to ${res.cwd}`,
+      }
+    }
+    return {
+      type: 'text' as const,
+      value:
+        res.status === 'rejected'
+          ? res.message
+          : `Failed to change remote directory to ${path}`,
+    }
+  }
   const oldCwd = getCwd()
   const result = executeCd(args)
   const cwd = getCwd()

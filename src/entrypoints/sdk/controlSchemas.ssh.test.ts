@@ -241,4 +241,73 @@ describe('SSH shell control schema', () => {
       )
     }
   })
+
+  it('validates ssh_agent_transcript, ssh_agent_issuers, and ssh_fork_session requests (#1805)', () => {
+    for (const valid of [
+      {
+        subtype: 'ssh_agent_transcript',
+        version: 1,
+        agent_id: 'agent-1',
+        ssh_remote_token: 'session-token',
+      },
+      {
+        subtype: 'ssh_agent_issuers',
+        version: 1,
+        tool_use_ids: ['tu_1', 'tu_2'],
+        ssh_remote_token: 'session-token',
+      },
+      {
+        subtype: 'ssh_fork_session',
+        version: 1,
+        message_id: 'msg-1',
+        title: 'Branch A',
+        mode: 'branch',
+        ssh_remote_token: 'session-token',
+      },
+      {
+        subtype: 'ssh_fork_session',
+        version: 1,
+        mode: 'fork',
+        prompt: 'continue',
+        ssh_remote_token: 'session-token',
+      },
+    ]) {
+      assert.equal(
+        SDKControlRequestSchema().safeParse({
+          type: 'control_request',
+          request_id: `valid-${valid.subtype}`,
+          request: valid,
+        }).success,
+        true,
+        valid.subtype,
+      )
+    }
+
+    for (const bad of [
+      { subtype: 'ssh_agent_transcript', version: 1, agent_id: 'agent-1', ssh_remote_token: '' },
+      { subtype: 'ssh_agent_transcript', version: 1, agent_id: '', ssh_remote_token: 'tok' },
+      { subtype: 'ssh_agent_transcript', version: 1, agent_id: 'a'.repeat(129), ssh_remote_token: 'tok' },
+      { subtype: 'ssh_agent_issuers', version: 1, tool_use_ids: ['tu_1'], ssh_remote_token: '' },
+      {
+        subtype: 'ssh_agent_issuers',
+        version: 1,
+        tool_use_ids: Array.from({ length: 101 }, (_, i) => `tu_${i}`),
+        ssh_remote_token: 'tok',
+      },
+      { subtype: 'ssh_agent_issuers', version: 1, tool_use_ids: [''], ssh_remote_token: 'tok' },
+      { subtype: 'ssh_fork_session', version: 1, mode: 'invalid', ssh_remote_token: 'tok' },
+      { subtype: 'ssh_fork_session', version: 1, mode: 'branch', ssh_remote_token: '' },
+      { subtype: 'ssh_fork_session', version: 1, ssh_remote_token: 'tok', title: 't'.repeat(201) },
+    ]) {
+      assert.equal(
+        SDKControlRequestSchema().safeParse({
+          type: 'control_request',
+          request_id: 'bad-p2',
+          request: bad,
+        }).success,
+        false,
+        JSON.stringify(bad),
+      )
+    }
+  })
 })

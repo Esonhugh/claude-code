@@ -22,6 +22,7 @@ import {
   openSessionSocket,
   patchProject,
   patchSettings,
+  stopSession,
   type Project,
   type ProjectTask,
   type ScheduleItem,
@@ -357,6 +358,7 @@ export function App() {
   const [knownCommands, setKnownCommands] = useState<SlashCommand[]>(() => readStored(COMMANDS_KEY, []))
   const [knownEnv, setKnownEnv] = useState<SessionEnv>(() => readStored(ENV_KEY, {}))
   const sockets = useRef(new Map<string, WebSocket>())
+  const sshAutoRetried = useRef(new Set<string>())
   const requestSeq = useRef(0)
   const feedRef = useRef<HTMLDivElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
@@ -1169,6 +1171,23 @@ export function App() {
         void openOnce(`r:${id}`, () => reconnect(id))
         return
       }
+      const chatNow = stateRef.current.chats[id]
+      const transientSSHDrop =
+        event.code === 1011 &&
+        Boolean(chatNow?.sshHost) &&
+        Boolean(chatNow?.items.length) &&
+        /exit 255\b|Connection (?:closed|reset)|Broken pipe|Operation timed out/i.test(event.reason)
+      if (transientSSHDrop && !sshAutoRetried.current.has(id)) {
+        sshAutoRetried.current.add(id)
+        dispatch({ type: 'mode', id, mode: 'connecting' })
+        setTimeout(() => {
+          if (stateRef.current.chats[id]?.mode === 'connecting') {
+            void resume(id)
+          }
+        }, 1500)
+        return
+      }
+      sshAutoRetried.current.delete(id)
       dispatch({ type: 'mode', id, mode: 'readonly' })
       const lastItem = stateRef.current.chats[id]?.items.at(-1)
       const duplicateError =
@@ -2063,17 +2082,6 @@ export function App() {
 
   /** Opens a new branched session holding the conversation up to `targetMessageId` (or full session). */
   const forkTurn = async (id: string, targetMessageId?: string, title?: string, rethrow = false) => {
-    const isSSH = Boolean(
-      stateRef.current.chats[id]?.sshHost ?? stateRef.current.history.find(h => h.id === id)?.sshHost,
-    )
-    if (isSSH) {
-      const error = 'Forking SSH sessions is not supported yet'
-      if (stateRef.current.chats[id]) {
-        dispatch({ type: 'chat', id, action: { type: 'local', patch: { notice: t('forkFailed', { error }) } } })
-      }
-      if (rethrow) throw new Error(error)
-      return
-    }
     const target = navigation.current
     try {
       const res = await forkSession(id, {
@@ -2083,11 +2091,13 @@ export function App() {
       await refreshHistory()
       if (navigation.current !== target) return
       const parentEntry = stateRef.current.history.find(h => h.id === id)
+      const parentSshHost = stateRef.current.chats[id]?.sshHost ?? parentEntry?.sshHost
       const entry =
         stateRef.current.history.find(h => h.id === res.session_id) ?? {
           id: res.session_id,
           title: res.title ?? parentEntry?.title ?? res.session_id,
           cwd: res.cwd ?? stateRef.current.chats[id]?.workDir ?? parentEntry?.cwd,
+          ...(parentSshHost && { sshHost: parentSshHost }),
           lastModified: Date.now(),
         }
       await openSession(entry)
@@ -2102,22 +2112,6 @@ export function App() {
 
   /** Copies this conversation into a new background session and stays in the current chat (`/fork`). */
   const forkInBackground = async (id: string, rawCommand: string, prompt?: string) => {
-    const isSSH = Boolean(
-      stateRef.current.chats[id]?.sshHost ?? stateRef.current.history.find(h => h.id === id)?.sshHost,
-    )
-    if (isSSH) {
-      dispatch({
-        type: 'chat',
-        id,
-        action: {
-          type: 'pageCommand',
-          text: rawCommand,
-          output: t('forkFailed', { error: 'Forking SSH sessions is not supported yet' }),
-          isError: true,
-        },
-      })
-      return
-    }
     const lastId = lastAssistantIdOf(id)
     if (!lastId) {
       dispatch({ type: 'chat', id, action: { type: 'local', patch: { notice: t('nothingToFork') } } })
@@ -2667,7 +2661,7 @@ export function App() {
           ? {
               hasPrompt: (firstId: string) => !!latest.current.turnOf(view, firstId).user,
               retry: (firstId: string) => void latest.current.retryTurn(view, firstId),
-              ...(chatSshHost ? {} : { fork: (firstId: string) => void latest.current.forkTurn(view, firstId) }),
+              fork: (firstId: string) => void latest.current.forkTurn(view, firstId),
               rewind: (firstId: string) => {
                 const { user } = latest.current.turnOf(view, firstId)
                 if (user) setRewindTarget(user.id)
@@ -2802,12 +2796,49 @@ export function App() {
               {statusText}
             </span>
             {chatSshHost ? (
-              <span
-                className="chip mono ssh-chip"
-                title={`${t('tipSshHost')}: ${chatSshHost}${chatCwd ? ` (${chatCwd})` : ''}`}
-              >
-                {`SSH · ${chatSshHost}${chatCwd ? `:${chatCwd}` : ''}`}
-              </span>
+              <>
+                <span
+                  className="chip mono ssh-chip"
+                  title={`${t('tipSshHost')}: ${chatSshHost}${chatCwd ? ` (${chatCwd})` : ''}`}
+                >
+                  {`SSH · ${chatSshHost}${chatCwd ? `:${chatCwd}` : ''}`}
+                </span>
+                {view && (chat.mode === 'connecting' || Boolean(sshProgress)) && (
+                  <button
+                    type="button"
+                    className="chip"
+                    onClick={() => {
+                      sshAutoRetried.current.add(view)
+                      sockets.current.get(view)?.close()
+                      sockets.current.delete(view)
+                      void stopSession(view).catch(() => {})
+                      dispatch({
+                        type: 'chat',
+                        id: view,
+                        action: {
+                          type: 'message',
+                          raw: { type: 'system', subtype: 'ui_status', plugin: 'claude-ssh', text: null },
+                        },
+                      })
+                      dispatch({ type: 'mode', id: view, mode: 'readonly' })
+                    }}
+                  >
+                    {t('cancel')}
+                  </button>
+                )}
+                {view && chat.mode === 'readonly' && (
+                  <button
+                    type="button"
+                    className="chip"
+                    onClick={() => {
+                      sshAutoRetried.current.delete(view)
+                      void resume(view)
+                    }}
+                  >
+                    {t('retry')}
+                  </button>
+                )}
+              </>
             ) : info.local ? (
               <button
                 type="button"
