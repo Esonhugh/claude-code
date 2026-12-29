@@ -851,13 +851,48 @@ export function ModAbovePromptBand({
   )
 }
 
-/** The side panel's Mods tab: each plugin's status entry, then every pane a Mod opened. */
-/** What the Mods put in the status line, for the Mods tab; each pane has its own tab. */
-export function ModsTab({ mods, t }: { mods: ModsState; t: T }) {
+const noopHostRequest: HostRequest = async () => ({})
+
+/** The side panel's peer Mods tab: status entries plus every pane a Mod opened as internal sub-tabs. */
+export function ModsTab({
+  mods,
+  t,
+  request = noopHostRequest,
+  canvasMod,
+  onModCanvas,
+}: {
+  mods: ModsState
+  t: T
+  request?: HostRequest
+  canvasMod?: string
+  onModCanvas?: (pane: ModPane) => void
+}) {
   const status = Object.entries(mods.status)
+  const focusTarget = mods.focusRequestedId ?? mods.shownId
+  const [activePaneId, setActivePaneId] = useState<string | undefined>(focusTarget)
+  const lastTargetRef = useRef<string | undefined>(undefined)
+
+  useEffect(() => {
+    const prev = lastTargetRef.current
+    if (prev && !mods.panes.some(p => p.id === prev)) {
+      lastTargetRef.current = undefined
+    }
+    if (!focusTarget || !mods.panes.some(p => p.id === focusTarget)) return
+    if (lastTargetRef.current === focusTarget) return
+    lastTargetRef.current = focusTarget
+    setActivePaneId(focusTarget)
+  }, [focusTarget, mods.panes])
+
+  const resolvedActiveId =
+    activePaneId && mods.panes.some(p => p.id === activePaneId)
+      ? activePaneId
+      : focusTarget && mods.panes.some(p => p.id === focusTarget)
+        ? focusTarget
+        : mods.panes[0]?.id
+
   return (
-    <div className="mods-tab">
-      {status.length > 0 ? (
+    <div className="mods-tab mods-pane-host">
+      {status.length > 0 && (
         <section className="mod-status">
           {status.map(([plugin, text]) => (
             <div key={plugin}>
@@ -865,9 +900,64 @@ export function ModsTab({ mods, t }: { mods: ModsState; t: T }) {
             </div>
           ))}
         </section>
-      ) : (
-        <p className="note">{t('modsNone')}</p>
       )}
+      {mods.panes.length > 0 ? (
+        <>
+          <div className="builtin-browser-tabs mods-pane-tabs" role="tablist" aria-label={t('sideMods')}>
+            {mods.panes.map(pane => {
+              const isSelected = resolvedActiveId === pane.id
+              return (
+                <div
+                  key={pane.id}
+                  className={`builtin-browser-tab${isSelected ? ' active' : ''}`}
+                  onAuxClick={e => {
+                    if (e.button === 1) {
+                      e.preventDefault()
+                      if (lastTargetRef.current === pane.id) lastTargetRef.current = undefined
+                      void request({ subtype: 'ui_close', id: pane.id, client_id: MOD_CLIENT }).catch(() => {})
+                    }
+                  }}
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    className="builtin-browser-tab-btn"
+                    aria-selected={isSelected}
+                    onClick={() => setActivePaneId(pane.id)}
+                  >
+                    <span className="builtin-browser-tab-title">{pane.title}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="builtin-browser-tab-close"
+                    aria-label={t('closeTab', { name: pane.title })}
+                    onClick={() => {
+                      if (lastTargetRef.current === pane.id) lastTargetRef.current = undefined
+                      void request({ subtype: 'ui_close', id: pane.id, client_id: MOD_CLIENT }).catch(() => {})
+                    }}
+                  >
+                    ×
+                  </button>
+                </div>
+              )
+            })}
+          </div>
+          {/* Mounted while hidden so a Mod client keeps its state across sub-tab switches. */}
+          {mods.panes.map(pane => (
+            <div key={pane.id} className="mods-pane-slot" hidden={resolvedActiveId !== pane.id}>
+              <ModPaneTab
+                pane={pane}
+                mods={mods}
+                request={request}
+                t={t}
+                onCanvas={onModCanvas && canvasMod !== pane.id ? () => onModCanvas(pane) : undefined}
+              />
+            </div>
+          ))}
+        </>
+      ) : status.length === 0 ? (
+        <p className="note">{t('modsNone')}</p>
+      ) : null}
     </div>
   )
 }

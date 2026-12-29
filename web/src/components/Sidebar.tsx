@@ -45,6 +45,7 @@ export type DialogKind =
   | 'plugins'
   | 'memory'
   | 'hooks'
+  | 'mods'
   | 'settings'
   | 'stats'
   | 'keys'

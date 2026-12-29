@@ -756,6 +756,21 @@ async function run() {
       throw new Error(`#1807 floating workbench glass/overflow regression: ${JSON.stringify(wbGlass)}`)
     }
     log('ok   #1807 floating workbench zero overflow and Chromium frosted-glass backdrop-filter verified')
+
+    // 6. #1810: Verify MCP App and Mods appear as first-class peer tabs in NewTabPicker and mount .mcp-apps-pane.
+    await page(`document.querySelector('.side-tabs-bar .tab-add')?.click()`)
+    await until('NewTabPicker open for #1810 peer tabs', () => page(`Boolean(document.querySelector('.nt-pane'))`))
+    const peerLabels = await page(`Array.from(document.querySelectorAll('.nt-item .nt-lbl')).map(el => el.textContent?.trim() || '')`)
+    if (!peerLabels.includes('MCP App') || !peerLabels.includes('Mods')) {
+      throw new Error(`#1810 expected MCP App and Mods peer tabs in NewTabPicker, got: ${JSON.stringify(peerLabels)}`)
+    }
+    await page(`Array.from(document.querySelectorAll('.nt-item')).find(b => b.querySelector('.nt-lbl')?.textContent?.trim() === 'MCP App')?.click()`)
+    await until('McpAppsPane mounted in right sidebar', () => page(`Boolean(document.querySelector('.mcp-apps-pane'))`))
+    await page(`document.querySelector('.side-tabs-bar .tab-add')?.click()`)
+    await until('NewTabPicker open for Mods peer tab', () => page(`Boolean(document.querySelector('.nt-pane'))`))
+    await page(`Array.from(document.querySelectorAll('.nt-item')).find(b => b.querySelector('.nt-lbl')?.textContent?.trim() === 'Mods')?.click()`)
+    await until('ModsTab peer pane mounted in right sidebar', () => page(`Boolean(document.querySelector('.mods-slot .mods-pane-host'))`))
+    log('ok   #1810 right-sidebar MCP App and Mods peer tabs verified')
   } finally {
     shell.openPath = origOpenPath
     shell.showItemInFolder = origShowItem

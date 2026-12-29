@@ -523,6 +523,12 @@ export const ChatContext = createContext<{
   control?: Control
   /** Opens one Tmux call from this chat's transcript in its right-side details. */
   openTmux?: (toolUseId: string) => void
+  /** Promotes an inline MCP App tool card into the right-sidebar MCP App tab. */
+  openMcpApp?: (block: Extract<Block, { kind: 'tool' }>) => void
+  /** Sends a user-confirmed follow-up message from an MCP App (`ui/message`). */
+  sendMcpMessage?: (text: string) => void
+  /** Stores or clears structured context from an MCP App (`ui/update-model-context`). */
+  updateMcpModelContext?: (key: string, value: string | undefined) => void
 }>({})
 
 /** Puts text into the chat's composer as a quote to reply to; only the session's own feed offers it. */
@@ -1104,7 +1110,17 @@ function ToolCard({
       )}
     </details>
   )
-  const app = block.name.startsWith('mcp__') && chat.control ? <McpApp block={block} control={chat.control} t={t} /> : null
+  const app =
+    block.name.startsWith('mcp__') && chat.control ? (
+      <McpApp
+        block={block}
+        control={chat.control}
+        t={t}
+        onOpenInSidebar={chat.openMcpApp}
+        onSendMessage={chat.sendMcpMessage}
+        onUpdateModelContext={chat.updateMcpModelContext}
+      />
+    ) : null
   const blocked = block.isError && block.result ? hookBlock(block.result) : undefined
   if (!blocked) return app ? <>{card}{app}</> : card
   // As the TUI's line under the tool call; the tool result is all a reloaded transcript keeps of it.

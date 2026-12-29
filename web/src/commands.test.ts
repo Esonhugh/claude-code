@@ -164,6 +164,8 @@ describe('nativeCommand', () => {
     expect(nativeCommand('/branch  My exp ')).toEqual({ branch: true, title: 'My exp' })
     expect(nativeCommand('/fork')).toEqual({ fork: true })
     expect(nativeCommand('/fork run the tests')).toEqual({ fork: true, prompt: 'run the tests' })
+    expect(nativeCommand('/mods')).toEqual({ dialog: 'mods' })
+    expect(nativeCommand('/mod')).toEqual({ dialog: 'mods' })
   })
 })
 
@@ -188,6 +190,7 @@ describe('withPageCommands', () => {
       'reload-plugins',
       'plugin',
       'hooks',
+      'mods',
       'memory',
       'skills',
       'theme',

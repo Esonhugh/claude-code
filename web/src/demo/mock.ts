@@ -735,6 +735,34 @@ class DemoSocket extends EventTarget {
         })
       case 'get_settings':
         return ok({ effective: {}, applied: { model: MODELS[provider].model, effort: 'medium', autoCompactWindow: null } })
+      case 'mcp_status':
+        return ok({
+          mcpServers: [
+            {
+              name: 'github',
+              status: 'connected',
+              tools: [
+                {
+                  name: 'pr_dashboard',
+                  annotations: { readOnly: true },
+                  _meta: { ui: { resourceUri: 'ui://github/pr-dashboard', visibility: ['model', 'app'] } },
+                },
+              ],
+            },
+          ],
+        })
+      case 'mcp_read_resource':
+        return ok({
+          contents: [
+            {
+              uri: String(request.uri ?? 'ui://github/pr-dashboard'),
+              mimeType: 'text/html;profile=mcp-app',
+              text: '<!doctype html><html><body style="font-family:system-ui;padding:12px;margin:0"><h3 style="margin:0 0 8px">GitHub PR Dashboard (Demo)</h3><p style="margin:0;color:#666;font-size:13px">Sandboxed MCP App running in the right sidebar.</p></body></html>',
+            },
+          ],
+        })
+      case 'mcp_call':
+        return ok({ content: [{ type: 'text', text: 'Demo MCP tool executed.' }] })
       case 'get_context_usage': {
         const msgTokens = 78_500 + this.turns * 16_400
         const fixedTokens = 21_400

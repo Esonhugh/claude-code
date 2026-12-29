@@ -1,5 +1,16 @@
 import { describe, expect, test } from 'bun:test'
-import { appCsp, appTools, callToolResult, findAppTool, openableLink, resourceHtml, withCsp } from './mcpApps'
+import {
+  appCsp,
+  applyMcpAppOpenRequest,
+  appTools,
+  callToolResult,
+  extractMcpMessageText,
+  findAppTool,
+  formatMcpModelContext,
+  openableLink,
+  resourceHtml,
+  withCsp,
+} from './mcpApps'
 
 const status = {
   mcpServers: [
@@ -101,4 +112,57 @@ test('callToolResult turns the CLI reply into MCP content blocks', () => {
     { type: 'text', text: 'a' },
     { type: 'image', data: 'AAA', mimeType: 'image/png' },
   ])
+})
+
+describe('SEP-1865 helpers and multi-instance reducer', () => {
+  test('extractMcpMessageText reads single or array text content blocks', () => {
+    expect(extractMcpMessageText({ type: 'text', text: '  hello  ' })).toBe('hello')
+    expect(extractMcpMessageText([{ type: 'text', text: 'one' }, { type: 'image' }, { type: 'text', text: 'two' }])).toBe('one\n\ntwo')
+    expect(extractMcpMessageText([{ type: 'image' }])).toBeUndefined()
+    expect(extractMcpMessageText(undefined)).toBeUndefined()
+  })
+
+  test('formatMcpModelContext formats and caps context updates', () => {
+    expect(formatMcpModelContext('gh', 'dash', { content: [{ type: 'text', text: 'PR #1 open' }], structuredContent: { count: 1 } })).toBe(
+      '[gh · dash]\nPR #1 open\n\n{"count":1}',
+    )
+    expect(formatMcpModelContext('gh', 'dash', {})).toBeUndefined()
+    const long = formatMcpModelContext('gh', 'dash', { content: { type: 'text', text: 'a'.repeat(20_000) } })!
+    expect(long.length).toBe(16_384)
+  })
+
+  test('applyMcpAppOpenRequest deduplicates tool launches and updates pinned blocks', () => {
+    let n = 0
+    const nextId = () => `k${++n}`
+    const tool = { serverName: 'gh', toolName: 'dash', resourceUri: 'ui://gh/dash' }
+
+    const first = applyMcpAppOpenRequest([], undefined, { tool }, tool, nextId)
+    expect(first.instances).toHaveLength(1)
+    expect(first.activeKey).toBe('k1')
+
+    const dup = applyMcpAppOpenRequest(first.instances, first.activeKey, { tool }, tool, nextId)
+    expect(dup.instances).toHaveLength(1)
+    expect(dup.activeKey).toBe('k1')
+
+    const pinned = applyMcpAppOpenRequest(
+      dup.instances,
+      dup.activeKey,
+      { block: { id: 'b1', name: 'mcp__gh__dash', input: '{}' } },
+      tool,
+      nextId,
+    )
+    expect(pinned.instances).toHaveLength(2)
+    expect(pinned.activeKey).toBe('k2')
+
+    const updated = applyMcpAppOpenRequest(
+      pinned.instances,
+      'k1',
+      { block: { id: 'b1', name: 'mcp__gh__dash', input: '{"a":1}', result: 'ok' } },
+      tool,
+      nextId,
+    )
+    expect(updated.instances).toHaveLength(2)
+    expect(updated.activeKey).toBe('k2')
+    expect(updated.instances[1]?.blockResult).toBe('ok')
+  })
 })

@@ -13,6 +13,7 @@ import {
   modPaneBackground,
   ModPaneTab,
   modRenderProps,
+  ModsTab,
   modStyle,
   ModToasts,
   safeModLink,
@@ -233,6 +234,27 @@ describe('Mods visual parity helpers', () => {
     expect(paneHtml).toContain('class="mods-tab mod-pane"')
     expect(paneHtml).toContain('<b>Diff</b>')
     expect(paneHtml).toContain('disabled=""')
+
+    const multiHtml = renderToStaticMarkup(
+      createElement(ModsTab, {
+        mods: {
+          ...emptyMods,
+          status: { demo: 'running' },
+          shownId: 'p2',
+          panes: [
+            { id: 'p1', plugin: 'a', title: 'Alpha' },
+            { id: 'p2', plugin: 'b', title: 'Beta' },
+          ],
+        },
+        t,
+      }),
+    )
+    expect(multiHtml).toContain('class="mod-status"')
+    expect(multiHtml).toContain('running')
+    expect(multiHtml).toContain('class="builtin-browser-tabs mods-pane-tabs"')
+    expect(multiHtml).toMatch(/aria-selected="true"[^>]*><span class="builtin-browser-tab-title">Beta<\/span><\/button>/)
+    expect(multiHtml).toMatch(/class="mods-pane-slot" hidden=""><section class="mods-tab mod-pane"><header><b>Alpha</)
+    expect(multiHtml).not.toMatch(/class="mods-pane-slot" hidden=""><section class="mods-tab mod-pane"><header><b>Beta</)
   })
 })
 
