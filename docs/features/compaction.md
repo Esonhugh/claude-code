@@ -57,24 +57,27 @@ This fork lets you set that window per model: with a 1M-context model, for examp
   ⎿  Auto-compact window for Opus 5.5 set to 200k tokens
 ```
 
-滑块的档位是 128k、200k、272k、500k、1M 中小于模型上限的那些，最后一档是模型上限本身（例如 262k 或 OpenAI `[1m]` 的 872k）；之前保存过的非档位值（如 150k）会保留自己的一档。命令参数可写 `500k`、`200000` 或简写 `200`（范围 100k 到 1M，并且不超过模型本身的上限）；`/autocompact auto`（或 `reset`）恢复推荐值。设置保存在用户设置的 `modelSettings.<模型>.autoCompactWindow`，换模型后各用各的。
+滑块的档位依次是 `auto`、100k、128k、200k、272k、320k、400k、500k、1M 中小于模型上限的那些，最后一档是模型上限本身（例如 262k 或 OpenAI `[1m]` 的 872k）；如果 `/v1/models` 与内置表都没有给出模型的上下文窗口或最大大小，则 CLI、Web 与 Desktop 统一展示全部八个数值档位（100k 到 1M）；之前保存过的非档位值（如 150k）也会保留自己的一档。命令参数可写 `500k`、`200000` 或简写 `200`（范围 100k 到 1M）；`/autocompact auto`（或 `reset`）恢复推荐值。设置保存在用户设置的 `modelSettings.<模型>.autoCompactWindow`，换模型后各用各的。
 
-`claude web` 与桌面应用的会话页、起始页和项目协调者对话的模型菜单里有一行「上下文窗口」，列出同样的档位（含 `auto`），只对当前会话生效并持久化到 `projects.sqlite`（和思考强度菜单一样以会话级设置下发，`get_settings` 的 `applied.autoCompactWindow` 会报告它；刷新页面、杀进程后 `resumeOnce` 唤醒均保留显式 `auto`）。
+`claude web` 与 Desktop 会话页、起始页和项目协调者对话的模型菜单里有一行「上下文窗口」，列出同样的档位，只对当前会话生效（和思考强度菜单一样以会话级设置下发，`get_settings` 的 `applied.autoCompactWindow` 会报告它）。
 
-**四端口径一致（CLI TUI / 无头 `-p` / Web & 桌面端 / `claude ssh`）：**
-
-- 顶层 `SettingsSchema().autoCompactWindow` 同时接受整数与 `"auto"`，避免内联 `flagSettings` 在重置回 `auto` 时校验失败并连带丢失同对象中的 `effortLevel`、`enabledPlugins`、`permissions` 等字段；连续 `apply_flag_settings` 使用递归 `mergeFlagSettingsInline` 并支持嵌套 `null` 键删除。
-- 无头 `-p` 与 `claude web` 里的 `/autocompact` 可覆盖启动内联 `flagSettings.autoCompactWindow` 并即时刷新 `StatusLine`、权限提示、Mods `sessionUsage` 与 `analyzeContext` 阈值。
-- Web / 桌面端切换模型或运行 `/autocompact` 后自动升级 `ContextPane` 明细载荷并刷新窗口分母；自定义 OpenAI / 兼容网关会从模型目录解析上下文窗口元数据，避免被缓存锁死在默认上限。
-- `claude ssh` 会透传启动参数 `--autocompact` 并在本地提供 `/autocompact` 与 `/effort` 交互委派（经远端 RPC 执行并同步回本地 `StatusLine`，**不写入**本机 `settings.json`）；断线重连后自动重放当前 `autoCompactWindow` 与 `effortLevel`。
-
-触发点 = 窗口 − 20k（摘要输出）− 13k（固定缓冲）。模型上限来自内置表；Claude 官方 API 用户还会读取 `models.list` 的 `max_input_tokens`，但只用于内置表里没有的模型，`[1m]`/`[1M]` 后缀开启 1M 的规则不变。Haiku 5.5 的上限是 1M。
+触发点 = 窗口 − 20k（摘要输出）− 13k（固定缓冲）。`auto` 档在未显式加 `[1m]` 后缀时，会在甜点区档位（200k、272k、320k、400k）中自动取不超过模型物理上限的最大一档（例如 1M 旗舰模型取 400k、350k 网关模型取 320k），并对阶梯涨价或轻量模型单独收口（Haiku 5.5 默认 128k 以避开 100k 涨价线，Gemini 2.5/3.1 Pro 默认 200k 以避开 200k 涨价线，OpenAI 默认 272k、Gemini 2.5/3 Flash 默认 272k）；若系统提示词与工具静态前缀过重导致默认甜点档剩余对话空间不足 80k，会自动沿档位向上抬升。模型物理上限优先读取 `/v1/models`（含 OpenAI / 兼容网关 / Gemini `models.list`），否则回退内置表；显式 `[1m]`/`[1M]` 后缀或 `/autocompact 1m` 可直接使用满窗。
 
 **3. 手动压缩：** `/compact` 后面可以加一句要求，告诉摘要要保留什么：
 
 ![/compact](images/compaction-compact.png)
 
 按 `ctrl+o` 能看到完整摘要和压缩前的历史。
+
+## 四端口径一致与小窗口护栏
+
+以下机制覆盖 CLI TUI、无头 `-p`、Web / 桌面端与 `claude ssh`：
+
+- Web / 桌面端会话级上下文窗口（含显式 `auto`）持久化到 `projects.sqlite`，刷新页面或杀进程后 `resumeOnce` 唤醒均保留原选择。
+- 顶层 `SettingsSchema().autoCompactWindow` 同时接受整数与 `"auto"`，避免内联 `flagSettings` 在重置回 `auto` 时校验失败并连带丢失同对象中的 `effortLevel`、`enabledPlugins`、`permissions` 等字段；连续 `apply_flag_settings` 使用递归 `mergeFlagSettingsInline` 并支持嵌套 `null` 键删除。
+- 无头 `-p` 与 `claude web` 里的 `/autocompact` 可覆盖启动内联 `flagSettings.autoCompactWindow` 并即时刷新 `StatusLine`、权限提示、Mods `sessionUsage` 与 `analyzeContext`；当重度静态 MCP / `CLAUDE.md` 前缀触发 `model-default` 自动抬升档位时，`resolveSessionAutoCompactWindow` 会让 `/context` 与 Web / 桌面端 `ContextPane` 同步展示抬升后的窗口分母与触发阈值。
+- 在 `100k`/`128k` 等小窗口下，压缩后文件与 Skill 恢复预算按 `autoCompactThreshold` 的 `22%` / `12%` 比例封顶，避免压完后下一轮立即二次触发；该比例封顶一致覆盖自动压缩、`codexCompact` 与手动 `/compact`（`collectPostCompactAttachments` 在未显式传阈值且开启自动压缩时回退至当前模型阈值）。
+- `claude ssh` 会透传启动参数 `--autocompact` 并在本地提供 `/autocompact` 与 `/effort` 交互委派（经远端 RPC 执行并同步回本地 `StatusLine`，**不写入**本机 `settings.json`）；断线重连后自动重放当前 `autoCompactWindow` 与 `effortLevel`。
 
 ## 换到小窗口模型时
 

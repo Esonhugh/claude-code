@@ -63,7 +63,7 @@
 |  | [定时任务：Cron、/loop 与 ScheduleWakeup](scheduled-tasks.md) | 让 Claude 按时间自动做事：「每 5 分钟看一下构建」「工作日早上 9 点汇总 PR」；`/loop` 一句话设定，也可在 Web / 桌面端全画布 `#schedule` 工作区可视化增删改、常驻服务端 Cron 守护自动触发与一键执行 |
 |  | [终端程序状态（OSC 7501）](terminal-status.md) | 支持的终端能在标签页上显示 Claude 正在忙、在等你批准、还是已经做完，不用切回来看 |
 | 上下文与记忆 | [记忆：auto memory 与 SQLite FTS5 检索](memory.md) | Claude 把跨会话有用的事（项目约定、你的偏好）记到文件里，下次自动带上；可切换 SQLite 全文检索，提供 `Recall` / `Remember` 工具（`/compact` 后自动召回、后台子代理仅开放只读 `Recall`、`scope`/`scopes` 归一化）、30 天回收站与缺失 `CLAUDE.md` 一键创建 |
-|  | [自动压缩窗口](compaction.md) | 对话太长时把早期内容压成摘要；`/autocompact` 决定多长时压缩（按模型保存，CLI / 无头 / Web / 桌面端 / `claude ssh` 四端一致并支持 `auto`），`/compact` 手动压缩；可换成 Codex 式压缩（`compact.mode: "codex"`），或用 `compact.keepRecentRatio` 原样多保留最近几轮 |
+|  | [自动压缩窗口](compaction.md) | 对话太长时把早期内容压成摘要；`/autocompact` 与 Web / 桌面模型菜单统一 `auto` + `100k`–`1M` 八档（甜点区默认 `400k`，小窗口按比例封顶恢复附件并随重度静态前缀抬升，四端一致），`/compact` 手动压缩；可换成 Codex 式压缩（`compact.mode: "codex"`），或用 `compact.keepRecentRatio` 原样多保留最近几轮 |
 |  | [Prompt context 与 Tool search](prompt-context.md) | 让每次请求更省 token：提示词分层利于缓存，MCP 工具用到时才加载，大量同类工具只发一行汇总 |
 |  | [缓存命中与用户体验基准](cache-benchmark.md) | 本 fork 与官方 Claude Code、Codex、opencode、pi、oh-my-pi 跑同一批真实任务：缓存命中率、token、API 等价花费、启动速度与稳定性（附图表） |
 |  | [Agent 基准测试套件（bench/）](agent-bench.md) | 仓库里的基准工具：多个 CLI × Claude / ChatGPT 账号跑同一批任务，逐请求记录，算命中率、token、API 等价花费并画散点图；公开基准带防污染扰动 |
@@ -155,7 +155,7 @@ An [interactive scatter plot](https://claude.ai/artifact/5c7HFWBN11ZAVcFHConfbm)
 |  | [Scheduled tasks: Cron, /loop and ScheduleWakeup](scheduled-tasks.md) | Claude does things on a schedule: "check the build every 5 minutes", "summarise PRs at 9 a.m. on weekdays"; `/loop` sets it up in one sentence, and Web / Desktop add a full-canvas `#schedule` manager backed by a server-side Cron daemon |
 |  | [Terminal program status (OSC 7501)](terminal-status.md) | Terminals that support it show on the tab whether Claude is busy, waiting for approval or done, without switching back to look |
 | Context and memory | [Memory: auto memory and SQLite FTS5 search](memory.md) | Claude writes down what is useful across sessions and brings it next time; SQLite search adds `Recall` / `Remember` (auto-recalled after `/compact`, read-only `Recall` only for background subagents, `scope`/`scopes` normalization), a 30-day trash, and one-click `CLAUDE.md` creation |
-|  | [Auto-compact window](compaction.md) | Summarises early content when a conversation gets too long; `/autocompact` sets when (per model, aligned across CLI / headless / Web / Desktop / `claude ssh` with `auto` support), `/compact` compacts by hand; Codex-style (`compact.mode: "codex"`) or `compact.keepRecentRatio` |
+|  | [Auto-compact window](compaction.md) | Summarises early content when a conversation gets too long; `/autocompact` and the Web / Desktop model menu unify `auto` + 8 tiers (`100k`–`1M`, sweet-spot `400k` default, proportional small-window restore budgets, and static-prefix step-up across CLI / headless / Web / Desktop / `claude ssh`), `/compact` compacts by hand; Codex-style (`compact.mode: "codex"`) or `compact.keepRecentRatio` |
 |  | [Prompt context and Tool search](prompt-context.md) | Fewer tokens per request: a layered prompt that caches well, MCP tools loaded only when used, one summary line for large tool families |
 |  | [Cache hit and user experience benchmark](cache-benchmark.md) | This fork against the official Claude Code, Codex, opencode, pi and oh-my-pi on the same real tasks: cache hit rate, tokens, API-equivalent cost, startup speed and stability (with charts) |
 |  | [Agent benchmark suite (bench/)](agent-bench.md) | The benchmark tool in the repo: several CLIs × Claude / ChatGPT accounts on the same tasks, every request logged, hit rate, tokens and API-equivalent cost computed and plotted; public benchmarks get anti-contamination perturbation |
@@ -248,7 +248,7 @@ An [interactive scatter plot](https://claude.ai/artifact/5c7HFWBN11ZAVcFHConfbm)
 |  | [定時任務：Cron、/loop 與 ScheduleWakeup](scheduled-tasks.md) | 讓 Claude 按時間自動做事：「每 5 分鐘看一下構建」「工作日早上 9 點彙總 PR」；`/loop` 一句話設定，亦可在 Web / 桌面端全畫布 `#schedule` 工作區視覺化增刪改、常駐伺服端 Cron 守護自動觸發與一鍵執行 |
 |  | [終端程式狀態（OSC 7501）](terminal-status.md) | 支援的終端能在標籤頁上顯示 Claude 正在忙、在等你批准、還是已經做完，不用切回來看 |
 | 上下文與記憶 | [記憶：auto memory 與 SQLite FTS5 檢索](memory.md) | Claude 把跨會話有用的事（專案約定、你的偏好）記到檔案裡，下次自動帶上；可切換 SQLite 全文檢索，提供 `Recall` / `Remember` 工具（`/compact` 後自動召回、背景子代理僅開放唯讀 `Recall`、`scope`/`scopes` 正規化）、30 天回收站與缺失 `CLAUDE.md` 一鍵建立 |
-|  | [自動壓縮視窗](compaction.md) | 對話太長時把早期內容壓成摘要；`/autocompact` 決定多長時壓縮（按模型保存，CLI / 無頭 / Web / 桌面端 / `claude ssh` 四端一致並支援 `auto`），`/compact` 手動壓縮；可換成 Codex 式壓縮（`compact.mode: "codex"`），或用 `compact.keepRecentRatio` 原樣多保留最近幾輪 |
+|  | [自動壓縮視窗](compaction.md) | 對話太長時把早期內容壓成摘要；`/autocompact` 與 Web / 桌面模型選單統一 `auto` + `100k`–`1M` 八檔（甜點區預設 `400k`，小視窗依比例封頂還原附件並隨重度靜態前綴抬升，四端一致），`/compact` 手動壓縮；可換成 Codex 式壓縮（`compact.mode: "codex"`），或用 `compact.keepRecentRatio` 原樣多保留最近幾輪 |
 |  | [Prompt context 與 Tool search](prompt-context.md) | 讓每次請求更省 token：提示詞分層利於快取，MCP 工具用到時才載入，大量同類工具只發一行彙總 |
 |  | [快取命中與使用者體驗基準](cache-benchmark.md) | 本 fork 與官方 Claude Code、Codex、opencode、pi、oh-my-pi 跑同一批真實任務：快取命中率、token、API 等價花費、啟動速度與穩定性（附圖表） |
 |  | [Agent 基準測試套件（bench/）](agent-bench.md) | 倉庫裡的基準工具：多個 CLI × Claude / ChatGPT 帳號跑同一批任務，逐請求記錄，算命中率、token、API 等價花費並畫散點圖；公開基準帶防汙染擾動 |

@@ -73,6 +73,7 @@ claude
 
 - `OPENAI_BASE_URL` 末尾有没有 `/v1` 都行，最终只请求一次 `/v1/models`；
 - 官方 OpenAI API 只显示 `gpt-`、`o`、`codex` 开头的模型；自定义地址会显示网关返回的所有模型（标记为不支持 API 的除外）；
+- 非 ChatGPT OAuth 的 OpenAI API Key / 兼容网关 `/v1/models`（`data[]`）同样解析上下文窗口字段（逐字段正整数校验，优先级 `max_input_tokens` → `context_window` → `context_length`，跳过 `0` 或空值）以及 `max_context_window`（供 `[1m]` 读取）；当 `/v1/models` 与内置表均未给出窗口上限时，CLI、Web 与 Desktop 统一开放 `100k`–`1M` 全部八个数值档位，同时 `auto` 保持 `200k` 保守默认；
 - ChatGPT 登录时从 ChatGPT Codex 的模型接口获取。
 
 OpenRouter 等服务按普通 OpenAI 兼容地址使用即可，没有专门的配置。
