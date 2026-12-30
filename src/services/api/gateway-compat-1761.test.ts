@@ -41,7 +41,10 @@ const ENV_KEYS = [
   'ANTHROPIC_BASE_URL',
   'ANTHROPIC_API_KEY',
   'ANTHROPIC_AUTH_TOKEN',
+  'ANTHROPIC_CUSTOM_HEADERS',
   'ANTHROPIC_MODEL',
+  'GEMINI_API_KEY',
+  'OPENAI_API_KEY',
   'API_TIMEOUT_MS',
   'CLAUDE_CODE_USE_BEDROCK',
   'CLAUDE_CODE_USE_GEMINI',
@@ -771,5 +774,85 @@ describe('Item 4 & Redlines: api_request retry cost_usd / request_status & no cu
     )
     expect(refusalMsg).toBeDefined()
     expect(getMainLoopModel()).toBe(initialOpus)
+  })
+
+  test('preserves custom Authorization, isolates ANTHROPIC_AUTH_TOKEN from OpenAI, and appends /v1/messages to ANTHROPIC_BASE_URL', async () => {
+    const seenUrls: string[] = []
+    const seenAuths: Array<string | null> = []
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      seenUrls.push(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url)
+      seenAuths.push(new Headers(init?.headers).get('authorization'))
+      return new Response(
+        JSON.stringify({
+          id: 'msg_1',
+          type: 'message',
+          role: 'assistant',
+          model: 'neo/deepseek-flash',
+          content: [{ type: 'text', text: 'ok' }],
+          stop_reason: 'end_turn',
+          stop_sequence: null,
+          usage: { input_tokens: 1, output_tokens: 1 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }) as typeof globalThis.fetch
+
+    // 1) Anthropic mode appends /v1/messages to ANTHROPIC_BASE_URL and respects custom Authorization
+    process.env.ANTHROPIC_BASE_URL = 'https://lsm.d-o.top'
+    process.env.ANTHROPIC_AUTH_TOKEN = 'env-auth-token'
+    process.env.ANTHROPIC_CUSTOM_HEADERS = 'Authorization: Bearer custom-tok'
+    const anthropicClient = await getAnthropicClient({
+      maxRetries: 0,
+      model: 'neo/deepseek-flash',
+      source: 'test_norm',
+    })
+    await anthropicClient.beta.messages.create({
+      model: 'neo/deepseek-flash',
+      max_tokens: 16,
+      stream: false,
+      messages: [{ role: 'user', content: 'hi' }],
+    })
+    expect(seenUrls[0]).toBe('https://lsm.d-o.top/v1/messages?beta=true')
+    expect(seenAuths[0]).toBe('Bearer custom-tok')
+
+    // 2) OpenAI mode does not inherit ANTHROPIC_AUTH_TOKEN in defaultHeaders
+    delete process.env.ANTHROPIC_CUSTOM_HEADERS
+    process.env.CLAUDE_CODE_USE_OPENAI = '1'
+    process.env.OPENAI_API_KEY = 'openai-only-key'
+    const authMod = await import('../../utils/auth.js')
+    authMod.getOpenAIAuthInfo.cache.clear?.()
+    authMod.getOpenAIApiKey.cache.clear?.()
+    try {
+      const openaiClient = (await getAnthropicClient({
+        maxRetries: 0,
+        model: 'gpt-5',
+        source: 'test_openai_isolation',
+      })) as unknown as { _options?: { defaultHeaders?: Record<string, string> } }
+      seenAuths.length = 0
+      globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        seenAuths.push(new Headers(init?.headers).get('authorization'))
+        return new Response(
+          JSON.stringify({
+            id: 'resp_1',
+            object: 'response',
+            status: 'completed',
+            model: 'gpt-5',
+            output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] }],
+            usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }) as typeof globalThis.fetch
+      await (openaiClient as any).beta.messages.create({
+        model: 'gpt-5',
+        max_tokens: 16,
+        stream: false,
+        messages: [{ role: 'user', content: 'hi' }],
+      })
+      expect(seenAuths[0]).toBe('Bearer openai-only-key')
+    } finally {
+      authMod.getOpenAIAuthInfo.cache.clear?.()
+      authMod.getOpenAIApiKey.cache.clear?.()
+    }
   })
 })

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
 import { spawn, type ChildProcess } from 'child_process'
 import { EventEmitter } from 'events'
 import { PassThrough } from 'stream'
-import { existsSync, linkSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'fs'
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'fs'
 import { homedir, hostname, networkInterfaces, tmpdir } from 'os'
 import { delimiter, join } from 'path'
 import sharp from 'sharp'
@@ -11,6 +11,7 @@ import { createServerLogger } from '../server/serverLog.js'
 import { SessionManager } from '../server/sessionManager.js'
 import { getGlobalConfig, saveGlobalConfig } from '../utils/config.js'
 import { sanitizePath } from '../utils/sessionStoragePortable.js'
+import type { AccountBackend } from './account.js'
 import { COOKIE_NAME, signCookie } from './auth.js'
 import { addressKind } from './network.js'
 import { projectTreeSupported, webWorkspaceOptions } from './projectTree.js'
@@ -427,6 +428,7 @@ describe('claude web server', () => {
       workspace_tree: projectTreeSupported(),
       version: '9.9.9-test',
       theme: 'light',
+      prefers_reduced_motion: false,
     })
     const models = (await (await fetch(`${r.base}/api/models`, { headers: { cookie } })).json()) as {
       models: { value: string }[]
@@ -1021,7 +1023,7 @@ describe('claude web server', () => {
     expect((await fetch(`${r.base}/api/projects/${id}/coordinator`, { method: 'POST', headers })).status).toBe(404)
   })
 
-  it('restarts the coordinator with new instructions or task model once its turn ends', async () => {
+  it('hot-reloads the coordinator in-process with new instructions or task model without restarting', async () => {
     const r = start()
     const cookie = await signIn(r)
     const headers = { cookie, origin: r.origin }
@@ -1036,6 +1038,20 @@ describe('claude web server', () => {
     const opened = await fetch(`${r.base}/api/projects/${id}/coordinator`, { method: 'POST', headers })
     const { session_id: sessionId } = (await opened.json()) as { session_id: string }
 
+    const written: Record<string, unknown>[] = []
+    const origWrite = r.manager.write.bind(r.manager)
+    spyOn(r.manager, 'write').mockImplementation((sid, data) => {
+      for (const line of data.split('\n').filter(Boolean)) {
+        try {
+          const parsed = JSON.parse(line) as Record<string, unknown>
+          if (sid === sessionId && parsed.type === 'control_request') written.push(parsed)
+        } catch {
+          // ignore non-JSON
+        }
+      }
+      origWrite(sid, data)
+    })
+
     const ws = new WebSocket(`${r.base.replace('http', 'ws')}/api/sessions/${sessionId}/ws`, {
       headers,
     } as unknown as string[])
@@ -1049,36 +1065,42 @@ describe('claude web server', () => {
       expect(check()).toBe(true)
     }
     const resultSeen = (text: string) => () => lines.some(l => l.result === `${text} in ${r.workspace}`)
+    const sessionCfgRequests = () =>
+      written.filter(m => (m.request as { subtype?: string })?.subtype === 'apply_session_config')
 
-    // No turn yet, so no transcript to resume: it starts again under the same id.
     expect((await patch({ instructions: 'FIRST' })).status).toBe(200)
-    await waitFor(() => r.spawned.length === 2)
-    expect(r.spawned[1]).toMatchObject({ sessionId, appendSystemPrompt: 'FIRST' })
-    expect(r.spawned[1]!.resume).toBeUndefined()
-    r.spawned.shift()
+    await waitFor(() => sessionCfgRequests().length === 1)
+    expect(r.spawned).toHaveLength(1)
+    expect(sessionCfgRequests()[0]!.request).toMatchObject({
+      subtype: 'apply_session_config',
+      coordinator: { append_system_prompt: 'FIRST', subagent_model: null, subagent_effort: null },
+    })
 
-    // A turn is running: the restart waits for it.
+    // Mid-turn instructions update hot-reloads in-process without waiting to respawn.
     say('hold')
     await waitFor(() => lines.some(l => l.state === 'running'))
     expect((await patch({ instructions: 'NEW' })).status).toBe(200)
-    await Bun.sleep(50)
+    await waitFor(() => sessionCfgRequests().length === 2)
     expect(r.spawned).toHaveLength(1)
+    expect(sessionCfgRequests()[1]!.request).toMatchObject({
+      subtype: 'apply_session_config',
+      coordinator: { append_system_prompt: 'NEW' },
+    })
     say('finish')
-    await waitFor(() => r.spawned.length === 2)
-    expect(r.spawned[1]).toMatchObject({ sessionId, resume: true, appendSystemPrompt: 'NEW' })
+    await waitFor(resultSeen('finish'))
 
-    // The same socket talks to the new process.
-    say('again')
-    await waitFor(resultSeen('again'))
-
-    // Renaming leaves it alone; a new task model while idle restarts at once.
+    // Renaming leaves the running coordinator untouched; changing worker_model hot-reloads in-process.
     await patch({ name: 'Q' })
     await Bun.sleep(50)
-    expect(r.spawned).toHaveLength(2)
+    expect(sessionCfgRequests()).toHaveLength(2)
+    expect(r.spawned).toHaveLength(1)
     await patch({ worker_model: 'opus' })
-    await waitFor(() => r.spawned.length === 3)
-    expect(r.spawned[2]!.env).toMatchObject({ CLAUDE_CODE_SUBAGENT_MODEL: 'opus' })
-    expect(r.spawned[2]!.appendSystemPrompt).toBe('NEW')
+    await waitFor(() => sessionCfgRequests().length === 3)
+    expect(r.spawned).toHaveLength(1)
+    expect(sessionCfgRequests()[2]!.request).toMatchObject({
+      subtype: 'apply_session_config',
+      coordinator: { append_system_prompt: 'NEW', subagent_model: 'opus', subagent_effort: null },
+    })
     say('last')
     await waitFor(resultSeen('last'))
     expect(ws.readyState).toBe(WebSocket.OPEN)
@@ -1227,11 +1249,25 @@ describe('claude web server', () => {
       const [p] = (await (await fetch(`${r.base}/api/projects`, { headers })).json()) as Record<string, unknown>[]
       return p!.coordinator_model === 'Opus 5.5' && p!.coordinator_effort === 'high' && p!.coordinator_context_window === 300000
     })
-    // A permission request still open when it restarts goes with the old process: the page is told to take it down.
+    // PATCH hot-reloads in-process without dropping the open permission prompt.
     send({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'ask' }] } })
     await waitFor(() => lines.some(l => l.type === 'control_request' && l.request_id === 'ask-1'))
     await waitFor(async () => ((await (await api('/tasks')).json()) as { state: string }[])[0]?.state === 'blocked')
     await api('', { method: 'PATCH', body: JSON.stringify({ instructions: 'NEW' }) })
+    await Bun.sleep(50)
+    expect(r.spawned.length).toBe(1)
+    expect(((await (await api('/tasks')).json()) as { state: string }[])[0]?.state).toBe('blocked')
+    // A permission request still open when it restarts goes with the old process: the page is told to take it down.
+    r.manager.restart(sessionId, {
+      model: 'Opus 5.5',
+      effort: 'high',
+      autoCompactWindow: 300000,
+      coordinator: {
+        systemPrompt: r.spawned[0]!.systemPrompt!,
+        appendSystemPrompt: 'NEW',
+        env: r.spawned[0]!.env!,
+      },
+    })
     await waitFor(() => r.spawned.length === 2)
     expect(r.spawned[1]).toMatchObject({ resume: true, model: 'Opus 5.5', effort: 'high', autoCompactWindow: 300000, appendSystemPrompt: 'NEW' })
     await waitFor(() => lines.some(l => l.type === 'control_cancel_request' && l.request_id === 'ask-1'))
@@ -1249,7 +1285,7 @@ describe('claude web server', () => {
     await fetch(`${r.base}/api/sessions/${sessionId}`, { method: 'DELETE', headers })
     // Reopened, it starts on the model and effort it had.
     const reopened = await fetch(`${r.base}/api/projects/${id}/coordinator`, { method: 'POST', headers })
-    expect(r.spawned.at(-1)).toMatchObject({ model: 'opus', autoCompactWindow: 300000 })
+    expect(r.spawned.at(-1)).toMatchObject({ model: 'opus', autoCompactWindow: 300000, appendSystemPrompt: 'NEW' })
     expect(r.spawned.at(-1)!.effort).toBeUndefined()
 
     // A worker killed because the server stops can be continued after the restart.
@@ -1903,20 +1939,41 @@ describe('session config and profiles (#796)', () => {
     })
   })
 
-  it('restarts a running session with a changed config, keeping the model it runs', async () => {
+  it('hot-reloads a running session in-process with a changed config without restarting', async () => {
     const { r, call, waitFor } = await setup()
     const { session_id: id } = (await call('POST', '/api/sessions', { model: 'opus' })).json
+    const written: Record<string, unknown>[] = []
+    const origWrite = r.manager.write.bind(r.manager)
+    spyOn(r.manager, 'write').mockImplementation((sid, data) => {
+      for (const line of data.split('\n').filter(Boolean)) {
+        try {
+          const parsed = JSON.parse(line) as Record<string, unknown>
+          if (sid === id && parsed.type === 'control_request') written.push(parsed)
+        } catch {
+          // ignore
+        }
+      }
+      origWrite(sid, data)
+    })
     const put = await call('PUT', `/api/sessions/${id}/config`, { profile_id: null, overrides: { channels: ['plugin:fakechat@lab'], hooks: false } })
-    expect(put.json).toMatchObject({ restart: 'restarted', effective: { channels: ['plugin:fakechat@lab'], hooks: false } })
-    await waitFor(() => r.spawned.length === 2)
-    expect(r.spawned[1]).toMatchObject({ sessionId: id, model: 'opus', channels: ['plugin:fakechat@lab'], settings: '{"disableAllHooks":true}' })
+    expect(put.json).toMatchObject({ applied: 'hot_reloaded', restart: null, effective: { channels: ['plugin:fakechat@lab'], hooks: false } })
+    await waitFor(() =>
+      written.some(m => (m.request as { subtype?: string })?.subtype === 'apply_session_config'),
+    )
+    expect(r.spawned.length).toBe(1)
+    const req = written.find(m => (m.request as { subtype?: string })?.subtype === 'apply_session_config')!.request
+    expect(req).toMatchObject({
+      subtype: 'apply_session_config',
+      channels: ['plugin:fakechat@lab'],
+      settings_json: '{"disableAllHooks":true}',
+    })
     expect(r.manager.channelHolds().map(h => h.channel)).toEqual(['plugin:fakechat@lab'])
 
     expect((await call('PUT', `/api/sessions/${id}/config`, { profile_id: 'missing', overrides: {} })).status).toBe(400)
     expect((await call('PUT', `/api/sessions/${id}/config`, { overrides: {} })).status).toBe(400)
   })
 
-  it('starts the coordinator with its project\'s profile and restarts it when the profile changes', async () => {
+  it('starts the coordinator with its project\'s profile and hot-reloads it when the profile changes', async () => {
     const { r, call, waitFor } = await setup()
     const profile = (await call('POST', '/api/session-profiles', { name: 'P', config: { hooks: false } })).json
     expect((await call('POST', '/api/projects', { name: 'X', cwd: r.workspace, coordinator_profile_id: 'missing' })).status).toBe(400)
@@ -1928,14 +1985,41 @@ describe('session config and profiles (#796)', () => {
     // Its config is the project's, not its own.
     expect((await call('PUT', `/api/sessions/${coordinator}/config`, { profile_id: null, overrides: {} })).status).toBe(400)
 
-    await call('PATCH', `/api/projects/${project.id}`, { coordinator_profile_id: null })
-    await waitFor(() => r.spawned.length === 2)
-    expect(r.spawned[1]!.settings).toBeUndefined()
-    expect(r.spawned[1]!.appendSystemPrompt).toBe(r.spawned[0]!.appendSystemPrompt)
+    const written: Record<string, unknown>[] = []
+    const origWrite = r.manager.write.bind(r.manager)
+    spyOn(r.manager, 'write').mockImplementation((sid, data) => {
+      for (const line of data.split('\n').filter(Boolean)) {
+        try {
+          const parsed = JSON.parse(line) as Record<string, unknown>
+          if (sid === coordinator && parsed.type === 'control_request') written.push(parsed)
+        } catch {
+          // ignore
+        }
+      }
+      origWrite(sid, data)
+    })
+    const cfgRequests = () =>
+      written.filter(m => (m.request as { subtype?: string })?.subtype === 'apply_session_config')
 
-    // A deleted profile leaves the project without one.
+    await call('PATCH', `/api/projects/${project.id}`, { coordinator_profile_id: null })
+    await waitFor(() => cfgRequests().length === 1)
+    expect(r.spawned.length).toBe(1)
+    expect(cfgRequests()[0]!.request).toMatchObject({
+      subtype: 'apply_session_config',
+      settings_json: null,
+      channels: ['plugin:telegram@claude-plugins-official'],
+    })
+
+    // Editing or deleting a profile hot-reloads the coordinator referencing it without restarting.
     await call('PATCH', `/api/projects/${project.id}`, { coordinator_profile_id: profile.id })
+    await waitFor(() => cfgRequests().length === 2)
     await call('DELETE', `/api/session-profiles/${profile.id}`)
+    await waitFor(() => cfgRequests().length === 3)
+    expect(r.spawned.length).toBe(1)
+    expect(cfgRequests()[2]!.request).toMatchObject({
+      subtype: 'apply_session_config',
+      settings_json: null,
+    })
     expect((await call('GET', '/api/projects')).json[0].coordinator_profile_id).toBeNull()
   })
 })
@@ -3233,5 +3317,806 @@ describe('claude web SSH host sessions (#1780)', () => {
 
     const after = (await (await fetch(`${r.base}/api/schedules`, { headers: { cookie } })).json()) as { schedules: unknown[] }
     expect(after.schedules).toEqual([])
+  })
+
+  it('persists non-workspace schedule targets across GET /api/schedules and fires overdue recurring tasks in background', async () => {
+    const otherDir = realpathSync(mkdtempSync(join(tmpdir(), 'web-sched-other-')))
+    const projectDir = realpathSync(mkdtempSync(join(tmpdir(), 'web-sched-proj-')))
+    const receivedPrompts: { cwd: string; text: string }[] = []
+    try {
+      const r = start(
+        { folderTrust: { isTrusted: () => true, save: () => {} } },
+        options => {
+          const child = spawn(
+            process.execPath,
+            [
+              '-e',
+              `
+              const out = m => process.stdout.write(JSON.stringify(m) + '\\n')
+              process.stdin.setEncoding('utf8')
+              let buf = ''
+              process.stdin.on('data', c => {
+                buf += c
+                let i
+                while ((i = buf.indexOf('\\n')) !== -1) {
+                  const msg = JSON.parse(buf.slice(0, i))
+                  buf = buf.slice(i + 1)
+                  if (msg.type === 'user') {
+                    const text = typeof msg.message?.content === 'string' ? msg.message.content : (msg.message?.content?.[0]?.text ?? '')
+                    process.stderr.write('PROMPT:' + process.cwd() + '|' + text + '\\n')
+                    out({ type: 'system', subtype: 'session_state_changed', state: 'running' })
+                    out({ type: 'result', subtype: 'success', is_error: false, result: 'ok:' + text })
+                    out({ type: 'system', subtype: 'session_state_changed', state: 'idle' })
+                  }
+                }
+              })
+              `,
+            ],
+            { cwd: options.cwd, env: { ...process.env, ...options.env }, stdio: ['pipe', 'pipe', 'pipe'] },
+          )
+          child.stderr?.on('data', chunk => {
+            for (const line of chunk.toString().split('\n')) {
+              if (line.startsWith('PROMPT:')) {
+                const rest = line.slice('PROMPT:'.length)
+                const sep = rest.indexOf('|')
+                if (sep !== -1) receivedPrompts.push({ cwd: rest.slice(0, sep), text: rest.slice(sep + 1) })
+              }
+            }
+          })
+          return child
+        },
+      )
+      const cookie = await signIn(r)
+      // 1) Create schedule in trusted non-workspace folder -> GET /api/schedules must persist it
+      const postRes = await fetch(`${r.base}/api/schedules`, {
+        method: 'POST',
+        headers: { cookie, origin: r.origin, 'content-type': 'application/json' },
+        body: JSON.stringify({ cwd: otherDir, cron: '*/5 * * * *', prompt: 'persist check', recurring: true, trust: true }),
+      })
+      expect(postRes.status).toBe(201)
+      const created = (await postRes.json()) as { id: string }
+      const listRes = await fetch(`${r.base}/api/schedules`, { headers: { cookie } })
+      const listed = (await listRes.json()) as { schedules: { id: string; cwd: string }[]; targets: { cwd: string }[] }
+      expect(listed.targets.some(t => t.cwd === otherDir)).toBe(true)
+      expect(listed.schedules.some(s => s.id === created.id && s.cwd === otherDir)).toBe(true)
+
+      // 2) Create a Project and place overdue recurring tasks in both otherDir and projectDir
+      const projRes = await fetch(`${r.base}/api/projects`, {
+        method: 'POST',
+        headers: { cookie, origin: r.origin, 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'CronProj', cwd: projectDir, trust: true }),
+      })
+      expect(projRes.status).toBe(201)
+      const proj = (await projRes.json()) as { id: string }
+
+      mkdirSync(join(otherDir, '.claude'), { recursive: true })
+      writeFileSync(
+        join(otherDir, '.claude', 'scheduled_tasks.json'),
+        JSON.stringify({
+          tasks: [{ id: 'due00001', cron: '* * * * *', prompt: 'standalone due', createdAt: Date.now() - 180_000, recurring: true }],
+        }),
+      )
+      mkdirSync(join(projectDir, '.claude'), { recursive: true })
+      writeFileSync(
+        join(projectDir, '.claude', 'scheduled_tasks.json'),
+        JSON.stringify({
+          tasks: [{ id: 'due00002', cron: '* * * * *', prompt: 'project due', createdAt: Date.now() - 180_000, recurring: true }],
+        }),
+      )
+      // Trigger sync via DELETE of persist check (or POST)
+      await fetch(`${r.base}/api/schedules`, {
+        method: 'POST',
+        headers: { cookie, origin: r.origin, 'content-type': 'application/json' },
+        body: JSON.stringify({ cwd: projectDir, cron: '0 9 * * *', prompt: 'trigger sync', recurring: true }),
+      })
+
+      const deadline = Date.now() + 8_000
+      while (Date.now() < deadline && receivedPrompts.length < 2) {
+        await new Promise(resolve => setTimeout(resolve, 100))
+      }
+      expect(receivedPrompts.some(p => p.cwd === otherDir && p.text === 'standalone due')).toBe(true)
+      expect(receivedPrompts.some(p => p.cwd === projectDir && p.text === 'project due')).toBe(true)
+
+      const projectsList = (await (await fetch(`${r.base}/api/projects`, { headers: { cookie } })).json()) as {
+        id: string
+        coordinator_session_id: string | null
+      }[]
+      const projGet = projectsList.find(p => p.id === proj.id)
+      expect(projGet?.coordinator_session_id).toBeTruthy()
+      const { openProjectsDb, readSessionMeta } = await import('./projectsDb.js')
+      const metaDb = openProjectsDb(join(r.configDir, 'web', 'projects.sqlite'))
+      try {
+        expect(readSessionMeta(metaDb).get(projGet!.coordinator_session_id!)?.unread).toBe(true)
+      } finally {
+        metaDb.close()
+      }
+    } finally {
+      rmSync(otherDir, { recursive: true, force: true })
+      rmSync(projectDir, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects moving an SSH session into a local project via PATCH /api/sessions/:id/meta', async () => {
+    const projDir = realpathSync(mkdtempSync(join(tmpdir(), 'web-ssh-proj-')))
+    try {
+      const r = start({ folderTrust: { isTrusted: () => true, save: () => {} } })
+      const cookie = await signIn(r)
+      const projRes = await fetch(`${r.base}/api/projects`, {
+        method: 'POST',
+        headers: { cookie, origin: r.origin, 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'LocalOnly', cwd: projDir, trust: true }),
+      })
+      expect(projRes.status).toBe(201)
+      const proj = (await projRes.json()) as { id: string }
+
+      const { openProjectsDb, writeSessionSSH } = await import('./projectsDb.js')
+      const db = openProjectsDb(join(r.configDir, 'web', 'projects.sqlite'))
+      const sshId = '22222222-2222-4222-8222-222222222222'
+      try {
+        writeSessionSSH(db, sshId, 'dev@remote', '/srv/app')
+      } finally {
+        db.close()
+      }
+
+      const patchRes = await fetch(`${r.base}/api/sessions/${sshId}/meta`, {
+        method: 'PATCH',
+        headers: { cookie, origin: r.origin, 'content-type': 'application/json' },
+        body: JSON.stringify({ project_id: proj.id }),
+      })
+      expect(patchRes.status).toBe(400)
+      expect(await patchRes.text()).toContain('SSH')
+    } finally {
+      rmSync(projDir, { recursive: true, force: true })
+    }
+  })
+
+  it('forwards host ANTHROPIC_MODEL to new SSH sessions when model is omitted', async () => {
+    const prevModel = process.env.ANTHROPIC_MODEL
+    const prevAuthToken = process.env.ANTHROPIC_AUTH_TOKEN
+    let capturedModel: string | undefined
+    const r = start({}, opts => {
+      capturedModel = opts.model
+      return spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+        stdio: ['pipe', 'pipe', 'pipe'],
+      })
+    })
+    const cookie = await signIn(r)
+    process.env.ANTHROPIC_MODEL = 'neo/deepseek-flash'
+    process.env.ANTHROPIC_AUTH_TOKEN = 'test-gw-token'
+    try {
+      const res = await fetch(`${r.base}/api/sessions`, {
+        method: 'POST',
+        headers: { cookie, origin: r.origin, 'content-type': 'application/json' },
+        body: JSON.stringify({ ssh_host: 'dev@example-host' }),
+      })
+      expect(res.status).toBe(200)
+      expect(capturedModel).toBe('neo/deepseek-flash')
+    } finally {
+      if (prevModel === undefined) delete process.env.ANTHROPIC_MODEL
+      else process.env.ANTHROPIC_MODEL = prevModel
+      if (prevAuthToken === undefined) delete process.env.ANTHROPIC_AUTH_TOKEN
+      else process.env.ANTHROPIC_AUTH_TOKEN = prevAuthToken
+    }
+  })
+
+  it('forwards context_window on POST /api/sessions and syncs /autocompact slash commands to SQLite', async () => {
+    const childScript = `
+      const rl = require('readline').createInterface({ input: process.stdin });
+      let currentWindow = 150000;
+      rl.on('line', line => {
+        const msg = JSON.parse(line);
+        if (msg.type === 'control_request' && msg.request?.subtype === 'apply_flag_settings') {
+          const w = msg.request.settings?.autoCompactWindow;
+          currentWindow = w === 'auto' ? null : w;
+          process.stdout.write(JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: {} } }) + '\\n');
+        } else if (msg.type === 'control_request' && msg.request?.subtype === 'get_settings') {
+          process.stdout.write(JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: { applied: { model: 'claude-sonnet-4-6', effort: null, autoCompactWindow: currentWindow } } } }) + '\\n');
+        } else if (msg.type === 'user') {
+          const text = msg.message?.content?.[0]?.text ?? '';
+          if (text.includes('/autocompact 128k')) currentWindow = 128000;
+          else if (text.includes('/autocompact auto')) currentWindow = null;
+        }
+      });
+    `
+    let capturedWindow: number | 'auto' | undefined
+    const r = start({}, opts => {
+      capturedWindow = opts.autoCompactWindow
+      return spawn(process.execPath, ['-e', childScript], { stdio: ['pipe', 'pipe', 'pipe'] })
+    })
+    const cookie = await signIn(r)
+    const headers = { cookie, origin: r.origin, 'content-type': 'application/json' }
+    const res = await fetch(`${r.base}/api/sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ context_window: 150_000 }),
+    })
+    expect(res.status).toBe(200)
+    const { session_id: sessionId } = (await res.json()) as { session_id: string }
+    expect(capturedWindow).toBe(150_000)
+
+    const { openProjectsDb, readSessionSettings } = await import('./projectsDb.js')
+    const checkStored = () => {
+      const db = openProjectsDb(join(r.configDir, 'web', 'projects.sqlite'))
+      try {
+        return readSessionSettings(db, sessionId)?.context_window
+      } finally {
+        db.close()
+      }
+    }
+    expect(checkStored()).toBe(150_000)
+
+    const ws = new WebSocket(`${r.base.replace('http', 'ws')}/api/sessions/${sessionId}/ws`, {
+      headers,
+    } as unknown as string[])
+    await new Promise(resolve => (ws.onopen = resolve))
+    ws.send(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: '/autocompact 128k' }] } }) + '\n')
+    ws.send(JSON.stringify({ type: 'control_request', request_id: 'sync-1', request: { subtype: 'get_settings' } }) + '\n')
+    await new Promise(resolve => setTimeout(resolve, 150))
+    expect(checkStored()).toBe(128_000)
+
+    ws.send(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: '/autocompact auto' }] } }) + '\n')
+    ws.send(JSON.stringify({ type: 'control_request', request_id: 'sync-2', request: { subtype: 'get_settings' } }) + '\n')
+    await new Promise(resolve => setTimeout(resolve, 150))
+    expect(checkStored()).toBeNull()
+    ws.close()
+
+    const autoRes = await fetch(`${r.base}/api/sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ context_window: null }),
+    })
+    expect(autoRes.status).toBe(200)
+    expect(capturedWindow).toBe('auto')
+  })
+
+  it('syncs coordinator /autocompact slash command into projects.coordinator_context_window', async () => {
+    const childScript = `
+      const rl = require('readline').createInterface({ input: process.stdin });
+      let currentWindow = null;
+      rl.on('line', line => {
+        const msg = JSON.parse(line);
+        if (msg.type === 'control_request' && msg.request?.subtype === 'get_settings') {
+          process.stdout.write(JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: { applied: { model: 'claude-sonnet-4-6', effort: null, autoCompactWindow: currentWindow } } } }) + '\\n');
+        } else if (msg.type === 'user') {
+          const text = msg.message?.content?.[0]?.text ?? '';
+          if (text.includes('/autocompact 160k')) currentWindow = 160000;
+        }
+      });
+    `
+    const projDir = realpathSync(mkdtempSync(join(tmpdir(), 'web-coord-ac-')))
+    try {
+      const r = start(
+        { folderTrust: { isTrusted: () => true, save: () => {} } },
+        () => spawn(process.execPath, ['-e', childScript], { stdio: ['pipe', 'pipe', 'pipe'] }),
+      )
+      const cookie = await signIn(r)
+      const headers = { cookie, origin: r.origin, 'content-type': 'application/json' }
+      const projRes = await fetch(`${r.base}/api/projects`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ name: 'CoordAC', cwd: projDir, trust: true }),
+      })
+      const proj = (await projRes.json()) as { id: string }
+      const coordRes = await fetch(`${r.base}/api/projects/${proj.id}/coordinator`, {
+        method: 'POST',
+        headers,
+      })
+      const { session_id: sessionId } = (await coordRes.json()) as { session_id: string }
+      const ws = new WebSocket(`${r.base.replace('http', 'ws')}/api/sessions/${sessionId}/ws`, {
+        headers,
+      } as unknown as string[])
+      await new Promise(resolve => (ws.onopen = resolve))
+      ws.send(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: '/autocompact 160k' }] } }) + '\n')
+      ws.send(JSON.stringify({ type: 'control_request', request_id: 'sync-coord-1', request: { subtype: 'get_settings' } }) + '\n')
+      await new Promise(resolve => setTimeout(resolve, 150))
+      const [p] = (await (await fetch(`${r.base}/api/projects`, { headers })).json()) as Record<string, unknown>[]
+      expect(p!.coordinator_context_window).toBe(160_000)
+      ws.close()
+    } finally {
+      rmSync(projDir, { recursive: true, force: true })
+    }
+  })
+
+  it('persists child system/status permissionMode into session_settings and coordinator project', async () => {
+    const childScript = `
+      const rl = require('readline').createInterface({ input: process.stdin });
+      rl.on('line', line => {
+        const msg = JSON.parse(line);
+        if (msg.type === 'user') {
+          process.stdout.write(JSON.stringify({ type: 'system', subtype: 'status', status: null, permissionMode: 'acceptEdits', session_id: '' }) + '\\n');
+        }
+      });
+    `
+    const projDir = realpathSync(mkdtempSync(join(tmpdir(), 'web-status-mode-')))
+    try {
+      const r = start(
+        { folderTrust: { isTrusted: () => true, save: () => {} } },
+        () => spawn(process.execPath, ['-e', childScript], { stdio: ['pipe', 'pipe', 'pipe'] }),
+      )
+      const cookie = await signIn(r)
+      const headers = { cookie, origin: r.origin, 'content-type': 'application/json' }
+      const projRes = await fetch(`${r.base}/api/projects`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ name: 'StatusMode', cwd: projDir, trust: true }),
+      })
+      const proj = (await projRes.json()) as { id: string }
+      const coordRes = await fetch(`${r.base}/api/projects/${proj.id}/coordinator`, {
+        method: 'POST',
+        headers,
+      })
+      const { session_id: sessionId } = (await coordRes.json()) as { session_id: string }
+      const ws = new WebSocket(`${r.base.replace('http', 'ws')}/api/sessions/${sessionId}/ws`, {
+        headers,
+      } as unknown as string[])
+      await new Promise(resolve => (ws.onopen = resolve))
+      ws.send(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'exit plan' }] } }) + '\n')
+      await new Promise(resolve => setTimeout(resolve, 150))
+      const [p] = (await (await fetch(`${r.base}/api/projects`, { headers })).json()) as Record<string, unknown>[]
+      expect(p!.permission_mode).toBe('acceptEdits')
+      const { openProjectsDb, readSessionSettings } = await import('./projectsDb.js')
+      const db = openProjectsDb(join(r.configDir, 'web', 'projects.sqlite'))
+      try {
+        expect(readSessionSettings(db, sessionId)?.permission_mode).toBe('acceptEdits')
+      } finally {
+        db.close()
+      }
+      ws.close()
+    } finally {
+      rmSync(projDir, { recursive: true, force: true })
+    }
+  })
+
+  it('wires onSSHReady and copies project_id when forking a stopped SSH session in background mode', async () => {
+    const { openProjectsDb, patchSessionMeta, readSessionMeta, writeSessionSSH } = await import('./projectsDb.js')
+    const parentId = '11111111-1111-4111-8111-111111111111'
+    const forkedId = '22222222-2222-4222-8222-222222222222'
+    const seenOnReady: string[] = []
+    const childScript = `
+      const rl = require('readline').createInterface({ input: process.stdin });
+      rl.on('line', line => {
+        const msg = JSON.parse(line);
+        if (msg.type === 'control_request' && msg.request?.subtype === 'ssh_fork_session') {
+          process.stdout.write(JSON.stringify({
+            type: 'control_response',
+            response: {
+              subtype: 'success',
+              request_id: msg.request_id,
+              response: { forked: true, session_id: '${forkedId}', title: 'Forked SSH', cwd: '/srv/app', messages: [{ type: 'user', uuid: 'u1', message: { role: 'user', content: 'hi' } }] }
+            }
+          }) + '\\n');
+        } else if (msg.type === 'control_request' && msg.request?.subtype === 'ssh_list_tree') {
+          process.stdout.write(JSON.stringify({
+            type: 'control_response',
+            response: {
+              subtype: 'success',
+              request_id: msg.request_id,
+              response: { entries: [{ name: 'README.md', type: 'file' }], truncated: false }
+            }
+          }) + '\\n');
+        }
+      });
+    `
+    const r = start(
+      { folderTrust: { isTrusted: () => true, save: () => {} } },
+      opts => {
+        const targetId = opts.sessionId
+        if (opts.sshHost && opts.onSSHReady) {
+          seenOnReady.push(targetId)
+          setTimeout(() => {
+            opts.onSSHReady?.({
+              remoteCwd: '/srv/app',
+              sshRemoteToken: `tok-${targetId}`,
+              target: 'orb',
+            })
+          }, 15)
+        }
+        return spawn(process.execPath, ['-e', childScript], { stdio: ['pipe', 'pipe', 'pipe'] })
+      },
+    )
+    const cookie = await signIn(r)
+    const headers = { cookie, origin: r.origin, 'content-type': 'application/json' }
+    const projRes = await fetch(`${r.base}/api/projects`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ name: 'SSHForkProj', cwd: r.workspace, trust: true }),
+    })
+    const proj = (await projRes.json()) as { id: string }
+    const db = openProjectsDb(join(r.configDir, 'web', 'projects.sqlite'))
+    try {
+      writeSessionSSH(db, parentId, 'orb', '/srv/app')
+      patchSessionMeta(db, parentId, { title: 'Parent SSH', project_id: proj.id })
+    } finally {
+      db.close()
+    }
+    const forkRes = await fetch(`${r.base}/api/history/${parentId}/fork`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ background: true, prompt: 'continue' }),
+    })
+    expect(forkRes.status).toBe(200)
+    expect(await forkRes.json()).toMatchObject({ session_id: forkedId, running: true })
+    expect(seenOnReady).toEqual([parentId, forkedId])
+    await new Promise(resolve => setTimeout(resolve, 60))
+    const filesRes = await fetch(`${r.base}/api/files/${forkedId}/list?q=`, { headers: { cookie } })
+    expect(filesRes.status).toBe(200)
+    const db2 = openProjectsDb(join(r.configDir, 'web', 'projects.sqlite'))
+    try {
+      expect(readSessionMeta(db2).get(forkedId)?.projectId).toBe(proj.id)
+    } finally {
+      db2.close()
+    }
+  })
+})
+
+describe('manual restart on auth, session config, and project changes', () => {
+  it('does not auto-restart running local sessions on auth changes; restarts only when explicitly requested with cross-provider stripping', async () => {
+    const keys = new Map<string, string>()
+    const providerFlag = (provider: string) => {
+      if (provider === 'openai') {
+        process.env.CLAUDE_CODE_USE_OPENAI = '1'
+        delete process.env.CLAUDE_CODE_USE_GEMINI
+      } else if (provider === 'gemini') {
+        process.env.CLAUDE_CODE_USE_GEMINI = '1'
+        delete process.env.CLAUDE_CODE_USE_OPENAI
+      } else {
+        delete process.env.CLAUDE_CODE_USE_OPENAI
+        delete process.env.CLAUDE_CODE_USE_GEMINI
+      }
+    }
+    let activeProvider: 'anthropic' | 'openai' | 'gemini' = 'anthropic'
+    const accountMock: AccountBackend = {
+      status: async () => ({
+        provider: activeProvider,
+        kind: keys.has(activeProvider) ? 'apikey' : null,
+        source: keys.has(activeProvider) ? 'config' : undefined,
+        keys: (['anthropic', 'openai', 'gemini'] as const).map(p => ({
+          provider: p,
+          source: keys.has(p) ? 'config' : null,
+          base_url: null,
+        })),
+        oauth: [],
+      }),
+      useApiKey: async (p, key) => {
+        activeProvider = p
+        if (key) keys.set(p, key)
+        providerFlag(p)
+      },
+      removeApiKey: async p => {
+        keys.delete(p)
+      },
+      setBaseUrl: async () => {},
+      startOAuth: () => {
+        throw new Error('unused')
+      },
+      useOAuth: async () => {},
+      logout: async () => {
+        keys.delete(activeProvider)
+      },
+      readSettings: async () => ({
+        uiName: '',
+        daybreak: 'off',
+      }),
+      writeSettings: async () => {},
+      usage: async () => ({}),
+    }
+    const r = start({ account: accountMock, discoverModels: false })
+    const cookie = await signIn(r)
+    const headers = { cookie, origin: r.origin, 'content-type': 'application/json' }
+    const waitFor = async (check: () => boolean) => {
+      for (let i = 0; i < 100 && !check(); i++) await Bun.sleep(20)
+      expect(check()).toBe(true)
+    }
+
+    const created = await fetch(`${r.base}/api/sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ model: 'opus', effort: 'high', permission_mode: 'acceptEdits' }),
+    })
+    expect(created.status).toBe(200)
+    const { session_id: id } = (await created.json()) as { session_id: string }
+
+    const written: Array<{ sid: string; msg: Record<string, unknown> }> = []
+    const origWrite = r.manager.write.bind(r.manager)
+    spyOn(r.manager, 'write').mockImplementation((sid, data) => {
+      for (const line of data.split('\n').filter(Boolean)) {
+        try {
+          const parsed = JSON.parse(line) as Record<string, unknown>
+          if (parsed.type === 'control_request') written.push({ sid, msg: parsed })
+        } catch {
+          // ignore
+        }
+      }
+      origWrite(sid, data)
+    })
+
+    const ws = new WebSocket(`${r.base.replace('http', 'ws')}/api/sessions/${id}/ws`, { headers } as unknown as string[])
+    const received: Record<string, unknown>[] = []
+    ws.onmessage = ev => received.push(JSON.parse(String(ev.data)) as Record<string, unknown>)
+    await new Promise(resolve => (ws.onopen = resolve))
+
+    try {
+      const authReqs = () =>
+        written.filter(w => w.sid === id && (w.msg.request as { subtype?: string })?.subtype === 'reload_auth')
+      const cfgReqs = (sid: string) =>
+        written.filter(w => w.sid === sid && (w.msg.request as { subtype?: string })?.subtype === 'apply_session_config')
+
+      // Same-provider rotation sends reload_auth with reset_model: false; no respawn.
+      const rot = await fetch(`${r.base}/api/account/api-key`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ provider: 'anthropic', key: 'sk-ant-rotated-1234567890' }),
+      })
+      expect(rot.status).toBe(200)
+      await waitFor(() => authReqs().length === 1)
+      expect(authReqs()[0]!.msg.request).toMatchObject({
+        subtype: 'reload_auth',
+        reset_model: false,
+      })
+
+      // Cross-provider switch sends reload_auth with reset_model: true and strips old-provider SQLite settings; no respawn.
+      const swOpenAI = await fetch(`${r.base}/api/account/api-key`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ provider: 'openai', key: 'sk-oai-test-1234567890' }),
+      })
+      expect(swOpenAI.status).toBe(200)
+      await waitFor(() => authReqs().length === 2)
+      expect(authReqs()[1]!.msg.request).toMatchObject({
+        subtype: 'reload_auth',
+        reset_model: true,
+      })
+      expect(r.spawned.length).toBe(1)
+      expect(received.some(m => m.type === 'system' && m.subtype === 'session_respawned')).toBe(false)
+
+      const { openProjectsDb, readSessionSettings } = await import('./projectsDb.js')
+      const db = openProjectsDb(join(r.configDir, 'web', 'projects.sqlite'))
+      try {
+        expect(readSessionSettings(db, id)).toMatchObject({
+          provider: 'openai',
+          model: null,
+          effort: null,
+          permission_mode: 'acceptEdits',
+        })
+      } finally {
+        db.close()
+      }
+
+      // PUT /api/sessions/:id/config hot-reloads in-process without restarting.
+      const saveCfg = await fetch(`${r.base}/api/sessions/${id}/config`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ profile_id: null, overrides: { hooks: false } }),
+      })
+      expect(saveCfg.status).toBe(200)
+      expect(await saveCfg.json()).toMatchObject({ applied: 'hot_reloaded', restart: null })
+      await waitFor(() => cfgReqs(id).length === 1)
+      expect(r.spawned.length).toBe(1)
+      expect(received.some(m => m.type === 'system' && m.subtype === 'session_respawned')).toBe(false)
+
+      // Legacy restart field is rejected by strict schema.
+      const badRestart = await fetch(`${r.base}/api/sessions/${id}/config`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ profile_id: null, overrides: { hooks: false }, restart: true }),
+      })
+      expect(badRestart.status).toBe(400)
+
+      // Project settings PATCH hot-reloads coordinator in-process without restarting.
+      const projDir = realpathSync(mkdtempSync(join(tmpdir(), 'web-proj-restart-')))
+      try {
+        const projRes = await fetch(`${r.base}/api/projects`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ name: 'P1', cwd: projDir, trust: true }),
+        })
+        expect(projRes.status).toBe(201)
+        const proj = (await projRes.json()) as { id: string }
+        const coordRes = await fetch(`${r.base}/api/projects/${proj.id}/coordinator`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({}),
+        })
+        expect(coordRes.status).toBe(200)
+        const { session_id: coordId } = (await coordRes.json()) as { session_id: string }
+        await waitFor(() => r.spawned.length === 2)
+
+        const patchCoord = await fetch(`${r.base}/api/projects/${proj.id}`, {
+          method: 'PATCH',
+          headers,
+          body: JSON.stringify({ instructions: 'updated via hot reload' }),
+        })
+        expect(patchCoord.status).toBe(200)
+        await waitFor(() => cfgReqs(coordId).length === 1)
+        expect(cfgReqs(coordId)[0]!.msg.request).toMatchObject({
+          subtype: 'apply_session_config',
+          coordinator: { append_system_prompt: 'updated via hot reload' },
+        })
+        expect(r.spawned.length).toBe(2)
+
+        const badProjRestart = await fetch(`${r.base}/api/projects/${proj.id}`, {
+          method: 'PATCH',
+          headers,
+          body: JSON.stringify({ instructions: 'bad', restart: true }),
+        })
+        expect(badProjRestart.status).toBe(400)
+      } finally {
+        rmSync(projDir, { recursive: true, force: true })
+      }
+    } finally {
+      ws.close()
+    }
+  })
+
+  it('serves /api/ext/config and fans out sync_config and config_changed on UI and /config updates', async () => {
+    const childSawSync: string[] = []
+    const r = start({ discoverModels: false }, options => {
+      const child = spawn(
+        process.execPath,
+        [
+          '-e',
+          `
+const out = m => process.stdout.write(JSON.stringify(m) + '\\n')
+let buf = ''
+process.on('SIGTERM', () => process.exit(0))
+process.stdin.on('data', chunk => {
+  buf += chunk
+  let i
+  while ((i = buf.indexOf('\\n')) !== -1) {
+    const msg = JSON.parse(buf.slice(0, i))
+    buf = buf.slice(i + 1)
+    if (msg.type === 'control_request') {
+      if (msg.request.subtype === 'sync_config') {
+        process.stderr.write('SYNC:' + msg.request_id + '\\n')
+      }
+      out({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: {} } })
+    }
+    if (msg.type === 'user') {
+      out({ type: 'result', subtype: 'success', is_error: false, result: 'ok' })
+    }
+  }
+})
+          `,
+        ],
+        { cwd: options.cwd, env: { ...process.env, ...options.env }, stdio: ['pipe', 'pipe', 'pipe'] },
+      )
+      child.stderr?.on('data', chunk => {
+        for (const line of String(chunk).split('\n')) {
+          if (line.startsWith('SYNC:')) childSawSync.push(line)
+        }
+      })
+      return child
+    })
+    const waitFor = async (check: () => boolean) => {
+      for (let i = 0; i < 100 && !check(); i++) await Bun.sleep(20)
+      expect(check()).toBe(true)
+    }
+    const cookie = await signIn(r)
+    const headers = { cookie, origin: r.origin, 'content-type': 'application/json' }
+    const listed = await (await fetch(`${r.base}/api/ext/config`, { headers })).json()
+    expect(Array.isArray(listed.rows)).toBe(true)
+    expect(listed.rows.some((row: { key: string }) => row.key === 'autoCompact')).toBe(true)
+
+    const createRes = await fetch(`${r.base}/api/sessions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ cwd: r.workspace }),
+    })
+    expect(createRes.status).toBe(200)
+    const { session_id: id } = (await createRes.json()) as { session_id: string }
+
+    const ws = new WebSocket(`${r.base.replace('http', 'ws')}/api/sessions/${id}/ws`, {
+      headers: { cookie, origin: r.origin },
+    } as unknown as string[])
+    const received: Record<string, unknown>[] = []
+    ws.addEventListener('message', ev => received.push(JSON.parse(String(ev.data)) as Record<string, unknown>))
+    await new Promise<void>(resolve => ws.addEventListener('open', () => resolve()))
+    try {
+      const putRes = await fetch(`${r.base}/api/ext/config`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ key: 'memoryExtraction', value: 'sessionEnd' }),
+      })
+      expect(putRes.status).toBe(200)
+      const putBody = (await putRes.json()) as { value: string; rows: { key: string; value: unknown }[] }
+      expect(putBody.value).toBe('sessionEnd')
+      expect(putBody.rows.find(row => row.key === 'memoryExtraction')?.value).toBe('sessionEnd')
+      await waitFor(() => childSawSync.length >= 1)
+      await waitFor(() => received.some(m => m.type === 'system' && m.subtype === 'config_changed'))
+      // Internal ws-config-sync control responses must not leak to the browser socket.
+      expect(
+        received.some(
+          m =>
+            m.type === 'control_response' &&
+            String((m.response as { request_id?: unknown } | undefined)?.request_id ?? '').startsWith('ws-config-sync-'),
+        ),
+      ).toBe(false)
+
+      const countBeforePatch = received.filter(m => m.type === 'system' && m.subtype === 'config_changed').length
+      const syncBeforeCmd = childSawSync.length
+      // Simulate /config chat command completing on session `id`.
+      ws.send(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: '/config autoCompact=false' }] } }) + '\n')
+      await waitFor(() => received.filter(m => m.type === 'system' && m.subtype === 'config_changed').length > countBeforePatch)
+      // Originating session is excluded from its own sync_config fan-out.
+      expect(childSawSync.length).toBe(syncBeforeCmd)
+    } finally {
+      ws.close()
+    }
+  })
+
+  it('supports scoped /api/ext/config (user/project/local), batch entries, unset, and isolates CLI ~/.claude', async () => {
+    const rDefault = start({ usesDefaultWorkspace: true, discoverModels: false })
+    const cookieDefault = await signIn(rDefault)
+    const headersDefault = { cookie: cookieDefault, origin: rDefault.origin, 'content-type': 'application/json' }
+    const defaultUser = (await (await fetch(`${rDefault.base}/api/ext/config`, { headers: headersDefault })).json()) as {
+      scope: string
+      profile: string
+      hasProjectScope: boolean
+      scopePaths: { user: string; project: string | null; local: string | null }
+    }
+    expect(defaultUser.scope).toBe('user')
+    expect(defaultUser.profile).toBe('web')
+    expect(defaultUser.hasProjectScope).toBe(false)
+    expect(defaultUser.scopePaths.project).toBeNull()
+    expect(defaultUser.scopePaths.local).toBeNull()
+    expect((await fetch(`${rDefault.base}/api/ext/config?scope=project`, { headers: headersDefault })).status).toBe(400)
+    expect((await fetch(`${rDefault.base}/api/ext/config?scope=local`, { headers: headersDefault })).status).toBe(400)
+
+    const r = start({ usesDefaultWorkspace: false, discoverModels: false })
+    const cookie = await signIn(r)
+    const headers = { cookie, origin: r.origin, 'content-type': 'application/json' }
+    const cliSettings = join(r.configDir, 'settings.json')
+    const cliSettingsExisted = existsSync(cliSettings)
+
+    const userRes = (await (await fetch(`${r.base}/api/ext/config?scope=user`, { headers })).json()) as {
+      hasProjectScope: boolean
+      scopePaths: { user: string; project: string | null; local: string | null }
+    }
+    expect(userRes.hasProjectScope).toBe(true)
+    expect(userRes.scopePaths.project).toContain('.claude/settings.json')
+    expect(userRes.scopePaths.local).toContain('.claude/settings.local.json')
+
+    const batchRes = await fetch(`${r.base}/api/ext/config?scope=local`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({
+        scope: 'local',
+        entries: [
+          { key: 'tips', value: false },
+          { key: 'memoryExtraction', value: 'everyTurns' },
+        ],
+      }),
+    })
+    expect(batchRes.status).toBe(200)
+    const batchBody = (await batchRes.json()) as {
+      applied: { key: string; value: unknown }[]
+      rows: { key: string; value: unknown; effectiveSource?: string; hasScopeOverride?: boolean }[]
+    }
+    expect(batchBody.applied).toEqual([
+      { key: 'tips', value: false },
+      { key: 'memoryExtraction', value: 'everyTurns' },
+    ])
+    expect(batchBody.rows.find(row => row.key === 'tips')).toMatchObject({
+      value: false,
+      effectiveSource: 'local',
+      hasScopeOverride: true,
+    })
+
+    const localFile = join(r.workspace, '.claude', 'settings.local.json')
+    expect(existsSync(localFile)).toBe(true)
+    expect(JSON.parse(readFileSync(localFile, 'utf8'))).toMatchObject({
+      spinnerTipsEnabled: false,
+      memory: { extraction: 'everyTurns' },
+    })
+    expect(existsSync(cliSettings)).toBe(cliSettingsExisted)
+
+    const unsetRes = await fetch(`${r.base}/api/ext/config?scope=local`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ scope: 'local', key: 'tips', unset: true }),
+    })
+    expect(unsetRes.status).toBe(200)
+    const localAfter = JSON.parse(readFileSync(localFile, 'utf8')) as Record<string, unknown>
+    expect(localAfter.spinnerTipsEnabled).toBeUndefined()
   })
 })

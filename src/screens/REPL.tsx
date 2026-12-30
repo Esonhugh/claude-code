@@ -4093,11 +4093,13 @@ export function REPL({
         | undefined
       const operation = permissionModeChangeRef.current.then(async () => {
         const permissionModeRevision = sshRemote.getPermissionModeRevision()
-        if (directConnect.isRemoteMode || remoteSession.isRemoteMode) {
+        if (remoteSession.isRemoteMode) {
           result = {
             success: false,
             error: 'Permission mode changes are unavailable in this remote session',
           }
+        } else if (directConnect.isRemoteMode) {
+          result = await directConnect.setPermissionMode(mode)
         } else {
           result = sshRemote.isRemoteMode
             ? await sshRemote.setPermissionMode(mode)
@@ -4292,7 +4294,9 @@ export function REPL({
           : undefined,
         remoteSessionControl: sshRemote.isRemoteMode
           ? sshRemote.remoteSessionControl
-          : undefined,
+          : directConnect.isRemoteMode
+            ? directConnect.remoteSessionControl
+            : undefined,
         messages,
         setMessages,
         updateFileHistoryState(
@@ -5968,7 +5972,8 @@ export function REPL({
             })
             return (
               matched?.type === 'local-jsx' ||
-              (sshRemote.isRemoteMode && matched?.type === 'local')
+              ((sshRemote.isRemoteMode || directConnect.isRemoteMode) &&
+                matched?.type === 'local')
             )
           })()
         )
@@ -6507,7 +6512,9 @@ export function REPL({
   // anything else
   useLogMessages(
     messages,
-    sshRemote.isRemoteMode || messages.length === initialMessages?.length,
+    sshRemote.isRemoteMode ||
+      isRemoteExecutionSession ||
+      messages.length === initialMessages?.length,
   )
 
   // REPL Bridge: replicate user/assistant messages to the bridge session
@@ -8271,7 +8278,7 @@ export function REPL({
                         toolPermissionContext={toolPermissionContext}
                         setToolPermissionContext={setToolPermissionContext}
                         requestPermissionModeChange={requestPermissionModeChange}
-                        apiKeyStatus={apiKeyStatus}
+                        apiKeyStatus={isRemoteExecutionSession ? 'valid' : apiKeyStatus}
                         commands={commands}
                         agents={agentDefinitions.activeAgents}
                         enableLocalIOCompletions={!isRemoteExecutionSession}

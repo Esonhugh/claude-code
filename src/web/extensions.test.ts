@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it, mock } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, it, spyOn } from 'bun:test'
 import { spawn } from 'child_process'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
@@ -14,21 +14,9 @@ mkdirSync(workspace, { recursive: true })
 const savedConfigDir = process.env.CLAUDE_CONFIG_DIR
 process.env.CLAUDE_CONFIG_DIR = configDir
 
-// Plugin secrets would go to the real keychain on macOS.
-const secrets: Record<string, unknown> = {}
-mock.module('../utils/secureStorage/index.js', () => ({
-  getSecureStorage: () => ({
-    read: () => secrets,
-    readAsync: async () => secrets,
-    update: (data: Record<string, unknown>) => {
-      Object.assign(secrets, data)
-      return { success: true }
-    },
-    delete: () => true,
-  }),
-}))
-
-const { setOriginalCwd, setCwdState } = await import('../bootstrap/state.js')
+const { getCwdState, getOriginalCwd, setOriginalCwd, setCwdState } = await import('../bootstrap/state.js')
+const secureStorageModule = await import('../utils/secureStorage/index.js')
+const { plainTextStorage } = await import('../utils/secureStorage/plainTextStorage.js')
 const { resetSettingsCache } = await import('../utils/settings/settingsCache.js')
 const ext = await import('./extensions.js')
 const { startWebServer } = await import('./webServer.js')
@@ -37,15 +25,29 @@ const { createServerLogger } = await import('../server/serverLog.js')
 
 const userSettings = () => JSON.parse(readFileSync(join(configDir, 'settings.json'), 'utf8'))
 
+let priorOriginalCwd: string
+let priorCwd: string
+let secureStorageSpy: ReturnType<typeof spyOn<typeof secureStorageModule, 'getSecureStorage'>> | undefined
+
 beforeAll(() => {
+  priorOriginalCwd = getOriginalCwd()
+  priorCwd = getCwdState()
+  // Plugin secrets would go to the real keychain on macOS; redirect to plainTextStorage under temp CLAUDE_CONFIG_DIR.
+  secureStorageSpy = spyOn(secureStorageModule, 'getSecureStorage').mockReturnValue(
+    plainTextStorage as unknown as ReturnType<typeof secureStorageModule.getSecureStorage>,
+  )
   setOriginalCwd(workspace)
   setCwdState(workspace)
   resetSettingsCache()
 })
 
 afterAll(() => {
+  secureStorageSpy?.mockRestore()
+  setOriginalCwd(priorOriginalCwd)
+  setCwdState(priorCwd)
   if (savedConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR
   else process.env.CLAUDE_CONFIG_DIR = savedConfigDir
+  resetSettingsCache()
   rmSync(root, { recursive: true, force: true })
 })
 
@@ -464,6 +466,55 @@ describe('/api/ext endpoints', () => {
     } finally {
       ext.setMemoryToggle('sqlite', false)
       resetSettingsCache()
+      server.stop(true)
+    }
+  })
+
+  it('creates missing project CLAUDE.md via POST /api/ext/memory without overwriting existing content', async () => {
+    const emptyProj = join(root, 'http-mem-create-proj')
+    mkdirSync(emptyProj, { recursive: true })
+    const manager = new SessionManager({
+      spawn: () => spawn(process.execPath, ['-e', ''], { stdio: ['pipe', 'pipe', 'pipe'] }),
+    })
+    const server = startWebServer(
+      {
+        host: '127.0.0.1',
+        port: 0,
+        token: TOKEN,
+        cookieKey: Buffer.alloc(32, 4),
+        workspace,
+        uploadsDir: join(configDir, 'web', 'uploads'),
+        configDir,
+        projectsDb: ':memory:',
+        folderTrust: { isTrusted: dir => dir === emptyProj, save: () => {} },
+      },
+      manager,
+      new Map(),
+      createServerLogger({ write: () => {} }),
+    )
+    const base = `http://127.0.0.1:${server.port}`
+    try {
+      const signIn = await fetch(`${base}/?token=${TOKEN}`, { redirect: 'manual' })
+      const cookie = (signIn.headers.get('set-cookie') ?? '').split(';')[0]!
+      const req = (method: string, path: string, body?: unknown) =>
+        fetch(`${base}${path}`, {
+          method,
+          headers: { cookie, origin: base, 'content-type': 'application/json' },
+          ...(body !== undefined && { body: JSON.stringify(body) }),
+        })
+      const createdProj = (await (await req('POST', '/api/projects', { name: 'Create Mem', cwd: emptyProj })).json()) as {
+        id: string
+      }
+      const res = await req('POST', `/api/ext/memory?project=${encodeURIComponent(createdProj.id)}`, { kind: 'project' })
+      expect(res.status).toBe(200)
+      const target = join(emptyProj, 'CLAUDE.md')
+      expect(readFileSync(target, 'utf8')).toBe('# CLAUDE.md\n\n')
+      writeFileSync(target, '# custom rules\n')
+      const again = await req('POST', `/api/ext/memory?project=${encodeURIComponent(createdProj.id)}`, { kind: 'project' })
+      expect(again.status).toBe(200)
+      expect(readFileSync(target, 'utf8')).toBe('# custom rules\n')
+      expect((await req('POST', '/api/ext/memory', { kind: 'invalid' })).status).toBe(400)
+    } finally {
       server.stop(true)
     }
   })

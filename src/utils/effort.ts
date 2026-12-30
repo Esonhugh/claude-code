@@ -258,6 +258,11 @@ export function getStartupEffort(flag: unknown): EffortValue | undefined {
   return cliEffort ?? getInitialEffortSetting()
 }
 
+/** Clears a startup --effort override so resetting effort to default/auto can take effect. */
+export function clearStartupEffort(): void {
+  cliEffort = undefined
+}
+
 /**
  * The effort a switch to `model` (null: the default model) lands on, as in
  * official Claude Code: --effort or a flag-settings effortLevel (the web's

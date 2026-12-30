@@ -40,6 +40,7 @@ export async function createDirectConnectSession({
 }): Promise<{
   config: DirectConnectConfig
   workDir?: string
+  model?: string
 }> {
   const headers: Record<string, string> = {
     'content-type': 'application/json',
@@ -92,6 +93,7 @@ export async function createDirectConnectSession({
       authToken,
     },
     workDir: data.work_dir,
+    ...(data.model !== undefined && { model: data.model }),
   }
 }
 

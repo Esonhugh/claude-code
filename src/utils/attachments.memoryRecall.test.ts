@@ -102,3 +102,54 @@ test('a channel message turn after the first prompt does not recall again', asyn
   // A channel message before the first typed prompt does not use up the recall.
   expect(await recalled([channel, first])).toBe(1)
 })
+
+test('recalls on the first human prompt after /compact even when kept tail messages follow the boundary', async () => {
+  const { createCompactBoundaryMessage, getMessagesAfterCompactBoundary } = await import('./messages.js')
+  const { createAssistantMessage } = await import('./messages.js')
+  const turn1 = createUserMessage({ content: 'unrelated earlier question about css' })
+  const keptUser = createUserMessage({ content: 'earlier turn kept verbatim across compact' })
+  const keptAssistant = createAssistantMessage({ content: 'sure, noted.' })
+  const boundary = createCompactBoundaryMessage('manual', 1000)
+  ;(boundary as any).compactMetadata = {
+    trigger: 'manual',
+    preTokens: 1000,
+    preservedSegment: {
+      headUuid: keptUser.uuid,
+      anchorUuid: boundary.uuid,
+      tailUuid: keptAssistant.uuid,
+    },
+    preservedMessages: {
+      anchorUuid: boundary.uuid,
+      uuids: [keptUser.uuid, keptAssistant.uuid],
+    },
+  }
+  const summary = createUserMessage({ content: 'Summary of the conversation', isCompactSummary: true })
+  const afterCompactFirst = createUserMessage({ content: 'how do I build the binary after compact' })
+  const afterCompactSecond = createUserMessage({ content: 'how do I build the binary second turn' })
+  const channelBeforeNext = createUserMessage({
+    content: '<channel source="fakechat">\nbackground ping\n</channel>',
+    isMeta: true,
+    origin: { kind: 'channel', server: 'fakechat' },
+  })
+
+  // Un-sliced full state (what query.ts previously passed) must still be handled when sliced via getMessagesAfterCompactBoundary:
+  const postBoundary = getMessagesAfterCompactBoundary([
+    turn1,
+    boundary,
+    summary,
+    keptUser,
+    keptAssistant,
+    afterCompactFirst,
+  ])
+  expect(await recalled(postBoundary)).toBe(1)
+
+  // Second human prompt after /compact must NOT auto-recall again.
+  expect(
+    await recalled(getMessagesAfterCompactBoundary([turn1, boundary, summary, keptUser, keptAssistant, afterCompactFirst, afterCompactSecond])),
+  ).toBe(0)
+
+  // Meta channel message immediately after /compact before any new human prompt must NOT recall against keptUser.
+  expect(
+    await recalled(getMessagesAfterCompactBoundary([turn1, boundary, summary, keptUser, keptAssistant, channelBeforeNext])),
+  ).toBe(0)
+})

@@ -92,7 +92,7 @@ addOptions(
   'remote',
 )
 addOptions(['--setting-sources', '--settings'], 'required')
-addOptions(['--effort', '--thinking'], 'required', 'both')
+addOptions(['--autocompact', '--effort', '--thinking'], 'required', 'both')
 addOptions(['--model'], 'required', 'model')
 addOptions(['-w', '--worktree'], 'optional')
 addOptions(['--tmux'], 'optional')

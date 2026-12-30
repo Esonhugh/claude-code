@@ -690,7 +690,18 @@ export const REMOTE_SAFE_COMMANDS: Set<Command> = new Set(
  * project metadata even though execution belongs to the managed remote child.
  */
 export function getSSHLocalCommands(): Command[] {
-  return [...REMOTE_SAFE_COMMAND_LIST, yolo, permissions, tasks, model, mcp, context, rewind, diff, cd, reconnect].filter(
+  return [...REMOTE_SAFE_COMMAND_LIST, yolo, permissions, tasks, model, effort, autocompact, mcp, context, rewind, diff, cd, reconnect, ...(forkCmd ? [forkCmd] : [])].filter(
+    command =>
+      meetsAvailabilityRequirement(command) && isCommandEnabled(command),
+  )
+}
+
+/**
+ * Fixed safe commands for Direct Connect (`cc://`) clients so they never
+ * execute local-filesystem-mutating commands on the client machine.
+ */
+export function getDirectConnectLocalCommands(): Command[] {
+  return [...REMOTE_SAFE_COMMAND_LIST, tasks, model, mcp, context, ...(forkCmd ? [forkCmd] : [])].filter(
     command =>
       meetsAvailabilityRequirement(command) && isCommandEnabled(command),
   )

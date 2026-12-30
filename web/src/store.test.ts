@@ -178,6 +178,25 @@ describe('appReducer', () => {
     expect(created({ mode: 'default', model: 'opus' })).toBe('opus')
   })
 
+  it('keeps start effort and contextWindow on a newly created chat', () => {
+    const state = appReducer(initialAppState, {
+      type: 'created',
+      id: 's',
+      workDir: '/w',
+      title: 't',
+      start: { mode: 'default', effort: 'high', contextWindow: 150_000 },
+    })
+    expect(state.chats.s).toMatchObject({ effort: 'high', contextWindow: 150_000 })
+    const autoState = appReducer(initialAppState, {
+      type: 'created',
+      id: 's2',
+      workDir: '/w',
+      title: 't',
+      start: { mode: 'default', contextWindow: null },
+    })
+    expect(autoState.chats.s2?.contextWindow).toBeNull()
+  })
+
   it('keeps tab-created sessions the disk listing does not have yet', () => {
     let state = appReducer(initialAppState, {
       type: 'created', id: 'fresh', workDir: '/w', title: 'Fresh', start: { mode: 'default' },

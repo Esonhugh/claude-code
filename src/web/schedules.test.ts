@@ -112,4 +112,25 @@ describe('web schedules backend (#1807)', () => {
 
     await expect(deleteSchedule(ws, 'missing')).rejects.toMatchObject({ status: 404 })
   })
+
+  it('isolates scheduler lock ownership and release across multiple directories in the same process', async () => {
+    const { tryAcquireSchedulerLock, releaseSchedulerLock } = await import('../utils/cronTasksLock.js')
+    const { existsSync } = await import('fs')
+    const dirA = tempDir('lock-a-')
+    const dirB = tempDir('lock-b-')
+
+    expect(await tryAcquireSchedulerLock({ dir: dirA, lockIdentity: 'srv:a' })).toBe(true)
+    expect(await tryAcquireSchedulerLock({ dir: dirB, lockIdentity: 'srv:b' })).toBe(true)
+    expect(existsSync(join(dirA, '.claude', 'scheduled_tasks.lock'))).toBe(true)
+    expect(existsSync(join(dirB, '.claude', 'scheduled_tasks.lock'))).toBe(true)
+
+    // Releasing dirA must only release dirA; dirB's lock remains intact and owned by srv:b.
+    await releaseSchedulerLock({ dir: dirA, lockIdentity: 'srv:a' })
+    expect(existsSync(join(dirA, '.claude', 'scheduled_tasks.lock'))).toBe(false)
+    expect(existsSync(join(dirB, '.claude', 'scheduled_tasks.lock'))).toBe(true)
+    // Cleanup registry must still release dirB when explicitly called or on process cleanup.
+    const { runCleanupFunctions } = await import('../utils/cleanupRegistry.js')
+    await runCleanupFunctions()
+    expect(existsSync(join(dirB, '.claude', 'scheduled_tasks.lock'))).toBe(false)
+  })
 })

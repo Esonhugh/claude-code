@@ -87,6 +87,16 @@ import {
 import { notifyCommandLifecycle } from 'src/utils/commandLifecycle.js'
 import { enqueueInboundMessage } from '../utils/inboundMessageQueue.js'
 import { getConfigRows } from '../components/Settings/configRows.js'
+import {
+  batchSetInteractiveConfig,
+  type ConfigBatchEntry,
+  getPrintConfigRows,
+  listInteractiveConfig,
+  normalizeConfigScope,
+  reloadRuntimeConfigIntoAppState,
+  setInteractiveConfig,
+} from './configControl.js'
+import { createModConfig, type ModConfigValue } from '../services/mods/config.js'
 import { createToolCatalogForContext } from '../services/mods/toolCatalog.js'
 import { createModToolHost } from '../services/mods/toolHost.js'
 import { projectModSessionMessages } from '../services/mods/sessionMessages.js'
@@ -127,6 +137,7 @@ import {
   ChannelPermissionNotificationSchema,
   type ChannelPermissionRequestParams,
   gateChannelServer,
+  parseChannelEntryStrings,
   wrapChannelMessage,
   findChannelEntry,
 } from 'src/services/mcp/channelNotification.js'
@@ -244,6 +255,7 @@ import { isSettingSourceEnabled } from 'src/utils/settings/constants.js'
 import { formatPeerPrompt } from 'src/utils/peerProtocol.js'
 import { TEAMMATE_MESSAGE_TAG, TICK_TAG } from 'src/constants/xml.js'
 import {
+  getInitialSettings,
   getSettings_DEPRECATED,
   getSettingsForSource,
   getSettingsWithSources,
@@ -277,8 +289,18 @@ import {
 } from 'src/services/PromptSuggestion/promptSuggestion.js'
 import { getLastCacheSafeParams } from 'src/utils/forkedAgent.js'
 import {
+  clearApiKeyHelperCache,
+  clearAwsCredentialsCache,
+  clearCustomHeadersHelperCache,
+  clearGcpCredentialsCache,
+  clearOAuthTokenCache,
   getAccountInformation,
+  getApiKeyFromConfigOrMacOSKeychain,
   getChatGPTAccountInformation,
+  getChatGPTOAuthInfo,
+  getClaudeAIOAuthTokens,
+  getOpenAIApiKey,
+  getOpenAIAuthInfo,
 } from 'src/utils/auth.js'
 import { OAuthService } from 'src/services/oauth/index.js'
 import { installOAuthTokens } from 'src/cli/handlers/auth.js'
@@ -402,12 +424,14 @@ import { getModelInfos } from 'src/utils/model/modelInfos.js'
 import { ensureWebModelDiscovery } from 'src/services/api/bootstrap.js'
 import { getModHttpServices } from '../services/mods/hostOperations.js'
 import {
+  clearStartupEffort,
   getEffortForModel,
   parseEffortValue,
   resolveAppliedEffort,
   savedEffortPatch,
   toPersistableEffort,
 } from 'src/utils/effort.js'
+import { mergeFlagSettingsInline } from 'src/utils/settings/applySettingsChange.js'
 import { getConfiguredAutoCompactWindow } from 'src/services/compact/autoCompact.js'
 import { validateModel } from 'src/utils/model/validateModel.js'
 import { ensureModelStringsInitialized } from 'src/utils/model/modelStrings.js'
@@ -422,6 +446,7 @@ import {
   getIsRemoteMode,
   getFlagSettingsInline,
   setFlagSettingsInline,
+  setFlagSettingsPath,
   getMainThreadAgentType,
   getAllowedChannels,
   setAllowedChannels,
@@ -472,7 +497,16 @@ import {
   logQueryProfileReport,
 } from 'src/utils/queryProfiler.js'
 import { asAgentId, asSessionId } from 'src/types/ids.js'
-import { existsSync } from 'fs'
+import { existsSync, writeFileSync } from 'fs'
+import { clearGeminiAuthCaches } from '../services/gemini-auth/storage.js'
+import { resetGlobalConfigCache } from '../utils/config.js'
+import {
+  applyConfigEnvironmentVariables,
+  syncHostAuthEnv,
+} from '../utils/managedEnv.js'
+import { clearServedModelCatalogCache } from '../utils/model/servedModelCatalog.js'
+import { resetSettingsCache } from '../utils/settings/settingsCache.js'
+import { generateTempFilePath } from '../utils/tempfile.js'
 import { jsonStringify } from '../utils/slowOperations.js'
 import { skillChangeDetector } from '../utils/skills/skillChangeDetector.js'
 import { getCommands, clearCommandsCache } from '../commands.js'
@@ -805,6 +839,13 @@ export async function runHeadless(
     // settings. The TUI manages fastMode via the UI so it skips this.
     if (isFastModeEnabled()) {
       setAppState(prev => {
+        if (source === 'flagSettings') {
+          const inlineFlags = getFlagSettingsInline()
+          if (inlineFlags && 'fastMode' in inlineFlags) {
+            return { ...prev, fastMode: inlineFlags.fastMode === true }
+          }
+          return prev
+        }
         const s = prev.settings as Record<string, unknown>
         const fastMode = s.fastMode === true && !s.fastModePerSessionOptIn
         return { ...prev, fastMode }
@@ -2939,6 +2980,7 @@ function runHeadlessStreaming(
           if (
             options.promptSuggestions &&
             !promptSuggestionsPaused &&
+            getInitialSettings().promptSuggestionEnabled !== false &&
             !isEnvDefinedFalsy(process.env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION)
           ) {
             // TS narrows suggestionState to never in the while loop body;
@@ -3475,8 +3517,8 @@ function runHeadlessStreaming(
         return result
       },
     } : {}),
-    configRows: () =>
-      getConfigRows({
+    configRows: () => {
+      const configContext = {
         getAppState,
         setAppState,
         options: {
@@ -3486,7 +3528,9 @@ function runHeadlessStreaming(
             ...dynamicMcpState.clients,
           ],
         },
-      }),
+      }
+      return getPrintConfigRows(configContext, getConfigRows(configContext))
+    },
     cwd,
     root: getOriginalCwd,
     commands: () => currentCommands,
@@ -3825,6 +3869,9 @@ function runHeadlessStreaming(
           logForDebugging(
             `[print.ts] end_session received, reason=${message.request.reason ?? 'unspecified'}`,
           )
+          if (message.request.reason === 'restart' && feature('EXTRACT_MEMORIES')) {
+            extractMemoriesModule?.clearDeferredExtraction()
+          }
           if (abortController) {
             abortController.abort()
           }
@@ -4224,6 +4271,22 @@ function runHeadlessStreaming(
           const result = message.request.subtype === 'set_cwd'
             ? handleSetCwd(message.request, { busy: running, getAppState, setAppState })
             : handleRewindConversation(message.request, { messages: mutableMessages, busy: running, queued: hasCommandsInQueue(), setAppState })
+          if (
+            message.request.subtype === 'set_cwd' &&
+            'status' in result &&
+            result.status === 'ok' &&
+            result.changed
+          ) {
+            const [{ resetSettingsCache }, { getSystemContext, getUserContext }] =
+              await Promise.all([
+                import('src/utils/settings/settingsCache.js'),
+                import('src/context.js'),
+              ])
+            resetSettingsCache()
+            getUserContext.cache?.clear?.()
+            getSystemContext.cache?.clear?.()
+            currentCommands = await getCommands(result.cwd)
+          }
           if ('error' in result && !('reason' in result)) sendControlResponseError(message, result.error)
           else sendControlResponseSuccess(message, result)
         } else if (message.request.subtype === 'cancel_async_message') {
@@ -5313,12 +5376,10 @@ function runHeadlessStreaming(
           // SettingsSchema().safeParse() doesn't reject the whole object
           // (z.string().optional() accepts string | undefined, not null).
           // @ts-ignore - recovered code
-          const merged = { ...existing, ...incoming }
-          for (const key of Object.keys(merged)) {
-            if (merged[key as keyof typeof merged] === null) {
-              delete merged[key as keyof typeof merged]
-            }
-          }
+          const merged = mergeFlagSettingsInline(
+            existing as Record<string, unknown>,
+            incoming as Record<string, unknown>,
+          )
           setFlagSettingsInline(merged)
           // Route through notifyChange so fanOut() resets the settings cache
           // before listeners run. The subscriber at :392 calls
@@ -5355,6 +5416,7 @@ function runHeadlessStreaming(
           if ('effortLevel' in incoming) {
             // @ts-ignore - recovered code
             if (incoming.effortLevel === null) {
+              clearStartupEffort()
               setAppState(prev => ({
                 ...prev,
                 effortValue: getEffortForModel(getMainLoopModel()),
@@ -5513,6 +5575,413 @@ function runHeadlessStreaming(
           promptSuggestionsPaused =
             (message.request as { paused?: unknown }).paused === true
           sendControlResponseSuccess(message)
+        } else if (message.request.subtype === 'list_config') {
+          try {
+            const request = message.request as { scope?: unknown }
+            const scope = normalizeConfigScope(request.scope)
+            if (request.scope !== undefined && !scope) {
+              sendControlResponseError(message, 'list_config: invalid scope')
+            } else {
+              const configContext = {
+                getAppState,
+                setAppState,
+                options: {
+                  mcpClients: [
+                    ...getAppState().mcp.clients,
+                    ...sdkClients,
+                    ...dynamicMcpState.clients,
+                  ],
+                },
+              }
+              reloadRuntimeConfigIntoAppState(configContext)
+              const getRawRows = () => getPrintConfigRows(configContext)
+              const modConfig =
+                options.modsSession?.runtime?.config ??
+                createModConfig(getRawRows, async (_event, input, core) =>
+                  core(input),
+                )
+              const rows = await listInteractiveConfig({
+                modConfig,
+                getRawRows,
+                cwd: getCwd(),
+                scope,
+              })
+              sendControlResponseSuccess(message, { rows, ...(scope && { scope }) })
+            }
+          } catch (error) {
+            sendControlResponseError(message, errorMessage(error))
+          }
+        } else if (message.request.subtype === 'set_config') {
+          const request = message.request as {
+            key?: unknown
+            value?: unknown
+            unset?: unknown
+            scope?: unknown
+            entries?: unknown
+          }
+          const scope = normalizeConfigScope(request.scope)
+          const hasBatch = Array.isArray(request.entries)
+          const key = typeof request.key === 'string' ? request.key.trim() : ''
+          if (request.scope !== undefined && !scope) {
+            sendControlResponseError(message, 'set_config: invalid scope')
+          } else if (!hasBatch && !key) {
+            sendControlResponseError(message, 'set_config: key must be a non-empty string')
+          } else {
+            try {
+              const configContext = {
+                getAppState,
+                setAppState,
+                options: {
+                  mcpClients: [
+                    ...getAppState().mcp.clients,
+                    ...sdkClients,
+                    ...dynamicMcpState.clients,
+                  ],
+                },
+              }
+              reloadRuntimeConfigIntoAppState(configContext)
+              const getRawRows = () => getPrintConfigRows(configContext)
+              const modConfig =
+                options.modsSession?.runtime?.config ??
+                createModConfig(getRawRows, async (_event, input, core) =>
+                  core(input),
+                )
+              if (hasBatch) {
+                const rawEntries = request.entries as unknown[]
+                const entries: ConfigBatchEntry[] = []
+                let bad = false
+                for (const raw of rawEntries) {
+                  const obj = raw as { key?: unknown; value?: unknown; unset?: unknown } | null
+                  const eKey = typeof obj?.key === 'string' ? obj.key.trim() : ''
+                  if (!obj || !eKey) {
+                    bad = true
+                    break
+                  }
+                  entries.push({
+                    key: eKey,
+                    ...(obj.unset === true ? { unset: true } : { value: obj.value as ModConfigValue }),
+                  })
+                }
+                if (bad || entries.length === 0) {
+                  sendControlResponseError(message, 'set_config: entries must be a non-empty array with string keys')
+                } else {
+                  const result = await batchSetInteractiveConfig({
+                    entries,
+                    scope,
+                    modConfig,
+                    getRawRows,
+                    cwd: getCwd(),
+                    context: configContext,
+                    origin: { kind: 'bridge' },
+                  })
+                  if ('error' in result) {
+                    sendControlResponseError(message, result.error)
+                  } else {
+                    if (getInitialSettings().promptSuggestionEnabled === false) {
+                      ;(
+                        suggestionState as { abortController?: AbortController | null }
+                      ).abortController?.abort()
+                    }
+                    sendControlResponseSuccess(message, {
+                      applied: result.applied,
+                      rows: result.rows,
+                      ...(scope && { scope }),
+                    })
+                  }
+                }
+              } else {
+                const result = await setInteractiveConfig({
+                  key,
+                  value: request.value as ModConfigValue,
+                  unset: request.unset === true,
+                  scope,
+                  modConfig,
+                  getRawRows,
+                  cwd: getCwd(),
+                  context: configContext,
+                  origin: { kind: 'bridge' },
+                })
+                if ('error' in result) {
+                  sendControlResponseError(message, result.error)
+                } else {
+                  if (getInitialSettings().promptSuggestionEnabled === false) {
+                    ;(
+                      suggestionState as { abortController?: AbortController | null }
+                    ).abortController?.abort()
+                  }
+                  sendControlResponseSuccess(message, {
+                    value: result.value,
+                    rows: result.rows,
+                    ...(scope && { scope }),
+                  })
+                }
+              }
+            } catch (error) {
+              sendControlResponseError(message, errorMessage(error))
+            }
+          }
+        } else if (message.request.subtype === 'sync_config') {
+          reloadRuntimeConfigIntoAppState({ getAppState, setAppState })
+          if (getInitialSettings().promptSuggestionEnabled === false) {
+            ;(
+              suggestionState as { abortController?: AbortController | null }
+            ).abortController?.abort()
+          }
+          options.modsSession?.runtime?.config.refresh()
+          sendControlResponseSuccess(message, {})
+        } else if (message.request.subtype === 'reload_auth') {
+          try {
+            const request = message.request as {
+              env?: Record<string, string | null>
+              reset_model?: unknown
+            }
+            if (request.env && typeof request.env === 'object') {
+              syncHostAuthEnv(request.env)
+            }
+            resetSettingsCache()
+            resetGlobalConfigCache()
+            applyConfigEnvironmentVariables()
+            clearApiKeyHelperCache()
+            clearCustomHeadersHelperCache()
+            clearAwsCredentialsCache()
+            clearGcpCredentialsCache()
+            clearOAuthTokenCache()
+            getClaudeAIOAuthTokens.cache.clear?.()
+            getApiKeyFromConfigOrMacOSKeychain.cache.clear?.()
+            getOpenAIAuthInfo.cache.clear?.()
+            getChatGPTOAuthInfo.cache.clear?.()
+            getOpenAIApiKey.cache.clear?.()
+            clearGeminiAuthCaches()
+            clearServedModelCatalogCache()
+            if (request.reset_model === true) {
+              setMainLoopModelOverride(undefined)
+              activeUserSpecifiedModel = undefined
+              clearStartupEffort()
+              const cleaned = mergeFlagSettingsInline(
+                (getFlagSettingsInline() ?? {}) as Record<string, unknown>,
+                { model: null, effortLevel: null, autoCompactWindow: null },
+              )
+              setFlagSettingsInline(cleaned)
+              settingsChangeDetector.notifyChange('flagSettings')
+              delete process.env.CLAUDE_CODE_SUBAGENT_MODEL
+              delete process.env.CLAUDE_CODE_SUBAGENT_EFFORT
+              reloadRuntimeConfigIntoAppState({ getAppState, setAppState })
+              const nextModel = getMainLoopModel()
+              setAppState(prev => ({
+                ...prev,
+                mainLoopModel: nextModel,
+                mainLoopModelForSession: null,
+                effortValue: getEffortForModel(nextModel),
+              }))
+              streamState.refresh()
+            } else {
+              reloadRuntimeConfigIntoAppState({ getAppState, setAppState })
+            }
+            const accountInfo = getAccountInformation()
+            sendControlResponseSuccess(message, {
+              provider: getAPIProvider(),
+              model: getMainLoopModel(),
+              models: getModelInfos(),
+              account: {
+                email: accountInfo?.email,
+                organization: accountInfo?.organization,
+                subscriptionType: accountInfo?.subscription,
+                tokenSource: accountInfo?.tokenSource,
+                apiKeySource: accountInfo?.apiKeySource,
+                apiProvider: getAPIProvider(),
+              },
+            })
+          } catch (error) {
+            sendControlResponseError(message, errorMessage(error))
+          }
+        } else if (message.request.subtype === 'apply_session_config') {
+          try {
+            const request = message.request as {
+              settings_json?: unknown
+              base_settings_path?: unknown
+              channels?: unknown
+              coordinator?: {
+                append_system_prompt?: unknown
+                subagent_model?: unknown
+                subagent_effort?: unknown
+              }
+            }
+            if (request.coordinator && typeof request.coordinator === 'object') {
+              if ('append_system_prompt' in request.coordinator) {
+                const raw = request.coordinator.append_system_prompt
+                options.appendSystemPrompt =
+                  typeof raw === 'string' && raw.trim() ? raw.trim() : undefined
+              }
+              if ('subagent_model' in request.coordinator) {
+                const raw = request.coordinator.subagent_model
+                if (typeof raw === 'string' && raw.trim()) {
+                  process.env.CLAUDE_CODE_SUBAGENT_MODEL = raw.trim()
+                } else {
+                  delete process.env.CLAUDE_CODE_SUBAGENT_MODEL
+                }
+              }
+              if ('subagent_effort' in request.coordinator) {
+                const raw = request.coordinator.subagent_effort
+                if (typeof raw === 'string' && raw.trim()) {
+                  process.env.CLAUDE_CODE_SUBAGENT_EFFORT = raw.trim()
+                } else {
+                  delete process.env.CLAUDE_CODE_SUBAGENT_EFFORT
+                }
+              }
+            }
+            const hasChannels = Array.isArray(request.channels)
+            const hasSettings = 'settings_json' in request
+            if (hasChannels) {
+              const rawChannels = (request.channels as unknown[]).filter(
+                (item): item is string => typeof item === 'string',
+              )
+              if (rawChannels.length > 0) {
+                const { entries, bad } = parseChannelEntryStrings(rawChannels)
+                if (bad.length > 0) {
+                  throw new Error(`Invalid channel entries: ${bad.join(', ')}`)
+                }
+                setAllowedChannels(entries)
+              } else {
+                setAllowedChannels([])
+              }
+            }
+            if (hasSettings) {
+              if (
+                typeof request.settings_json === 'string' &&
+                request.settings_json.trim()
+              ) {
+                const trimmed = request.settings_json.trim()
+                const tempPath = generateTempFilePath('claude-settings', '.json', {
+                  contentHash: trimmed,
+                })
+                writeFileSync(tempPath, trimmed, 'utf8')
+                setFlagSettingsPath(tempPath)
+              } else {
+                const basePath =
+                  typeof request.base_settings_path === 'string' &&
+                  request.base_settings_path
+                    ? request.base_settings_path
+                    : undefined
+                setFlagSettingsPath(basePath)
+              }
+              const cleaned = mergeFlagSettingsInline(
+                (getFlagSettingsInline() ?? {}) as Record<string, unknown>,
+                {
+                  enabledPlugins: null,
+                  sessionMcpServers: null,
+                  disableAllHooks: null,
+                },
+              )
+              setFlagSettingsInline(cleaned)
+              settingsChangeDetector.notifyChange('flagSettings')
+            }
+            if (hasSettings || hasChannels) {
+              const r = await refreshActivePlugins(setAppState)
+              const sdkAgents = currentAgents.filter(
+                a => a.source === 'flagSettings',
+              )
+              currentAgents = [...r.agentDefinitions.allAgents, ...sdkAgents]
+              await applyPluginMcpDiff()
+              const seen = new Set<string>()
+              const clients = [
+                ...getAppState().mcp.clients,
+                ...dynamicMcpState.clients,
+              ].filter(c => {
+                if (seen.has(c.name)) return false
+                seen.add(c.name)
+                return true
+              })
+              for (const client of clients) {
+                if (client.config.type === 'sdk') continue
+                const shouldDisable = isMcpServerDisabled(client.name)
+                if (shouldDisable && client.type === 'connected') {
+                  elicitationRegistered.delete(client.name)
+                  await clearServerCache(client.name, client.config)
+                  const disabled = {
+                    name: client.name,
+                    type: 'disabled' as const,
+                    config: client.config,
+                  }
+                  setAppState(prev => ({
+                    ...prev,
+                    mcp: {
+                      ...prev.mcp,
+                      clients: prev.mcp.clients.map(c =>
+                        c.name === client.name ? disabled : c,
+                      ),
+                      tools: reject(prev.mcp.tools, t =>
+                        isToolOfServer(t, client.name),
+                      ),
+                      commands: reject(prev.mcp.commands, c =>
+                        commandBelongsToServer(c, client.name),
+                      ),
+                      resources: omit(prev.mcp.resources, client.name),
+                    },
+                  }))
+                  if (dynamicMcpState.clients.some(c => c.name === client.name)) {
+                    dynamicMcpState = {
+                      ...dynamicMcpState,
+                      clients: dynamicMcpState.clients.map(c =>
+                        c.name === client.name ? disabled : c,
+                      ),
+                      tools: dynamicMcpState.tools.filter(
+                        t => !isToolOfServer(t, client.name),
+                      ),
+                    }
+                  }
+                } else if (!shouldDisable && client.type === 'disabled') {
+                  await connectServerIntoAppState(client.name, client.config)
+                }
+              }
+              let plugins: Array<{
+                name: string
+                path: string
+                source: string
+                version?: string
+              }> = []
+              const [cmdsR, pluginsR] = await Promise.allSettled([
+                getCommands(cwd()),
+                loadAllPluginsCacheOnly(),
+              ])
+              if (cmdsR.status === 'fulfilled') currentCommands = cmdsR.value
+              else logError(cmdsR.reason)
+              if (pluginsR.status === 'fulfilled') {
+                plugins = pluginsR.value.enabled.map(p => ({
+                  name: p.name,
+                  path: p.path,
+                  source: p.source,
+                  ...(typeof p.manifest.version === 'string'
+                    ? { version: p.manifest.version }
+                    : {}),
+                }))
+              } else {
+                logError(pluginsR.reason)
+              }
+              const describedCommands = options.modsSession
+                ? await options.modsSession.commands
+                    .describe(currentCommands)
+                    .catch(error => {
+                      logError(error)
+                      return currentCommands
+                    })
+                : currentCommands
+              sendControlResponseSuccess(message, {
+                commands: toSdkSlashCommands(describedCommands),
+                agents: currentAgents.map(a => ({
+                  name: a.agentType,
+                  description: a.whenToUse,
+                  model: a.model,
+                })),
+                plugins,
+                mcpServers: buildMcpServerStatuses(),
+                error_count: r.error_count,
+              })
+            } else {
+              sendControlResponseSuccess(message, {})
+            }
+          } catch (error) {
+            sendControlResponseError(message, errorMessage(error))
+          }
         } else if (message.request.subtype === 'rename_session') {
           const request = message.request as { title?: unknown; session_id?: unknown }
           const title = typeof request.title === 'string' ? request.title.trim() : ''

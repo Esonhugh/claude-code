@@ -9,6 +9,9 @@ import type { AccountBackend, AccountStatus, AuthProvider, OAuthProvider, WebSet
 import { createAccountApi, isValidBaseUrl } from './account.js'
 import { setOauthTokenFromFd } from '../bootstrap/state.js'
 import { getGlobalConfig } from '../utils/config.js'
+import * as secureStorageModule from '../utils/secureStorage/index.js'
+import { plainTextStorage } from '../utils/secureStorage/plainTextStorage.js'
+import { resetSettingsCache } from '../utils/settings/settingsCache.js'
 import { keyTail, localAccountBackend } from './accountBackend.js'
 import { startWebServer } from './webServer.js'
 
@@ -25,13 +28,6 @@ function fakeBackend() {
     oauth: [] as OAuthProvider[],
     settings: {
       uiName: '',
-      features: {
-        autoCompact: true,
-        gitInstructions: false,
-        memoryExtraction: false,
-        agentSummary: true,
-        promptSuggestions: true,
-      },
       daybreak: 'off',
     } as WebSettings,
     submitted: [] as string[],
@@ -96,10 +92,9 @@ function fakeBackend() {
       state.stored = {}
     },
     readSettings: async () => structuredClone(state.settings),
-    writeSettings: async ({ uiName, features, daybreak }) => {
+    writeSettings: async ({ uiName, daybreak }) => {
       if (uiName !== undefined) state.settings.uiName = uiName
       if (daybreak !== undefined) state.settings.daybreak = daybreak
-      Object.assign(state.settings.features, features)
     },
     usage: async () => ({ rate_limits: null }),
   }
@@ -358,18 +353,16 @@ describe('removing a key', () => {
 })
 
 describe('settings endpoints', () => {
-  it('reads and writes uiName and feature switches', async () => {
+  it('reads and writes uiName and daybreak while rejecting legacy features', async () => {
     const { call, state } = await start(true)
     const read = (await (await call('/api/settings')).json()) as WebSettings & { allow_local_network: boolean }
     expect(read.allow_local_network).toBe(true)
-    expect(read.features.autoCompact).toBe(true)
-    const res = await call('/api/settings', 'PATCH', { uiName: '  MyClaw ', features: { gitInstructions: true } })
+    expect('features' in read).toBe(false)
+    const res = await call('/api/settings', 'PATCH', { uiName: '  MyClaw ' })
     expect(res.status).toBe(200)
     expect(state.settings.uiName).toBe('MyClaw')
-    expect(state.settings.features.gitInstructions).toBe(true)
     expect((await call('/api/settings', 'PATCH', { uiName: 'x'.repeat(33) })).status).toBe(400)
-    expect((await call('/api/settings', 'PATCH', { features: { apiKeyHelper: true } })).status).toBe(400)
-    expect((await call('/api/settings', 'PATCH', { features: { autoCompact: 'yes' } })).status).toBe(400)
+    expect((await call('/api/settings', 'PATCH', { features: { autoCompact: false } })).status).toBe(400)
     expect((await call('/api/settings', 'PATCH', { daybreak: 'red' })).status).toBe(200)
     expect(state.settings.daybreak).toBe('red')
     expect((await call('/api/settings', 'PATCH', { daybreak: 'green' })).status).toBe(400)
@@ -405,18 +398,27 @@ describe('local account status', () => {
   ]
   // Under NODE_ENV=test an active Anthropic key does not show in status; parked ones do.
   const prior = Object.fromEntries(NAMES.map(n => [n, process.env[n]]))
+  let secureStorageSpy: ReturnType<typeof spyOn<typeof secureStorageModule, 'getSecureStorage'>> | undefined
   const clean = () => {
     for (const n of NAMES) delete process.env[n]
     process.env.HOME = realpathSync(mkdtempSync(join(tmpdir(), 'web-acct-home-')))
     process.env.CLAUDE_CONFIG_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'web-acct-status-')))
     setOauthTokenFromFd(null)
+    resetSettingsCache()
+    secureStorageSpy?.mockRestore()
+    secureStorageSpy = spyOn(secureStorageModule, 'getSecureStorage').mockReturnValue(
+      plainTextStorage as unknown as ReturnType<typeof secureStorageModule.getSecureStorage>,
+    )
   }
   afterEach(() => {
+    secureStorageSpy?.mockRestore()
+    secureStorageSpy = undefined
     for (const n of NAMES) {
       if (prior[n] === undefined) delete process.env[n]
       else process.env[n] = prior[n]
     }
     setOauthTokenFromFd(null)
+    resetSettingsCache()
   })
 
   it('is signed in wherever `claude auth status` is logged in', async () => {
@@ -661,5 +663,117 @@ describe('local account status', () => {
       'authChanged:openai:chatgpt:',
       'authChanged:anthropic:claude:https://relay.example',
     ])
+  })
+
+  it('keeps a saved Anthropic API key active under CI=true when NODE_ENV is not test', async () => {
+    const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const { getApiKeyFromConfigOrMacOSKeychain } = await import('../utils/auth.js')
+    const dir = mkdtempSync(join(tmpdir(), 'claude-acct-ci-'))
+    const savedEnv = {
+      CI: process.env.CI,
+      NODE_ENV: process.env.NODE_ENV,
+      CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR,
+      HOME: process.env.HOME,
+      ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
+      ANTHROPIC_AUTH_TOKEN: process.env.ANTHROPIC_AUTH_TOKEN,
+    }
+    try {
+      mkdirSync(dir, { recursive: true })
+      // Pre-write primaryApiKey in .claude.json inside isolated HOME/CLAUDE_CONFIG_DIR
+      writeFileSync(join(dir, '.claude.json'), JSON.stringify({ primaryApiKey: SECRET }))
+      process.env.CI = 'true'
+      process.env.NODE_ENV = 'production'
+      process.env.CLAUDE_CONFIG_DIR = dir
+      process.env.HOME = dir
+      delete process.env.ANTHROPIC_API_KEY
+      delete process.env.ANTHROPIC_AUTH_TOKEN
+      const { enableConfigs, saveGlobalConfig } = await import('../utils/config.js')
+      enableConfigs()
+      saveGlobalConfig(current => ({ ...current, primaryApiKey: SECRET }))
+      getApiKeyFromConfigOrMacOSKeychain.cache.clear?.()
+      const info = await localAccountBackend().status()
+      expect(info.kind).toBe('apikey')
+      expect(info.provider).toBe('anthropic')
+    } finally {
+      getApiKeyFromConfigOrMacOSKeychain.cache.clear?.()
+      for (const [k, v] of Object.entries(savedEnv)) {
+        if (v === undefined) delete process.env[k]
+        else process.env[k] = v
+      }
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('reports source web when Anthropic key is saved via UI and clears flag on removeApiKey', async () => {
+    const { mkdtempSync, mkdirSync, rmSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const { getApiKeyFromConfigOrMacOSKeychain } = await import('../utils/auth.js')
+    const dir = mkdtempSync(join(tmpdir(), 'claude-acct-web-'))
+    const savedEnv = {
+      CI: process.env.CI,
+      NODE_ENV: process.env.NODE_ENV,
+      CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR,
+      HOME: process.env.HOME,
+      ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
+      ANTHROPIC_AUTH_TOKEN: process.env.ANTHROPIC_AUTH_TOKEN,
+    }
+    try {
+      mkdirSync(dir, { recursive: true })
+      process.env.CI = 'true'
+      process.env.NODE_ENV = 'production'
+      process.env.CLAUDE_CONFIG_DIR = dir
+      process.env.HOME = dir
+      delete process.env.ANTHROPIC_API_KEY
+      delete process.env.ANTHROPIC_AUTH_TOKEN
+      const { enableConfigs } = await import('../utils/config.js')
+      enableConfigs()
+      const backend = localAccountBackend()
+      await backend.useApiKey('anthropic', SECRET)
+      getApiKeyFromConfigOrMacOSKeychain.cache.clear?.()
+      expect(await backend.status()).toMatchObject({ kind: 'apikey', provider: 'anthropic', source: 'web' })
+      await backend.removeApiKey('anthropic')
+      getApiKeyFromConfigOrMacOSKeychain.cache.clear?.()
+      expect((await backend.status()).kind).toBeNull()
+    } finally {
+      getApiKeyFromConfigOrMacOSKeychain.cache.clear?.()
+      for (const [k, v] of Object.entries(savedEnv)) {
+        if (v === undefined) delete process.env[k]
+        else process.env[k] = v
+      }
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('removes ~/.codex/auth.json API key even when env key is set and cleans globalConfig.env on setBaseUrl/useProvider', async () => {
+    const { saveGlobalConfig } = await import('../utils/config.js')
+    clean()
+    const home = process.env.HOME!
+    const codexPath = join(home, '.codex', 'auth.json')
+    mkdirSync(join(home, '.codex'), { recursive: true })
+    writeFileSync(codexPath, JSON.stringify({ OPENAI_API_KEY: 'sk-proj-filekey0123456789' }))
+    process.env.OPENAI_API_KEY = 'sk-proj-envkey0123456789'
+    process.env.CLAUDE_CODE_USE_OPENAI = '1'
+    saveGlobalConfig(current => ({
+      ...current,
+      env: {
+        ...current.env,
+        CLAUDE_CODE_USE_OPENAI: '1',
+        OPENAI_BASE_URL: 'https://old-gw.example.com/v1',
+      },
+    }))
+
+    const backend = localAccountBackend()
+    await backend.removeApiKey('openai')
+    expect(existsSync(codexPath)).toBe(false)
+    expect(process.env.OPENAI_API_KEY).toBeUndefined()
+
+    await backend.setBaseUrl('openai', '')
+    expect(getGlobalConfig().env?.OPENAI_BASE_URL).toBeUndefined()
+
+    await backend.useApiKey('anthropic', 'sk-ant-api03-cleancheck0123456789')
+    expect(getGlobalConfig().env?.CLAUDE_CODE_USE_OPENAI).toBeUndefined()
   })
 })

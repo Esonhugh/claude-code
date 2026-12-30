@@ -1659,4 +1659,55 @@ describe('fork remote binary', () => {
     )
     assert.deepEqual(reArgs, ['--model', 'opus', '--resume', 'new-id'])
   })
+
+  it('forwards updated model and permissionMode on local SSH reconnect', async () => {
+    const { EventEmitter } = await import('node:events')
+    const { PassThrough } = await import('node:stream')
+    const spawnedArgs: string[][] = []
+    const session = await createLocalSSHSession(
+      {
+        cwd: '/tmp',
+        model: 'sonnet',
+        permissionMode: 'default',
+        dangerouslySkipPermissions: true,
+      },
+      {
+        execPath: 'node',
+        scriptArgs: ['cli.js'],
+        startProxy: async () => ({
+          socketPath: '/tmp/ssh-test.sock',
+          provider: 'anthropic',
+          authKind: 'api-key',
+          stop() {},
+        }),
+        spawnProcess: (_cmd, args) => {
+          spawnedArgs.push(args)
+          const emitter = new EventEmitter()
+          return Object.assign(emitter, {
+            stdin: new PassThrough(),
+            stdout: new PassThrough(),
+            stderr: new PassThrough(),
+            exitCode: null,
+            signalCode: null,
+            kill() {
+              return true
+            },
+          }) as unknown as import('node:child_process').ChildProcess
+        },
+      },
+    )
+    await session.reconnect?.({
+      resumeSessionId: 'sid-1',
+      cwd: '/tmp/sub',
+      model: 'opus',
+      permissionMode: 'acceptEdits',
+    })
+    assert.equal(spawnedArgs.length, 2)
+    const re = spawnedArgs[1]!
+    assert.equal(re[re.indexOf('--model') + 1], 'opus')
+    assert.equal(re[re.indexOf('--permission-mode') + 1], 'acceptEdits')
+    assert.equal(re[re.indexOf('--resume') + 1], 'sid-1')
+    assert.equal(re.includes('--dangerously-skip-permissions'), false)
+    assert.equal(re.includes('--allow-dangerously-skip-permissions'), true)
+  })
 })

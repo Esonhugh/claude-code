@@ -57,11 +57,11 @@ This fork lets you set that window per model: with a 1M-context model, for examp
   ⎿  Auto-compact window for Opus 5.5 set to 200k tokens
 ```
 
-滑块的档位是 128k、200k、272k、500k、1M 中小于模型上限的那些，最后一档是模型上限本身（例如 262k 或 OpenAI `[1m]` 的 872k）；之前保存过的非档位值（如 150k）会保留自己的一档。命令参数可写 `500k`、`200000` 或简写 `200`（范围 100k 到 1M，并且不超过模型本身的上限）；`/autocompact auto`（或 `reset`）恢复推荐值。设置保存在用户设置的 `modelSettings.<模型>.autoCompactWindow`，换模型后各用各的。
+滑块的档位依次是 `auto`、100k、128k、200k、272k、320k、400k、500k、1M 中小于模型上限的那些，最后一档是模型上限本身（例如 262k 或 OpenAI `[1m]` 的 872k）；如果 `/v1/models` 与内置表都没有给出模型的上下文窗口或最大大小，则 CLI、Web 与 Desktop 统一展示全部八个数值档位（100k 到 1M）；之前保存过的非档位值（如 150k）也会保留自己的一档。命令参数可写 `500k`、`200000` 或简写 `200`（范围 100k 到 1M）；`/autocompact auto`（或 `reset`）恢复推荐值。设置保存在用户设置的 `modelSettings.<模型>.autoCompactWindow`，换模型后各用各的。
 
-`claude web` 会话页、起始页和项目协调者对话的模型菜单里有一行「上下文窗口」，列出同样的档位，只对当前会话生效（和思考强度菜单一样以会话级设置下发，`get_settings` 的 `applied.autoCompactWindow` 会报告它）。
+`claude web` 与 Desktop 会话页、起始页和项目协调者对话的模型菜单里有一行「上下文窗口」，列出同样的档位，只对当前会话生效（和思考强度菜单一样以会话级设置下发，`get_settings` 的 `applied.autoCompactWindow` 会报告它）。
 
-触发点 = 窗口 − 20k（摘要输出）− 13k（固定缓冲）。模型上限来自内置表；Claude 官方 API 用户还会读取 `models.list` 的 `max_input_tokens`，但只用于内置表里没有的模型，`[1m]`/`[1M]` 后缀开启 1M 的规则不变。Haiku 5.5 的上限是 1M。
+触发点 = 窗口 − 20k（摘要输出）− 13k（固定缓冲）。`auto` 档在未显式加 `[1m]` 后缀时，会在甜点区档位（200k、272k、320k、400k）中自动取不超过模型物理上限的最大一档（例如 1M 旗舰模型取 400k、350k 网关模型取 320k），并对阶梯涨价或轻量模型单独收口（Haiku 5.5 默认 128k 以避开 100k 涨价线，Gemini 2.5/3.1 Pro 默认 200k 以避开 200k 涨价线，OpenAI 默认 272k、Gemini 2.5/3 Flash 默认 272k）；若系统提示词与工具静态前缀过重导致默认甜点档剩余对话空间不足 80k，会自动沿档位向上抬升。模型物理上限优先读取 `/v1/models`（含 OpenAI / 兼容网关 / Gemini `models.list`），否则回退内置表；显式 `[1m]`/`[1M]` 后缀或 `/autocompact 1m` 可直接使用满窗。
 
 **3. 手动压缩：** `/compact` 后面可以加一句要求，告诉摘要要保留什么：
 

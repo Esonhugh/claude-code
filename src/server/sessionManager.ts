@@ -80,6 +80,7 @@ export type CoordinatorOptions = Pick<
 const MAX_PENDING_LINES = 1000
 const MAX_REPLAYED_TASKS = 200
 const KILL_GRACE_MS = 5000
+const DESTROY_KILL_GRACE_MS = 35_000
 
 export class SessionManagerError extends Error {
   constructor(
@@ -369,7 +370,7 @@ export class SessionManager {
     permissionMode?: string
     model?: string
     effort?: string
-    autoCompactWindow?: number
+    autoCompactWindow?: number | 'auto'
     /** Transcript id to continue; reuses a running session with that id. */
     resume?: string
     /** Id for a new session without a transcript (`--session-id`); reuses a running session with that id. */
@@ -497,11 +498,29 @@ export class SessionManager {
     session.restartWith = undefined
     session.queued = []
     this.logger?.info(`session ${session.id} restarting`)
+    if (session.process.stdin && !session.process.stdin.destroyed) {
+      session.process.stdin.write(
+        JSON.stringify({
+          type: 'control_request',
+          request_id: 'sm-respawn',
+          request: { subtype: 'end_session', reason: 'restart' },
+        }) + '\n',
+      )
+    }
     session.process.stdin?.end()
-    session.process.kill('SIGTERM')
-    const forceKill = setTimeout(() => session.process.kill('SIGKILL'), KILL_GRACE_MS)
-    await session.exited
-    clearTimeout(forceKill)
+    let exitedEarly = false
+    await Promise.race([
+      session.exited.then(() => {
+        exitedEarly = true
+      }),
+      new Promise<void>(resolve => setTimeout(resolve, 100).unref?.()),
+    ])
+    if (!exitedEarly) {
+      session.process.kill('SIGTERM')
+      const forceKill = setTimeout(() => session.process.kill('SIGKILL'), KILL_GRACE_MS)
+      await session.exited
+      clearTimeout(forceKill)
+    }
     const queued = session.queued
     session.queued = undefined
     if (this.sessions.get(session.id) !== session) return
@@ -532,6 +551,9 @@ export class SessionManager {
     session.asks.clear()
     this.wire(session, child)
     this.write(session.id, queued.join('\n'))
+    if (session.socket) {
+      session.socket.send(JSON.stringify({ type: 'system', subtype: 'session_respawned' }) + '\n')
+    }
     if (session.restartWith && !session.busy) void this.respawn(session)
   }
 
@@ -539,6 +561,7 @@ export class SessionManager {
     const id = session.id
     createInterface({ input: child.stdout! }).on('line', line => {
       if (!line.trim()) return
+      if (line.includes('"request_id":"sm-respawn"')) return
       if (session.taskLines) {
         recordTaskLine(session.taskLines, line)
         if (session.modStatus) recordModStatus(session.modStatus, line)
@@ -695,6 +718,34 @@ export class SessionManager {
     return holds
   }
 
+  /** Updates a running session's held channels after an in-process config hot reload. */
+  setChannelHolds(id: string, channels: string[]): void {
+    const session = this.sessions.get(id)
+    if (!session || session.status === 'stopping') return
+    session.spawnOptions = { ...session.spawnOptions, channels }
+    if (channels.length > 0) {
+      session.channelHolds = spawnHolds(channels)
+      session.channelSince = Date.now()
+    } else {
+      session.channelHolds = undefined
+      session.channelSince = undefined
+    }
+  }
+
+  /** Sends a JSON message to every active session socket matching `filter`. */
+  broadcast(message: Record<string, unknown>, filter?: (id: string) => boolean): void {
+    const payload = JSON.stringify(message) + '\n'
+    for (const session of this.sessions.values()) {
+      if (session.status === 'stopping' || !session.socket) continue
+      if (filter && !filter(session.id)) continue
+      try {
+        session.socket.send(payload)
+      } catch {
+        // Ignore sockets closing mid-broadcast.
+      }
+    }
+  }
+
   async destroy(id: string): Promise<boolean> {
     const session = this.sessions.get(id)
     if (!session) return false
@@ -705,7 +756,7 @@ export class SessionManager {
     session.process.kill('SIGTERM')
     const forceKill = setTimeout(
       () => session.process.kill('SIGKILL'),
-      KILL_GRACE_MS,
+      DESTROY_KILL_GRACE_MS,
     )
     await session.exited
     clearTimeout(forceKill)

@@ -430,6 +430,10 @@ export async function fetchServedModelCatalog(
   }
 }
 
+export function clearServedModelCatalogCache(): void {
+  latestCatalog = undefined
+}
+
 /**
  * Synchronous picker/validator read. Startup refresh is asynchronous, so the
  * last catalog remains usable while a stale cache is being refreshed.
@@ -437,7 +441,12 @@ export async function fetchServedModelCatalog(
 export function getServedModelCatalog(): ServedModelCatalog | undefined {
   if (!isEligibleForServedCatalog()) return undefined
   const organizationUUID = getGlobalConfig().oauthAccount?.organizationUuid
-  if (!organizationUUID) return latestCatalog?.catalog
+  if (!organizationUUID) {
+    if (!latestCatalog || !latestCatalog.scope.endpoint.startsWith(getOauthConfig().BASE_API_URL)) {
+      return undefined
+    }
+    return latestCatalog.catalog
+  }
   const scope: ServedModelCatalogScope = {
     provider: 'anthropic',
     authMethod: 'claude-ai-oauth',

@@ -1264,4 +1264,39 @@ describe('Gemini Pro thinking floor, Structured Outputs, URL Context, and Auto M
       await rm(dir, { recursive: true, force: true })
     }
   })
+
+  test('strips Authorization header from defaultHeaders so Anthropic tokens never leak to Gemini', async () => {
+    let observedAuth: string | null = null
+    let observedGoogKey: string | null = null
+    const client = createGeminiCompatClient({
+      apiKey: 'gemini-only-key',
+      baseUrl: 'https://gemini.example.test/v1beta',
+      maxRetries: 0,
+      timeout: 5_000,
+      defaultHeaders: {
+        Authorization: 'Bearer anthropic-leak-token',
+        authorization: 'Bearer anthropic-leak-token-lower',
+      },
+      fetchOverride: (async (_url: unknown, init?: RequestInit) => {
+        const headers = new Headers(init?.headers)
+        observedAuth = headers.get('authorization')
+        observedGoogKey = headers.get('x-goog-api-key')
+        return new Response(
+          JSON.stringify({
+            candidates: [{ content: { role: 'model', parts: [{ text: 'ok' }] }, finishReason: 'STOP' }],
+            usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1, totalTokenCount: 2 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }) as unknown as typeof fetch,
+    })
+    await (client as any).beta.messages.create({
+      model: 'gemini-2.5-pro',
+      max_tokens: 16,
+      stream: false,
+      messages: [{ role: 'user', content: 'hi' }],
+    })
+    expect(observedAuth).toBeNull()
+    expect(observedGoogKey).toBe('gemini-only-key')
+  })
 })

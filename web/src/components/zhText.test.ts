@@ -61,4 +61,16 @@ describe('zh', () => {
     expect(noPluginsEn).toContain('Confirm remove')
     expect(noPluginsEn).not.toMatch(/[一-鿿]/)
   })
+
+  it('translates refreshing, events label, and channel toast strings cleanly without CJK leftovers or run-on words', () => {
+    expect(zh('en', '刷新中…')).toBe('Refreshing…')
+    expect(zh('en', '事件：')).toBe('Events: ')
+    expect(zh('en', '已在本会话启用 telegram')).toBe('Enabled for this session: telegram')
+    expect(zh('en', '新会话会默认启用 telegram')).toBe('Enabled by default for new sessions: telegram')
+    expect(zh('en', '新会话不再默认启用 telegram')).toBe('No longer enabled by default for new sessions: telegram')
+    expect(zh('en', '创建 CLAUDE.md')).toBe('Create CLAUDE.md')
+    expect(zh('en', '已创建 CLAUDE.md')).toBe('Created CLAUDE.md')
+    expect(zh('zh-Hant', '创建 CLAUDE.md')).toBe('建立 CLAUDE.md')
+    expect(zh('zh-Hant', '已创建 CLAUDE.md')).toBe('已建立 CLAUDE.md')
+  })
 })

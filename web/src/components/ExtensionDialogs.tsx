@@ -74,6 +74,7 @@ function NoSession({ z }: { z: ExtProps['z'] }) {
 /** MCP servers of the open session, with login (OAuth in a new tab), reconnect and on/off. */
 export function McpBody({ z, flash, control }: ExtProps) {
   const [servers, setServers] = useState<McpServer[]>()
+  const [query, setQuery] = useState('')
   const [busy, setBusy] = useState<Record<string, boolean>>({})
   const [error, setError] = useState<string>()
   const alive = useRef(true)
@@ -143,9 +144,26 @@ export function McpBody({ z, flash, control }: ExtProps) {
       await refresh()
     }
   }
+  const q = query.trim().toLowerCase()
+  const shown = q
+    ? servers.filter(x => `${x.name} ${x.transport ?? ''} ${x.source ?? ''} ${x.plugin ?? ''}`.toLowerCase().includes(q))
+    : servers
   return (
     <div>
-      {servers.map(x => {
+      {(servers.length > 4 || q !== '') && (
+        <div className="memsearch" style={{ marginBottom: 6 }}>
+          <input
+            type="search"
+            placeholder={z('搜索 MCP 服务器')}
+            aria-label={z('搜索 MCP 服务器')}
+            autoComplete="off"
+            value={query}
+            onChange={e => setQuery(e.target.value)}
+          />
+        </div>
+      )}
+      {!shown.length && <p className="note">{z('没有匹配的 MCP 服务器。')}</p>}
+      {shown.map(x => {
         const st = busy[x.name] ? 'connecting' : x.status
         const [cls, label] = x.channelDeferred ? ['idle', '启用 channel 后启动'] : (MCP_STATUS[st] ?? ['idle', st])
         const tools = x.tools?.length ?? 0
@@ -210,6 +228,7 @@ export function ChannelsBody({ z, flash, control, sessionId, sessionTitle }: Ext
   const [channels, setChannels] = useState<ChannelPlugin[]>()
   const [market, setMarket] = useState<MarketPlugin[]>([])
   const [servers, setServers] = useState<McpServer[]>([])
+  const [query, setQuery] = useState('')
   const [enabled, setEnabled] = useState<Partial<Record<string, 'enabling' | 'active'>>>({})
   const [confirmDev, setConfirmDev] = useState<string>()
   const [installing, setInstalling] = useState<string>()
@@ -362,17 +381,42 @@ export function ChannelsBody({ z, flash, control, sessionId, sessionTitle }: Ext
   }
   const pluginServers = new Set(channels.map(c => c.server))
   const devServers = servers.filter(s => s.devChannel && !pluginServers.has(s.name))
+  const q = query.trim().toLowerCase()
+  const shownChannels = q
+    ? channels.filter(c => `${c.name} ${c.plugin} ${c.server}`.toLowerCase().includes(q))
+    : channels
+  const shownDev = q
+    ? devServers.filter(s => `${s.name} ${s.plugin ?? ''} ${mcpFrom(z, s)}`.toLowerCase().includes(q))
+    : devServers
+  const shownMarket = q
+    ? market.filter(m => `${m.name} ${m.marketplace} ${m.description ?? ''}`.toLowerCase().includes(q))
+    : market
   return (
     <>
-      {channels.map(c => row(c.server, c.name, c.plugin, servers.find(s => s.name === c.server), c))}
-      {devServers.map(s => row(s.name, s.source === 'plugin' ? (s.name.split(':').at(-1) ?? s.name) : s.name, mcpFrom(z, s), s))}
-      {!channels.length && !devServers.length && <p className="note">{z('还没有安装提供 channel 的插件。')}</p>}
-      {market.length > 0 && (
+      {(channels.length + devServers.length + market.length > 4 || q !== '') && (
+        <div className="memsearch" style={{ marginBottom: 6 }}>
+          <input
+            type="search"
+            placeholder={z('搜索 channel')}
+            aria-label={z('搜索 channel')}
+            autoComplete="off"
+            value={query}
+            onChange={e => setQuery(e.target.value)}
+          />
+        </div>
+      )}
+      {shownChannels.map(c => row(c.server, c.name, c.plugin, servers.find(s => s.name === c.server), c))}
+      {shownDev.map(s => row(s.name, s.source === 'plugin' ? (s.name.split(':').at(-1) ?? s.name) : s.name, mcpFrom(z, s), s))}
+      {!channels.length && !devServers.length && !q && <p className="note">{z('还没有安装提供 channel 的插件。')}</p>}
+      {q !== '' && !shownChannels.length && !shownDev.length && !shownMarket.length && (
+        <p className="note">{z('没有匹配的 channel。')}</p>
+      )}
+      {shownMarket.length > 0 && (
         <div className="grp-h" style={{ marginTop: 10 }}>
           {z('添加 channel')}
         </div>
       )}
-      {market.map(m => (
+      {shownMarket.map(m => (
         <div className="xrow" key={m.id}>
           <div>
             <b>{m.name}</b> <span className="note mono">@{m.marketplace}</span>

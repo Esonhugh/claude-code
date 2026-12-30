@@ -298,6 +298,8 @@ export type ToolUseContext = {
       model: string | null,
       effort?: string,
     ) => Promise<{ model?: string }>
+    setEffort?: (effort: string | null) => Promise<void>
+    setAutoCompactWindow?: (window: number | 'auto') => Promise<void>
     getMcpStatus: () => Promise<{
       mcpServers?: Array<Record<string, unknown>>
     }>

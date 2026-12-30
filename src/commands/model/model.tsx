@@ -222,8 +222,7 @@ function ModelPickerWrapper({
         const effectiveModel = res.model ?? model
         setAppState(prev => ({
           ...prev,
-          mainLoopModel: effectiveModel,
-          mainLoopModelForSession: null,
+          mainLoopModelForSession: effectiveModel,
           ...(effort !== undefined ? { effortValue: effort } : {}),
         }))
         let message = `Set remote model to ${chalk.bold(renderModelLabel(effectiveModel))}`
@@ -344,8 +343,7 @@ function SetModelAndClose({
           const effectiveModel = res.model ?? model
           setAppState(prev => ({
             ...prev,
-            mainLoopModel: effectiveModel,
-            mainLoopModelForSession: null,
+            mainLoopModelForSession: effectiveModel,
             effortValue: getEffortForModel(effectiveModel),
           }))
           onDone(

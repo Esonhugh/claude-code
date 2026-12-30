@@ -72,6 +72,7 @@ function buildGeminiHeaders(
     for (const [name, value] of Object.entries(extraHeaders)) {
       const lower = name.toLowerCase()
       if (
+        lower === 'authorization' ||
         lower === 'content-type' ||
         lower === 'x-goog-api-key' ||
         lower === 'x-api-key' ||

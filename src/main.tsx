@@ -187,6 +187,7 @@ import {
 import {
   filterCommandsForRemoteMode,
   getCommands,
+  getDirectConnectLocalCommands,
   getSSHLocalCommands,
 } from './commands.js'
 import type { StatsStore } from './context/stats.js'
@@ -408,6 +409,7 @@ import {
 } from 'src/utils/sessionRestore.js'
 import { parseSettingSourcesFlag } from 'src/utils/settings/constants.js'
 import { plural } from 'src/utils/stringUtils.js'
+import { parseChannelEntryStrings } from './services/mcp/channelNotification.js'
 import {
   type ChannelEntry,
   getInitialMainLoopModel,
@@ -2742,27 +2744,7 @@ async function run(): Promise<CommanderCommand> {
           raw: string[],
           flag: string,
         ): ChannelEntry[] => {
-          const entries: ChannelEntry[] = []
-          const bad: string[] = []
-          for (const c of raw) {
-            if (c.startsWith('plugin:')) {
-              const rest = c.slice(7)
-              const at = rest.indexOf('@')
-              if (at <= 0 || at === rest.length - 1) {
-                bad.push(c)
-              } else {
-                entries.push({
-                  kind: 'plugin',
-                  name: rest.slice(0, at),
-                  marketplace: rest.slice(at + 1),
-                })
-              }
-            } else if (c.startsWith('server:') && c.length > 7) {
-              entries.push({ kind: 'server', name: c.slice(7) })
-            } else {
-              bad.push(c)
-            }
-          }
+          const { entries, bad } = parseChannelEntryStrings(raw)
           if (bad.length > 0) {
             process.stderr.write(
               chalk.red(
@@ -3285,10 +3267,15 @@ async function run(): Promise<CommanderCommand> {
             getSSHLocalCommands(),
             { activeAgents: [], allAgents: [] },
           ]
-        : await Promise.all([
-            commandsPromise ?? getCommands(currentCwd),
-            agentDefsPromise ?? getAgentDefinitionsWithOverrides(currentCwd),
-          ])
+        : feature('DIRECT_CONNECT') && _pendingConnect?.url
+          ? [
+              getDirectConnectLocalCommands(),
+              { activeAgents: [], allAgents: [] },
+            ]
+          : await Promise.all([
+              commandsPromise ?? getCommands(currentCwd),
+              agentDefsPromise ?? getAgentDefinitionsWithOverrides(currentCwd),
+            ])
       logForDebugging(
         `[STARTUP] Commands and agents loaded in ${Date.now() - commandsStart}ms`,
       )
@@ -4777,6 +4764,7 @@ async function run(): Promise<CommanderCommand> {
       } else if (feature('DIRECT_CONNECT') && _pendingConnect?.url) {
         // `claude connect <url>` — full interactive TUI connected to a remote server
         let directConnectConfig
+        let launchInitialState = initialState
         try {
           const session = await createDirectConnectSession({
             serverUrl: _pendingConnect.url,
@@ -4790,6 +4778,10 @@ async function run(): Promise<CommanderCommand> {
           if (session.workDir) {
             setOriginalCwd(session.workDir)
             setCwdState(session.workDir)
+          }
+          if (!options.model && session.model) {
+            setMainLoopModelOverride(session.model)
+            launchInitialState = { ...initialState, mainLoopModel: session.model }
           }
           setDirectConnectServerUrl(_pendingConnect.url)
           directConnectConfig = session.config
@@ -4808,7 +4800,7 @@ async function run(): Promise<CommanderCommand> {
 
         await launchRepl(
           root,
-          { getFpsMetrics, stats, initialState },
+          { getFpsMetrics, stats, initialState: launchInitialState },
           {
             debug: debug || debugToStderr,
             commands,

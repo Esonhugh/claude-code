@@ -317,6 +317,7 @@ let drainer: (timeoutMs?: number) => Promise<void> = async () => {}
 
 /** Context held back in sessionEnd mode, set by initExtractMemories(). */
 let hasDeferred: () => boolean = () => false
+let clearDeferred: () => void = () => {}
 
 /**
  * memory.extraction: 'off' (default) never, 'sessionEnd' runs once when the
@@ -624,6 +625,9 @@ export function initExtractMemories(): void {
   }
 
   hasDeferred = () => deferredContext !== undefined
+  clearDeferred = () => {
+    deferredContext = undefined
+  }
 
   drainer = async (timeoutMs = 60_000) => {
     const deferred = deferredContext
@@ -671,6 +675,11 @@ export async function drainPendingExtraction(
 /** Whether a conversation is held back that still needs extraction. */
 export function hasDeferredExtraction(): boolean {
   return hasDeferred()
+}
+
+/** Discard any deferred session-end extraction (e.g. when restarting with --resume). */
+export function clearDeferredExtraction(): void {
+  clearDeferred()
 }
 
 export const SESSION_END_EXTRACTION_TIMEOUT_MS = 30_000

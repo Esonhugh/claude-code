@@ -144,4 +144,13 @@ describe('stop notices as role:"system" turns', () => {
     process.env.CLAUDE_CODE_USE_BEDROCK = '1'
     expect(systemNoticesRide({}, MODEL)).toBe(false)
   })
+
+  test('stays off for non-first-party ANTHROPIC_BASE_URL gateways unless forced', () => {
+    process.env.ANTHROPIC_BASE_URL = 'https://lsm.d-o.top'
+    expect(modelSupportsToolChanges(MODEL)).toBe(false)
+    expect(systemNoticesRide({}, MODEL)).toBe(false)
+    process.env.CLAUDE_CODE_FORCE_MID_CONVERSATION_SYSTEM = '1'
+    expect(modelSupportsToolChanges(MODEL)).toBe(true)
+    expect(systemNoticesRide({}, MODEL)).toBe(true)
+  })
 })

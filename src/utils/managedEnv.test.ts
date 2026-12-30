@@ -317,3 +317,35 @@ test('subprocessEnv strips SSH control token, bootstrap, and auth proxy sockets 
     }
   }
 })
+
+test('applyConfigEnvironmentVariables rolls back removed provider flags from settings', () => {
+  setFlagSettingsInline({ env: { CLAUDE_CODE_USE_OPENAI: '1' } })
+  resetSettingsCache()
+  applyConfigEnvironmentVariables()
+  assert.equal(process.env.CLAUDE_CODE_USE_OPENAI, '1')
+  assert.equal(process.env.CLAUDE_CODE_USE_GEMINI, undefined)
+
+  // Switching to Gemini removes CLAUDE_CODE_USE_OPENAI and sets CLAUDE_CODE_USE_GEMINI.
+  setFlagSettingsInline({ env: { CLAUDE_CODE_USE_GEMINI: '1' } })
+  resetSettingsCache()
+  applyConfigEnvironmentVariables()
+  assert.equal(process.env.CLAUDE_CODE_USE_OPENAI, undefined)
+  assert.equal(process.env.CLAUDE_CODE_USE_GEMINI, '1')
+
+  // Switching back to Anthropic removes CLAUDE_CODE_USE_GEMINI cleanly.
+  setFlagSettingsInline({ env: {} })
+  resetSettingsCache()
+  applyConfigEnvironmentVariables()
+  assert.equal(process.env.CLAUDE_CODE_USE_OPENAI, undefined)
+  assert.equal(process.env.CLAUDE_CODE_USE_GEMINI, undefined)
+
+  // A key externally overwritten after settings applied it is left alone.
+  setFlagSettingsInline({ env: { CLAUDE_CODE_USE_OPENAI: '1' } })
+  resetSettingsCache()
+  applyConfigEnvironmentVariables()
+  process.env.CLAUDE_CODE_USE_OPENAI = 'custom'
+  setFlagSettingsInline({ env: {} })
+  resetSettingsCache()
+  applyConfigEnvironmentVariables()
+  assert.equal(process.env.CLAUDE_CODE_USE_OPENAI, 'custom')
+})

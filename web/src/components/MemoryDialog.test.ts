@@ -97,3 +97,53 @@ test('MemoryResults renders session hit title instead of raw UUID and shows memv
   expect(withMemHtml).toContain('class="memview"')
   expect(withMemHtml).toContain('這裡使用<mark>搜尋</mark>功能')
 })
+
+test('MemoryResults renders Create CLAUDE.md button only for missing user or project files', () => {
+  const z = (text: string) => text
+  const noop = () => {}
+  const missingProject = {
+    id: 'f1',
+    kind: 'project' as const,
+    title: 'CLAUDE.md',
+    where: '~/proj/CLAUDE.md',
+    body: '',
+    missing: true,
+  }
+  const html = renderToStaticMarkup(
+    React.createElement(MemoryResults, {
+      z,
+      q: '',
+      eff: 'memory',
+      hits: [missingProject],
+      tHits: [],
+      m: missingProject,
+      searching: false,
+      title: x => x.title,
+      snippet: x => x.where,
+      previewQuery: '',
+      onSelect: noop,
+      onCreate: noop,
+    }),
+  )
+  expect(html).toContain('data-mem-create="project"')
+  expect(html).toContain('创建 CLAUDE.md')
+
+  const missingAuto = { ...missingProject, id: 'a1', kind: 'auto' as const }
+  const autoHtml = renderToStaticMarkup(
+    React.createElement(MemoryResults, {
+      z,
+      q: '',
+      eff: 'memory',
+      hits: [missingAuto],
+      tHits: [],
+      m: missingAuto,
+      searching: false,
+      title: x => x.title,
+      snippet: x => x.where,
+      previewQuery: '',
+      onSelect: noop,
+      onCreate: noop,
+    }),
+  )
+  expect(autoHtml).not.toContain('data-mem-create=')
+})

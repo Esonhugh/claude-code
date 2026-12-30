@@ -37,6 +37,7 @@ import {
   CRON_DELETE_TOOL_NAME,
   CRON_LIST_TOOL_NAME,
 } from '../tools/ScheduleCronTool/prompt.js'
+import { RECALL_TOOL_NAME } from '../tools/RecallTool/constants.js'
 export const MAIN_THREAD_ONLY_TOOLS = new Set([
   GOAL_TOOL_NAME,
 ])
@@ -81,6 +82,7 @@ export const ASYNC_AGENT_ALLOWED_TOOLS = new Set([
   SEND_MESSAGE_TOOL_NAME,
   TASK_STOP_TOOL_NAME,
   TERMINAL_TOOL_NAME,
+  RECALL_TOOL_NAME,
   // Code Mode: background agents reach Read, Bash, ... through REPL (official J()).
   REPL_TOOL_NAME,
   POLL_TOOL_NAME,

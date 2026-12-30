@@ -11,6 +11,7 @@ import {
   createFailOnce,
   createLocalFileResponse,
   formatSidecarFailure,
+  parseLoginShellEnv,
 } from './shell.js'
 import { startSidecar } from './sidecar.js'
 import { createThemeSync, initialThemeMode, isThemeMode, readSavedThemeMode, windowBackground, writeThemeMode } from './theme.js'
@@ -45,12 +46,7 @@ async function loginShellEnv() {
       timeout: 10_000,
       maxBuffer: 16 * 1024 * 1024,
     })
-    const env = {}
-    for (const entry of stdout.slice(stdout.indexOf(ENV_MARKER) + ENV_MARKER.length).split('\0')) {
-      const eq = entry.indexOf('=')
-      if (eq > 0) env[entry.slice(0, eq)] = entry.slice(eq + 1)
-    }
-    return { ...process.env, ...env }
+    return parseLoginShellEnv(stdout, process.env, ENV_MARKER)
   } catch (err) {
     console.warn(`could not read the login shell environment: ${err.message}`)
     return process.env

@@ -220,7 +220,10 @@ export class DirectConnectSessionManager {
                   ? { updatedPermissions: result.updatedPermissions }
                   : {}),
               }
-            : { message: result.message }),
+            : {
+                message: result.message,
+                ...(result.interrupt ? { interrupt: true } : {}),
+              }),
         },
       },
     })

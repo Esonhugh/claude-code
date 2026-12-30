@@ -2414,9 +2414,9 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       expect(await taskInput.inputValue()).toBe('WORKER_QUICK answer quickly')
       await page.keyboard.type(' QUICK_MORE')
       // Message: an ended task resumes on the model picked for it.
-      await side.getByRole('button', { name: 'Model' }).click()
+      await side.getByRole('button', { name: 'Model', exact: true }).click()
       await page.getByRole('menuitemradio', { name: /^Sonnet/ }).click()
-      expect(await side.getByRole('button', { name: 'Model' }).textContent()).toMatch(/^Sonnet/)
+      expect(await side.getByRole('button', { name: 'Model', exact: true }).textContent()).toMatch(/^Sonnet/)
       await taskInput.press('Enter')
       await showing(side.locator('.msg.user', { hasText: 'QUICK_MORE' }).waitFor({ timeout: 15_000 }), side)
       await side.getByText('QUICK_AGAIN').waitFor({ timeout: 60_000 })
@@ -2488,7 +2488,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       expect(Math.abs((await chatWidth()) - dragged)).toBeLessThan(2)
 
       // The coordinator's model is kept in the project.
-      const chatModel = page.locator('.pv-chat').getByRole('button', { name: 'Model' })
+      const chatModel = page.locator('.pv-chat').getByRole('button', { name: 'Model', exact: true })
       await chatModel.click()
       await page.getByRole('menuitemradio', { name: /^Haiku/ }).click()
       await page.waitForFunction(
@@ -2645,7 +2645,8 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
         (v: string | null) => document.querySelector('.dialog [role="switch"]')?.getAttribute('aria-checked') !== v,
         was,
       )
-      await page.waitForTimeout(600)
+      await page.locator('[data-settings-save]').click()
+      await page.locator('[data-settings-save]').waitFor({ state: 'detached' })
       await page.keyboard.press('Escape')
       expect(await focused()).toBe('acct-btn')
       await page.reload()
@@ -2659,7 +2660,8 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await page.locator('.dialog .settabs button').first().click()
       await page.locator('.dialog [role="radiogroup"][aria-label="Appearance"] [role="radio"]', { hasText: 'System' }).click()
       await page.locator('#ui-name-input').fill('')
-      await page.waitForTimeout(600)
+      await page.locator('[data-settings-save]').click()
+      await page.locator('[data-settings-save]').waitFor({ state: 'detached' })
       await page.keyboard.press('Escape')
 
       // A chat: Enter sends, the code block copies to the clipboard, a reply keeps the browser's menu.
@@ -2825,7 +2827,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
         await input.fill('@slo')
         await palette.getByRole('option', { name: /slow\.txt/ }).waitFor({ timeout: 10_000 })
         await input.fill('')
-        await scope.getByRole('button', { name: 'Model' }).waitFor({ timeout: 5_000 })
+        await scope.getByRole('button', { name: 'Model', exact: true }).waitFor({ timeout: 5_000 })
         // Shift+Tab cycles the permission mode, back to where it started. A live session shows
         // the new mode once it confirms it, so each press waits for that before the next one.
         const mode = () => scope.locator('.perm').getAttribute('data-mode')
