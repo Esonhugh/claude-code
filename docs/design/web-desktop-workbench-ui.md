@@ -46,9 +46,21 @@
 
 安全护栏：仅允许操作已注册的工作区 / 项目目录，拒绝路径穿越或未信任目录；所有写接口照常受 Web 安全模型（同源 Origin、Cookie/Stdio 认证、`Sec-Fetch-Site`）保护。
 
-## 5. 验证矩阵
+## 5. 右侧同级页签与交互式 `/config` 同步（#1811 / #1814）
+
+在 #1808 悬浮工作台基础上，后续两项 PR 补齐了右栏扩展与前后端双向配置闭环：
+
+| 变更 | 模块 / 接口 | 设计要点 |
+| --- | --- | --- |
+| `#1811` 右侧同级页签 | `MCP App` / `Mods`（`web/src/components/`） | 将 SEP-1865 MCP Apps 与 Mod 状态/面板入口升级为与 `Status`、`Tmux`、`终端` 同级的可编辑页签，保留首次挂载的检测数量 |
+| `#1814` 设置第四页签 `/config` | `Settings.tsx` `ConfigTab`、`GET/PUT /api/ext/config`、`src/cli/configControl.ts` | 提供实时搜索、5 分类筛选、作用域徽标（`当前实时会话` / `工作区默认配置`）、行内编辑与重置；与 CLI `/config` 共用 `list_config` / `set_config` / `sync_config` 控制契约 |
+| `#1814` 双向实时同步 | `system/config_changed`、`system/session_respawned`、`web/src/App.tsx` | UI、功能开关、聊天框 `/config key=value` 或其他标签页改配置后立即刷新服务端缓存并广播至所有运行中的本地会话与打开的设置弹窗；轮换同 Provider API Key / Base URL 时自动平滑 `--resume` 热重启 |
+| `#1814` 服务端 Cron 守护进程 | `src/web/webServer.ts`（`cronSchedulers`）、`src/utils/cronTasksLock.ts` | 持久化非工作区目标目录，按路径加锁读写 `.claude/scheduled_tasks.json`，服务常驻期间到期自动拉起会话（复用 `spawnConfig` 并标记未读），退出时统一回收 |
+| `#1814` 一键创建记忆与弹窗遮挡 | `POST /api/ext/memory`、Desktop `BrowserView` 遮挡联动 | `#customize/memory` 在 `CLAUDE.md` 不存在时提供一键创建；Electron 桌面端弹窗打开时自动隐藏原生 `BrowserView` 避免层级穿透 |
+
+## 6. 验证矩阵
 
 - **后端与前端单测**：`src/web/schedules.test.ts`、`src/web/webServer.test.ts`、`web/src/` 组件与三语键集一致性单测；
-- **全量二进制 Playwright E2E**：`src/web/web.binary.test.ts` 覆盖起始页、侧栏分组/搜索/右键菜单、协调者项目、`#customize` 面板（Hooks/Skills/Memory 真实文件持久化）、桌面/手机键盘焦点与账号流程；
+- **全量二进制 Playwright E2E**：`src/web/web.binary.test.ts` 覆盖起始页、侧栏分组/搜索/右键菜单、协调者项目、`#customize` 面板（Hooks/Skills/Memory 真实文件持久化）、`MCP App` 同级页签、交互式 `/config` 双向同步、桌面/手机键盘焦点与账号流程；
 - **Electron 桌面 E2E**：`desktop/e2e.mjs` 及交互式工作台、图片分块上传与 Desktop over SSH 套件；
 - **体积与静态检查**：`bun run lint`、`bunx tsc --noEmit`、`bun run build:web` 与 `scripts/check-web-size.mjs`。

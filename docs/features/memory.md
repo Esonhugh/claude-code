@@ -77,16 +77,20 @@ Staging deploys go to the fly.io app demo-staging; production is demo-prod.
 
 ![/memory](images/memory-menu.png)
 
-**3. 退出时自动整理。** 把 `memory.extraction` 设为 `sessionEnd` 后，会话结束（退出、`/clear`、`/resume`）时后台会再过一遍这次对话，把漏记的内容补进记忆；默认关闭，退出不会多花时间。
+**3. 退出时自动整理。** 把 `memory.extraction` 设为 `sessionEnd` 后，会话结束（退出、`/clear`、`/resume`）时后台会再过一遍这次对话，把漏记的内容补进记忆；默认关闭，退出不会多花时间。在无头 `-p` / `claude web` / 桌面端显式开启 `memory.extraction` 后，系统会放行后台提取并保持非 TTY stdout 为纯净 NDJSON（不打印文本提示），停机删除会话提供 `35s` 提取宽限期；鉴权/Provider 热重启时发送 `end_session` (`reason: 'restart'`) 并跳过冗余提取。
+
+在 Web 与桌面端 **自定义 → Memory** 中，若个人或项目 `CLAUDE.md` 尚不存在，界面提供一键创建按钮（`POST /api/ext/memory`）。
 
 ## 记忆多了以后：SQLite 检索模式
 
 记忆文件越来越多时，每次都带上整个 `MEMORY.md` 会浪费上下文。打开检索模式后：
 
 - `Recall` 和 `Remember` 两个工具才会出现在工具列表里；关掉后它们消失，`MEMORY.md` 重新注入，记忆照常用文件工具读写；
+- **子代理权限边界**：前台非只读子代理同时持有 `Recall` 与 `Remember`；后台异步子代理**仅开放只读 `Recall`**（移除 `Remember`，写入与 `action: "forget"` 统一由主线程或前台子代理执行，避免无锁并发读写 `MEMORY.md`）；
+- **`/compact` 后自动召回**：压缩完成后下一轮仍会按用户消息自动附上最相关的记忆，不再因压缩抑制召回；
 - 不再每次注入 `MEMORY.md`；
 - 每次你发消息，自动附上**最相关的 5 个**记忆文件；
-- Claude 需要时用 `Recall` 工具查本地全文索引（SQLite FTS5），还能查本项目以前的对话记录和其他项目的记忆。
+- Claude 需要时用 `Recall` 工具查本地全文索引（SQLite FTS5），还能查本项目以前的对话记录和其他项目的记忆（参数为 `scopes` 数组；模型误传单数 `scope` 或字符串 `scopes` 时自动归一化，同时保持严格 JSON Schema 与冲突/未知键拒绝）。
 - 同一件事记过多次时，匹配程度相同的记忆按保存日期新的在前（自动附上和 `Recall` 都是），`Recall` 的结果标出每个记忆文件的保存日期，一次最多 25 条。
 - 既没有更新、也没有被用过的记忆超过 60 天时，`Recall` 结果和自动附上的内容会带一句提醒，让 Claude 先核对再用，必要时用 `Remember` 修正或删除。
 

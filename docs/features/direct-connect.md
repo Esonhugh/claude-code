@@ -105,6 +105,11 @@ Failed to create session: 401 Unauthorized — {"error":"Unauthorized"}
 - 远程会话里会关闭本机 IDE 集成和本机工具，避免两边的工作区混在一起。
 - 不支持 `cc+unix://`。
 
+## 控制桥与界面状态（PR #1814）
+
+- 即使客户端本机没有凭证，只要服务端已就绪，欢迎横幅也会显示服务端连接状态与远端默认模型（不再误报本地默认模型和 `Not logged in`）。
+- `useDirectConnect.ts` 已补齐完整 `remoteSessionControl` RPC 桥，支持远端 `/clear`（`QueryEngine.ts` 原地清空历史并同步清理消息/任务）、`Shift+Tab` / `setPermissionMode`、`/context`、`/mcp`（转发 `mcp_status`）及任务中止信号；终端下执行 `/fork` 会明确提示不支持并引导改从 Web/桌面端侧栏分叉。
+
 ## 说明
 
 画面来自实际运行：server 和客户端在同一台机器的两个 tmux 窗口，模型回复由测试用假 API 生成。下方「详细说明」保留协议细节。
