@@ -83,7 +83,7 @@ CLAUDE_CODE_USE_OPENAI=1 OPENAI_BASE_URL=https://gateway.example/api OPENAI_API_
 | --- | --- | --- |
 | 不指定 / `opus` | ChatGPT 账号：列表里的第一个模型；否则 `gpt-5.6-sol` | `ANTHROPIC_DEFAULT_OPUS_MODEL` |
 | `sonnet` | `gpt-5.6-terra` | `ANTHROPIC_DEFAULT_SONNET_MODEL` |
-| `haiku` | `gpt-5.6-luna` | `ANTHROPIC_DEFAULT_HAIKU_MODEL` |
+| `haiku` | OpenAI / Codex：`gpt-5.6-luna`；自定义兼容网关未设覆盖时，回退至当前选定模型或网关发现列表首个可用模型 | `ANTHROPIC_DEFAULT_HAIKU_MODEL` / `ANTHROPIC_SMALL_FAST_MODEL` |
 | 其他名字（包括完整的 Claude 模型 ID） | 原样发送 | — |
 
 ## 凭据从哪里来
@@ -102,7 +102,7 @@ CLAUDE_CODE_USE_OPENAI=1 OPENAI_BASE_URL=https://gateway.example/api OPENAI_API_
 - 启动画面和 `/status` 显示套餐、Codex 用量上限和速率限制重置额度（重置需二次确认）；API key 时只显示 `API Usage Billing`。
 - `/stats` 多一个 OpenAI activity 分页：累计、峰值、连续天数，以及日 / 周 / 累计图表（`v` 切换视图，方向键选日期）。
 - 可以使用 [Codex Apps](codex-apps.md)。
-- 上下文窗口按账号模型目录（`/codex/models`）里的 `context_window` 取，和 Codex 一致：例如 `gpt-6.1-sol` 500k、`gpt-6-luna` 与 `gpt-5.6-sol` 272k；模型名加 `[1m]` 时用目录的 `max_context_window`（目前 872k），且不会超过它。目录里没有的模型和 API key / 网关用户保持内置值。`/autocompact`（`/context-window`）的档位按这个上限截断，见 [自动压缩窗口](compaction.md)。
+- 上下文窗口优先从账号模型目录（`/codex/models`）或 OpenAI API Key / 兼容网关的 `/v1/models`（`data[]`）逐字段提取正整数（`max_input_tokens` → `context_window` → `context_length`，跳过 `0` 或空值）以及 `max_context_window`：例如 `gpt-6.1-sol` 500k、`gpt-6-luna` 与 `gpt-5.6-sol` 272k；模型名加 `[1m]` 时采用 `max_context_window`（目前 872k），未带 `[1m]` 的 OpenAI 模型 `auto` 甜点区上限为 272k；目录与内置表均无上限的未知网关模型在 `/autocompact`（`/context-window`）与 Web / 桌面端菜单中开放全部八档 `100k`–`1M`（`auto` 默认 `200k`），见 [自动压缩窗口](compaction.md) 和 [模型自动发现与 Gateway](model-discovery.md)。
 - `/model`、`/effort` 和网页的思考强度菜单只列目录给该模型的 effort 档位，并显示、发送目录默认值。
 - 状态栏与 `/usage` 的 5 小时、每周额度来自响应里的 `x-codex-*` 头；用完额度时显示 `You've hit your ChatGPT usage limit · resets <时间>`，而不是原始 429。`/usage` 另有 Credits 一节，显示 credits 余额和参考金额，见 [用量与费用](usage-and-cost.md)。
 - `ToolSearch` 加载的延迟工具（MCP、Codex Apps 等）以 Responses 原生的 `tool_search_call` / `tool_search_output` 放在对话里找到它的位置（压缩后放在输入开头），顶层 `tools` 整个会话保持不变，加载工具后提示缓存不再整体失效。其他 Responses 端点（API key、兼容网关）仍把加载的工具加进 `tools`。缓存命中与官方 Codex、pi 的对比见 [缓存基准](cache-benchmark.md)。

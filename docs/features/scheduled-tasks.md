@@ -64,8 +64,9 @@ Times use standard 5-field cron expressions (minute hour day month weekday) in t
 
 ![Web / 桌面端全画布定时任务工作台](images/web-workbench-schedule-dark.png)
 
-- **跨工作区汇总与筛选**：服务端通过 `GET /api/schedules` 自动汇总主工作区、Coordinator 项目与历史目录的 `.claude/scheduled_tasks.json`，支持按目标目录/项目筛选。
-- **可视化创建与编辑**：点击 **+ 新建定时任务** 或任务卡片上的 **编辑**，可选择目标目录（首次写入未信任目录时会先走信任确认）、使用常用 Cron 预设按钮（每小时 / 每天 9:00 / 工作日 9:00 / 每周一 9:00）或自定义 5 段 Cron 表达式，并切换周期重复 / 单次触发；所有修改经 `POST /api/schedules`、`PATCH /api/schedules/:id`、`DELETE /api/schedules/:id` 直接落盘，与 CLI 共享同一份文件。
+- **跨工作区汇总与筛选**：服务端通过 `GET /api/schedules` 自动汇总主工作区、Coordinator 项目与历史/已注册非工作区目录的 `.claude/scheduled_tasks.json`（目标目录列表持久化保存，重启后仍可见），支持按目标目录/项目筛选。
+- **可视化创建与编辑**：点击 **+ 新建定时任务** 或任务卡片上的 **编辑**，可选择目标目录（首次写入未信任目录时会先走信任确认）、使用常用 Cron 预设按钮（每小时 / 每天 9:00 / 工作日 9:00 / 每周一 9:00）或自定义 5 段 Cron 表达式，并切换周期重复 / 单次触发；所有修改经 `POST /api/schedules`、`PATCH /api/schedules/:id`、`DELETE /api/schedules/:id` 与按路径文件锁（`cronTasksLock.ts`）安全落盘，与 CLI 共享同一份文件。
+- **常驻服务端 Cron 守护进程（PR #1814）**：`claude web` 与桌面应用运行期间，后台 `cronSchedulers` 会持续监控各已注册目录并在到期时自动触发周期/过期补跑任务（新建会话复用 `spawnConfig` 并自动标记未读）；服务退出时统一回收调度器。
 - **立即运行（Run now）**：点击任务卡片上的 **立即运行**，会立刻在任务所属工作区新建实时会话并发送该提示词，无需等待下一个触发窗口。
 
 ## 让 Claude 直接排程

@@ -107,12 +107,17 @@ claude ssh localhost /tmp/claude-0/sc --resume ed884af4-0aaa-447c-bd54-88afacca8
 ## 两级认证代理回退、Web / 桌面端集成与安全加固
 
 - **简洁两级认证回退（PR #1799）**：本机启动时优先使用 `ControlMaster` 复用连接并通过 `-R` 反向 Unix Domain Socket 承载模型请求；当远端 `sshd` 禁用 `AllowStreamLocalForwarding` / 端口转发或受限容器无法绑定远端 socket 时，自动回退为 **透明 Stdio Tunnel**（设置 `CLAUDE_CODE_SSH_STDIO_PROXY=1` 也可显式强制启用），直接经 SSH stdio 通道承载代理请求，无需在远端打开监听端口，也不复制任何凭据。
-- **Web 与桌面端 SSH 主机控制（PR #1804、#1808）**：在 `claude web` 与 Electron 桌面应用的起始页或侧栏可直接选择 SSH 主机和远端目录启动会话；侧栏 `Projects` 分区自动以主机图标按目标 SSH 主机归类对话，支持浏览远端工作区文件树、文件预览、粘贴上传附件，以及退出会话时的完整远端进程与连接清理。
+- **Web 与桌面端 SSH 主机控制、镜像与分叉（PR #1804、#1808、#1812、#1814）**：在 `claude web` 与 Electron 桌面应用的起始页或侧栏可直接选择 SSH 主机和远端目录启动会话（未显式选模型时自动透传宿主默认模型）；侧栏 `Projects` 分区自动以主机图标按目标 SSH 主机归类对话，支持浏览远端工作区文件树、文件预览、粘贴上传附件、远端 transcript 镜像（`~/.claude/web/ssh-transcripts/`）以及 SSH 后台分叉（`POST /api/history/:id/fork`，含 `onSSHReady` 与 `projectId` 同步）和退出时完整进程清理。
+- **交互式 TUI 完整对等、3 次自动重连与零本地污染（PR #1812、#1814）**：
+  - 支持富文本远端权限弹窗（Edit diff / Write / Bash / ExitPlanMode）、`macOS` 远端目标，以及 `--autocompact` 远端透传；
+  - 将 `model`、`mcp`、`context`、`rewind`、`diff`、`cd`、`reconnect`、`effort`、`autocompact`、`clear` 纳入本地 RPC 委派（`/model` 更新 `mainLoopModelForSession`，`/autocompact` 与 `/effort` 仅更新远端并回传 `StatusLine`，**不写入**本机 `settings.json`）；
+  - 断线时按 `[1s, 3s, 6s]` 自动执行 **3 次退避重连**（也可手动输入 `/reconnect`），并自动重放 `model`、`permissionMode`（非 bypass 时显式清除 `dangerouslySkipPermissions: false`）、`effortLevel` 与 `autoCompactWindow`；
+  - 无头/远端 `QueryEngine.ts` 在 `/clear` 时原地清空消息数组并同步重置屏幕/费用/cwd 与新 `session_id`；终端下执行 `/fork` 会明确提示改由 Web/桌面端侧栏发起分叉。
 - **传输与解析安全加固（PR #1805 / #1806）**：所有 SSH 调用均以 `--` 与严格参数校验防止以 `-` 开头的 host/路径触发 SSH 选项注入，强制校验路径与工作区边界、阻止危险 `ProxyCommand` 透传，并在断线、主机密钥未信任及远端权限错误时给出明确诊断提示。
 
 ## 远端程序从哪来
 
-启动时探测远端架构，部署 `linux-x64-baseline` 或 `linux-arm64`：
+启动时探测远端架构，部署 `linux-x64-baseline`、`linux-arm64` 或对应的 macOS 目标二进制：
 
 - 本机程序旁的 `dist/release/` 里有对应文件时直接用；
 - 否则从 GitHub Release 下载，**必须**通过 `SHA256SUMS.txt` 校验，校验不过拒绝启动；
@@ -120,9 +125,9 @@ claude ssh localhost /tmp/claude-0/sc --resume ed884af4-0aaa-447c-bd54-88afacca8
 
 ## 限制
 
-- 终端命令行 `claude ssh` 只支持交互式界面（不支持 `-p`）；
-- 断线不会自动重连，终端用退出时打印的 `--resume` 命令重新进入，Web / 桌面端可直接在原会话卡片恢复；
-- 本机不保存第二份会话记录，记录以远端为准。
+- 终端命令行 `claude ssh` 只支持交互式界面（不支持 `-p`），也不支持在终端内直接执行 `/fork`（请改用 Web/桌面端侧栏分叉）；
+- 连续 3 次自动重连失败后才退出会话，可使用退出时打印的 `--resume` 命令重新进入，或直接在 Web / 桌面端原会话卡片恢复；
+- 终端 `claude ssh` 不在本地保存第二份可 resume transcript（Web / 桌面端会维护只读镜像缓存用于离线预览）。
 
 ## 命令选项
 
@@ -174,7 +179,7 @@ host 可以是 `user@host`、`~/.ssh/config` alias，或 settings 中的 `sshCon
 
 `--settings` 与 `--setting-sources` 始终由本地 launcher 读取，用于解析 `sshConfigs`、provider、upstream 和认证；原始路径、inline JSON 与 secret 不会进入远端 argv。`--model` 或本地 settings 解析出的 model 会显式转发给 remote child。tools、skills、plugins、hooks、MCP、文件索引、项目上下文和 transcript 则由远端 child 及其远端 settings 管理。
 
-连接或 resume 时，本地 UI 会先从远端 canonical transcript 完成 history bootstrap，再接受新输入；消息 UUID、hidden/meta 消息、compact boundary 和 live echo 会按远端 identity 合并去重。正常退出时显示包含原始 target、远端 cwd 和远端 session ID 的完整 `claude ssh ... --resume ...` 命令。本地不保存第二份可 resume transcript，当前也不自动重连断开的 SSH session。
+连接或 resume 时，本地 UI 会先从远端 canonical transcript 完成 history bootstrap，再接受新输入；消息 UUID、hidden/meta 消息、compact boundary 和 live echo 会按远端 identity 合并去重。正常退出时显示包含原始 target、远端 cwd 和远端 session ID 的完整 `claude ssh ... --resume ...` 命令。本地不保存第二份可 resume transcript；断线时会自动按退避间隔（`1s`、`3s`、`6s`）最多重连 3 次，也可通过 `/reconnect` 触发重连并回放历史记录（PR #1812）。
 
 SSH PromptInput 的 `@` fuzzy/path 候选来自远端文件索引和目录扫描，不会读取本机 workspace。目录选择可以继续补全下一级；cold index 完成后会对仍有效的 query 有界刷新。包含空格、引号、反斜杠、美元符号、反引号或 Unicode 的路径会使用可逆 quoted mention，例如：
 

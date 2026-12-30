@@ -393,6 +393,9 @@ claude web [--port <n>] [--host <ip>] [--workspace <dir>] [--no-open]
 | #1804 | Desktop / Web over SSH 远端工作区树、文件读写预览、延迟就绪排队与跨环境路径处理，以及流式/分块无 `Content-Length` 上传支持（修复 Worker 粘贴图片 `411 Content-Length Required`） |
 | #1806 | SSH 传输与参数安全加固（防选项注入、工作区边界、危险 `ProxyCommand` 拦截、Web/Desktop 生命周期清理及 TUI 启动提交与 `Esc` 中断防抖） |
 | #1808 | Web / Desktop 多卡片悬浮工作台重构（Issue #1807）：`#schedule` 全画布 Cron CRUD（`src/web/schedules.ts`）、七分栏 `#customize` 扩展中心、可折叠 `Projects` 区分四方块协调者项目与目录/SSH/云分组、`Recent Conversation` 与桌面端侧栏折叠，设计见 [`web-desktop-workbench-ui.md`](web-desktop-workbench-ui.md) |
+| #1811 | 右侧栏新增独立同级 `MCP App` 页签（SEP-1865）并统一同级 `Mods` 页签（Issue #1810） |
+| #1812 | SSH 远端全链路补齐（Issue #1805）：TUI 富权限对话框、3 次退避自动重连（`[1s, 3s, 6s]`）与 `/reconnect` 回放、RPC 委托、transcript 镜像、`fork` 及 macOS 目标探测 |
+| #1814 | 十子系统跨状态审计修复与前端 3 作用域交互式 `/config` 双向同步（Issue #1813）：认证头隔离与彻底移除遗留 `WebSettings.features`（「功能开关」，`/api/settings` 严格拒绝 `features` 字段）并实现保存即进程内热重载（`reload_auth` + `syncHostAuthEnv` + 跨 Provider 状态清理，以及 `SessionConfigDialog` / `SessionProfiles` / `ProjectDialog` 单一「保存」按钮触发 `apply_session_config` 原地更新插件/MCP/Hooks/Channels/协调者配置，本地子进程零重启）、四端 `/autocompact` 对齐与 `resumeOnce` 显式 `null`、记忆 `/compact` 后自动召回与后台子代理只读边界、常驻服务端 `cronSchedulers` 守护进程与持久化目标目录、一键创建 `CLAUDE.md`（`POST /api/ext/memory`）、设置收敛为三页签（`常规` / `用量` / `配置 (/config)`，提供 `Web 全局`/`Desktop 全局` `~/.claude/<web|desktop>/`、`项目共享` `.claude/settings.json`、`项目本地` `.claude/settings.local.json` 三档切换且不碰 CLI `~/.claude/`，本地草稿暂存 + 粘性保存栏 `保存更改 (N)` / `放弃更改`，`model`/`teammateDefaultModel` 只读引导至 `/model`，移除无用 `autoUpdatesChannel`，引擎选项可读本地化与 `light-*`/`dark-*` 主题变体同步，插件原文保留、`string[]` 编辑与 `sensitive` 字段引导）及 `GET/PUT /api/ext/config` + `list_config`/`set_config`/`sync_config`（含 `scope`/`unset`/`entries`）+ `system/config_changed` 实时广播 |
 
 和设计不同的地方：
 

@@ -166,7 +166,7 @@ CREATE TABLE folders (path TEXT PRIMARY KEY, last_touched INTEGER NOT NULL);  --
 | 接口 | 作用 |
 |---|---|
 | `GET /api/projects` / `POST /api/projects` | 列表（带 `TaskStore.counts()` 的任务数、运行数、等你处理数）/ 新建（名称、目录、项目说明、任务默认模型、权限模式）；未信任的目录返回 409 `needs_trust`，页面确认后带 `trust: true` 重发 |
-| `PATCH /api/projects/:id` | 改名称、项目说明、任务默认模型、权限模式；说明或任务模型变了时协调者带 `--resume` 重启 |
+| `PATCH /api/projects/:id` | 改名称、项目说明、任务默认模型/思考强度、协调者配置方案与权限模式；运行中的本地协调者通过 `apply_session_config` 进程内热重载（返回 `applied: "hot_reloaded"`、`restart: null`，不中断进程），远端 SSH 会话则带 `--resume` 重启以同步远端启动参数 |
 | `DELETE /api/projects/:id` / `DELETE /api/projects/:id?purge=1` | 封存并停止协调者 / 同时删除项目记录 |
 | `POST /api/projects/:id/coordinator` | 启动或恢复协调者，返回 `{ session_id, work_dir }` |
 | `GET /api/projects/:id/tasks`、`GET /api/projects/:id/tasks/:tid` | 任务列表 / 单个任务 |

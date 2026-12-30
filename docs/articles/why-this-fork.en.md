@@ -102,11 +102,11 @@ Examples in the repo: Token Weather draws a context-usage band above the prompt;
 
 ```text
 /context                  see what the system prompt, tools and conversation use
-/context-window 200k      set this model's compaction window to 200k (alias /autocompact)
-/context-window auto      back to the recommended value
+/autocompact 400k         set this model's compaction window to 400k (alias /context-window)
+/autocompact auto         back to the sweet-spot recommended value
 ```
 
-Tiers are `auto`, 128k, 200k, 272k, 500k and 1M (those below the model's limit), saved per model; the `claude web` model menu has a Context window row too. To keep recent turns verbatim and summarize only older ones, set `"compact": {"mode": "codex"}`.
+Tiers are `auto` (400k sweet-spot default on 1M models, 272k on non-`[1m]` OpenAI models), 100k, 128k, 200k, 272k, 320k, 400k, 500k and 1M (capped at known model limits, or all 8 tiers when a gateway does not report a limit), saved per model; the `claude web` and Desktop model menus stay synced with the same 9 stops. To keep recent turns verbatim and summarize only older ones, set `"compact": {"mode": "codex"}`.
 
 When memory grows, switch it to SQLite FTS5 full-text search so it is looked up on demand instead of loaded every time:
 

@@ -188,7 +188,7 @@ Location: /tmp/claude-0/mcpw/.mcp.json
 
 ## MCP Apps（工具自带界面）
 
-有些 MCP server 的工具会在 `_meta.ui.resourceUri` 里指向一个 `ui://` 页面（MCP Apps，SEP-1865）。`claude web` 会把这个页面显示在工具卡片下方：
+有些 MCP server 的工具会在 `_meta.ui.resourceUri` 里指向一个 `ui://` 页面（MCP Apps，SEP-1865）。`claude web` 与 Electron 桌面端除了在工具卡片下方直接渲染外，还在右侧可编辑标签栏中提供与 `Status` / `Tmux` / `终端` / `Mods` 同级的 **`MCP App`** 页签（#1810/#1811），集中浏览与切换本会话检测到的交互式应用：
 
 ![claude web 显示 MCP App](images/mcp-apps-web.png)
 

@@ -79,11 +79,11 @@ Claude 每轮可能调用很多工具，画面很长。`/focus` 打开后，每�
 
 ![/autocompact](images/compaction-dialog.png)
 
-- 不带参数打开对话框：`←` `→` 调整，`Enter` 应用；
-- 直接带值：`/autocompact 500k`、`/autocompact 200000`，或简写 `/autocompact 200`（范围 100k 到 1M）；
-- `/autocompact auto`（或 `reset`）恢复为模型的推荐值。
+- 不带参数打开对话框：`←` `→` 在统一的九档滑块（`auto`、`100k`、`128k`、`200k`、`272k`、`320k`、`400k`、`500k`、`1M`）间调整，`Enter` 应用；
+- 直接带值：`/autocompact 400k`、`/autocompact 200000`，或简写 `/autocompact 200`（范围 100k 到 1M）；
+- `/autocompact auto`（或 `reset`）恢复为模型甜点区默认值（1M Claude 模型默认 `400k`，未带 `[1m]` 的 OpenAI 模型默认 `272k`，未知上限网关模型默认 `200k` 并开放全部八档 `100k`–`1M`）。
 
-设置**按模型分别保存**在用户设置 `modelSettings.<模型>.autoCompactWindow`，换模型后各自生效；OpenAI 等第三方模型同样适用。`-p` 模式下输出文本结果。更多见 [compaction.md](compaction.md)。
+设置**按模型分别保存**在用户设置 `modelSettings.<模型>.autoCompactWindow`（token 数或 `"auto"`），与 Web / 桌面端模型菜单九档实时同步；OpenAI 等第三方模型同样适用。`claude ssh` 下通过远端 `apply_flag_settings` RPC（`{ autoCompactWindow }`）即时委派同步；`-p` 模式下输出文本结果。更多见 [compaction.md](compaction.md)。
 
 ## `/recap`：我刚才做到哪了
 
@@ -130,7 +130,7 @@ Claude 每轮可能调用很多工具，画面很长。`/focus` 打开后，每�
 | --- | --- | --- |
 | `viewMode` | `default` / `verbose` / `focus` | 启动时的显示方式；`/focus` 的选择保存在全局配置 `briefTranscript` |
 | `awaySummaryEnabled` | `true` / `false` | 自动回顾；环境变量 `CLAUDE_CODE_ENABLE_AWAY_SUMMARY=0/1` 同效 |
-| `modelSettings.<模型>.autoCompactWindow` | token 数 | `/autocompact` 写入的值 |
+| `modelSettings.<模型>.autoCompactWindow` | token 数或 `"auto"` | `/autocompact` 与 Web / 桌面模型菜单写入的值 |
 | `CLAUDE_CODE_RESUME_HINT_COMMAND` | 命令名，如 `myhost` | 退出时恢复提示用的启动命令，替换整个 `claude …` 前缀 |
 
 ## 输入框的小改进

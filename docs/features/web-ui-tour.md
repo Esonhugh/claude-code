@@ -34,7 +34,7 @@ A walk through the `claude web` floating multi-sheet workbench in the order of a
 
 ## 分步导览
 
-**第 1 步：全新悬浮起始页与左侧工作台导航。** `claude web` 打开的第一页采用悬浮多画布设计：左侧悬浮栏顶部是品牌、搜索切换（`Ctrl+K`）与桌面端收起按钮；主导航依次是 **新对话**、**定时任务**（带任务数徽标）和 **自定义**；下方是整体可折叠的 **项目**（将带四方块图标的 **Coordinator 项目** 与按本地目录 / SSH 主机 / 云端位置分组的 **目录与主机** 清晰分离）以及无项目的 **最近对话**，底部固定账户与齿轮设置。右侧主画布采用径向点阵背景与双层悬浮输入卡，支持直接切换本机目录或 SSH 主机、配置方案、权限模式与模型。
+**第 1 步：全新悬浮起始页与左侧工作台导航。** `claude web` 打开的第一页采用悬浮多画布设计：左侧悬浮栏顶部是品牌、搜索切换（`Ctrl+K`）与桌面端收起按钮；主导航依次是 **新对话**、**定时任务**（带任务数徽标）和 **自定义**；下方是整体可折叠的 **项目**（将带四方块图标的 **Coordinator 项目** 与按本地目录 / SSH 主机分组的 **目录与主机** 清晰分离）以及无项目的 **最近对话**，底部固定账户与齿轮设置。右侧主画布采用径向点阵背景与双层悬浮输入卡，支持直接切换本机目录或 SSH 主机、配置方案、权限模式与模型。
 
 ![起始页（浅色悬浮风格）](images/web-workbench-start-light.png#gh-light-mode-only)
 ![起始页（深色悬浮风格）](images/web-workbench-start-dark.png#gh-dark-mode-only)
@@ -111,7 +111,7 @@ A walk through the `claude web` floating multi-sheet workbench in the order of a
 
 ![任务看板](images/web-tour-project-board.png)
 
-**第 13 步：浅色与深色外观切换。** 设置 → 常规 中可在 `clay`（暖陶土）/ `default` / `mono` 三套配色及浅色 / 深色 / 跟随系统之间切换，三套配色均适配悬浮多画布外底托、圆角阴影与渐隐输入坞。
+**第 13 步：三页签设置、3 作用域 `/config` 与外观切换。** 底部齿轮打开设置弹窗（`常规` / `用量` / `配置 (/config)` 三页签）：**常规** 中可在 `clay`（暖陶土）/ `default` / `mono` 三套配色及浅色 / 深色 / 跟随系统之间切换（三套配色均适配悬浮多画布外底托、圆角阴影与渐隐输入坞）；**配置 (`/config`)** 支持在 `Web / Desktop 全局`、`项目共享`、`项目本地` 三档作用域间切换并按需暂存草稿，底部统一粘性保存栏批量落盘并跨会话实时同步。
 
 ![深色外观](images/web-tour-dark.png)
 
@@ -120,6 +120,8 @@ A walk through the `claude web` floating multi-sheet workbench in the order of a
 | 想做的事 | 在哪里 |
 | --- | --- |
 | 管理全部插件 / MCP / Skills / Hooks / Mods / Channels / 记忆 | 左侧主导航 **自定义**（`#customize/<tab>`），或输入框输入 `/mcp` `/skills` `/plugins` `/hooks` `/memory` |
+| 切换 3 作用域配置并批量保存 | 底部齿轮 **设置 → 配置 (`/config`)**，或在输入框输入 `/config` |
+| 单独配置某会话的插件 / MCP / Channels / Hooks（零重启热重载） | 左侧栏右键会话 → **会话配置**（按键 `C`），4 枚单分区切换标签 |
 | 管理或立即运行 Cron 定时任务 | 左侧主导航 **定时任务**（`#schedule`），或输入框输入 `/schedule` |
 | 收起 / 展开桌面端左侧栏 | 左上角侧栏收起按钮，或 `Ctrl+K` 自动展开并聚焦搜索 |
 | 允许 / 拒绝一条命令 | 输入框上方的确认框，`1`–`3` 或 `↑` `↓` + `Enter`，`Esc` 拒绝 |
@@ -129,7 +131,7 @@ A walk through the `claude web` floating multi-sheet workbench in the order of a
 | 可视化查看是谁占用了上下文 | 顶栏“上下文”浮层或 Status 页签里的“可视化分析占用”，或输入框发送 `/context`（点 `⤢` 展开双栏宽屏仪表盘） |
 | 复制 session id 或消息地址 | Status → 会话，行尾的复制按钮 |
 | 给后台 agent 或任务发消息 | Agents 页签里点开它用底部输入框，或在任意输入框里 `@` 选它 |
-| 往终端里输入 | 右侧 `终端`（PTY）或 `Tmux` 页签 |
+| 往终端里输入或查看 `MCP App` / `Mods` 面板 | 右侧 `终端`（PTY）、`Tmux`、`MCP App` 或 `Mods` 同级页签 |
 | 看 workflow 全部阶段 | Workflow 页签的“展开” |
 | 评论图片、PDF 或代码 | 文件预览里点一下放标记，或选中文字后点“评论” |
 | 看任务看板 | 项目视图任务列表右上角的看板按钮 |

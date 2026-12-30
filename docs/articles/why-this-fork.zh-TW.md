@@ -102,11 +102,11 @@ claude plugin test ./hello-mod       # 跑 Mod 自己的測試
 
 ```text
 /context                  看系統提示、工具、對話各佔多少
-/context-window 200k      把這個模型的壓縮窗口設為 200k（別名 /autocompact）
-/context-window auto      回到建議值
+/autocompact 400k         把這個模型的壓縮窗口設為 400k（別名 /context-window）
+/autocompact auto         回到甜點區建議值
 ```
 
-檔位有 `auto`、128k、200k、272k、500k、1M（小於模型上限的那些），每個模型各自保存；`claude web` 的模型選單也有「上下文窗口」一列。想保留最近一段原文、只壓縮更早的內容，可以在設定裡寫 `"compact": {"mode": "codex"}`。
+檔位有 `auto`（1M 模型預設甜點區 400k，無 `[1m]` 的 OpenAI 模型為 272k）、100k、128k、200k、272k、320k、400k、500k、1M（按已知模型上限截斷；閘道未回報上限時開放全部八檔），每個模型各自保存；`claude web` 與桌面端的模型選單同步提供相同的九檔選擇。想保留最近一段原文、只壓縮更早的內容，可以在設定裡寫 `"compact": {"mode": "codex"}`。
 
 記憶多了以後可以改成 SQLite FTS5 全文檢索，按需查詢而不是每次全部帶上：
 

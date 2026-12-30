@@ -260,7 +260,7 @@ result success 完成。
   {"type":"result","subtype":"success","result":"","local_command":"clear","num_turns":0,"duration_api_ms":0,"total_cost_usd":0,"session_id":<新 session>}
   ```
 
-  `new_conversation_id` 和 `uuid` 是同一个新 UUID，不是新的 session id。`/clear` 之后才发出的事件仍标原来的 session。`/clear <name>` 把名称写进离开的那个 session 的记录，不发 `session_title_changed`。`/clear` 后费用和时长从 0 开始，交互界面的 `/cost` 也一样。
+  `new_conversation_id` 和 `uuid` 是同一个新 UUID，不是新的 session id。`/clear` 之后才发出的事件仍标原来的 session。`/clear <name>` 把名称写进离开的那个 session 的记录，不发 `session_title_changed`。`/clear` 后费用和时长从 0 开始，交互界面的 `/cost` 也一样；`QueryEngine` 的 `setMessages` 会原地 `splice` 修改 `mutableMessages`，确保无头 `stream-json`、`claude ssh`、`cc://`、Web / 桌面端与 SDK `ask()` 后续回合都不会残留清屏前的历史消息。
 
 ### 任务事件
 
@@ -280,6 +280,7 @@ result success 完成。
 ## 和官方的区别
 
 - 补齐 SDK 0.3 会调用的控制请求：`reload_skills`、`reload_output_styles`、`read_file`（按 Read 工具的权限判断）、`update_settings`（只接受官方白名单内的设置）、`mcp_read_resource`（只读 `ui://`）。
+- 为 Web / 桌面端与远端宿主新增的 `stream-json` 控制请求：`list_config` / `set_config`（支持 `userSettings` / `projectSettings` / `localSettings` 三作用域 `/config` 读取与批量写入/取消，并广播 `system/config_changed`）、`sync_config`（跨会话重载配置）、`reload_auth`（进程内热重载凭据与环境变量）、`apply_session_config`（进程内零重启热重载插件/Mod、MCP 服务器、Channels、Hooks 及协调者说明与子代理默认模型/思考强度）；`claude ssh` 远端 `/autocompact` 复用 `apply_flag_settings`（`settings: { autoCompactWindow }`）。
 - 接受 `string[]` 形式的 `systemPrompt`（TS SDK 默认发送 `[""]`）。
 - `set_model`、`set_permission_mode` 对非法值返回错误码，而不是静默接受。
 - VS Code 插件面板用到的控制请求（`get_status`、`get_usage`、`background_tasks` 等）见 [vscode-extension.md](vscode-extension.md)。

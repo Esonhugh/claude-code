@@ -88,7 +88,7 @@ Projects and tasks are stored on your machine in `~/.claude/web/projects.sqlite`
 | 菜单项 | 按键 | 作用 |
 | --- | --- | --- |
 | 重命名 | `R` | 行内编辑 |
-| 项目设置 | `S` | 改名称、项目说明、任务默认模型；协调者空闲时立即带新说明重启（`--resume`，对话不丢），忙时等这一轮结束再重启 |
+| 项目设置 | `S` | 改名称、项目说明、任务默认模型/思考强度与协调者配置方案；运行中的本地协调者通过 `apply_session_config` 进程内热重载生效（不重启进程、不打断挂起审批），远端 SSH 会话空闲时带 `--resume` 重启 |
 | 退出进程 | `E` | 仅在协调者或任务正在运行时显示；停止后台进程但不封存/删除项目，再次点开默认只读浏览，点击输入框或发送消息时按需唤醒恢复 |
 | 封存 | `A` | 从列表移走，并停止它的协调者 |
 | 删除 | `D` | 菜单里再确认一次；删除项目记录，移进来的会话回到原来的目录分组 |
@@ -123,7 +123,7 @@ Projects and tasks are stored on your machine in `~/.claude/web/projects.sqlite`
 
 ## 怎么运行的
 
-- 协调者是一个 `claude -p` 子进程，带 `CLAUDE_CODE_COORDINATOR_MODE=1`、服务端生成的协调者提示词（`--system-prompt`）、项目说明（`--append-system-prompt`）、任务默认模型（`CLAUDE_CODE_SUBAGENT_MODEL`）和任务默认思考强度（`CLAUDE_CODE_SUBAGENT_EFFORT`）。worker 用 TodoWrite 维护自己的清单，作为任务进度。重开项目时用 `--resume` 恢复同一个协调者会话；协调者的模型和思考强度改过以后，重启、重开都保留。
+- 协调者是一个 `claude -p` 子进程，带 `CLAUDE_CODE_COORDINATOR_MODE=1`、服务端生成的协调者提示词（`--system-prompt`）、项目说明（`--append-system-prompt`）、任务默认模型（`CLAUDE_CODE_SUBAGENT_MODEL`）和任务默认思考强度（`CLAUDE_CODE_SUBAGENT_EFFORT`）。worker 用 TodoWrite 维护自己的清单，作为任务进度。修改项目设置或协调者配置方案时，运行中的本地协调者通过 `apply_session_config` 在进程内热重载更新项目说明、子代理默认模型/思考强度与扩展配置（不重启进程）；重开已退出项目或同步远端 SSH 启动参数时才使用 `--resume` 恢复同一个协调者会话，协调者的模型和思考强度改过以后均会保留。
 - 一个任务就是协调者用 Agent 工具派出的一个 worker。服务端在转发协调者的 stream-json 时更新任务表：`task_started`、`task_progress`、`task_notification` 事件，以及带 `agent_id` 的 `can_use_tool` 请求。给任务发消息用 `send_task_message`（可带 `model` 和 `effort`），停止用 `stop_task`。
 - 协调者的 transcript 不出现在左侧的会话列表里。
 

@@ -69,6 +69,16 @@ This fork lets you set that window per model: with a 1M-context model, for examp
 
 按 `ctrl+o` 能看到完整摘要和压缩前的历史。
 
+## 四端口径一致与小窗口护栏
+
+以下机制覆盖 CLI TUI、无头 `-p`、Web / 桌面端与 `claude ssh`：
+
+- Web / 桌面端会话级上下文窗口（含显式 `auto`）持久化到 `projects.sqlite`，刷新页面或杀进程后 `resumeOnce` 唤醒均保留原选择。
+- 顶层 `SettingsSchema().autoCompactWindow` 同时接受整数与 `"auto"`，避免内联 `flagSettings` 在重置回 `auto` 时校验失败并连带丢失同对象中的 `effortLevel`、`enabledPlugins`、`permissions` 等字段；连续 `apply_flag_settings` 使用递归 `mergeFlagSettingsInline` 并支持嵌套 `null` 键删除。
+- 无头 `-p` 与 `claude web` 里的 `/autocompact` 可覆盖启动内联 `flagSettings.autoCompactWindow` 并即时刷新 `StatusLine`、权限提示、Mods `sessionUsage` 与 `analyzeContext`；当重度静态 MCP / `CLAUDE.md` 前缀触发 `model-default` 自动抬升档位时，`resolveSessionAutoCompactWindow` 会让 `/context` 与 Web / 桌面端 `ContextPane` 同步展示抬升后的窗口分母与触发阈值。
+- 在 `100k`/`128k` 等小窗口下，压缩后文件与 Skill 恢复预算按 `autoCompactThreshold` 的 `22%` / `12%` 比例封顶，避免压完后下一轮立即二次触发；该比例封顶一致覆盖自动压缩、`codexCompact` 与手动 `/compact`（`collectPostCompactAttachments` 在未显式传阈值且开启自动压缩时回退至当前模型阈值）。
+- `claude ssh` 会透传启动参数 `--autocompact` 并在本地提供 `/autocompact` 与 `/effort` 交互委派（经远端 RPC 执行并同步回本地 `StatusLine`，**不写入**本机 `settings.json`）；断线重连后自动重放当前 `autoCompactWindow` 与 `effortLevel`。
+
 ## 换到小窗口模型时
 
 如果当前对话已经超过新模型的上限，会先用**上一个（窗口更大的）模型**写摘要，再切过去；那个模型不在 `availableModels` 里或摘要失败时，用新模型。

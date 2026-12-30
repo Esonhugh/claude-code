@@ -31,8 +31,8 @@ const START: Step[] = [
   },
   {
     find: () => $('[data-section="pj"]'),
-    en: ['Projects & locations', 'Collapsible Projects separates Coordinator projects (four-squares icon) from ordinary conversations grouped by Local Folder, SSH Host, or Cloud environment. Right-click any row for actions.'],
-    zh: ['项目与位置分组', '可折叠的“项目”区将 Coordinator 项目（四方块图标）与按本地目录 / SSH 主机 / 云端位置分组的普通对话清晰分离；任意条目支持右键菜单。'],
+    en: ['Projects & locations', 'Collapsible Projects separates Coordinator projects (four-squares icon) from ordinary conversations grouped by Local Folder or SSH Host. Right-click any row for actions.'],
+    zh: ['项目与位置分组', '可折叠的“项目”区将 Coordinator 项目（四方块图标）与按本地目录 / SSH 主机分组的普通对话清晰分离；任意条目支持右键菜单。'],
   },
   {
     find: () => $('button.acct'),
