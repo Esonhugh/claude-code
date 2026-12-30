@@ -2099,6 +2099,13 @@ export function getUserClaudeRulesDir(): string {
   return join(getClaudeConfigHomeDir(), 'rules')
 }
 
+/** Clears the in-memory global config cache so the next read reloads `.claude.json` from disk. */
+export function resetGlobalConfigCache(): void {
+  globalConfigCache = { config: null, mtime: 0 }
+  globalConfigCacheIsUnread = false
+  lastReadFileStats = null
+}
+
 // Exported for testing only
 export const _getConfigForTesting = getConfig
 export const _wouldLoseAuthStateForTesting = wouldLoseAuthState

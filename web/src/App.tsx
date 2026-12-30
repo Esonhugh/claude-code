@@ -299,7 +299,8 @@ export function App() {
   const [agentsView, setAgentsView] = useState<AgentsView>({ kind: 'tree' })
   const [workflowId, setWorkflowId] = useState<string>()
   const [dialog, setDialog] = useState<DialogKind>()
-  const [settingsTab, setSettingsTab] = useState<'general' | 'usage' | 'features'>()
+  const [settingsTab, setSettingsTab] = useState<'general' | 'usage' | 'features' | 'config'>()
+  const [configRevision, setConfigRevision] = useState(0)
   const [startError, setStartError] = useState<string>()
   const [trustDir, setTrustDir] = useState<string>()
   const [rewindTarget, setRewindTarget] = useState<string>()
@@ -316,6 +317,8 @@ export function App() {
   const [scheduleCount, setScheduleCount] = useState<number>(0)
   const [keyDialog, setKeyDialog] = useState<AuthProvider>()
   const [webSettings, setWebSettings] = useState<WebSettings>()
+  const webSettingsRef = useRef<WebSettings | undefined>(undefined)
+  webSettingsRef.current = webSettings
   const [projects, setProjects] = useState<Project[]>([])
   const [archivedProjects, setArchivedProjects] = useState<Project[]>([])
   const projectsRef = useRef(projects)
@@ -480,13 +483,34 @@ export function App() {
     () => (info.version && !shownEnv.version ? { ...shownEnv, version: info.version } : shownEnv),
     [shownEnv, info.version],
   )
+  const authProviderOf = (raw?: string) =>
+    raw === 'openai' || raw === 'gemini' ? raw : 'anthropic'
+  const chatApiProvider = chat?.env.account?.apiProvider
+  const modelListProviderRef = useRef(new WeakMap<readonly unknown[], string>())
+  if (chat?.models.length && account.account?.provider && !chatApiProvider) {
+    if (!modelListProviderRef.current.has(chat.models)) {
+      modelListProviderRef.current.set(chat.models, account.account.provider)
+    }
+  }
+  const chatModelsProvider = chat?.models.length
+    ? chatApiProvider
+      ? authProviderOf(chatApiProvider)
+      : modelListProviderRef.current.get(chat.models)
+    : undefined
+  const chatModelsMatchProvider =
+    !chatModelsProvider ||
+    !account.account?.provider ||
+    chatModelsProvider === account.account.provider
   const sameProviderKnown = useMemo(
     () => (!knownModels.provider || knownModels.provider === account.account?.provider ? knownModels.models : []),
     [knownModels, account.account?.provider],
   )
   const models = useMemo(
-    () => (chat?.models.length ? mergeModelLists(chat.models, sameProviderKnown) : sameProviderKnown),
-    [chat?.models, sameProviderKnown],
+    () =>
+      chat?.models.length && chatModelsMatchProvider
+        ? mergeModelLists(chat.models, sameProviderKnown)
+        : sameProviderKnown,
+    [chat?.models, chatModelsMatchProvider, sameProviderKnown],
   )
   const uiName = (webSettings ? webSettings.uiName : env.uiName) || DEFAULT_UI_NAME
   // /daybreak's access program applies to the ChatGPT (Codex) sign-in only, not an OpenAI API key.
@@ -895,6 +919,35 @@ export function App() {
   }, [refreshHistory])
 
   useEffect(() => {
+    if (dialog !== 'settings') return
+    getWebSettings().then(setWebSettings, () => {})
+  }, [dialog])
+
+  const promptSuggestionsEnabled = webSettings?.features.promptSuggestions
+  useEffect(() => {
+    if (promptSuggestionsEnabled === undefined) return
+    const paused = !promptSuggestionsEnabled
+    for (const id of sockets.current.keys()) {
+      requestSeq.current += 1
+      sockets.current.get(id)?.send(
+        JSON.stringify(
+          controlRequest(`${REQUEST_PREFIX.promptSuggestions}${requestSeq.current}`, {
+            subtype: 'set_prompt_suggestions_paused',
+            paused,
+          }),
+        ) + '\n',
+      )
+    }
+    if (paused) {
+      for (const [id, c] of Object.entries(stateRef.current.chats)) {
+        if (c.suggestion) {
+          dispatch({ type: 'chat', id, action: { type: 'local', patch: { suggestion: undefined } } })
+        }
+      }
+    }
+  }, [promptSuggestionsEnabled])
+
+  useEffect(() => {
     const url = info.brandIcon
     if (!url) return
     let active = true
@@ -982,9 +1035,17 @@ export function App() {
 
   // The server's own list, so a new browser or the first session already has the discovered models.
   const provider = account.account?.provider
+  const prevProviderRef = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    if (!provider) return
+    if (prevProviderRef.current && prevProviderRef.current !== provider) {
+      dispatch({ type: 'startOptions', patch: { model: undefined, effort: undefined } })
+    }
+    prevProviderRef.current = provider
+  }, [provider])
   const activeProviderKey = provider ? account.account?.keys.find(k => k.provider === provider) : undefined
   const accountSignature = account.account
-    ? `${account.account.provider}:${account.account.kind ?? ''}:${account.account.source ?? ''}:${activeProviderKey?.source ?? ''}:${activeProviderKey?.tail ?? ''}:${activeProviderKey?.base_url ?? ''}`
+    ? `${account.account.provider}:${account.account.kind ?? ''}:${account.account.source ?? ''}:${activeProviderKey?.source ?? ''}:${activeProviderKey?.tail ?? ''}:${activeProviderKey?.base_url ?? ''}:${account.revision}`
     : ''
   // Asked again on each return to the start page: a session may have saved another model.
   const [startModel, setStartModel] = useState<string>()
@@ -1011,7 +1072,7 @@ export function App() {
     }
   }, [accountSignature, onStartPage, provider])
   useEffect(() => {
-    if (chat?.models.length) {
+    if (chat?.models.length && chatModelsMatchProvider) {
       setKnownModels(prev => {
         const extra = !prev.provider || prev.provider === account.account?.provider ? prev.models : []
         const known = { provider: account.account?.provider, models: mergeModelLists(chat.models, extra) }
@@ -1019,7 +1080,7 @@ export function App() {
         return known
       })
     }
-  }, [chat?.models, account.account?.provider])
+  }, [chat?.models, chatModelsMatchProvider, account.account?.provider])
   useEffect(() => {
     if (chat?.commands.length) {
       setKnownCommands(chat.commands)
@@ -1092,6 +1153,57 @@ export function App() {
 
   const getSettings = (id: string) => request(id, REQUEST_PREFIX.settings, { subtype: 'get_settings' })
 
+  const bootstrapLiveSession = (id: string) => {
+    request(id, REQUEST_PREFIX.initialize, {
+      subtype: 'initialize',
+      promptSuggestions: true,
+      agentProgressSummaries: true,
+    })
+    if (webSettingsRef.current?.features.promptSuggestions === false) {
+      request(id, REQUEST_PREFIX.promptSuggestions, {
+        subtype: 'set_prompt_suggestions_paused',
+        paused: true,
+      })
+    }
+    // This page draws Mods' panes, band, themes and toasts (the session refuses when it runs no Mods).
+    request(id, REQUEST_PREFIX.mods, {
+      subtype: 'ui_attach',
+      surface: MOD_SURFACE,
+      client_id: MOD_CLIENT,
+      viewport: MOD_LAYOUT,
+      answers: MOD_ANSWERS,
+      draws: ['Theme'],
+    })
+    request(id, REQUEST_PREFIX.mods, { subtype: 'ui_panes', client_id: MOD_CLIENT })
+    request(id, REQUEST_PREFIX.rewindPoints, { subtype: 'rewind_points' })
+    getSettings(id)
+    request(id, REQUEST_PREFIX.apps, { subtype: 'codex_apps' })
+    // A session picked up mid-life has had turns already; a new one has nothing to count yet.
+    if (stateRef.current.chats[id]?.items.length) request(id, REQUEST_PREFIX.context, { subtype: 'get_context_usage' })
+  }
+  const bootstrapLiveSessionRef = useRef(bootstrapLiveSession)
+  bootstrapLiveSessionRef.current = bootstrapLiveSession
+
+  const syncFrontendAfterConfigChange = (key?: string, value?: unknown, fromConfigTab = false) => {
+    getWebSettings().then(setWebSettings, () => {})
+    if (!fromConfigTab) setConfigRevision(v => v + 1)
+    for (const sid of sockets.current.keys()) {
+      getSettings(sid)
+      request(sid, REQUEST_PREFIX.context, {
+        subtype: 'get_context_usage',
+        ...(contextTabOpenRef.current ? {} : { include_details: false }),
+      })
+    }
+    if (key === 'prefersReducedMotion' && typeof value === 'boolean') {
+      setMotion(value ? 'reduce' : 'system')
+    }
+    if (key === 'theme' && (value === 'auto' || value === 'light' || value === 'dark')) {
+      setTheme(value === 'auto' ? 'system' : value)
+    }
+  }
+  const syncFrontendAfterConfigChangeRef = useRef(syncFrontendAfterConfigChange)
+  syncFrontendAfterConfigChangeRef.current = syncFrontendAfterConfigChange
+
   const attach = async (id: string, current = () => true): Promise<void> => {
     // Stream deltas come many times a frame; they are drawn once per frame.
     // Anything else draws the deltas before it first, so the order holds.
@@ -1114,7 +1226,15 @@ export function App() {
         return
       }
       flush()
-      const msg = raw as { type?: string; response?: Record<string, unknown> }
+      const msg = raw as { type?: string; subtype?: string; response?: Record<string, unknown> }
+      if (msg.type === 'system' && msg.subtype === 'session_respawned') {
+        bootstrapLiveSessionRef.current(id)
+        return
+      }
+      if (msg.type === 'system' && msg.subtype === 'config_changed') {
+        syncFrontendAfterConfigChangeRef.current()
+        return
+      }
       const requestId = msg.type === 'control_response' ? msg.response?.request_id : undefined
       const pending = typeof requestId === 'string' && pendingRequests.current.get(requestId)
       if (pending) {
@@ -1136,6 +1256,12 @@ export function App() {
           (requestId.startsWith(REQUEST_PREFIX.model) && msg.response?.subtype === 'success'))
       ) {
         getSettings(id)
+        if (requestId.startsWith(REQUEST_PREFIX.model)) {
+          request(id, REQUEST_PREFIX.context, {
+            subtype: 'get_context_usage',
+            ...(contextTabOpenRef.current ? {} : { include_details: false }),
+          })
+        }
       }
       if ((raw as { type?: string }).type === 'result') {
         getSettings(id)
@@ -1202,22 +1328,7 @@ export function App() {
     })
     sockets.current.set(id, socket)
     dispatch({ type: 'mode', id, mode: 'live' })
-    request(id, REQUEST_PREFIX.initialize, { subtype: 'initialize' })
-    // This page draws Mods' panes, band, themes and toasts (the session refuses when it runs no Mods).
-    request(id, REQUEST_PREFIX.mods, {
-      subtype: 'ui_attach',
-      surface: MOD_SURFACE,
-      client_id: MOD_CLIENT,
-      viewport: MOD_LAYOUT,
-      answers: MOD_ANSWERS,
-      draws: ['Theme'],
-    })
-    request(id, REQUEST_PREFIX.mods, { subtype: 'ui_panes', client_id: MOD_CLIENT })
-    request(id, REQUEST_PREFIX.rewindPoints, { subtype: 'rewind_points' })
-    getSettings(id)
-    request(id, REQUEST_PREFIX.apps, { subtype: 'codex_apps' })
-    // A session picked up mid-life has had turns already; a new one has nothing to count yet.
-    if (stateRef.current.chats[id]?.items.length) request(id, REQUEST_PREFIX.context, { subtype: 'get_context_usage' })
+    bootstrapLiveSession(id)
   }
 
   /**
@@ -1592,6 +1703,17 @@ export function App() {
       const chatAuthProvider =
         chatProvider === 'openai' || chatProvider === 'gemini' ? chatProvider : 'anthropic'
       const carry = !chatProvider || !provider || chatAuthProvider === provider
+      const picks = offlinePicks.current.get(id)
+      const hasOfflineContextPick = Boolean(
+        picks && 'contextWindow' in picks && picks.contextWindow !== undefined,
+      )
+      const spawnedContextWindow = owner
+        ? hasOfflineContextPick
+          ? picks!.contextWindow
+          : undefined
+        : hasOfflineContextPick
+          ? picks!.contextWindow
+          : current.contextWindow
       const spawned = !running && !owner
       if (owner) {
         await openCoordinator(owner.id)
@@ -1606,19 +1728,19 @@ export function App() {
           // The picker's own value (`sonnet`, not its id), so the new process lists no extra row for it.
           ...(spawned && carry && current.model && { model: modelOption(current.model, current.models)?.value ?? current.model }),
           ...(spawned && carry && current.effort && { effort: current.effort }),
+          ...(spawned && spawnedContextWindow !== undefined && { context_window: spawnedContextWindow }),
         })
       }
       await attach(id)
-      const picks = offlinePicks.current.get(id)
       offlinePicks.current.delete(id)
       if (!spawned && picks) {
         if (picks.model) changeModel(id, picks.model)
         if (picks.effort) changeEffort(id, picks.effort)
         if (picks.mode && !owner) changeMode(id, picks.mode)
       }
-      // A new process starts at auto (a coordinator's starts at its project's); a running one keeps its own unless a pick was made.
-      const contextWindow = running ? picks?.contextWindow : owner ? undefined : current.contextWindow
-      if (contextWindow !== undefined && (running || contextWindow !== null)) changeContextWindow(id, contextWindow)
+      if ((running || owner) && hasOfflineContextPick) {
+        changeContextWindow(id, picks!.contextWindow!)
+      }
       return true
     } catch (err) {
       dispatch({ type: 'mode', id, mode: 'readonly' })
@@ -1754,9 +1876,11 @@ export function App() {
       dispatch({
         type: 'startOptions',
         patch: {
-          ...(current.permissionMode && { mode: current.permissionMode }),
-          ...(current.model && { model: modelOption(current.model, current.models)?.value ?? current.model }),
-          ...(current.effort && { effort: current.effort }),
+          mode: current.permissionMode,
+          model: current.model ? (modelOption(current.model, current.models)?.value ?? current.model) : undefined,
+          effort: current.effort,
+          contextWindow: current.contextWindow,
+          profileId: undefined,
         },
       })
       newChat(
@@ -1875,6 +1999,7 @@ export function App() {
         ...(mode !== 'default' && { permission_mode: mode }),
         ...(model && { model }),
         ...(effort && { effort }),
+        ...(contextWindow !== undefined && { context_window: contextWindow }),
         ...(profileId && { profile_id: profileId }),
       })
       const id = created.session_id
@@ -1905,7 +2030,6 @@ export function App() {
       })
       if (info.coordinatorMode) setSideTab('agents')
       await attach(id)
-      if (contextWindow !== undefined) changeContextWindow(id, contextWindow)
       const uuid = newUuid()
       dispatch({ type: 'chat', id, action: { type: 'user', ...content, uuid } })
       send(id, userMessage(content.text, content.images, uuid))
@@ -1931,10 +2055,51 @@ export function App() {
     }
   }
 
-  /** Launches a scheduled task immediately in a new live session in its configured workspace. */
+  /** Launches a scheduled task immediately in its project coordinator or a new live session. */
   const runScheduleNow = async (item: ScheduleItem) => {
     const prompt = item.prompt.trim()
     if (!prompt) return
+    if (signedOut) {
+      setKeyDialog(account.account?.provider ?? 'anthropic')
+      return
+    }
+    const owner = item.projectId
+      ? projectsRef.current.find(p => p.id === item.projectId && !p.archived_at)
+      : undefined
+    if (owner) {
+      const target = beginNavigation(owner.id)
+      const current = () => navigation.current === target
+      setWorkbenchPage(null)
+      setSidebarOpen(false)
+      setPreview(undefined)
+      setProjectId(owner.id)
+      setStartError(undefined)
+      setTrustDir(undefined)
+      try {
+        const opened = await openCoordinator(owner.id)
+        if (!current()) return
+        const id = opened.session_id
+        setProjects(list => list.map(x => (x.id === owner.id ? { ...x, coordinator_session_id: id, running: true } : x)))
+        dispatch({ type: 'view', id })
+        const existingChat = stateRef.current.chats[id]
+        if (!existingChat || existingChat.mode === 'connecting') {
+          dispatch({ type: 'mode', id, mode: 'connecting', workDir: opened.work_dir })
+          if (opened.fresh) dispatch({ type: 'loaded', id, messages: [], start: 0, workDir: opened.work_dir })
+          else await loadInto(id, undefined, current).catch(() => {
+            if (current()) dispatch({ type: 'loaded', id, messages: [], start: 0, workDir: opened.work_dir })
+          })
+        }
+        if (!current()) return
+        if (!sockets.current.has(id)) await attach(id, current)
+        if (!current()) return
+        const uuid = newUuid()
+        dispatch({ type: 'chat', id, action: { type: 'user', text: prompt, images: [], uuid } })
+        send(id, userMessage(prompt, [], uuid))
+      } catch (err) {
+        if (current()) setStartError(t('connectFailed', { error: err instanceof Error ? err.message : String(err) }))
+      }
+      return
+    }
     const target = beginNavigation()
     const current = () => navigation.current === target
     const { mode, model, effort, contextWindow, profileId } = state.start
@@ -1950,6 +2115,7 @@ export function App() {
         ...(mode !== 'default' && { permission_mode: mode }),
         ...(model && { model }),
         ...(effort && { effort }),
+        ...(contextWindow !== undefined && { context_window: contextWindow }),
         ...(profileId && { profile_id: profileId }),
       })
       const id = created.session_id
@@ -1971,7 +2137,6 @@ export function App() {
       })
       if (info.coordinatorMode) setSideTab('agents')
       await attach(id)
-      if (contextWindow !== undefined) changeContextWindow(id, contextWindow)
       const uuid = newUuid()
       dispatch({ type: 'chat', id, action: { type: 'user', text: prompt, images: [], uuid } })
       send(id, userMessage(prompt, [], uuid))
@@ -2284,9 +2449,27 @@ export function App() {
   }
 
   const changeModel = (id: string, model: string) => {
-    dispatch({ type: 'chat', id, action: { type: 'local', patch: { model, notice: undefined } } })
-    if (sockets.current.has(id)) request(id, REQUEST_PREFIX.model, { subtype: 'set_model', model })
-    else pickOffline(id, { model })
+    const current = stateRef.current.chats[id]
+    const hadEffort = Boolean(current?.effort || offlinePicks.current.get(id)?.effort)
+    dispatch({
+      type: 'chat',
+      id,
+      action: {
+        type: 'local',
+        patch: { model: model === 'default' ? undefined : model, effort: undefined, notice: undefined },
+      },
+    })
+    if (sockets.current.has(id)) {
+      request(id, REQUEST_PREFIX.model, { subtype: 'set_model', model })
+      if (hadEffort) {
+        request(id, REQUEST_PREFIX.effort, {
+          subtype: 'apply_flag_settings',
+          settings: { effortLevel: null },
+        })
+      }
+    } else {
+      pickOffline(id, { model, effort: undefined })
+    }
   }
 
   function changeEffort(id: string, effort: string) {
@@ -3100,21 +3283,31 @@ export function App() {
               />
             )}
             <ModToasts toasts={chat.mods.toasts} />
-            {modBox?.suggestion && !draft.trim() && !chat.busy && (
-              <div className="mod-suggest">
-                <button
-                  type="button"
-                  className="btn"
-                  title={t('modSuggestTake')}
-                  onClick={() => {
-                    setModPrompt(m => ({ ...m, [view!]: { ...m[view!], suggestion: undefined } }))
-                    setDraftByPerson(modBox.suggestion!)
-                  }}
-                >
-                  {modBox.suggestion}
-                </button>
-              </div>
-            )}
+            {(() => {
+              const activeSuggestion =
+                modBox?.suggestion ??
+                (webSettings?.features.promptSuggestions !== false ? chat.suggestion : undefined)
+              if (!activeSuggestion || draft.trim() || chat.busy) return null
+              return (
+                <div className="mod-suggest">
+                  <button
+                    type="button"
+                    className="btn"
+                    title={t('modSuggestTake')}
+                    onClick={() => {
+                      if (modBox?.suggestion) {
+                        setModPrompt(m => ({ ...m, [view!]: { ...m[view!], suggestion: undefined } }))
+                      } else if (chat.suggestion && view) {
+                        dispatch({ type: 'chat', id: view, action: { type: 'local', patch: { suggestion: undefined } } })
+                      }
+                      setDraftByPerson(activeSuggestion)
+                    }}
+                  >
+                    {activeSuggestion}
+                  </button>
+                </div>
+              )
+            })()}
             <ChatComposer
               t={t}
               busy={chat.busy}
@@ -3419,6 +3612,7 @@ export function App() {
             models={models}
             menuButton={menuButton}
             signedOut={signedOut}
+            gate={signedOut ? <LoginGate t={t} api={account} onKeyDialog={setKeyDialog} /> : undefined}
             draft={draft}
             setDraft={setDraft}
             files={files}
@@ -3502,6 +3696,7 @@ export function App() {
           title={chatTitle}
           models={models}
           statusText={statusText}
+          webAccountSource={account.account?.kind === 'apikey' ? account.account.source : undefined}
           currentFile={preview && 'path' in preview ? preview.path : undefined}
           onModsRequest={modsRequest}
           onModCanvas={openModCanvas}
@@ -3607,8 +3802,24 @@ export function App() {
             workspace: info.workspace,
             settings: webSettings,
             onSettings: patch => {
-              patchSettings(patch).then(setWebSettings, () => {})
+              patchSettings(patch).then(
+                next => {
+                  setWebSettings(next)
+                  setConfigRevision(v => v + 1)
+                  if (patch.features?.autoCompact !== undefined) {
+                    for (const sid of sockets.current.keys()) {
+                      request(sid, REQUEST_PREFIX.context, {
+                        subtype: 'get_context_usage',
+                        ...(contextTabOpenRef.current ? {} : { include_details: false }),
+                      })
+                    }
+                  }
+                },
+                () => {},
+              )
             },
+            configRevision,
+            onConfigSynced: (key, value) => syncFrontendAfterConfigChange(key, value, true),
             account: account.account,
             usage: usageSource,
             models,
@@ -3621,6 +3832,7 @@ export function App() {
           sessionId={sessionConfigFor.id}
           title={sessionConfigFor.title}
           running={!!state.running[sessionConfigFor.id]}
+          sshHost={sessionConfigFor.sshHost}
           mcpServers={state.chats[sessionConfigFor.id]?.env.mcpServers ?? env.mcpServers}
           onClose={() => setSessionConfigFor(undefined)}
         />

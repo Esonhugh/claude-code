@@ -54,6 +54,7 @@ export async function createSession(body: {
   permission_mode?: string
   model?: string
   effort?: string
+  context_window?: number | null
   temporary?: boolean
   /** The user accepted the trust confirmation for `cwd`. */
   trust?: boolean
@@ -478,6 +479,7 @@ export type Project = {
   coordinator_session_id: string | null
   coordinator_model?: string | null
   coordinator_effort?: string | null
+  coordinator_context_window?: number | null
   coordinator_profile_id?: string | null
   created_at: number
   updated_at: number

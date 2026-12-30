@@ -407,4 +407,85 @@ if (process.env[childFlag] !== '1') {
       error_code: 'unsupported_request',
     })
   })
+
+  test('list_config, set_config, and sync_config manage interactive core, dialog, supplementary, and policy-locked settings', async () => {
+    const { getSettingsForSource } = await import('../utils/settings/settings.js')
+    const { getGlobalConfig } = await import('../utils/config.js')
+    const { resetSettingsCache } = await import('../utils/settings/settingsCache.js')
+    const { getManagedFilePath, getManagedSettingsDropInDir } = await import('../utils/settings/managedPath.js')
+    const prevManaged = getManagedFilePath.cache
+    const prevDropIn = getManagedSettingsDropInDir.cache
+    const managedDir = mkdtempSync(join(process.env.CLAUDE_CONFIG_DIR!, 'managed-cfg-'))
+    getManagedFilePath.cache = new Map([[undefined, managedDir]])
+    getManagedSettingsDropInDir.cache = new Map()
+    const policyFile = join(managedDir, 'managed-settings.json')
+    try {
+      const [listed, setMem, setPrompt, setLang, setStyle, setBadStyle, setModel, synced] = await run([
+        { subtype: 'list_config' },
+        { subtype: 'set_config', key: 'memoryExtraction', value: 'everyTurns' },
+        { subtype: 'set_config', key: 'promptSuggestionEnabled', value: false },
+        { subtype: 'set_config', key: 'language', value: '简体中文' },
+        { subtype: 'set_config', key: 'outputStyle', value: 'Explanatory' },
+        { subtype: 'set_config', key: 'outputStyle', value: 'NoSuchStyle' },
+        { subtype: 'set_config', key: 'model', value: 'sonnet' },
+        { subtype: 'sync_config' },
+      ])
+      expect(listed.subtype).toBe('success')
+      const rows = listed.response.rows as { key: string; kind: string; editable: boolean; options?: string[] }[]
+      expect(rows.find(r => r.key === 'outputStyle')).toMatchObject({ kind: 'choice', editable: true })
+      expect(rows.find(r => r.key === 'outputStyle')?.options).toContain('Explanatory')
+      expect(rows.find(r => r.key === 'language')).toMatchObject({ kind: 'text', editable: true })
+      expect(rows.find(r => r.key === 'memoryExtraction')).toMatchObject({
+        kind: 'choice',
+        options: ['off', 'sessionEnd', 'everyTurns'],
+        editable: true,
+      })
+      expect(rows.find(r => r.key === 'promptSuggestionEnabled')).toMatchObject({ kind: 'boolean', editable: true })
+      expect(rows.find(r => r.key === 'gitInstructions')).toMatchObject({ kind: 'boolean', editable: true })
+      expect(rows.find(r => r.key === 'model')?.editable).toBe(false)
+
+      expect(setMem.subtype).toBe('success')
+      expect(setMem.response.value).toBe('everyTurns')
+      expect(getSettingsForSource('userSettings')?.memory?.extraction).toBe('everyTurns')
+      expect(setPrompt.subtype).toBe('success')
+      expect(getSettingsForSource('userSettings')?.promptSuggestionEnabled).toBe(false)
+      expect(setLang.subtype).toBe('success')
+      expect(setLang.response.value).toBe('简体中文')
+      expect(getSettingsForSource('userSettings')?.language).toBe('简体中文')
+      expect(setStyle.subtype).toBe('success')
+      expect(getSettingsForSource('localSettings')?.outputStyle).toBe('Explanatory')
+      expect(setBadStyle.subtype).toBe('error')
+      expect(setBadStyle.error).toContain('Unknown output style')
+      expect(setModel.subtype).toBe('error')
+      expect(setModel.error).toContain('only be changed in its dialog')
+      expect(synced.subtype).toBe('success')
+      expect(typeof getGlobalConfig().autoCompactEnabled).toBe('boolean')
+
+      writeFileSync(policyFile, JSON.stringify({ alwaysThinkingEnabled: false }))
+      resetSettingsCache()
+      const [lockedListed, lockedSet] = await run([
+        { subtype: 'list_config' },
+        { subtype: 'set_config', key: 'thinkingEnabled', value: true },
+      ])
+      const thinkingRow = (lockedListed.response.rows as { key: string; isLocked: boolean; editable: boolean }[]).find(
+        r => r.key === 'thinkingEnabled',
+      )
+      expect(thinkingRow).toMatchObject({ isLocked: true, editable: false })
+      expect(lockedSet.subtype).toBe('error')
+      expect(lockedSet.error).toContain('locked')
+
+      rmSync(policyFile, { force: true })
+      resetSettingsCache()
+      const { setOfflineInteractiveConfig } = await import('./configControl.js')
+      const offRes = await setOfflineInteractiveConfig('memoryExtraction', 'sessionEnd')
+      expect(offRes.ok).toBe(true)
+      if (offRes.ok) expect(offRes.value).toBe('sessionEnd')
+    } finally {
+      rmSync(policyFile, { force: true })
+      rmSync(managedDir, { recursive: true, force: true })
+      getManagedFilePath.cache = prevManaged
+      getManagedSettingsDropInDir.cache = prevDropIn
+      resetSettingsCache()
+    }
+  })
 }

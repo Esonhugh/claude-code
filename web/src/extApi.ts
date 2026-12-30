@@ -177,6 +177,18 @@ export type Stats = {
   } | null
 }
 
+export type ConfigRow = {
+  key: string
+  label: string
+  description?: string
+  kind: 'boolean' | 'choice' | 'text' | 'number'
+  value: boolean | string | number | readonly string[]
+  options?: readonly string[]
+  provider: { plugin: string; tier: string }
+  isLocked: boolean
+  editable: boolean
+}
+
 const enc = encodeURIComponent
 
 function memoryContextParams(ctx?: MemoryContext): string {
@@ -219,10 +231,22 @@ export const ext = {
     )
   },
   setMemory: (key: 'autoMemory' | 'sqlite', on: boolean) => call<void>('PUT', 'memory', { key, on }),
+  createMemory: (kind: 'user' | 'project', ctx?: MemoryContext) => {
+    const qs = memoryContextParams(ctx)
+    return call<{ path: string }>('POST', qs ? `memory?${qs}` : 'memory', { kind })
+  },
   hooks: () => call<{ disabled: boolean; hooks: HookRow[] }>('GET', 'hooks'),
   mods: () => call<Mod[]>('GET', 'mods'),
   setMod: (id: string, on: boolean) => call<{ message: string }>('PUT', `mods/${enc(id)}`, { on }),
   modSource: (id: string) => call<{ source: string }>('GET', `mods/${enc(id)}/source`),
   saveModSource: (id: string, source: string) => call<void>('PUT', `mods/${enc(id)}/source`, { source }),
   stats: () => call<Stats>('GET', 'stats'),
+  config: (ctx?: MemoryContext) => {
+    const qs = memoryContextParams(ctx)
+    return call<{ rows: ConfigRow[] }>('GET', qs ? `config?${qs}` : 'config')
+  },
+  setConfig: (key: string, value: ConfigRow['value'], ctx?: MemoryContext) => {
+    const qs = memoryContextParams(ctx)
+    return call<{ value: ConfigRow['value']; rows: ConfigRow[] }>('PUT', qs ? `config?${qs}` : 'config', { key, value })
+  },
 }

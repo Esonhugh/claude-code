@@ -13,7 +13,12 @@ import { homedir } from 'os'
 import { basename, dirname, join, relative, resolve, sep } from 'path'
 import { z } from 'zod/v4'
 import { getOriginalCwd } from '../bootstrap/state.js'
+import {
+  listOfflineInteractiveConfig,
+  setOfflineInteractiveConfig,
+} from '../cli/configControl.js'
 import { type Command, clearCommandsCache, getCommandName, getCommands } from '../commands.js'
+import type { ModConfigValue } from '../services/mods/config.js'
 import { listFilesRecursive, scanMemoryFiles } from '../memdir/memoryScan.js'
 import { getAutoMemPath, getMemoryBaseDir, isAutoMemoryEnabled } from '../memdir/paths.js'
 import type { HookCommand, HookMatcher } from '../schemas/hooks.js'
@@ -783,6 +788,24 @@ export async function listMemory(contextCwd?: string) {
   }
 }
 
+/** Creates a missing user or project CLAUDE.md without overwriting an existing file. */
+export async function createMemoryFile(
+  kind: 'user' | 'project',
+  contextCwd?: string,
+): Promise<{ path: string }> {
+  const originalCwd = getOriginalCwd()
+  const cwd = contextCwd ? resolve(contextCwd) : originalCwd
+  const target = kind === 'user' ? join(getClaudeConfigHomeDir(), 'CLAUDE.md') : join(cwd, 'CLAUDE.md')
+  await mkdir(dirname(target), { recursive: true })
+  try {
+    await writeFile(target, '# CLAUDE.md\n\n', { encoding: 'utf8', flag: 'wx' })
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err
+  }
+  clearMemoryFileCaches()
+  return { path: tildify(target) }
+}
+
 export type MemorySearchResult = {
   memory: { id: string; snippet: string; match?: [number, number] }[]
   sessions: { session: string; title?: string; snippet: string; match?: [number, number] }[]
@@ -1040,4 +1063,20 @@ export async function loadStats() {
       daily: (codex.daily_usage_buckets ?? []).map(b => ({ date: b.start_date, tokens: b.tokens })),
     },
   }
+}
+
+// ---- interactive /config ----
+
+export async function listConfig(contextCwd?: string) {
+  return listOfflineInteractiveConfig(contextCwd)
+}
+
+export async function setConfig(
+  key: string,
+  value: ModConfigValue,
+  contextCwd?: string,
+) {
+  const result = await setOfflineInteractiveConfig(key, value, contextCwd)
+  if ('error' in result) throw new ExtError(result.error, 400)
+  return { value: result.value, rows: result.rows }
 }

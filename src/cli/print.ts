@@ -87,6 +87,13 @@ import {
 import { notifyCommandLifecycle } from 'src/utils/commandLifecycle.js'
 import { enqueueInboundMessage } from '../utils/inboundMessageQueue.js'
 import { getConfigRows } from '../components/Settings/configRows.js'
+import {
+  getPrintConfigRows,
+  listInteractiveConfig,
+  reloadRuntimeConfigIntoAppState,
+  setInteractiveConfig,
+} from './configControl.js'
+import { createModConfig, type ModConfigValue } from '../services/mods/config.js'
 import { createToolCatalogForContext } from '../services/mods/toolCatalog.js'
 import { createModToolHost } from '../services/mods/toolHost.js'
 import { projectModSessionMessages } from '../services/mods/sessionMessages.js'
@@ -244,6 +251,7 @@ import { isSettingSourceEnabled } from 'src/utils/settings/constants.js'
 import { formatPeerPrompt } from 'src/utils/peerProtocol.js'
 import { TEAMMATE_MESSAGE_TAG, TICK_TAG } from 'src/constants/xml.js'
 import {
+  getInitialSettings,
   getSettings_DEPRECATED,
   getSettingsForSource,
   getSettingsWithSources,
@@ -402,12 +410,14 @@ import { getModelInfos } from 'src/utils/model/modelInfos.js'
 import { ensureWebModelDiscovery } from 'src/services/api/bootstrap.js'
 import { getModHttpServices } from '../services/mods/hostOperations.js'
 import {
+  clearStartupEffort,
   getEffortForModel,
   parseEffortValue,
   resolveAppliedEffort,
   savedEffortPatch,
   toPersistableEffort,
 } from 'src/utils/effort.js'
+import { mergeFlagSettingsInline } from 'src/utils/settings/applySettingsChange.js'
 import { getConfiguredAutoCompactWindow } from 'src/services/compact/autoCompact.js'
 import { validateModel } from 'src/utils/model/validateModel.js'
 import { ensureModelStringsInitialized } from 'src/utils/model/modelStrings.js'
@@ -805,6 +815,13 @@ export async function runHeadless(
     // settings. The TUI manages fastMode via the UI so it skips this.
     if (isFastModeEnabled()) {
       setAppState(prev => {
+        if (source === 'flagSettings') {
+          const inlineFlags = getFlagSettingsInline()
+          if (inlineFlags && 'fastMode' in inlineFlags) {
+            return { ...prev, fastMode: inlineFlags.fastMode === true }
+          }
+          return prev
+        }
         const s = prev.settings as Record<string, unknown>
         const fastMode = s.fastMode === true && !s.fastModePerSessionOptIn
         return { ...prev, fastMode }
@@ -2939,6 +2956,7 @@ function runHeadlessStreaming(
           if (
             options.promptSuggestions &&
             !promptSuggestionsPaused &&
+            getInitialSettings().promptSuggestionEnabled !== false &&
             !isEnvDefinedFalsy(process.env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION)
           ) {
             // TS narrows suggestionState to never in the while loop body;
@@ -3475,8 +3493,8 @@ function runHeadlessStreaming(
         return result
       },
     } : {}),
-    configRows: () =>
-      getConfigRows({
+    configRows: () => {
+      const configContext = {
         getAppState,
         setAppState,
         options: {
@@ -3486,7 +3504,9 @@ function runHeadlessStreaming(
             ...dynamicMcpState.clients,
           ],
         },
-      }),
+      }
+      return getPrintConfigRows(configContext, getConfigRows(configContext))
+    },
     cwd,
     root: getOriginalCwd,
     commands: () => currentCommands,
@@ -3825,6 +3845,9 @@ function runHeadlessStreaming(
           logForDebugging(
             `[print.ts] end_session received, reason=${message.request.reason ?? 'unspecified'}`,
           )
+          if (message.request.reason === 'restart' && feature('EXTRACT_MEMORIES')) {
+            extractMemoriesModule?.clearDeferredExtraction()
+          }
           if (abortController) {
             abortController.abort()
           }
@@ -4224,6 +4247,22 @@ function runHeadlessStreaming(
           const result = message.request.subtype === 'set_cwd'
             ? handleSetCwd(message.request, { busy: running, getAppState, setAppState })
             : handleRewindConversation(message.request, { messages: mutableMessages, busy: running, queued: hasCommandsInQueue(), setAppState })
+          if (
+            message.request.subtype === 'set_cwd' &&
+            'status' in result &&
+            result.status === 'ok' &&
+            result.changed
+          ) {
+            const [{ resetSettingsCache }, { getSystemContext, getUserContext }] =
+              await Promise.all([
+                import('src/utils/settings/settingsCache.js'),
+                import('src/context.js'),
+              ])
+            resetSettingsCache()
+            getUserContext.cache?.clear?.()
+            getSystemContext.cache?.clear?.()
+            currentCommands = await getCommands(result.cwd)
+          }
           if ('error' in result && !('reason' in result)) sendControlResponseError(message, result.error)
           else sendControlResponseSuccess(message, result)
         } else if (message.request.subtype === 'cancel_async_message') {
@@ -5313,12 +5352,10 @@ function runHeadlessStreaming(
           // SettingsSchema().safeParse() doesn't reject the whole object
           // (z.string().optional() accepts string | undefined, not null).
           // @ts-ignore - recovered code
-          const merged = { ...existing, ...incoming }
-          for (const key of Object.keys(merged)) {
-            if (merged[key as keyof typeof merged] === null) {
-              delete merged[key as keyof typeof merged]
-            }
-          }
+          const merged = mergeFlagSettingsInline(
+            existing as Record<string, unknown>,
+            incoming as Record<string, unknown>,
+          )
           setFlagSettingsInline(merged)
           // Route through notifyChange so fanOut() resets the settings cache
           // before listeners run. The subscriber at :392 calls
@@ -5355,6 +5392,7 @@ function runHeadlessStreaming(
           if ('effortLevel' in incoming) {
             // @ts-ignore - recovered code
             if (incoming.effortLevel === null) {
+              clearStartupEffort()
               setAppState(prev => ({
                 ...prev,
                 effortValue: getEffortForModel(getMainLoopModel()),
@@ -5513,6 +5551,90 @@ function runHeadlessStreaming(
           promptSuggestionsPaused =
             (message.request as { paused?: unknown }).paused === true
           sendControlResponseSuccess(message)
+        } else if (message.request.subtype === 'list_config') {
+          try {
+            const configContext = {
+              getAppState,
+              setAppState,
+              options: {
+                mcpClients: [
+                  ...getAppState().mcp.clients,
+                  ...sdkClients,
+                  ...dynamicMcpState.clients,
+                ],
+              },
+            }
+            reloadRuntimeConfigIntoAppState(configContext)
+            const getRawRows = () => getPrintConfigRows(configContext)
+            const modConfig =
+              options.modsSession?.runtime?.config ??
+              createModConfig(getRawRows, async (_event, input, core) =>
+                core(input),
+              )
+            const rows = await listInteractiveConfig({
+              modConfig,
+              getRawRows,
+              cwd: getCwd(),
+            })
+            sendControlResponseSuccess(message, { rows })
+          } catch (error) {
+            sendControlResponseError(message, errorMessage(error))
+          }
+        } else if (message.request.subtype === 'set_config') {
+          const request = message.request as { key?: unknown; value?: unknown }
+          const key = typeof request.key === 'string' ? request.key.trim() : ''
+          if (!key) {
+            sendControlResponseError(message, 'set_config: key must be a non-empty string')
+          } else {
+            try {
+              const configContext = {
+                getAppState,
+                setAppState,
+                options: {
+                  mcpClients: [
+                    ...getAppState().mcp.clients,
+                    ...sdkClients,
+                    ...dynamicMcpState.clients,
+                  ],
+                },
+              }
+              reloadRuntimeConfigIntoAppState(configContext)
+              const getRawRows = () => getPrintConfigRows(configContext)
+              const modConfig =
+                options.modsSession?.runtime?.config ??
+                createModConfig(getRawRows, async (_event, input, core) =>
+                  core(input),
+                )
+              const result = await setInteractiveConfig({
+                key,
+                value: request.value as ModConfigValue,
+                modConfig,
+                getRawRows,
+                cwd: getCwd(),
+                context: configContext,
+                origin: { kind: 'bridge' },
+              })
+              if ('error' in result) {
+                sendControlResponseError(message, result.error)
+              } else {
+                if (key === 'promptSuggestionEnabled') {
+                  promptSuggestionsPaused = result.value === false
+                }
+                sendControlResponseSuccess(message, {
+                  value: result.value,
+                  rows: result.rows,
+                })
+              }
+            } catch (error) {
+              sendControlResponseError(message, errorMessage(error))
+            }
+          }
+        } else if (message.request.subtype === 'sync_config') {
+          reloadRuntimeConfigIntoAppState({ getAppState, setAppState })
+          promptSuggestionsPaused =
+            getInitialSettings().promptSuggestionEnabled === false
+          options.modsSession?.runtime?.config.refresh()
+          sendControlResponseSuccess(message, {})
         } else if (message.request.subtype === 'rename_session') {
           const request = message.request as { title?: unknown; session_id?: unknown }
           const title = typeof request.title === 'string' ? request.title.trim() : ''

@@ -179,4 +179,51 @@ describe('SettingsBody desktop mode', () => {
     expect(desktopEn).toContain('window title')
     expect(desktopEn).toContain('~/.claude/desktop/')
   })
+
+  it('exposes the interactive Config tab and routes /config to it', async () => {
+    const { SettingsBody } = await import('./Settings')
+    const { nativeCommand } = await import('../commands')
+    expect(nativeCommand('/config')).toEqual({ dialog: 'settings', tab: 'config' })
+
+    const html = renderToStaticMarkup(
+      React.createElement(SettingsBody, {
+        t: (key, vars) => translate('zh-Hans', key, vars),
+        lang: 'zh-Hans',
+        setLang: () => {},
+        theme: 'dark',
+        setTheme: () => {},
+        palette: 'clay',
+        setPalette: () => {},
+        motion: 'system',
+        setMotion: () => {},
+        initialTab: 'config',
+        onSettings: () => {},
+        usage: { usage: async () => ({}), tools: {}, subagents: { total: 0, running: 0 }, live: false },
+        models: [],
+      }),
+    )
+    expect(html).toContain('高级配置 (/config)')
+    expect(html).toContain('class="cfg-pane"')
+    expect(html).toContain('工作区默认配置')
+    expect(html).toContain('type="search"')
+
+    const featHtml = renderToStaticMarkup(
+      React.createElement(SettingsBody, {
+        t: (key, vars) => translate('en', key, vars),
+        lang: 'en',
+        setLang: () => {},
+        theme: 'dark',
+        setTheme: () => {},
+        palette: 'clay',
+        setPalette: () => {},
+        motion: 'system',
+        setMotion: () => {},
+        initialTab: 'features',
+        onSettings: () => {},
+        usage: { usage: async () => ({}), tools: {}, subagents: { total: 0, running: 0 }, live: false },
+        models: [],
+      }),
+    )
+    expect(featHtml).toContain('Open full /config editor')
+  })
 })

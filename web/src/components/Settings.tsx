@@ -1,11 +1,15 @@
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { usageResetTimestamp } from '../../../src/services/api/usage-types'
 import type { Account, FeatureKey, Usage, UsageWindow, WebSettings } from '../api'
+import { type ConfigRow, ext } from '../extApi'
 import { type Lang, LANGS } from '../i18n'
 import type { ModelOption } from '../protocol'
 import { keyName } from './Account'
+import type { Control } from './extShared'
 import { modelName } from './Message'
 import { compactHint, formatElapsed, isDesktop, type T } from './ui'
+
+export type SettingsTab = 'general' | 'usage' | 'features' | 'config'
 
 export type Theme = 'system' | 'light' | 'dark'
 export type Palette = 'default' | 'clay' | 'mono'
@@ -329,7 +333,426 @@ function UsageTab({
   )
 }
 
-/** Settings pane: General, Usage and Features tabs as the prototype lays them out. */
+type MsgKey = Parameters<T>[0]
+type ConfigCategory = 'all' | 'ai' | 'workflow' | 'ui' | 'mods'
+
+const CONFIG_AI_KEYS = new Set([
+  'autoCompact',
+  'idleCompaction',
+  'thinkingEnabled',
+  'fastMode',
+  'promptSuggestionEnabled',
+  'memoryExtraction',
+  'gitInstructions',
+  'agentSummary',
+  'outputStyle',
+  'language',
+  'model',
+  'recap',
+  'speculationEnabled',
+])
+
+const CONFIG_WORKFLOW_KEYS = new Set([
+  'defaultPermissionMode',
+  'useAutoModeDuringPlan',
+  'workflows',
+  'workflowKeywordTriggerEnabled',
+  'workflowSizeGuideline',
+  'fileCheckpointingEnabled',
+  'worktreeBaseRef',
+  'teammateMode',
+  'teammateDefaultModel',
+  'crossSessionInbound',
+  'remoteControlAtStartup',
+  'autoContinueAtUsageLimit',
+  'respectGitignore',
+  'apiKey',
+  'showExternalIncludesDialog',
+])
+
+const CONFIG_COPY: Record<string, [MsgKey, MsgKey]> = {
+  autoCompact: ['cfgKeyAutoCompact', 'cfgHintAutoCompact'],
+  idleCompaction: ['cfgKeyIdleCompaction', 'cfgHintIdleCompaction'],
+  autoContinueAtUsageLimit: ['cfgKeyAutoContinueAtUsageLimit', 'cfgHintAutoContinueAtUsageLimit'],
+  agentSummary: ['cfgKeyAgentSummary', 'cfgHintAgentSummary'],
+  tips: ['cfgKeyTips', 'cfgHintTips'],
+  prefersReducedMotion: ['cfgKeyPrefersReducedMotion', 'cfgHintPrefersReducedMotion'],
+  thinkingEnabled: ['cfgKeyThinkingEnabled', 'cfgHintThinkingEnabled'],
+  fastMode: ['cfgKeyFastMode', 'cfgHintFastMode'],
+  promptSuggestionEnabled: ['cfgKeyPromptSuggestionEnabled', 'cfgHintPromptSuggestionEnabled'],
+  memoryExtraction: ['cfgKeyMemoryExtraction', 'cfgHintMemoryExtraction'],
+  gitInstructions: ['cfgKeyGitInstructions', 'cfgHintGitInstructions'],
+  recap: ['cfgKeyRecap', 'cfgHintRecap'],
+  fileCheckpointingEnabled: ['cfgKeyFileCheckpointingEnabled', 'cfgHintFileCheckpointingEnabled'],
+  workflows: ['cfgKeyWorkflows', 'cfgHintWorkflows'],
+  workflowKeywordTriggerEnabled: ['cfgKeyWorkflowKeywordTriggerEnabled', 'cfgHintWorkflowKeywordTriggerEnabled'],
+  workflowSizeGuideline: ['cfgKeyWorkflowSizeGuideline', 'cfgHintWorkflowSizeGuideline'],
+  verbose: ['cfgKeyVerbose', 'cfgHintVerbose'],
+  terminalProgressBarEnabled: ['cfgKeyTerminalProgressBarEnabled', 'cfgHintTerminalProgressBarEnabled'],
+  showTurnDuration: ['cfgKeyShowTurnDuration', 'cfgHintShowTurnDuration'],
+  timeFormat: ['cfgKeyTimeFormat', 'cfgHintTimeFormat'],
+  defaultPermissionMode: ['cfgKeyDefaultPermissionMode', 'cfgHintDefaultPermissionMode'],
+  worktreeBaseRef: ['cfgKeyWorktreeBaseRef', 'cfgHintWorktreeBaseRef'],
+  useAutoModeDuringPlan: ['cfgKeyUseAutoModeDuringPlan', 'cfgHintUseAutoModeDuringPlan'],
+  respectGitignore: ['cfgKeyRespectGitignore', 'cfgHintRespectGitignore'],
+  copyFullResponse: ['cfgKeyCopyFullResponse', 'cfgHintCopyFullResponse'],
+  autoUpdatesChannel: ['cfgKeyAutoUpdatesChannel', 'cfgHintAutoUpdatesChannel'],
+  theme: ['cfgKeyTheme', 'cfgHintTheme'],
+  notifChannel: ['cfgKeyNotifChannel', 'cfgHintNotifChannel'],
+  outputStyle: ['cfgKeyOutputStyle', 'cfgHintOutputStyle'],
+  language: ['cfgKeyLanguage', 'cfgHintLanguage'],
+  editorMode: ['cfgKeyEditorMode', 'cfgHintEditorMode'],
+  externalEditorContext: ['cfgKeyExternalEditorContext', 'cfgHintExternalEditorContext'],
+  prStatusFooterEnabled: ['cfgKeyPrStatusFooterEnabled', 'cfgHintPrStatusFooterEnabled'],
+  model: ['cfgKeyModel', 'cfgHintModel'],
+  claudeInChromeDefaultEnabled: ['cfgKeyClaudeInChromeDefaultEnabled', 'cfgHintClaudeInChromeDefaultEnabled'],
+  teammateMode: ['cfgKeyTeammateMode', 'cfgHintTeammateMode'],
+  teammateDefaultModel: ['cfgKeyTeammateDefaultModel', 'cfgHintTeammateDefaultModel'],
+  remoteControlAtStartup: ['cfgKeyRemoteControlAtStartup', 'cfgHintRemoteControlAtStartup'],
+  crossSessionInbound: ['cfgKeyCrossSessionInbound', 'cfgHintCrossSessionInbound'],
+}
+
+const LANGUAGE_PRESETS = ['English', '简体中文', '繁體中文', '日本語', '한국어', 'Français', 'Deutsch', 'Español']
+
+function configCategory(row: ConfigRow): Exclude<ConfigCategory, 'all'> {
+  if (row.provider.plugin !== 'engine') return 'mods'
+  if (CONFIG_AI_KEYS.has(row.key)) return 'ai'
+  if (CONFIG_WORKFLOW_KEYS.has(row.key)) return 'workflow'
+  return 'ui'
+}
+
+function formatConfigDraft(value: ConfigRow['value']): string {
+  if (Array.isArray(value)) return value.join(', ')
+  return value === undefined || value === null ? '' : String(value)
+}
+
+function ConfigTab({
+  t,
+  control,
+  sessionId,
+  projectId,
+  flash,
+  configRevision = 0,
+  onConfigSynced,
+}: {
+  t: T
+  control?: Control
+  sessionId?: string
+  projectId?: string
+  flash?: (text: string) => void
+  configRevision?: number
+  onConfigSynced?: (key?: string, value?: unknown) => void
+}) {
+  const [rows, setRows] = useState<ConfigRow[]>()
+  const [sourceMode, setSourceMode] = useState<'live' | 'workspace'>(control ? 'live' : 'workspace')
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string>()
+  const [busyKey, setBusyKey] = useState<string>()
+  const [query, setQuery] = useState('')
+  const [category, setCategory] = useState<ConfigCategory>('all')
+  const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const focusedKeyRef = useRef<string | undefined>(undefined)
+  const loadSeq = useRef(0)
+
+  const ctx = useMemo(
+    () => (sessionId || projectId ? { sessionId, projectId } : undefined),
+    [sessionId, projectId],
+  )
+
+  const load = useCallback(async () => {
+    const seq = ++loadSeq.current
+    setLoading(true)
+    setError(undefined)
+    try {
+      if (control) {
+        try {
+          const body = await control({ subtype: 'list_config' })
+          if (seq !== loadSeq.current) return
+          const next = Array.isArray(body.rows) ? (body.rows as ConfigRow[]) : []
+          setRows(next)
+          setSourceMode('live')
+          setDrafts(prev => {
+            const focused = focusedKeyRef.current
+            if (!focused || !(focused in prev)) return {}
+            return { [focused]: prev[focused]! }
+          })
+          return
+        } catch {
+          // Older remote SSH binaries may not implement list_config; fall back to server config API.
+        }
+      }
+      const body = await ext.config(ctx)
+      if (seq !== loadSeq.current) return
+      setRows(body.rows)
+      setSourceMode('workspace')
+      setDrafts(prev => {
+        const focused = focusedKeyRef.current
+        if (!focused || !(focused in prev)) return {}
+        return { [focused]: prev[focused]! }
+      })
+    } catch (err) {
+      if (seq !== loadSeq.current) return
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      if (seq === loadSeq.current) setLoading(false)
+    }
+  }, [control, ctx])
+
+  useEffect(() => {
+    void load()
+  }, [load, configRevision])
+
+  const save = async (row: ConfigRow, value: ConfigRow['value']) => {
+    setBusyKey(row.key)
+    setError(undefined)
+    try {
+      const result =
+        sourceMode === 'live' && control
+          ? ((await control({ subtype: 'set_config', key: row.key, value })) as {
+              value: ConfigRow['value']
+              rows?: ConfigRow[]
+            })
+          : await ext.setConfig(row.key, value, ctx)
+      if (Array.isArray(result.rows)) setRows(result.rows)
+      else await load()
+      setDrafts(prev => {
+        if (!(row.key in prev)) return prev
+        const next = { ...prev }
+        delete next[row.key]
+        return next
+      })
+      flash?.(`${row.key} = ${JSON.stringify(result.value)}`)
+      onConfigSynced?.(row.key, result.value)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusyKey(undefined)
+    }
+  }
+
+  const counts = useMemo(() => {
+    const out: Record<ConfigCategory, number> = { all: 0, ai: 0, workflow: 0, ui: 0, mods: 0 }
+    for (const row of rows ?? []) {
+      out.all += 1
+      out[configCategory(row)] += 1
+    }
+    return out
+  }, [rows])
+
+  const visible = useMemo(() => {
+    const needle = query.trim().toLowerCase()
+    return (rows ?? []).filter(row => {
+      if (category !== 'all' && configCategory(row) !== category) return false
+      if (!needle) return true
+      const copy = CONFIG_COPY[row.key]
+      const title = copy ? t(copy[0]) : row.label
+      const hint = copy ? t(copy[1]) : (row.description ?? '')
+      const hay = `${row.key} ${row.label} ${title} ${hint} ${row.provider.plugin} ${formatConfigDraft(row.value)}`.toLowerCase()
+      return hay.includes(needle)
+    })
+  }, [rows, category, query, t])
+
+  const categories: [ConfigCategory, MsgKey][] = [
+    ['all', 'cfgCatAll'],
+    ['ai', 'cfgCatAi'],
+    ['workflow', 'cfgCatWorkflow'],
+    ['ui', 'cfgCatUi'],
+    ['mods', 'cfgCatMods'],
+  ]
+
+  const commitInline = (row: ConfigRow) => {
+    const raw = drafts[row.key] ?? formatConfigDraft(row.value)
+    if (row.kind === 'number') {
+      const parsed = Number(raw.trim())
+      if (!raw.trim() || !Number.isFinite(parsed)) {
+        setError(`Invalid number for ${row.key}`)
+        return
+      }
+      void save(row, parsed)
+      return
+    }
+    if (Array.isArray(row.value)) {
+      const items = raw
+        .split(',')
+        .map(s => s.trim())
+        .filter(Boolean)
+      void save(row, items)
+      return
+    }
+    void save(row, raw.trim())
+  }
+
+  return (
+    <div className="cfg-pane">
+      <div className="cfg-toolbar">
+        <input
+          type="search"
+          value={query}
+          placeholder={t('cfgSearchPh')}
+          aria-label={t('cfgSearchPh')}
+          onChange={e => setQuery(e.target.value)}
+        />
+        <span className={`badge ${sourceMode === 'live' ? 'completed' : 'idle'}`}>
+          {t(sourceMode === 'live' ? 'cfgScopeLive' : 'cfgScopeWorkspace')}
+        </span>
+        <button type="button" className="btn" disabled={loading} onClick={() => void load()}>
+          {t('cfgRefresh')}
+        </button>
+      </div>
+      <div className="cfg-cats" role="tablist" aria-label={t('configTab')}>
+        {categories.map(([id, label]) =>
+          id !== 'all' && counts[id] === 0 ? null : (
+            <button
+              type="button"
+              key={id}
+              aria-pressed={category === id}
+              onClick={() => setCategory(id)}
+            >
+              {t(label)} ({counts[id]})
+            </button>
+          ),
+        )}
+      </div>
+      {error && (
+        <div className="cfg-error" role="alert">
+          {error}
+        </div>
+      )}
+      {!rows && loading ? (
+        <p className="note">{t('loading')}</p>
+      ) : visible.length === 0 ? (
+        <p className="note">{t('cfgEmpty')}</p>
+      ) : (
+        <div className="cfg-list">
+          {visible.map(row => {
+            const copy = CONFIG_COPY[row.key]
+            const title = copy ? t(copy[0]) : row.label
+            const hint = row.isLocked
+              ? t('cfgLockedHint')
+              : row.key === 'model'
+                ? t('cfgModelHint')
+                : copy
+                  ? t(copy[1])
+                  : (row.description ?? '')
+            const disabled = busyKey === row.key || row.isLocked || !row.editable
+            const currentDraft = drafts[row.key]
+            const committedText = formatConfigDraft(row.value)
+            const draftValue = currentDraft ?? committedText
+            const isDirty = currentDraft !== undefined && currentDraft !== committedText
+            const isMod = row.provider.plugin !== 'engine'
+            return (
+              <div className="setrow cfg-row" key={row.key} data-config-key={row.key}>
+                <div>
+                  <div className="cfg-meta">
+                    <b>{title}</b>
+                    {isMod && <span className="badge idle">{row.provider.plugin}</span>}
+                    {row.isLocked && <span className="badge idle">{t('cfgLocked')}</span>}
+                    {!row.isLocked && !row.editable && <span className="badge idle">{t('cfgReadonly')}</span>}
+                  </div>
+                  <small>
+                    {hint}
+                    <code className="cfg-key">{row.key}</code>
+                  </small>
+                </div>
+                <div className="cfg-control">
+                  {row.kind === 'boolean' ? (
+                    <button
+                      className="switch"
+                      type="button"
+                      role="switch"
+                      aria-checked={Boolean(row.value)}
+                      aria-label={title}
+                      disabled={disabled}
+                      onClick={() => void save(row, !row.value)}
+                    />
+                  ) : row.kind === 'choice' && row.editable && !row.isLocked ? (
+                    <select
+                      aria-label={title}
+                      value={String(row.value)}
+                      disabled={disabled}
+                      onChange={e => void save(row, e.target.value)}
+                    >
+                      {(row.options ?? []).map(opt => (
+                        <option key={opt} value={opt}>
+                          {opt}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (row.kind === 'text' || row.kind === 'number') && row.editable && !row.isLocked ? (
+                    <div className="cfg-inline-edit">
+                      <input
+                        type={row.kind === 'number' ? 'number' : 'text'}
+                        list={row.key === 'language' ? 'cfg-lang-presets' : undefined}
+                        aria-label={title}
+                        placeholder={row.key === 'language' ? t('cfgLangPh') : undefined}
+                        value={draftValue}
+                        disabled={busyKey === row.key}
+                        onFocus={() => {
+                          focusedKeyRef.current = row.key
+                        }}
+                        onBlur={() => {
+                          if (focusedKeyRef.current === row.key) focusedKeyRef.current = undefined
+                        }}
+                        onChange={e => {
+                          const v = e.target.value
+                          setDrafts(prev => ({ ...prev, [row.key]: v }))
+                        }}
+                        onKeyDown={e => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault()
+                            commitInline(row)
+                          } else if (e.key === 'Escape') {
+                            e.stopPropagation()
+                            setDrafts(prev => {
+                              const next = { ...prev }
+                              delete next[row.key]
+                              return next
+                            })
+                          }
+                        }}
+                      />
+                      {isDirty && (
+                        <button
+                          type="button"
+                          className="btn"
+                          disabled={busyKey === row.key}
+                          onClick={() => commitInline(row)}
+                        >
+                          {t('save')}
+                        </button>
+                      )}
+                      {row.key === 'language' && (String(row.value) !== '' || isDirty) && (
+                        <button
+                          type="button"
+                          className="btn"
+                          disabled={busyKey === row.key}
+                          onClick={() => void save(row, '')}
+                        >
+                          {t('cfgResetDefault')}
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <span className="mono badge idle cfg-readonly" title={committedText}>
+                      {committedText || (row.key === 'language' ? 'Default (English)' : '—')}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      )}
+      <datalist id="cfg-lang-presets">
+        {LANGUAGE_PRESETS.map(preset => (
+          <option key={preset} value={preset} />
+        ))}
+      </datalist>
+    </div>
+  )
+}
+
+/** Settings pane: General, Usage, Features, and interactive /config tabs. */
 export function SettingsBody({
   t,
   lang,
@@ -347,6 +770,12 @@ export function SettingsBody({
   account,
   usage,
   models,
+  control,
+  sessionId,
+  projectId,
+  flash,
+  configRevision,
+  onConfigSynced,
 }: {
   t: T
   lang: Lang
@@ -357,16 +786,25 @@ export function SettingsBody({
   setPalette: (palette: Palette) => void
   motion: Motion
   setMotion: (motion: Motion) => void
-  /** The tab to open on (`/usage` opens Usage). */
-  initialTab?: 'general' | 'usage' | 'features'
+  /** The tab to open on (`/usage` opens Usage, `/config` opens Config). */
+  initialTab?: SettingsTab
   workspace?: string
   settings?: WebSettings
   onSettings: (patch: { uiName?: string; features?: Partial<Record<FeatureKey, boolean>> }) => void
   account?: Account
   usage: UsageSource
   models: ModelOption[]
+  control?: Control
+  sessionId?: string
+  projectId?: string
+  flash?: (text: string) => void
+  configRevision?: number
+  onConfigSynced?: (key?: string, value?: unknown) => void
 }) {
-  const [tab, setTab] = useState<'general' | 'usage' | 'features'>(initialTab ?? 'general')
+  const [tab, setTab] = useState<SettingsTab>(initialTab ?? 'general')
+  useEffect(() => {
+    if (initialTab) setTab(initialTab)
+  }, [initialTab])
   const [uiName, setUiName] = useState(settings?.uiName ?? '')
   const typing = useRef<ReturnType<typeof setTimeout>>(undefined)
   const loadedName = settings?.uiName
@@ -386,6 +824,7 @@ export function SettingsBody({
     ['general', t('general')],
     ['usage', t('usageTab')],
     ['features', t('featuresTab')],
+    ['config', t('configTab')],
   ] as const
   return (
     <>
@@ -534,7 +973,23 @@ export function SettingsBody({
               />
             </div>
           ))}
+          <div className="cfg-foot-link">
+            <button type="button" className="linkbtn" onClick={() => setTab('config')}>
+              {t('openFullConfig')}
+            </button>
+          </div>
         </div>
+      )}
+      {tab === 'config' && (
+        <ConfigTab
+          t={t}
+          control={control}
+          sessionId={sessionId}
+          projectId={projectId}
+          flash={flash}
+          configRevision={configRevision}
+          onConfigSynced={onConfigSynced}
+        />
       )}
     </>
   )

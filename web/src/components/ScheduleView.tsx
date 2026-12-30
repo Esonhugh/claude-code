@@ -1,4 +1,5 @@
 import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import {
   createSchedule,
   deleteSchedule,
@@ -12,6 +13,8 @@ import type { Lang } from '../i18n'
 import { Dialog } from './Dialog'
 import { BriefcaseIcon, ClockIcon, FolderIcon } from './Icons'
 import { canPickDirectory, pickDirectory, type T } from './ui'
+
+const CUSTOM_TARGET_VALUE = '__custom__'
 
 const LOCALES: Record<Lang, string> = { 'zh-Hans': 'zh-CN', 'zh-Hant': 'zh-TW', en: 'en-US' }
 
@@ -59,6 +62,7 @@ export function ScheduleView({
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
   const [editing, setEditing] = useState<'new' | ScheduleItem | null>(null)
   const [formCwd, setFormCwd] = useState('')
+  const [customDir, setCustomDir] = useState(false)
   const [formCron, setFormCron] = useState('0 9 * * 1-5')
   const [formPrompt, setFormPrompt] = useState('')
   const [formRecurring, setFormRecurring] = useState(true)
@@ -94,6 +98,7 @@ export function ScheduleView({
   const openCreate = () => {
     setEditing('new')
     setFormCwd(filterCwd || targets[0]?.cwd || workspace || '')
+    setCustomDir(false)
     setFormCron('0 9 * * 1-5')
     setFormPrompt('')
     setFormRecurring(true)
@@ -290,14 +295,28 @@ export function ScheduleView({
                 <span>{t('schedTarget')}</span>
                 <div className="sched-dir-row">
                   {targets.length > 0 ? (
-                    <select value={formCwd} onChange={e => setFormCwd(e.target.value)}>
+                    <select
+                      value={customDir ? CUSTOM_TARGET_VALUE : formCwd}
+                      onChange={e => {
+                        if (e.target.value === CUSTOM_TARGET_VALUE) {
+                          setCustomDir(true)
+                          setFormCwd('')
+                        } else {
+                          setCustomDir(false)
+                          setFormCwd(e.target.value)
+                        }
+                      }}
+                    >
                       {targets.map(tg => (
                         <option key={tg.cwd} value={tg.cwd}>
                           {tg.projectName ? `${tg.projectName} (${tilde(tg.cwd)})` : tilde(tg.cwd)}
                         </option>
                       ))}
-                      {formCwd && !targets.some(tg => tg.cwd === formCwd) && (
+                      {!customDir && formCwd && !targets.some(tg => tg.cwd === formCwd) && (
                         <option value={formCwd}>{tilde(formCwd)}</option>
+                      )}
+                      {!canPickDirectory() && (
+                        <option value={CUSTOM_TARGET_VALUE}>{t('schedCustomFolder')}</option>
                       )}
                     </select>
                   ) : (
@@ -309,7 +328,10 @@ export function ScheduleView({
                       className="btn"
                       onClick={() =>
                         void pickDirectory(formCwd || workspace).then(dir => {
-                          if (dir) setFormCwd(dir)
+                          if (dir) {
+                            setCustomDir(false)
+                            setFormCwd(dir)
+                          }
                         })
                       }
                     >
@@ -317,6 +339,16 @@ export function ScheduleView({
                     </button>
                   )}
                 </div>
+                {targets.length > 0 && customDir && !canPickDirectory() && (
+                  <input
+                    className="mono"
+                    value={formCwd}
+                    onChange={e => setFormCwd(e.target.value)}
+                    placeholder={workspace ?? ''}
+                    aria-label={t('schedCustomFolder')}
+                    required
+                  />
+                )}
               </label>
             )}
 
@@ -390,11 +422,14 @@ export function ScheduleView({
         </Dialog>
       )}
 
-      {flashText && (
-        <div className="flash" role="status" aria-live="polite">
-          {flashText}
-        </div>
-      )}
+      {flashText &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div className="flash" role="status" aria-live="polite">
+            {flashText}
+          </div>,
+          document.body,
+        )}
     </section>
   )
 }

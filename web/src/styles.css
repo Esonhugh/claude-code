@@ -2975,3 +2975,30 @@ body.proj.art .app.wb-floating.has-mod-backdrop > .artview {
 @media (max-width: 760px) {
   .app.wb-floating.has-mod-backdrop { background: transparent }
 }
+
+/* interactive /config tab in Settings */
+.dialog > div:has(.cfg-pane) { width: min(860px, 100%); max-height: min(760px, 100%) }
+.cfg-pane { display: flex; flex-direction: column; gap: 12px; min-width: 0 }
+.cfg-toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap }
+.cfg-toolbar input[type="search"] { flex: 1 1 220px; min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; background: var(--bg); color: var(--fg); font: inherit; font-size: 13px }
+.cfg-toolbar .btn { flex: none; padding: 5px 10px; font-size: 12.5px; border-radius: 8px }
+.cfg-cats { display: flex; gap: 4px; align-items: center; flex-wrap: wrap }
+.cfg-cats button { border: 1px solid var(--line); background: var(--surface); color: var(--muted); border-radius: 999px; padding: 2px 10px; font-size: 12px; cursor: pointer }
+.cfg-cats button[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent) }
+.cfg-list { display: flex; flex-direction: column; gap: 10px }
+.cfg-row { gap: 14px }
+.cfg-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap }
+.cfg-key { font-family: var(--f-mono); font-size: 11px; color: var(--muted); background: var(--sunken); border-radius: 4px; padding: 1px 5px; margin-left: 4px }
+.cfg-control { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap }
+.cfg-inline-edit { display: flex; align-items: center; gap: 6px }
+.cfg-inline-edit input { width: min(240px, 42vw); border: 1px solid var(--line); border-radius: 8px; padding: 5px 9px; background: var(--bg); color: var(--fg); font: inherit; font-size: 12.5px }
+.cfg-inline-edit .btn { padding: 4px 9px; font-size: 12px; border-radius: 7px }
+.cfg-control select { max-width: min(240px, 45vw); font-size: 12.5px }
+.cfg-error { color: var(--bad); background: color-mix(in srgb, var(--bad) 10%, transparent); border: 1px solid color-mix(in srgb, var(--bad) 30%, transparent); border-radius: 8px; padding: 8px 10px; font-size: 12.5px }
+.cfg-readonly { max-width: min(260px, 45vw); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.cfg-foot-link { margin-top: 4px; display: flex; justify-content: flex-end }
+@media (max-width: 640px) {
+  .cfg-row { grid-template-columns: minmax(0, 1fr); align-items: stretch }
+  .cfg-control { justify-content: flex-start }
+  .cfg-inline-edit input { width: 100% }
+}
