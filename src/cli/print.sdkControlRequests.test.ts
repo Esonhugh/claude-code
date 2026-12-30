@@ -538,4 +538,130 @@ if (process.env[childFlag] !== '1') {
       resetSettingsCache()
     }
   })
+
+  test('scoped list_config and set_config route writes to user/project/local, support batch entries and unset, and report effectiveSource', async () => {
+    const { getSettingsForSource, updateSettingsForSource } = await import('../utils/settings/settings.js')
+    const { resetSettingsCache } = await import('../utils/settings/settingsCache.js')
+    // Clear inherited overrides from earlier tests in this file.
+    updateSettingsForSource('userSettings', {
+      spinnerTipsEnabled: undefined,
+      prefersReducedMotion: undefined,
+      memory: { extraction: undefined },
+      useAutoModeDuringPlan: undefined,
+    })
+    updateSettingsForSource('projectSettings', {
+      spinnerTipsEnabled: undefined,
+      prefersReducedMotion: undefined,
+      memory: { extraction: undefined },
+    })
+    updateSettingsForSource('localSettings', {
+      spinnerTipsEnabled: undefined,
+      prefersReducedMotion: undefined,
+      memory: { extraction: undefined },
+      useAutoModeDuringPlan: undefined,
+    })
+    resetSettingsCache()
+
+    const [setUserBatch, listProject] = await run([
+      {
+        subtype: 'set_config',
+        scope: 'user',
+        entries: [
+          { key: 'tips', value: false },
+          { key: 'prefersReducedMotion', value: true },
+          { key: 'memoryExtraction', value: 'sessionEnd' },
+        ],
+      },
+      { subtype: 'list_config', scope: 'project' },
+    ])
+
+    expect(setUserBatch.subtype).toBe('success')
+    expect(getSettingsForSource('userSettings')?.spinnerTipsEnabled).toBe(false)
+    expect(getSettingsForSource('userSettings')?.prefersReducedMotion).toBe(true)
+    expect(getSettingsForSource('localSettings')?.spinnerTipsEnabled).toBeUndefined()
+    expect(getSettingsForSource('localSettings')?.prefersReducedMotion).toBeUndefined()
+
+    expect(listProject.subtype).toBe('success')
+    const projRows = listProject.response.rows as {
+      key: string
+      value: unknown
+      effectiveSource?: string
+      hasScopeOverride?: boolean
+    }[]
+    expect(projRows.find(r => r.key === 'useAutoModeDuringPlan')).toBeUndefined()
+    expect(projRows.find(r => r.key === 'autoCompact')).toBeUndefined()
+    expect(projRows.find(r => r.key === 'tips')).toMatchObject({
+      value: false,
+      effectiveSource: 'user',
+      hasScopeOverride: false,
+    })
+
+    const [setProjectBatch, listProjectUnsupported] = await run([
+      {
+        subtype: 'set_config',
+        scope: 'project',
+        entries: [
+          { key: 'tips', value: true },
+          { key: 'memoryExtraction', value: 'everyTurns' },
+        ],
+      },
+      { subtype: 'set_config', scope: 'project', key: 'useAutoModeDuringPlan', value: false },
+    ])
+
+    expect(setProjectBatch.subtype).toBe('success')
+    expect(getSettingsForSource('projectSettings')?.spinnerTipsEnabled).toBe(true)
+    expect(getSettingsForSource('projectSettings')?.memory?.extraction).toBe('everyTurns')
+    expect(getSettingsForSource('userSettings')?.spinnerTipsEnabled).toBe(false)
+
+    const [setLocalTips, listLocal] = await run([
+      { subtype: 'set_config', scope: 'local', key: 'tips', value: false },
+      { subtype: 'list_config', scope: 'local' },
+    ])
+
+    expect(setLocalTips.subtype).toBe('success')
+    expect(getSettingsForSource('localSettings')?.spinnerTipsEnabled).toBe(false)
+
+    expect(listLocal.subtype).toBe('success')
+    const localRows = listLocal.response.rows as {
+      key: string
+      value: unknown
+      effectiveValue?: unknown
+      effectiveSource?: string
+      hasScopeOverride?: boolean
+    }[]
+    expect(localRows.find(r => r.key === 'tips')).toMatchObject({
+      value: false,
+      effectiveValue: false,
+      effectiveSource: 'local',
+      hasScopeOverride: true,
+    })
+    expect(localRows.find(r => r.key === 'memoryExtraction')).toMatchObject({
+      value: 'everyTurns',
+      effectiveSource: 'project',
+      hasScopeOverride: false,
+    })
+
+    const [unsetLocalTips, listLocalAfterUnset] = await run([
+      { subtype: 'set_config', scope: 'local', key: 'tips', unset: true },
+      { subtype: 'list_config', scope: 'local' },
+    ])
+
+    expect(unsetLocalTips.subtype).toBe('success')
+    expect(getSettingsForSource('localSettings')?.spinnerTipsEnabled).toBeUndefined()
+    expect(listLocalAfterUnset.subtype).toBe('success')
+    const afterRows = listLocalAfterUnset.response.rows as {
+      key: string
+      value: unknown
+      effectiveSource?: string
+      hasScopeOverride?: boolean
+    }[]
+    expect(afterRows.find(r => r.key === 'tips')).toMatchObject({
+      value: true,
+      effectiveSource: 'project',
+      hasScopeOverride: false,
+    })
+
+    expect(listProjectUnsupported.subtype).toBe('error')
+    expect(listProjectUnsupported.error).toContain('not supported in project scope')
+  })
 }

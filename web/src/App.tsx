@@ -3801,23 +3801,19 @@ export function App() {
             initialTab: settingsTab,
             workspace: info.workspace,
             settings: webSettings,
-            onSettings: patch => {
-              patchSettings(patch).then(
-                next => {
-                  setWebSettings(next)
-                  setConfigRevision(v => v + 1)
-                  if (patch.features?.autoCompact !== undefined) {
-                    for (const sid of sockets.current.keys()) {
-                      request(sid, REQUEST_PREFIX.context, {
-                        subtype: 'get_context_usage',
-                        ...(contextTabOpenRef.current ? {} : { include_details: false }),
-                      })
-                    }
+            onSettings: patch =>
+              patchSettings(patch).then(next => {
+                setWebSettings(next)
+                setConfigRevision(v => v + 1)
+                if (patch.features?.autoCompact !== undefined) {
+                  for (const sid of sockets.current.keys()) {
+                    request(sid, REQUEST_PREFIX.context, {
+                      subtype: 'get_context_usage',
+                      ...(contextTabOpenRef.current ? {} : { include_details: false }),
+                    })
                   }
-                },
-                () => {},
-              )
-            },
+                }
+              }),
             configRevision,
             onConfigSynced: (key, value) => syncFrontendAfterConfigChange(key, value, true),
             account: account.account,

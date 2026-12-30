@@ -325,7 +325,12 @@ const createProjectBodySchema = lazySchema(() =>
     })
     .strict(),
 )
-const patchProjectBodySchema = lazySchema(() => projectFieldsSchema().partial().strict())
+const patchProjectBodySchema = lazySchema(() =>
+  projectFieldsSchema()
+    .partial()
+    .extend({ restart: z.boolean().optional() })
+    .strict(),
+)
 
 const SCHEDULE_ID = /^[A-Za-z0-9_-]{1,64}$/
 const createScheduleBodySchema = lazySchema(() =>
@@ -548,17 +553,42 @@ const patchProfileBodySchema = lazySchema(() =>
     .refine(body => Object.keys(body).length > 0),
 )
 const sessionConfigBodySchema = lazySchema(() =>
-  z.strictObject({ profile_id: z.string().regex(PROFILE_ID).nullable(), overrides: sessionConfigSchema() }),
+  z.strictObject({
+    profile_id: z.string().regex(PROFILE_ID).nullable(),
+    overrides: sessionConfigSchema(),
+    restart: z.boolean().optional(),
+  }),
 )
 const channelBodySchema = lazySchema(() => z.object({ plugin: z.string().max(300), on: z.boolean() }))
 const memoryToggleSchema = lazySchema(() => z.object({ key: z.enum(['autoMemory', 'sqlite']), on: z.boolean() }))
 const memoryCreateSchema = lazySchema(() => z.object({ kind: z.enum(['user', 'project']) }))
 const modSourceSchema = lazySchema(() => z.object({ source: z.string().max(512 * 1024) }))
+const configScopeSchema = lazySchema(() => z.enum(['user', 'project', 'local']))
+const configValueSchema = lazySchema(() =>
+  z.union([z.boolean(), z.string(), z.number(), z.array(z.string())]),
+)
 const configBodySchema = lazySchema(() =>
-  z.object({
-    key: z.string().trim().min(1).max(200),
-    value: z.union([z.boolean(), z.string(), z.number(), z.array(z.string())]),
-  }),
+  z.union([
+    z.object({
+      scope: configScopeSchema().optional(),
+      entries: z
+        .array(
+          z.object({
+            key: z.string().trim().min(1).max(200),
+            value: configValueSchema().optional(),
+            unset: z.boolean().optional(),
+          }),
+        )
+        .min(1)
+        .max(200),
+    }),
+    z.object({
+      scope: configScopeSchema().optional(),
+      key: z.string().trim().min(1).max(200),
+      value: configValueSchema().optional(),
+      unset: z.boolean().optional(),
+    }),
+  ]),
 )
 
 async function parseBody<T>(req: Request, schema: z.ZodType<T>): Promise<T> {
@@ -602,12 +632,14 @@ async function handleExtApi(
     configChanged,
     channelHolds = () => [],
     resolveContextCwd,
+    resolveExplicitWorkspace,
   }: {
     desktop: boolean
     pluginsChanged: () => void
     configChanged?: () => void
     channelHolds?: () => ChannelHold[]
-    resolveContextCwd?: (url: URL) => Promise<string | undefined>
+    resolveContextCwd?: (url: URL) => Promise<string | null | undefined>
+    resolveExplicitWorkspace?: () => string | undefined
   },
 ): Promise<Response> {
   const match = EXT_PATH.exec(url.pathname)
@@ -661,14 +693,14 @@ async function handleExtApi(
         return ok()
       }
       case 'GET memory':
-        return Response.json(await ext.listMemory(await resolveContextCwd?.(url)))
+        return Response.json(await ext.listMemory((await resolveContextCwd?.(url)) ?? undefined))
       case 'GET memory/:arg':
         if (arg !== 'search') break
         return Response.json(
           await ext.searchMemoryIndex(
             url.searchParams.get('q') ?? '',
             (['memory', 'session'] as const).find(s => s === url.searchParams.get('scope')) ?? 'all',
-            await resolveContextCwd?.(url),
+            (await resolveContextCwd?.(url)) ?? undefined,
           ),
         )
       case 'PUT memory': {
@@ -679,7 +711,7 @@ async function handleExtApi(
       }
       case 'POST memory': {
         const body = await parseBody(req, memoryCreateSchema())
-        return Response.json(await ext.createMemoryFile(body.kind, await resolveContextCwd?.(url)))
+        return Response.json(await ext.createMemoryFile(body.kind, (await resolveContextCwd?.(url)) ?? undefined))
       }
       case 'GET hooks':
         return Response.json(await ext.listHooks())
@@ -697,13 +729,46 @@ async function handleExtApi(
         return ok()
       case 'GET stats':
         return Response.json(await ext.loadStats())
-      case 'GET config':
-        return Response.json({ rows: await ext.listConfig(await resolveContextCwd?.(url)) })
+      case 'GET config': {
+        const resolvedCtx = await resolveContextCwd?.(url)
+        const configCwd = resolvedCtx === null ? undefined : (resolvedCtx ?? resolveExplicitWorkspace?.())
+        const rawScope = url.searchParams.get('scope')
+        if (rawScope && rawScope !== 'user' && rawScope !== 'project' && rawScope !== 'local') {
+          return errorResponse(400, 'Invalid scope')
+        }
+        const scope = (rawScope as 'user' | 'project' | 'local' | null) ?? 'user'
+        if ((scope === 'project' || scope === 'local') && !configCwd) {
+          return errorResponse(400, 'No active project or workspace directory for project/local scope')
+        }
+        const rows = await ext.listConfig(configCwd, scope)
+        return Response.json({
+          rows,
+          scope,
+          ...ext.describeConfigScopes(configCwd, desktop),
+        })
+      }
       case 'PUT config': {
+        const resolvedCtx = await resolveContextCwd?.(url)
+        const configCwd = resolvedCtx === null ? undefined : (resolvedCtx ?? resolveExplicitWorkspace?.())
         const body = await parseBody(req, configBodySchema())
-        const result = await ext.setConfig(body.key, body.value, await resolveContextCwd?.(url))
+        const rawScope = url.searchParams.get('scope') ?? body.scope
+        if (rawScope && rawScope !== 'user' && rawScope !== 'project' && rawScope !== 'local') {
+          return errorResponse(400, 'Invalid scope')
+        }
+        const scope = (rawScope as 'user' | 'project' | 'local' | undefined) ?? 'user'
+        if ((scope === 'project' || scope === 'local') && !configCwd) {
+          return errorResponse(400, 'No active project or workspace directory for project/local scope')
+        }
+        const result =
+          'entries' in body
+            ? await ext.batchSetConfig(body.entries, configCwd, scope)
+            : await ext.setConfig(body.key, body.value, configCwd, scope, body.unset)
         configChanged?.()
-        return Response.json(result)
+        return Response.json({
+          ...result,
+          scope,
+          ...ext.describeConfigScopes(configCwd, desktop),
+        })
       }
     }
   } catch (err) {
@@ -881,55 +946,12 @@ export function startWebServer(
   const discoverModels = config.discoverModels ?? !config.account
   const uploadLimits = config.uploadLimits ?? DEFAULT_UPLOAD_LIMITS
   let accountApi: ReturnType<typeof createAccountApi> | undefined
-  function restartLocalSessionsOnAuthChange(): void {
-    const nextProvider = getAPIProvider()
-    for (const s of sessionManager.list()) {
-      if (s.sshHost || s.status === 'stopping') continue
-      const prevProvider = sessionProviders.get(s.id) ?? nextProvider
-      const sameProvider = prevProvider === nextProvider
-      sessionProviders.set(s.id, nextProvider)
-      const projectId = coordinators.get(s.id)
-      const project = projectId ? projects().get(projectId) : undefined
-      if (project) {
-        sessionManager.restart(s.id, {
-          permissionMode: project.permission_mode,
-          ...(sameProvider && project.coordinator_model && { model: project.coordinator_model }),
-          ...(sameProvider && project.coordinator_effort && { effort: project.coordinator_effort }),
-          ...(sameProvider && project.coordinator_context_window && { autoCompactWindow: project.coordinator_context_window }),
-          coordinator: coordinatorSpawn(
-            sameProvider
-              ? project
-              : { instructions: project.instructions, worker_model: null, worker_effort: null },
-          ),
-          config: coordinatorConfig(project),
-        })
-        continue
-      }
-      const row = readSessionSettings(db(), s.id)
-      const stored = readSessionConfig(db(), s.id)
-      const kept = sameProvider && row?.provider === nextProvider ? row : undefined
-      const permissionMode = row?.permission_mode ?? undefined
-      if (!sameProvider && row) {
-        patchSessionSettings(db(), s.id, nextProvider, {
-          ...(permissionMode && { permission_mode: permissionMode }),
-        })
-      }
-      sessionManager.restart(s.id, {
-        ...(permissionMode && { permissionMode }),
-        ...(kept?.model && { model: kept.model }),
-        ...(kept?.effort && { effort: kept.effort }),
-        ...(kept?.context_window && { autoCompactWindow: kept.context_window }),
-        config: spawnConfig(effectiveSessionConfig(db(), stored)),
-      })
-    }
-  }
   const handleAccount = async (req: Request, url: URL) => {
     accountApi ??= createAccountApi(
       config.account ?? (await import('./accountBackend.js')).localAccountBackend(),
       {
         allowLocalNetwork: config.allowLocalNetwork === true,
         onAuthChanged: () => {
-          restartLocalSessionsOnAuthChange()
           if (discoverModels) {
             void fetchBootstrapData().catch(() => {})
           }
@@ -2438,22 +2460,32 @@ export function startWebServer(
     if (req.method === 'PATCH') {
       const parsed = patchProjectBodySchema().safeParse(await readJson(req))
       if (!parsed.success) return errorResponse(400, 'Invalid request')
-      if (unknownProfile(parsed.data.coordinator_profile_id)) return errorResponse(400, 'Unknown profile')
-      const updated = projects().update(id, parsed.data)!
+      const { restart: wantRestart, ...patchFields } = parsed.data
+      if (unknownProfile(patchFields.coordinator_profile_id)) return errorResponse(400, 'Unknown profile')
+      const updated = projects().update(id, patchFields)!
       const changed =
         updated.instructions !== project.instructions ||
         updated.worker_model !== project.worker_model ||
         updated.worker_effort !== project.worker_effort ||
         updated.coordinator_profile_id !== project.coordinator_profile_id
-      // A running coordinator picks up new instructions, task model or profile by restarting with --resume,
-      // with the model, effort and context window it had.
-      if (changed && updated.coordinator_session_id) {
-        sessionManager.restart(updated.coordinator_session_id, {
+      // A running coordinator picks up new instructions, task model, profile, or auth by restarting with --resume
+      // unless the caller opted into save-only (`restart: false`).
+      if ((wantRestart === true || (wantRestart !== false && changed)) && updated.coordinator_session_id) {
+        const coordId = updated.coordinator_session_id
+        const nextProvider = getAPIProvider()
+        const prevProvider = sessionProviders.get(coordId) ?? nextProvider
+        const sameProvider = prevProvider === nextProvider
+        sessionProviders.set(coordId, nextProvider)
+        sessionManager.restart(coordId, {
           permissionMode: updated.permission_mode,
-          ...(updated.coordinator_model && { model: updated.coordinator_model }),
-          ...(updated.coordinator_effort && { effort: updated.coordinator_effort }),
-          ...(updated.coordinator_context_window && { autoCompactWindow: updated.coordinator_context_window }),
-          coordinator: coordinatorSpawn(updated),
+          ...(sameProvider && updated.coordinator_model && { model: updated.coordinator_model }),
+          ...(sameProvider && updated.coordinator_effort && { effort: updated.coordinator_effort }),
+          ...(sameProvider && updated.coordinator_context_window && { autoCompactWindow: updated.coordinator_context_window }),
+          coordinator: coordinatorSpawn(
+            sameProvider
+              ? updated
+              : { instructions: updated.instructions, worker_model: null, worker_effort: null },
+          ),
           config: coordinatorConfig(updated),
         })
       }
@@ -2775,12 +2807,23 @@ export function startWebServer(
     if (unknownProfile(parsed.data.profile_id)) return errorResponse(400, 'Unknown profile')
     const stored: StoredSessionConfig = { profile_id: parsed.data.profile_id ?? null, overrides: parsed.data.overrides }
     writeSessionConfig(db(), id, stored)
-    if (!sessionManager.get(id)) return json(stored, { restart: null })
+    if (!sessionManager.get(id) || parsed.data.restart === false) return json(stored, { restart: null })
     // The model, effort, context window and permission mode the session runs with, as the page shows them.
-    const { provider, ...settings } = readSessionSettings(db(), id) ?? {}
-    const kept: Partial<Omit<SessionSettings, 'provider'>> = provider === (sessionProviders.get(id) ?? getAPIProvider()) ? settings : {}
+    const nextProvider = getAPIProvider()
+    const prevProvider = sessionProviders.get(id) ?? nextProvider
+    const sameProvider = prevProvider === nextProvider
+    sessionProviders.set(id, nextProvider)
+    const row = readSessionSettings(db(), id)
+    const kept: Partial<Omit<SessionSettings, 'provider'>> =
+      sameProvider && row?.provider === nextProvider ? row : {}
+    const permissionMode = row?.permission_mode ?? undefined
+    if (!sameProvider && row) {
+      patchSessionSettings(db(), id, nextProvider, {
+        ...(permissionMode && { permission_mode: permissionMode }),
+      })
+    }
     const restart = sessionManager.restart(id, {
-      ...(kept.permission_mode && { permissionMode: kept.permission_mode }),
+      ...(permissionMode && { permissionMode }),
       ...(kept.model && { model: kept.model }),
       ...(kept.effort && { effort: kept.effort }),
       ...(kept.context_window && { autoCompactWindow: kept.context_window }),
@@ -3591,6 +3634,7 @@ export function startWebServer(
           }
           const sessionId = reqUrl.searchParams.get('session')
           if (sessionId && SESSION_ID.test(sessionId)) {
+            if (sessionSSH(sessionId)) return null
             const active = sessionManager.get(sessionId)
             const root = active && sessionTreeRoots.get(active)?.root.path
             if (root && treeRootTrusted(root)) return root
@@ -3599,6 +3643,10 @@ export function startWebServer(
           }
           return undefined
         },
+        resolveExplicitWorkspace: () =>
+          !config.usesDefaultWorkspace && isDirectory(config.workspace)
+            ? realOr(config.workspace)
+            : undefined,
       })
     }
     if (

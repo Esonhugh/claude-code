@@ -1,5 +1,10 @@
 import { feature } from 'bun:bundle'
-import { getOriginalCwd } from '../bootstrap/state.js'
+import { resolve } from 'path'
+import {
+  getOriginalCwd,
+  getProjectConfigRoot,
+  setProjectConfigRoot,
+} from '../bootstrap/state.js'
 import { isBridgeEnabled } from '../bridge/bridgeEnabled.js'
 import { getConfigRows } from '../components/Settings/configRows.js'
 import {
@@ -15,6 +20,7 @@ import {
 } from '../services/mods/config.js'
 import { getModPluginOrigin, type PrepareModPluginsSettings } from '../services/mods/plugins.js'
 import type { AppState } from '../state/AppStateStore.js'
+import { workflowsDefaultOn } from '../tools/WorkflowTool/workflowFeatureFlags.js'
 import {
   getGlobalConfig,
   getRemoteControlAtStartup,
@@ -25,6 +31,7 @@ import {
   shouldAllowManagedHooksOnly,
   shouldDisableAllHooksIncludingManaged,
 } from '../utils/hooks/hooksConfigSnapshot.js'
+import type { PERMISSION_MODES } from '../utils/permissions/PermissionMode.js'
 import { transitionPlanAutoMode } from '../utils/permissions/permissionSetup.js'
 import {
   validateUserConfig,
@@ -36,7 +43,10 @@ import {
   getPluginStorageId,
   resolvePluginOptions,
 } from '../utils/plugins/pluginOptionsStorage.js'
-import { getEnabledSettingSources } from '../utils/settings/constants.js'
+import {
+  type EditableSettingSource,
+  getEnabledSettingSources,
+} from '../utils/settings/constants.js'
 import {
   getInitialSettings,
   getSettingsForSource,
@@ -44,6 +54,14 @@ import {
 } from '../utils/settings/settings.js'
 import { resetSettingsCache } from '../utils/settings/settingsCache.js'
 import type { SettingsJson } from '../utils/settings/types.js'
+
+export type ConfigScope = 'user' | 'project' | 'local'
+export type ConfigEffectiveSource = 'policy' | 'local' | 'project' | 'user' | 'default'
+export type ConfigBatchEntry = {
+  key: string
+  value?: ModConfigValue
+  unset?: boolean
+}
 
 export type ConfigItemDto = {
   key: string
@@ -55,6 +73,10 @@ export type ConfigItemDto = {
   provider: { plugin: string; tier: string }
   isLocked: boolean
   editable: boolean
+  effectiveValue?: ModConfigValue
+  effectiveSource?: ConfigEffectiveSource
+  supportedScopes?: readonly ConfigScope[]
+  hasScopeOverride?: boolean
 }
 
 export type ConfigContext = {
@@ -66,6 +88,211 @@ export type ConfigContext = {
 type ModConfigHandle = ReturnType<typeof createModConfig>
 
 const MEMORY_EXTRACTION_OPTIONS = ['off', 'sessionEnd', 'everyTurns'] as const
+const ALL_SCOPES = ['user', 'project', 'local'] as const satisfies readonly ConfigScope[]
+const USER_LOCAL_SCOPES = ['user', 'local'] as const satisfies readonly ConfigScope[]
+const USER_ONLY_SCOPES = ['user'] as const satisfies readonly ConfigScope[]
+
+type ScopedSettingSpec = {
+  supportedScopes: readonly ConfigScope[]
+  read: (settings: SettingsJson | null) => ModConfigValue | undefined
+  defaultValue: () => ModConfigValue
+  toPatch: (value: ModConfigValue, scope: ConfigScope) => SettingsJson
+  unsetPatch: () => SettingsJson
+  /** Read-only keys keep their effectiveValue and reject writes across all scopes. */
+  readOnly?: boolean
+}
+
+const SCOPED_SETTING_SPECS: Record<string, ScopedSettingSpec> = {
+  idleCompaction: {
+    supportedScopes: ALL_SCOPES,
+    read: s => s?.idleCompaction,
+    defaultValue: () => true,
+    toPatch: v => ({ idleCompaction: v as boolean }),
+    unsetPatch: () => ({ idleCompaction: undefined }),
+  },
+  autoContinueAtUsageLimit: {
+    supportedScopes: ALL_SCOPES,
+    read: s => s?.autoContinueAtUsageLimit,
+    defaultValue: () => true,
+    toPatch: v => ({ autoContinueAtUsageLimit: v as boolean }),
+    unsetPatch: () => ({ autoContinueAtUsageLimit: undefined }),
+  },
+  agentSummary: {
+    supportedScopes: ALL_SCOPES,
+    read: s => s?.agentSummary,
+    defaultValue: () => 'full',
+    toPatch: v => ({ agentSummary: v as 'full' | 'short' | 'off' }),
+    unsetPatch: () => ({ agentSummary: undefined }),
+  },
+  memoryExtraction: {
+    supportedScopes: ALL_SCOPES,
+    read: s => s?.memory?.extraction,
+    defaultValue: () => 'off',
+    toPatch: v => ({
+      memory: { extraction: v as (typeof MEMORY_EXTRACTION_OPTIONS)[number] },
+    }),
+    unsetPatch: () => ({ memory: { extraction: undefined } }),
+  },
+  gitInstructions: {
+    supportedScopes: ALL_SCOPES,
+    read: s => s?.includeGitInstructions,
+    defaultValue: () => false,
+    toPatch: v => ({ includeGitInstructions: v as boolean }),
+    unsetPatch: () => ({ includeGitInstructions: undefined }),
+  },
+  promptSuggestionEnabled: {
+    supportedScopes: ALL_SCOPES,
+    read: s => s?.promptSuggestionEnabled,
+    defaultValue: () => true,
+    toPatch: v => ({ promptSuggestionEnabled: v as boolean }),
+    unsetPatch: () => ({ promptSuggestionEnabled: undefined }),
+  },
+  tips: {
+    supportedScopes: ALL_SCOPES,
+    read: s => s?.spinnerTipsEnabled,
+    defaultValue: () => true,
+    toPatch: v => ({ spinnerTipsEnabled: v as boolean }),
+    unsetPatch: () => ({ spinnerTipsEnabled: undefined }),
+  },
+  prefersReducedMotion: {
+    supportedScopes: ALL_SCOPES,
+    read: s => s?.prefersReducedMotion,
+    defaultValue: () => false,
+    toPatch: v => ({ prefersReducedMotion: v as boolean }),
+    unsetPatch: () => ({ prefersReducedMotion: undefined }),
+  },
+  thinkingEnabled: {
+    supportedScopes: ALL_SCOPES,
+    read: s => s?.alwaysThinkingEnabled,
+    defaultValue: () => true,
+    toPatch: v => ({ alwaysThinkingEnabled: v as boolean }),
+    unsetPatch: () => ({ alwaysThinkingEnabled: undefined }),
+  },
+  fastMode: {
+    supportedScopes: ALL_SCOPES,
+    read: s => s?.fastMode,
+    defaultValue: () => false,
+    toPatch: v => ({ fastMode: v as boolean }),
+    unsetPatch: () => ({ fastMode: undefined }),
+  },
+  recap: {
+    supportedScopes: ALL_SCOPES,
+    read: s => s?.awaySummaryEnabled,
+    defaultValue: () => true,
+    toPatch: v => ({ awaySummaryEnabled: v as boolean }),
+    unsetPatch: () => ({ awaySummaryEnabled: undefined }),
+  },
+  workflows: {
+    supportedScopes: ALL_SCOPES,
+    read: s =>
+      s?.enableWorkflows !== undefined
+        ? s.enableWorkflows
+        : s?.disableWorkflows !== undefined
+          ? !s.disableWorkflows
+          : undefined,
+    defaultValue: () => workflowsDefaultOn(),
+    toPatch: v => ({ enableWorkflows: v as boolean, disableWorkflows: undefined }),
+    unsetPatch: () => ({ enableWorkflows: undefined, disableWorkflows: undefined }),
+  },
+  workflowKeywordTriggerEnabled: {
+    supportedScopes: ALL_SCOPES,
+    read: s => s?.workflowKeywordTriggerEnabled,
+    defaultValue: () => true,
+    toPatch: v => ({ workflowKeywordTriggerEnabled: v as boolean }),
+    unsetPatch: () => ({ workflowKeywordTriggerEnabled: undefined }),
+  },
+  timeFormat: {
+    supportedScopes: ALL_SCOPES,
+    read: s => s?.timeFormat,
+    defaultValue: () => 'auto',
+    toPatch: v => ({ timeFormat: v as string }),
+    unsetPatch: () => ({ timeFormat: undefined }),
+  },
+  defaultPermissionMode: {
+    supportedScopes: ALL_SCOPES,
+    read: s => s?.permissions?.defaultMode,
+    defaultValue: () => 'default',
+    toPatch: v => ({
+      permissions: { defaultMode: v as (typeof PERMISSION_MODES)[number] },
+    }),
+    unsetPatch: () => ({ permissions: { defaultMode: undefined } }),
+  },
+  worktreeBaseRef: {
+    supportedScopes: ALL_SCOPES,
+    read: s => s?.worktree?.baseRef,
+    defaultValue: () => 'fresh',
+    toPatch: v => ({ worktree: { baseRef: v as 'fresh' | 'head' } }),
+    unsetPatch: () => ({ worktree: { baseRef: undefined } }),
+  },
+  outputStyle: {
+    supportedScopes: ALL_SCOPES,
+    read: s => s?.outputStyle,
+    defaultValue: () => DEFAULT_OUTPUT_STYLE_NAME,
+    toPatch: v => ({ outputStyle: v as string }),
+    unsetPatch: () => ({ outputStyle: undefined }),
+  },
+  defaultView: {
+    supportedScopes: ALL_SCOPES,
+    read: s => s?.defaultView,
+    defaultValue: () => 'default',
+    toPatch: v => ({
+      defaultView: v === 'default' ? undefined : (v as 'chat' | 'transcript'),
+    }),
+    unsetPatch: () => ({ defaultView: undefined }),
+  },
+  language: {
+    supportedScopes: ALL_SCOPES,
+    read: s => s?.language,
+    defaultValue: () => '',
+    toPatch: v => ({ language: (v as string).trim() || undefined }),
+    unsetPatch: () => ({ language: undefined }),
+  },
+  crossSessionInbound: {
+    supportedScopes: ALL_SCOPES,
+    read: s => s?.crossSessionInbound,
+    defaultValue: () => 'default',
+    toPatch: v => ({
+      crossSessionInbound:
+        v === 'default' ? undefined : (v as 'accept' | 'hold' | 'refuse'),
+    }),
+    unsetPatch: () => ({ crossSessionInbound: undefined }),
+  },
+  model: {
+    supportedScopes: ALL_SCOPES,
+    read: s => s?.model,
+    defaultValue: () => 'Default (recommended)',
+    toPatch: () => ({}),
+    unsetPatch: () => ({}),
+    readOnly: true,
+  },
+  // Per getUseAutoModeDuringPlan() in settings.ts, projectSettings is intentionally excluded.
+  useAutoModeDuringPlan: {
+    supportedScopes: USER_LOCAL_SCOPES,
+    read: s => s?.useAutoModeDuringPlan,
+    defaultValue: () => true,
+    toPatch: v => ({ useAutoModeDuringPlan: v as boolean }),
+    unsetPatch: () => ({ useAutoModeDuringPlan: undefined }),
+  },
+}
+
+const GLOBAL_PREF_KEY_MAP: Record<string, string> = {
+  autoCompact: 'autoCompactEnabled',
+  notifChannel: 'preferredNotifChannel',
+}
+
+function scopeToEditableSource(scope: ConfigScope): EditableSettingSource {
+  return scope === 'project'
+    ? 'projectSettings'
+    : scope === 'local'
+      ? 'localSettings'
+      : 'userSettings'
+}
+
+export function normalizeConfigScope(value: unknown): ConfigScope | undefined {
+  return value === 'user' || value === 'project' || value === 'local'
+    ? value
+    : undefined
+}
 
 /**
  * Reloads settings and global config caches from disk and pushes derived fields
@@ -237,16 +464,71 @@ export function getPrintConfigRows(
   return [...base, ...extra]
 }
 
+function effectiveSourceForRow({
+  key,
+  isLocked,
+  plugin,
+  spec,
+  userSettings,
+  projectSettings,
+  localSettings,
+  globalConfig,
+}: {
+  key: string
+  isLocked: boolean
+  plugin: string
+  spec: ScopedSettingSpec | undefined
+  userSettings: SettingsJson | null
+  projectSettings: SettingsJson | null
+  localSettings: SettingsJson | null
+  globalConfig: Record<string, unknown>
+}): ConfigEffectiveSource {
+  if (isLocked) return 'policy'
+  if (spec) {
+    if (spec.supportedScopes.includes('local') && spec.read(localSettings) !== undefined) {
+      return 'local'
+    }
+    if (spec.supportedScopes.includes('project') && spec.read(projectSettings) !== undefined) {
+      return 'project'
+    }
+    if (spec.read(userSettings) !== undefined) return 'user'
+    return 'default'
+  }
+  if (plugin !== 'engine') {
+    const dot = key.indexOf('.')
+    const fieldKey = dot >= 0 ? key.slice(dot + 1) : key
+    const pluginConfigs = userSettings?.pluginConfigs
+    if (pluginConfigs) {
+      for (const entry of Object.values(pluginConfigs)) {
+        if (entry?.options && Object.hasOwn(entry.options, fieldKey)) {
+          return 'user'
+        }
+      }
+    }
+    return 'default'
+  }
+  const globalKey = GLOBAL_PREF_KEY_MAP[key] ?? key
+  if (
+    (userSettings && Object.hasOwn(userSettings, globalKey) && userSettings[globalKey] !== undefined) ||
+    (Object.hasOwn(globalConfig, globalKey) && globalConfig[globalKey] !== undefined)
+  ) {
+    return 'user'
+  }
+  return 'default'
+}
+
 export async function listInteractiveConfig({
   modConfig,
   getRawRows,
   cwd,
+  scope,
 }: {
   modConfig: ModConfigHandle
   getRawRows: () =>
     | readonly ModConfigRowProvider[]
     | Promise<readonly ModConfigRowProvider[]>
   cwd: string
+  scope?: ConfigScope
 }): Promise<ConfigItemDto[]> {
   const [listed, rawRows, allStyles] = await Promise.all([
     modConfig.list(),
@@ -269,33 +551,97 @@ export async function listInteractiveConfig({
   const styleKeys = Object.keys(allStyles)
   const settings = getInitialSettings()
   const policy = getSettingsForSource('policySettings')
+  const localSettings = getSettingsForSource('localSettings')
+  const projectSettings = getSettingsForSource('projectSettings')
+  const userSettings = getSettingsForSource('userSettings')
+  const globalConfig = getGlobalConfig() as unknown as Record<string, unknown>
 
-  return visibleRows.map((row): ConfigItemDto => {
+  const byScope = (s: ConfigScope | undefined): SettingsJson | null =>
+    s === 'local' ? localSettings : s === 'project' ? projectSettings : userSettings
+
+  const items: ConfigItemDto[] = []
+  for (const row of visibleRows) {
+    const spec = SCOPED_SETTING_SPECS[row.key]
+    const supportedScopes: readonly ConfigScope[] = spec
+      ? spec.supportedScopes
+      : USER_ONLY_SCOPES
+    if (scope && !supportedScopes.includes(scope)) continue
+
+    const effectiveSource = effectiveSourceForRow({
+      key: row.key,
+      isLocked: row.isLocked,
+      plugin: row.provider.plugin,
+      spec,
+      userSettings,
+      projectSettings,
+      localSettings,
+      globalConfig,
+    })
+
+    const hasScopeOverride = spec
+      ? spec.read(byScope(scope ?? 'user')) !== undefined
+      : effectiveSource === 'user'
+
+    const effectiveValue: ModConfigValue =
+      row.key === 'language'
+        ? (policy?.language ?? settings.language ?? '')
+        : row.value
+
+    const scopedValue: ModConfigValue =
+      scope && spec && !spec.readOnly
+        ? row.isLocked
+          ? effectiveValue
+          : scope === 'user'
+            ? (spec.read(userSettings) ?? spec.defaultValue())
+            : scope === 'project'
+              ? (spec.read(projectSettings) ??
+                spec.read(userSettings) ??
+                spec.defaultValue())
+              : (spec.read(localSettings) ??
+                spec.read(projectSettings) ??
+                spec.read(userSettings) ??
+                spec.defaultValue())
+        : effectiveValue
+
+    const meta = {
+      effectiveValue,
+      effectiveSource,
+      supportedScopes,
+      hasScopeOverride,
+    }
+
     if (row.key === 'outputStyle') {
-      const current = String(row.value || DEFAULT_OUTPUT_STYLE_NAME)
+      const current = String(scopedValue || DEFAULT_OUTPUT_STYLE_NAME)
       const options = Array.from(new Set([...styleKeys, current]))
-      return {
+      items.push({
         ...row,
         kind: 'choice',
+        value: scopedValue,
         options,
         editable: !row.isLocked,
-      }
+        ...meta,
+      })
+      continue
     }
     if (row.key === 'language') {
-      const rawLang = policy?.language ?? settings.language ?? ''
-      return {
+      items.push({
         ...row,
         kind: 'text',
-        value: rawLang,
+        value: scopedValue,
         editable: !row.isLocked,
-      }
+        ...meta,
+      })
+      continue
     }
     if (row.key === 'model' || row.key === 'teammateDefaultModel') {
-      return {
+      items.push({
         ...row,
         kind: 'text',
+        value: effectiveValue,
         editable: false,
-      }
+        ...meta,
+      })
+      continue
     }
     const raw = rawByKey.get(row.key)
     const editable =
@@ -303,22 +649,30 @@ export async function listInteractiveConfig({
       (raw ? Boolean(raw.set) : row.provider.plugin !== 'engine')
     if (Array.isArray(row.value)) {
       const { options: _options, ...rest } = row
-      return {
+      items.push({
         ...rest,
         kind: 'text',
+        value: scopedValue,
         editable,
-      }
+        ...meta,
+      })
+      continue
     }
-    return {
+    items.push({
       ...row,
+      value: scopedValue,
       editable,
-    }
-  })
+      ...meta,
+    })
+  }
+  return items
 }
 
 export async function setInteractiveConfig({
   key,
   value,
+  unset,
+  scope,
   modConfig,
   getRawRows,
   cwd,
@@ -326,7 +680,9 @@ export async function setInteractiveConfig({
   origin,
 }: {
   key: string
-  value: ModConfigValue
+  value?: ModConfigValue
+  unset?: boolean
+  scope?: ConfigScope
   modConfig: ModConfigHandle
   getRawRows: () =>
     | readonly ModConfigRowProvider[]
@@ -348,8 +704,51 @@ export async function setInteractiveConfig({
     }
   }
 
+  const targetScope: ConfigScope | undefined = scope ?? (unset ? 'user' : undefined)
+  const spec = SCOPED_SETTING_SPECS[key]
+  const supportedScopes: readonly ConfigScope[] = spec
+    ? spec.supportedScopes
+    : USER_ONLY_SCOPES
+
+  if (targetScope && !supportedScopes.includes(targetScope)) {
+    return {
+      ok: false,
+      error: `Setting ${key} is not supported in ${targetScope} scope`,
+    }
+  }
+
+  if (unset && !spec) {
+    return {
+      ok: false,
+      error: `Cannot unset global config key: ${key}`,
+    }
+  }
+
+  if (unset && spec) {
+    const rawRows = await getRawRows()
+    const raw = rawRows.find(row => row.key === key)
+    if (raw?.isLocked) {
+      return { ok: false, error: `Config setting is locked by policySettings: ${key}` }
+    }
+    const targetSource = scopeToEditableSource(targetScope ?? 'user')
+    const writeRes = updateSettingsForSource(targetSource, spec.unsetPatch())
+    if (writeRes.error) {
+      return { ok: false, error: writeRes.error.message }
+    }
+    if (key === 'outputStyle') clearAllOutputStylesCache()
+    reloadRuntimeConfigIntoAppState(context)
+    modConfig.refresh()
+    const rows = await listInteractiveConfig({ modConfig, getRawRows, cwd, scope })
+    const updatedRow = rows.find(row => row.key === key)
+    return {
+      ok: true,
+      value: updatedRow?.value ?? spec.defaultValue(),
+      rows,
+    }
+  }
+
   let dialogWriter: ModConfigRowProvider['set'] | undefined
-  let nextValue: ModConfigValue = value
+  let nextValue: ModConfigValue = value as ModConfigValue
 
   if (key === 'outputStyle') {
     if (typeof value !== 'string') {
@@ -362,8 +761,9 @@ export async function setInteractiveConfig({
         error: `Unknown output style: ${value}`,
       }
     }
+    const targetSource = scope ? scopeToEditableSource(scope) : 'localSettings'
     dialogWriter = written => {
-      const result = updateSettingsForSource('localSettings', {
+      const result = updateSettingsForSource(targetSource, {
         outputStyle: written as string,
       })
       if (result.error) throw result.error
@@ -377,12 +777,12 @@ export async function setInteractiveConfig({
     if (typeof value !== 'string') {
       return { ok: false, error: 'Invalid value for language (string)' }
     }
-    const trimmed =
-      value.trim() === 'Default (English)' ? '' : value.trim()
+    const trimmed = value.trim() === 'Default (English)' ? '' : value.trim()
     nextValue = trimmed
+    const targetSource = scope ? scopeToEditableSource(scope) : 'userSettings'
     dialogWriter = written => {
       const lang = (written as string).trim()
-      const result = updateSettingsForSource('userSettings', {
+      const result = updateSettingsForSource(targetSource, {
         language: lang || undefined,
       })
       if (result.error) throw result.error
@@ -391,6 +791,50 @@ export async function setInteractiveConfig({
         settings: getInitialSettings(),
       }))
     }
+  } else if (scope !== undefined && spec) {
+    const current = (await getRawRows()).find(item => item.key === key)
+    if (!current) {
+      return { ok: false, error: `Unknown config key: ${key}` }
+    }
+    if (current.isLocked) {
+      return { ok: false, error: 'This setting is locked by a trusted source' }
+    }
+    const validKind =
+      current.kind === 'boolean'
+        ? typeof nextValue === 'boolean'
+        : current.kind === 'number'
+          ? typeof nextValue === 'number' && Number.isFinite(nextValue)
+          : current.kind === 'choice'
+            ? typeof nextValue === 'string' &&
+              Boolean(current.options?.includes(nextValue))
+            : Array.isArray(current.value)
+              ? Array.isArray(nextValue) &&
+                nextValue.every(item => typeof item === 'string')
+              : typeof nextValue === 'string'
+    if (!validKind) {
+      return { ok: false, error: `Invalid value for ${key} (${current.kind})` }
+    }
+    const validationError = current.validate?.(nextValue)
+    if (validationError) {
+      return { ok: false, error: validationError }
+    }
+    const targetSource = scopeToEditableSource(scope)
+    const writeRes = updateSettingsForSource(
+      targetSource,
+      spec.toPatch(nextValue, scope),
+    )
+    if (writeRes.error) {
+      return { ok: false, error: writeRes.error.message }
+    }
+    reloadRuntimeConfigIntoAppState(context)
+    modConfig.refresh()
+    const rows = await listInteractiveConfig({
+      modConfig,
+      getRawRows,
+      cwd,
+      scope,
+    })
+    return { ok: true, value: nextValue, rows }
   }
 
   let result: Awaited<ReturnType<ModConfigHandle['set']>>
@@ -413,8 +857,57 @@ export async function setInteractiveConfig({
   }
 
   reloadRuntimeConfigIntoAppState(context)
-  const rows = await listInteractiveConfig({ modConfig, getRawRows, cwd })
+  const rows = await listInteractiveConfig({ modConfig, getRawRows, cwd, scope })
   return { ok: true, value: result.value, rows }
+}
+
+export async function batchSetInteractiveConfig({
+  entries,
+  scope,
+  modConfig,
+  getRawRows,
+  cwd,
+  context,
+  origin,
+}: {
+  entries: readonly ConfigBatchEntry[]
+  scope?: ConfigScope
+  modConfig: ModConfigHandle
+  getRawRows: () =>
+    | readonly ModConfigRowProvider[]
+    | Promise<readonly ModConfigRowProvider[]>
+  cwd: string
+  context: ConfigContext
+  origin?: ModConfigOrigin
+}): Promise<
+  | {
+      ok: true
+      applied: { key: string; value: ModConfigValue }[]
+      rows: ConfigItemDto[]
+    }
+  | { ok: false; error: string }
+> {
+  const applied: { key: string; value: ModConfigValue }[] = []
+  let lastRows: ConfigItemDto[] | undefined
+  for (const entry of entries) {
+    const res = await setInteractiveConfig({
+      key: entry.key,
+      value: entry.value,
+      unset: entry.unset,
+      scope,
+      modConfig,
+      getRawRows,
+      cwd,
+      context,
+      origin,
+    })
+    if ('error' in res) return res
+    applied.push({ key: entry.key, value: res.value })
+    lastRows = res.rows
+  }
+  const rows =
+    lastRows ?? (await listInteractiveConfig({ modConfig, getRawRows, cwd, scope }))
+  return { ok: true, applied, rows }
 }
 
 function readOfflinePluginSettings(): PrepareModPluginsSettings {
@@ -539,6 +1032,33 @@ async function offlinePluginConfigRows(): Promise<ModConfigRowProvider[]> {
     })
 }
 
+let offlineConfigQueue: Promise<unknown> = Promise.resolve()
+
+async function withOfflineProjectRoot<T>(
+  cwd: string | undefined,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const run = async () => {
+    const prevRoot = getProjectConfigRoot()
+    if (cwd) setProjectConfigRoot(resolve(cwd))
+    resetSettingsCache()
+    resetGlobalConfigCache()
+    try {
+      return await fn()
+    } finally {
+      setProjectConfigRoot(prevRoot ?? null)
+      resetSettingsCache()
+      resetGlobalConfigCache()
+    }
+  }
+  const next = offlineConfigQueue.then(run, run)
+  offlineConfigQueue = next.then(
+    () => undefined,
+    () => undefined,
+  )
+  return next
+}
+
 function createOfflineConfigHandle() {
   resetSettingsCache()
   resetGlobalConfigCache()
@@ -572,31 +1092,67 @@ function createOfflineConfigHandle() {
 
 export async function listOfflineInteractiveConfig(
   cwd?: string,
+  scope?: ConfigScope,
 ): Promise<ConfigItemDto[]> {
-  const { getRawRows, modConfig } = createOfflineConfigHandle()
-  return listInteractiveConfig({
-    modConfig,
-    getRawRows,
-    cwd: cwd ?? getOriginalCwd(),
+  return withOfflineProjectRoot(cwd, async () => {
+    const { getRawRows, modConfig } = createOfflineConfigHandle()
+    return listInteractiveConfig({
+      modConfig,
+      getRawRows,
+      cwd: cwd ?? getOriginalCwd(),
+      scope,
+    })
   })
 }
 
 export async function setOfflineInteractiveConfig(
   key: string,
-  value: ModConfigValue,
+  value: ModConfigValue | undefined,
   cwd?: string,
+  scope?: ConfigScope,
+  unset?: boolean,
 ): Promise<
   | { ok: true; value: ModConfigValue; rows: ConfigItemDto[] }
   | { ok: false; error: string }
 > {
-  const { context, getRawRows, modConfig } = createOfflineConfigHandle()
-  return setInteractiveConfig({
-    key,
-    value,
-    modConfig,
-    getRawRows,
-    cwd: cwd ?? getOriginalCwd(),
-    context,
-    origin: { kind: 'bridge' },
+  return withOfflineProjectRoot(cwd, async () => {
+    const { context, getRawRows, modConfig } = createOfflineConfigHandle()
+    return setInteractiveConfig({
+      key,
+      value,
+      unset,
+      scope,
+      modConfig,
+      getRawRows,
+      cwd: cwd ?? getOriginalCwd(),
+      context,
+      origin: { kind: 'bridge' },
+    })
+  })
+}
+
+export async function batchSetOfflineInteractiveConfig(
+  entries: readonly ConfigBatchEntry[],
+  cwd?: string,
+  scope?: ConfigScope,
+): Promise<
+  | {
+      ok: true
+      applied: { key: string; value: ModConfigValue }[]
+      rows: ConfigItemDto[]
+    }
+  | { ok: false; error: string }
+> {
+  return withOfflineProjectRoot(cwd, async () => {
+    const { context, getRawRows, modConfig } = createOfflineConfigHandle()
+    return batchSetInteractiveConfig({
+      entries,
+      scope,
+      modConfig,
+      getRawRows,
+      cwd: cwd ?? getOriginalCwd(),
+      context,
+      origin: { kind: 'bridge' },
+    })
   })
 }

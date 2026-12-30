@@ -2996,6 +2996,19 @@ body.proj.art .app.wb-floating.has-mod-backdrop > .artview {
 .cfg-inline-edit .btn { padding: 4px 9px; font-size: 12px; border-radius: 7px }
 .cfg-inline-edit .btn:disabled { opacity: .38; cursor: default }
 .cfg-inline-edit .btn.dirty { border-color: var(--accent); color: var(--accent) }
+.cfg-scope-bar { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--sunken) }
+.cfg-scope-tabs { display: flex; gap: 6px; align-items: center; flex-wrap: wrap }
+.cfg-scope-tabs button { border: 1px solid var(--line); background: var(--surface); color: var(--muted); border-radius: 999px; padding: 3px 11px; font-size: 12.5px; cursor: pointer; display: inline-flex; align-items: center; gap: 5px }
+.cfg-scope-tabs button[aria-checked="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 500 }
+.cfg-scope-tabs button:disabled { opacity: .45; cursor: not-allowed }
+.cfg-scope-path { font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere }
+.cfg-scope-count { font-size: 11px; line-height: 1; padding: 2px 5px; border-radius: 999px; background: var(--accent); color: #fff }
+.cfg-row.is-dirty { background: color-mix(in srgb, var(--accent) 6%, transparent); margin: 0 -8px; padding: 6px 8px 12px; border-radius: 8px }
+.cfg-badge-unsaved { background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, transparent) }
+.cfg-mini-btn { padding: 3px 8px; font-size: 11.5px; border-radius: 7px }
+.settings-savebar { position: sticky; bottom: -14px; z-index: 3; margin: 4px -16px -14px; padding: 10px 16px; border-top: 1px solid var(--line); background: var(--surface); display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap }
+.settings-savebar-info { font-size: 12.5px; color: var(--fg); font-weight: 500 }
+.settings-savebar-actions { display: flex; gap: 8px; align-items: center }
 .cfg-control select { max-width: min(240px, 45vw); font-size: 12.5px }
 .cfg-error { color: var(--bad); background: color-mix(in srgb, var(--bad) 10%, transparent); border: 1px solid color-mix(in srgb, var(--bad) 30%, transparent); border-radius: 8px; padding: 8px 10px; font-size: 12.5px }
 .cfg-readonly { max-width: min(260px, 45vw); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }

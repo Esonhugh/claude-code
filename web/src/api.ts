@@ -526,7 +526,7 @@ export async function createProject(body: ProjectFields & { name: string; cwd: s
   return (await res.json()) as Project
 }
 
-export const patchProject = (id: string, patch: ProjectFields) =>
+export const patchProject = (id: string, patch: ProjectFields & { restart?: boolean }) =>
   sendJson(`/api/projects/${encodeURIComponent(id)}`, 'PATCH', patch) as Promise<Project>
 
 /** Starts the project's coordinator, or resumes it; a running one is reused. */
@@ -617,8 +617,10 @@ export const updateProfile = (id: string, patch: { name?: string; config?: Sessi
 export const deleteProfile = (id: string) =>
   sendJsonResult<void>(`/api/session-profiles/${encodeURIComponent(id)}`, 'DELETE')
 export const getSessionConfig = (id: string) => getJson<SessionConfigState>(`/api/sessions/${encodeURIComponent(id)}/config`)
-export const saveSessionConfig = (id: string, body: { profile_id: string | null; overrides: SessionConfig }) =>
-  sendJsonResult<SessionConfigState>(`/api/sessions/${encodeURIComponent(id)}/config`, 'PUT', body)
+export const saveSessionConfig = (
+  id: string,
+  body: { profile_id: string | null; overrides: SessionConfig; restart?: boolean },
+) => sendJsonResult<SessionConfigState>(`/api/sessions/${encodeURIComponent(id)}/config`, 'PUT', body)
 
 export type WebTerminalSnapshot = {
   id: string

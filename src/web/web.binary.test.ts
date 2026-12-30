@@ -2645,7 +2645,8 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
         (v: string | null) => document.querySelector('.dialog [role="switch"]')?.getAttribute('aria-checked') !== v,
         was,
       )
-      await page.waitForTimeout(600)
+      await page.locator('[data-settings-save]').click()
+      await page.locator('[data-settings-save]').waitFor({ state: 'detached' })
       await page.keyboard.press('Escape')
       expect(await focused()).toBe('acct-btn')
       await page.reload()
@@ -2659,7 +2660,8 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await page.locator('.dialog .settabs button').first().click()
       await page.locator('.dialog [role="radiogroup"][aria-label="Appearance"] [role="radio"]', { hasText: 'System' }).click()
       await page.locator('#ui-name-input').fill('')
-      await page.waitForTimeout(600)
+      await page.locator('[data-settings-save]').click()
+      await page.locator('[data-settings-save]').waitFor({ state: 'detached' })
       await page.keyboard.press('Escape')
 
       // A chat: Enter sends, the code block copies to the clipboard, a reply keeps the browser's menu.

@@ -88,8 +88,11 @@ import { notifyCommandLifecycle } from 'src/utils/commandLifecycle.js'
 import { enqueueInboundMessage } from '../utils/inboundMessageQueue.js'
 import { getConfigRows } from '../components/Settings/configRows.js'
 import {
+  batchSetInteractiveConfig,
+  type ConfigBatchEntry,
   getPrintConfigRows,
   listInteractiveConfig,
+  normalizeConfigScope,
   reloadRuntimeConfigIntoAppState,
   setInteractiveConfig,
 } from './configControl.js'
@@ -5553,37 +5556,54 @@ function runHeadlessStreaming(
           sendControlResponseSuccess(message)
         } else if (message.request.subtype === 'list_config') {
           try {
-            const configContext = {
-              getAppState,
-              setAppState,
-              options: {
-                mcpClients: [
-                  ...getAppState().mcp.clients,
-                  ...sdkClients,
-                  ...dynamicMcpState.clients,
-                ],
-              },
+            const request = message.request as { scope?: unknown }
+            const scope = normalizeConfigScope(request.scope)
+            if (request.scope !== undefined && !scope) {
+              sendControlResponseError(message, 'list_config: invalid scope')
+            } else {
+              const configContext = {
+                getAppState,
+                setAppState,
+                options: {
+                  mcpClients: [
+                    ...getAppState().mcp.clients,
+                    ...sdkClients,
+                    ...dynamicMcpState.clients,
+                  ],
+                },
+              }
+              reloadRuntimeConfigIntoAppState(configContext)
+              const getRawRows = () => getPrintConfigRows(configContext)
+              const modConfig =
+                options.modsSession?.runtime?.config ??
+                createModConfig(getRawRows, async (_event, input, core) =>
+                  core(input),
+                )
+              const rows = await listInteractiveConfig({
+                modConfig,
+                getRawRows,
+                cwd: getCwd(),
+                scope,
+              })
+              sendControlResponseSuccess(message, { rows, ...(scope && { scope }) })
             }
-            reloadRuntimeConfigIntoAppState(configContext)
-            const getRawRows = () => getPrintConfigRows(configContext)
-            const modConfig =
-              options.modsSession?.runtime?.config ??
-              createModConfig(getRawRows, async (_event, input, core) =>
-                core(input),
-              )
-            const rows = await listInteractiveConfig({
-              modConfig,
-              getRawRows,
-              cwd: getCwd(),
-            })
-            sendControlResponseSuccess(message, { rows })
           } catch (error) {
             sendControlResponseError(message, errorMessage(error))
           }
         } else if (message.request.subtype === 'set_config') {
-          const request = message.request as { key?: unknown; value?: unknown }
+          const request = message.request as {
+            key?: unknown
+            value?: unknown
+            unset?: unknown
+            scope?: unknown
+            entries?: unknown
+          }
+          const scope = normalizeConfigScope(request.scope)
+          const hasBatch = Array.isArray(request.entries)
           const key = typeof request.key === 'string' ? request.key.trim() : ''
-          if (!key) {
+          if (request.scope !== undefined && !scope) {
+            sendControlResponseError(message, 'set_config: invalid scope')
+          } else if (!hasBatch && !key) {
             sendControlResponseError(message, 'set_config: key must be a non-empty string')
           } else {
             try {
@@ -5605,25 +5625,70 @@ function runHeadlessStreaming(
                 createModConfig(getRawRows, async (_event, input, core) =>
                   core(input),
                 )
-              const result = await setInteractiveConfig({
-                key,
-                value: request.value as ModConfigValue,
-                modConfig,
-                getRawRows,
-                cwd: getCwd(),
-                context: configContext,
-                origin: { kind: 'bridge' },
-              })
-              if ('error' in result) {
-                sendControlResponseError(message, result.error)
-              } else {
-                if (key === 'promptSuggestionEnabled') {
-                  promptSuggestionsPaused = result.value === false
+              if (hasBatch) {
+                const rawEntries = request.entries as unknown[]
+                const entries: ConfigBatchEntry[] = []
+                let bad = false
+                for (const raw of rawEntries) {
+                  const obj = raw as { key?: unknown; value?: unknown; unset?: unknown } | null
+                  const eKey = typeof obj?.key === 'string' ? obj.key.trim() : ''
+                  if (!obj || !eKey) {
+                    bad = true
+                    break
+                  }
+                  entries.push({
+                    key: eKey,
+                    ...(obj.unset === true ? { unset: true } : { value: obj.value as ModConfigValue }),
+                  })
                 }
-                sendControlResponseSuccess(message, {
-                  value: result.value,
-                  rows: result.rows,
+                if (bad || entries.length === 0) {
+                  sendControlResponseError(message, 'set_config: entries must be a non-empty array with string keys')
+                } else {
+                  const result = await batchSetInteractiveConfig({
+                    entries,
+                    scope,
+                    modConfig,
+                    getRawRows,
+                    cwd: getCwd(),
+                    context: configContext,
+                    origin: { kind: 'bridge' },
+                  })
+                  if ('error' in result) {
+                    sendControlResponseError(message, result.error)
+                  } else {
+                    const ps = result.applied.find(item => item.key === 'promptSuggestionEnabled')
+                    if (ps) promptSuggestionsPaused = ps.value === false
+                    sendControlResponseSuccess(message, {
+                      applied: result.applied,
+                      rows: result.rows,
+                      ...(scope && { scope }),
+                    })
+                  }
+                }
+              } else {
+                const result = await setInteractiveConfig({
+                  key,
+                  value: request.value as ModConfigValue,
+                  unset: request.unset === true,
+                  scope,
+                  modConfig,
+                  getRawRows,
+                  cwd: getCwd(),
+                  context: configContext,
+                  origin: { kind: 'bridge' },
                 })
+                if ('error' in result) {
+                  sendControlResponseError(message, result.error)
+                } else {
+                  if (key === 'promptSuggestionEnabled') {
+                    promptSuggestionsPaused = result.value === false
+                  }
+                  sendControlResponseSuccess(message, {
+                    value: result.value,
+                    rows: result.rows,
+                    ...(scope && { scope }),
+                  })
+                }
               }
             } catch (error) {
               sendControlResponseError(message, errorMessage(error))

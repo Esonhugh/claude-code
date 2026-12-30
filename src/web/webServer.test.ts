@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
 import { spawn, type ChildProcess } from 'child_process'
 import { EventEmitter } from 'events'
 import { PassThrough } from 'stream'
-import { existsSync, linkSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'fs'
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'fs'
 import { homedir, hostname, networkInterfaces, tmpdir } from 'os'
 import { delimiter, join } from 'path'
 import sharp from 'sharp'
@@ -3666,8 +3666,8 @@ describe('claude web SSH host sessions (#1780)', () => {
   })
 })
 
-describe('auth change hot-restart', () => {
-  it('restarts running local sessions on same-provider key rotation and cross-provider switches', async () => {
+describe('manual restart on auth, session config, and project changes', () => {
+  it('does not auto-restart running local sessions on auth changes; restarts only when explicitly requested with cross-provider stripping', async () => {
     const keys = new Map<string, string>()
     const providerFlag = (provider: string) => {
       if (provider === 'openai') {
@@ -3745,36 +3745,51 @@ describe('auth change hot-restart', () => {
     await new Promise(resolve => (ws.onopen = resolve))
 
     try {
-      // Same-provider API key rotation keeps model/effort/permissionMode and emits session_respawned.
+      // Same-provider rotation and cross-provider switches do NOT auto-restart live sessions.
       const rot = await fetch(`${r.base}/api/account/api-key`, {
         method: 'POST',
         headers,
         body: JSON.stringify({ provider: 'anthropic', key: 'sk-ant-rotated-1234567890' }),
       })
       expect(rot.status).toBe(200)
-      await waitFor(() => r.spawned.length === 2)
-      expect(r.spawned[1]).toMatchObject({
-        sessionId: id,
-        model: 'opus',
-        effort: 'high',
-        permissionMode: 'acceptEdits',
-      })
-      await waitFor(() => received.some(m => m.type === 'system' && m.subtype === 'session_respawned'))
-
-      // Cross-provider switch strips old-provider model/effort while preserving permissionMode.
       const swOpenAI = await fetch(`${r.base}/api/account/api-key`, {
         method: 'POST',
         headers,
         body: JSON.stringify({ provider: 'openai', key: 'sk-oai-test-1234567890' }),
       })
       expect(swOpenAI.status).toBe(200)
-      await waitFor(() => r.spawned.length === 3)
-      expect(r.spawned[2]).toMatchObject({
+      await Bun.sleep(150)
+      expect(r.spawned.length).toBe(1)
+      expect(received.some(m => m.type === 'system' && m.subtype === 'session_respawned')).toBe(false)
+
+      // Save-only session config update persists without restarting.
+      const saveOnly = await fetch(`${r.base}/api/sessions/${id}/config`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ profile_id: null, overrides: { hooks: false }, restart: false }),
+      })
+      expect(saveOnly.status).toBe(200)
+      expect(((await saveOnly.json()) as { restart: unknown }).restart).toBeNull()
+      await Bun.sleep(100)
+      expect(r.spawned.length).toBe(1)
+
+      // Explicit restart: true restarts and strips old-provider model/effort while preserving permissionMode.
+      const saveRestart = await fetch(`${r.base}/api/sessions/${id}/config`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ profile_id: null, overrides: { hooks: false }, restart: true }),
+      })
+      expect(saveRestart.status).toBe(200)
+      expect(((await saveRestart.json()) as { restart: string }).restart).toBe('restarted')
+      await waitFor(() => r.spawned.length === 2)
+      expect(r.spawned[1]).toMatchObject({
         sessionId: id,
         permissionMode: 'acceptEdits',
       })
-      expect(r.spawned[2]!.model).toBeUndefined()
-      expect(r.spawned[2]!.effort).toBeUndefined()
+      expect(r.spawned[1]!.model).toBeUndefined()
+      expect(r.spawned[1]!.effort).toBeUndefined()
+      await waitFor(() => received.some(m => m.type === 'system' && m.subtype === 'session_respawned'))
+
       const { openProjectsDb, readSessionSettings } = await import('./projectsDb.js')
       const db = openProjectsDb(join(r.configDir, 'web', 'projects.sqlite'))
       try {
@@ -3788,20 +3803,43 @@ describe('auth change hot-restart', () => {
         db.close()
       }
 
-      // Switching back to Anthropic respawns again without leaking stale settings.
-      const swBack = await fetch(`${r.base}/api/account/api-key`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ provider: 'anthropic', key: 'sk-ant-back-1234567890' }),
-      })
-      expect(swBack.status).toBe(200)
-      await waitFor(() => r.spawned.length === 4)
-      expect(r.spawned[3]!.model).toBeUndefined()
-      expect(r.spawned[3]!.effort).toBeUndefined()
-      expect(r.spawned[3]!.permissionMode).toBe('acceptEdits')
-      await waitFor(
-        () => received.filter(m => m.type === 'system' && m.subtype === 'session_respawned').length >= 3,
-      )
+      // Project settings with restart: false saves without restarting coordinator; restart: true restarts it.
+      const projDir = realpathSync(mkdtempSync(join(tmpdir(), 'web-proj-restart-')))
+      try {
+        const projRes = await fetch(`${r.base}/api/projects`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ name: 'P1', cwd: projDir, trust: true }),
+        })
+        expect(projRes.status).toBe(201)
+        const proj = (await projRes.json()) as { id: string }
+        const coordRes = await fetch(`${r.base}/api/projects/${proj.id}/coordinator`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({}),
+        })
+        expect(coordRes.status).toBe(200)
+        await waitFor(() => r.spawned.length === 3)
+
+        const patchOnly = await fetch(`${r.base}/api/projects/${proj.id}`, {
+          method: 'PATCH',
+          headers,
+          body: JSON.stringify({ instructions: 'updated without restart', restart: false }),
+        })
+        expect(patchOnly.status).toBe(200)
+        await Bun.sleep(100)
+        expect(r.spawned.length).toBe(3)
+
+        const patchRestart = await fetch(`${r.base}/api/projects/${proj.id}`, {
+          method: 'PATCH',
+          headers,
+          body: JSON.stringify({ instructions: 'updated with restart', restart: true }),
+        })
+        expect(patchRestart.status).toBe(200)
+        await waitFor(() => r.spawned.length === 4)
+      } finally {
+        rmSync(projDir, { recursive: true, force: true })
+      }
     } finally {
       ws.close()
     }
@@ -3901,5 +3939,81 @@ process.stdin.on('data', chunk => {
     } finally {
       ws.close()
     }
+  })
+
+  it('supports scoped /api/ext/config (user/project/local), batch entries, unset, and isolates CLI ~/.claude', async () => {
+    const rDefault = start({ usesDefaultWorkspace: true, discoverModels: false })
+    const cookieDefault = await signIn(rDefault)
+    const headersDefault = { cookie: cookieDefault, origin: rDefault.origin, 'content-type': 'application/json' }
+    const defaultUser = (await (await fetch(`${rDefault.base}/api/ext/config`, { headers: headersDefault })).json()) as {
+      scope: string
+      profile: string
+      hasProjectScope: boolean
+      scopePaths: { user: string; project: string | null; local: string | null }
+    }
+    expect(defaultUser.scope).toBe('user')
+    expect(defaultUser.profile).toBe('web')
+    expect(defaultUser.hasProjectScope).toBe(false)
+    expect(defaultUser.scopePaths.project).toBeNull()
+    expect(defaultUser.scopePaths.local).toBeNull()
+    expect((await fetch(`${rDefault.base}/api/ext/config?scope=project`, { headers: headersDefault })).status).toBe(400)
+    expect((await fetch(`${rDefault.base}/api/ext/config?scope=local`, { headers: headersDefault })).status).toBe(400)
+
+    const r = start({ usesDefaultWorkspace: false, discoverModels: false })
+    const cookie = await signIn(r)
+    const headers = { cookie, origin: r.origin, 'content-type': 'application/json' }
+    const cliSettings = join(r.configDir, 'settings.json')
+    const cliSettingsExisted = existsSync(cliSettings)
+
+    const userRes = (await (await fetch(`${r.base}/api/ext/config?scope=user`, { headers })).json()) as {
+      hasProjectScope: boolean
+      scopePaths: { user: string; project: string | null; local: string | null }
+    }
+    expect(userRes.hasProjectScope).toBe(true)
+    expect(userRes.scopePaths.project).toContain('.claude/settings.json')
+    expect(userRes.scopePaths.local).toContain('.claude/settings.local.json')
+
+    const batchRes = await fetch(`${r.base}/api/ext/config?scope=local`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({
+        scope: 'local',
+        entries: [
+          { key: 'tips', value: false },
+          { key: 'memoryExtraction', value: 'everyTurns' },
+        ],
+      }),
+    })
+    expect(batchRes.status).toBe(200)
+    const batchBody = (await batchRes.json()) as {
+      applied: { key: string; value: unknown }[]
+      rows: { key: string; value: unknown; effectiveSource?: string; hasScopeOverride?: boolean }[]
+    }
+    expect(batchBody.applied).toEqual([
+      { key: 'tips', value: false },
+      { key: 'memoryExtraction', value: 'everyTurns' },
+    ])
+    expect(batchBody.rows.find(row => row.key === 'tips')).toMatchObject({
+      value: false,
+      effectiveSource: 'local',
+      hasScopeOverride: true,
+    })
+
+    const localFile = join(r.workspace, '.claude', 'settings.local.json')
+    expect(existsSync(localFile)).toBe(true)
+    expect(JSON.parse(readFileSync(localFile, 'utf8'))).toMatchObject({
+      spinnerTipsEnabled: false,
+      memory: { extraction: 'everyTurns' },
+    })
+    expect(existsSync(cliSettings)).toBe(cliSettingsExisted)
+
+    const unsetRes = await fetch(`${r.base}/api/ext/config?scope=local`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ scope: 'local', key: 'tips', unset: true }),
+    })
+    expect(unsetRes.status).toBe(200)
+    const localAfter = JSON.parse(readFileSync(localFile, 'utf8')) as Record<string, unknown>
+    expect(localAfter.spinnerTipsEnabled).toBeUndefined()
   })
 })

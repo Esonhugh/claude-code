@@ -14,6 +14,9 @@ import { basename, dirname, join, relative, resolve, sep } from 'path'
 import { z } from 'zod/v4'
 import { getOriginalCwd } from '../bootstrap/state.js'
 import {
+  batchSetOfflineInteractiveConfig,
+  type ConfigBatchEntry,
+  type ConfigScope,
   listOfflineInteractiveConfig,
   setOfflineInteractiveConfig,
 } from '../cli/configControl.js'
@@ -1067,16 +1070,52 @@ export async function loadStats() {
 
 // ---- interactive /config ----
 
-export async function listConfig(contextCwd?: string) {
-  return listOfflineInteractiveConfig(contextCwd)
+export function describeConfigScopes(
+  contextCwd?: string,
+  desktop = false,
+): {
+  profile: 'web' | 'desktop'
+  hasProjectScope: boolean
+  projectCwd: string | null
+  scopePaths: { user: string; project: string | null; local: string | null }
+} {
+  const userFile = getSettingsFilePathForSource('userSettings')
+  const hasProjectScope = Boolean(contextCwd)
+  const resolvedProject = contextCwd ? resolve(contextCwd) : null
+  return {
+    profile: desktop ? 'desktop' : 'web',
+    hasProjectScope,
+    projectCwd: resolvedProject,
+    scopePaths: {
+      user: userFile ? tildify(userFile) : desktop ? '~/.claude/desktop/settings.json' : '~/.claude/web/settings.json',
+      project: resolvedProject ? tildify(join(resolvedProject, '.claude', 'settings.json')) : null,
+      local: resolvedProject ? tildify(join(resolvedProject, '.claude', 'settings.local.json')) : null,
+    },
+  }
+}
+
+export async function listConfig(contextCwd?: string, scope?: ConfigScope) {
+  return listOfflineInteractiveConfig(contextCwd, scope)
 }
 
 export async function setConfig(
   key: string,
-  value: ModConfigValue,
+  value: ModConfigValue | undefined,
   contextCwd?: string,
+  scope?: ConfigScope,
+  unset?: boolean,
 ) {
-  const result = await setOfflineInteractiveConfig(key, value, contextCwd)
+  const result = await setOfflineInteractiveConfig(key, value, contextCwd, scope, unset)
   if ('error' in result) throw new ExtError(result.error, 400)
   return { value: result.value, rows: result.rows }
+}
+
+export async function batchSetConfig(
+  entries: readonly ConfigBatchEntry[],
+  contextCwd?: string,
+  scope?: ConfigScope,
+) {
+  const result = await batchSetOfflineInteractiveConfig(entries, contextCwd, scope)
+  if ('error' in result) throw new ExtError(result.error, 400)
+  return { applied: result.applied, rows: result.rows }
 }

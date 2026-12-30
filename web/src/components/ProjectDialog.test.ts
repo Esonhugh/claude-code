@@ -68,4 +68,54 @@ describe('ProjectDialog directory picker', () => {
     expect(render({})).not.toContain('data-pick-dir')
     expect(render({ claudeDesktop: { pickDirectory: async () => '/picked' } })).toContain('data-pick-dir')
   })
+
+  it('shows separate Save (next start) and Save and restart buttons when coordinator session exists', async () => {
+    const react = await import('react')
+    ;(globalThis as { React?: unknown }).React ??= react
+    const { renderToStaticMarkup } = await import('react-dom/server')
+    const { ProjectDialog } = await import('./ProjectDialog')
+    const { translate } = await import('../i18n')
+    const baseProject = {
+      id: 'p1',
+      name: 'Demo',
+      cwd: '/tmp/proj',
+      instructions: '',
+      worker_model: null,
+      worker_effort: null,
+      permission_mode: 'default' as const,
+      coordinator_profile_id: null,
+      coordinator_session_id: null,
+      coordinator_model: null,
+      coordinator_effort: null,
+      coordinator_context_window: null,
+      created_at: 1,
+      updated_at: 1,
+      archived_at: null,
+    }
+    const render = (coordinator_session_id: string | null) => {
+      const origDoc = Object.getOwnPropertyDescriptor(globalThis, 'document')
+      try {
+        Object.defineProperty(globalThis, 'document', { configurable: true, value: { activeElement: null } })
+        return renderToStaticMarkup(
+          react.createElement(ProjectDialog, {
+            t: (key, vars) => translate('en', key, vars),
+            project: { ...baseProject, coordinator_session_id },
+            models: [],
+            onSaved: () => {},
+            onClose: () => {},
+          }),
+        )
+      } finally {
+        if (origDoc) Object.defineProperty(globalThis, 'document', origDoc)
+        else Reflect.deleteProperty(globalThis, 'document')
+      }
+    }
+    const noCoord = render(null)
+    expect(noCoord).not.toContain('Save and restart')
+    expect(noCoord).toContain('>Save</button>')
+
+    const withCoord = render('11111111-1111-4111-8111-111111111111')
+    expect(withCoord).toContain('Save and restart')
+    expect(withCoord).toContain('Save (next start)')
+  })
 })

@@ -1,7 +1,7 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { usageResetTimestamp } from '../../../src/services/api/usage-types'
 import type { Account, FeatureKey, Usage, UsageWindow, WebSettings } from '../api'
-import { type ConfigRow, ext } from '../extApi'
+import { type ConfigBatchEntry, type ConfigResponse, type ConfigRow, type ConfigScope, ext } from '../extApi'
 import { type Lang, LANGS } from '../i18n'
 import type { ModelOption } from '../protocol'
 import { keyName } from './Account'
@@ -551,128 +551,209 @@ function formatConfigDraft(value: ConfigRow['value']): string {
   return value === undefined || value === null ? '' : String(value)
 }
 
+type StagedConfigEdit =
+  | { kind: 'set'; value: ConfigRow['value'] }
+  | { kind: 'raw'; raw: string; rowKind: ConfigRow['kind']; isArray: boolean }
+  | { kind: 'unset' }
+
+type ScopeMeta = {
+  profile: 'web' | 'desktop'
+  hasProjectScope: boolean
+  scopePaths: { user: string; project: string | null; local: string | null }
+}
+
+const CONFIG_SCOPES: readonly ConfigScope[] = ['user', 'project', 'local']
+
 function ConfigTab({
   t,
+  desktop,
   control,
   sessionId,
   projectId,
-  flash,
+  configScope,
+  setConfigScope,
+  scopeMeta,
+  setScopeMeta,
+  rowsByScope,
+  setRowsByScope,
+  stagedByScope,
+  setStagedByScope,
+  sourceMode,
+  setSourceMode,
+  reloadTick,
   configRevision = 0,
-  onConfigSynced,
+  savingAll,
 }: {
   t: T
+  desktop: boolean
   control?: Control
   sessionId?: string
   projectId?: string
-  flash?: (text: string) => void
+  configScope: ConfigScope
+  setConfigScope: (scope: ConfigScope) => void
+  scopeMeta: ScopeMeta
+  setScopeMeta: (meta: ScopeMeta) => void
+  rowsByScope: Partial<Record<ConfigScope, ConfigRow[]>>
+  setRowsByScope: React.Dispatch<React.SetStateAction<Partial<Record<ConfigScope, ConfigRow[]>>>>
+  stagedByScope: Record<ConfigScope, Record<string, StagedConfigEdit>>
+  setStagedByScope: React.Dispatch<React.SetStateAction<Record<ConfigScope, Record<string, StagedConfigEdit>>>>
+  sourceMode: 'live' | 'workspace'
+  setSourceMode: (mode: 'live' | 'workspace') => void
+  reloadTick: number
   configRevision?: number
-  onConfigSynced?: (key?: string, value?: unknown) => void
+  savingAll: boolean
 }) {
-  const [rows, setRows] = useState<ConfigRow[]>()
-  const [sourceMode, setSourceMode] = useState<'live' | 'workspace'>(control ? 'live' : 'workspace')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string>()
-  const [busyKey, setBusyKey] = useState<string>()
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState<ConfigCategory>('all')
-  const [drafts, setDrafts] = useState<Record<string, string>>({})
-  const [customLangOpen, setCustomLangOpen] = useState(false)
+  const [customLangOpen, setCustomLangOpen] = useState<Record<ConfigScope, boolean>>({
+    user: false,
+    project: false,
+    local: false,
+  })
   const customLangInputRef = useRef<HTMLInputElement | null>(null)
-  const focusedKeyRef = useRef<string | undefined>(undefined)
+  const stagedByScopeRef = useRef(stagedByScope)
+  stagedByScopeRef.current = stagedByScope
   const loadSeq = useRef(0)
 
   const ctx = useMemo(
     () => (sessionId || projectId ? { sessionId, projectId } : undefined),
     [sessionId, projectId],
   )
+  const rows = rowsByScope[configScope]
+  const activeDrafts = stagedByScope[configScope]
+  const isDesktopProfile = desktop || scopeMeta.profile === 'desktop'
 
-  const load = useCallback(async () => {
-    const seq = ++loadSeq.current
-    setLoading(true)
-    setError(undefined)
-    try {
-      if (control) {
+  const load = useCallback(
+    async (targetScope: ConfigScope = configScope) => {
+      const seq = ++loadSeq.current
+      setLoading(true)
+      setError(undefined)
+      try {
+        let meta: ConfigResponse | undefined
+        let activeScope = targetScope
         try {
-          const body = await control({ subtype: 'list_config' })
-          if (seq !== loadSeq.current) return
-          const next = Array.isArray(body.rows) ? (body.rows as ConfigRow[]) : []
-          setRows(next)
-          setSourceMode('live')
-          if (focusedKeyRef.current !== 'language') {
-            const langRow = next.find(r => r.key === 'language')
-            if (langRow && resolveLanguageControlState(formatConfigDraft(langRow.value), false).isKnownPreset) {
-              setCustomLangOpen(false)
-            }
+          meta = await ext.config(ctx, activeScope)
+        } catch (err) {
+          if (activeScope !== 'user') {
+            activeScope = 'user'
+            meta = await ext.config(ctx, 'user')
+          } else if (!control) {
+            throw err
           }
-          setDrafts(prev => {
-            const focused = focusedKeyRef.current
-            if (!focused || !(focused in prev)) return {}
-            return { [focused]: prev[focused]! }
+        }
+        if (seq !== loadSeq.current) return
+        if (meta) {
+          setScopeMeta({
+            profile: meta.profile,
+            hasProjectScope: meta.hasProjectScope,
+            scopePaths: meta.scopePaths,
           })
-          return
-        } catch {
-          // Older remote SSH binaries may not implement list_config; fall back to server config API.
+          if (!meta.hasProjectScope && activeScope !== 'user') {
+            activeScope = 'user'
+          }
+          if (activeScope !== targetScope) {
+            setConfigScope(activeScope)
+          }
         }
-      }
-      const body = await ext.config(ctx)
-      if (seq !== loadSeq.current) return
-      setRows(body.rows)
-      setSourceMode('workspace')
-      if (focusedKeyRef.current !== 'language') {
-        const langRow = body.rows.find(r => r.key === 'language')
-        if (langRow && resolveLanguageControlState(formatConfigDraft(langRow.value), false).isKnownPreset) {
-          setCustomLangOpen(false)
+        let nextRows = meta?.rows
+        let nextMode: 'live' | 'workspace' = 'workspace'
+        const canUseControl = Boolean(control && (activeScope === 'user' || meta?.hasProjectScope))
+        if (canUseControl && control) {
+          try {
+            const body = await control({ subtype: 'list_config', scope: activeScope })
+            if (seq !== loadSeq.current) return
+            if (
+              Array.isArray(body.rows) &&
+              (activeScope === 'user' || body.scope === activeScope)
+            ) {
+              nextRows = body.rows as ConfigRow[]
+              nextMode = 'live'
+            }
+          } catch {
+            // Older remote SSH binaries may not implement scoped list_config; fall back to server config API.
+          }
         }
+        if (!nextRows) {
+          throw new Error('Failed to load config rows')
+        }
+        setRowsByScope(prev => ({ ...prev, [activeScope]: nextRows }))
+        setSourceMode(nextMode)
+        const langRow = nextRows.find(r => r.key === 'language')
+        const langStaged = stagedByScopeRef.current[activeScope]?.language
+        if (
+          !langStaged &&
+          langRow &&
+          resolveLanguageControlState(formatConfigDraft(langRow.value), false).isKnownPreset
+        ) {
+          setCustomLangOpen(prev => (prev[activeScope] ? { ...prev, [activeScope]: false } : prev))
+        }
+      } catch (err) {
+        if (seq !== loadSeq.current) return
+        setError(err instanceof Error ? err.message : String(err))
+      } finally {
+        if (seq === loadSeq.current) setLoading(false)
       }
-      setDrafts(prev => {
-        const focused = focusedKeyRef.current
-        if (!focused || !(focused in prev)) return {}
-        return { [focused]: prev[focused]! }
-      })
-    } catch (err) {
-      if (seq !== loadSeq.current) return
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      if (seq === loadSeq.current) setLoading(false)
-    }
-  }, [control, ctx])
+    },
+    [configScope, control, ctx, setConfigScope, setRowsByScope, setScopeMeta, setSourceMode],
+  )
 
   useEffect(() => {
-    void load()
-  }, [load, configRevision])
+    void load(configScope)
+  }, [load, configScope, configRevision, reloadTick])
 
-  const save = async (row: ConfigRow, value: ConfigRow['value']) => {
-    setBusyKey(row.key)
-    setError(undefined)
-    try {
-      const result =
-        sourceMode === 'live' && control
-          ? ((await control({ subtype: 'set_config', key: row.key, value })) as {
-              value: ConfigRow['value']
-              rows?: ConfigRow[]
-            })
-          : await ext.setConfig(row.key, value, ctx)
-      if (Array.isArray(result.rows)) setRows(result.rows)
-      else await load()
-      if (
-        row.key === 'language' &&
-        (value === '' || (typeof value === 'string' && (LANGUAGE_PRESETS as readonly string[]).includes(value)))
-      ) {
-        setCustomLangOpen(false)
-      }
-      setDrafts(prev => {
-        if (!(row.key in prev)) return prev
-        const next = { ...prev }
-        delete next[row.key]
-        return next
-      })
-      flash?.(`${row.key} = ${JSON.stringify(result.value)}`)
-      onConfigSynced?.(row.key, result.value)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusyKey(undefined)
+  const clearStage = (key: string) => {
+    setStagedByScope(prev => {
+      const scopeDrafts = prev[configScope]
+      if (!(key in scopeDrafts)) return prev
+      const nextScope = { ...scopeDrafts }
+      delete nextScope[key]
+      return { ...prev, [configScope]: nextScope }
+    })
+  }
+
+  const stageSet = (row: ConfigRow, nextVal: ConfigRow['value']) => {
+    if (JSON.stringify(nextVal) === JSON.stringify(row.value)) {
+      clearStage(row.key)
+      return
     }
+    setStagedByScope(prev => ({
+      ...prev,
+      [configScope]: {
+        ...prev[configScope],
+        [row.key]: { kind: 'set', value: nextVal },
+      },
+    }))
+  }
+
+  const stageRaw = (row: ConfigRow, raw: string) => {
+    if (raw === formatConfigDraft(row.value)) {
+      clearStage(row.key)
+      return
+    }
+    setStagedByScope(prev => ({
+      ...prev,
+      [configScope]: {
+        ...prev[configScope],
+        [row.key]: {
+          kind: 'raw',
+          raw,
+          rowKind: row.kind,
+          isArray: Array.isArray(row.value),
+        },
+      },
+    }))
+  }
+
+  const stageUnset = (key: string) => {
+    setStagedByScope(prev => ({
+      ...prev,
+      [configScope]: {
+        ...prev[configScope],
+        [key]: { kind: 'unset' },
+      },
+    }))
   }
 
   const counts = useMemo(() => {
@@ -710,28 +791,23 @@ function ConfigTab({
     ['mods', 'cfgCatMods'],
   ]
 
-  const commitInline = (row: ConfigRow) => {
-    const raw = drafts[row.key] ?? formatConfigDraft(row.value)
-    if (Array.isArray(row.value)) {
-      const parsed = parseConfigArrayDraft(raw)
-      if (!Array.isArray(parsed)) {
-        setError(`${parsed.error} for ${row.key}`)
-        return
-      }
-      void save(row, parsed)
-      return
-    }
-    if (row.kind === 'number') {
-      const parsed = Number(raw.trim())
-      if (!raw.trim() || !Number.isFinite(parsed)) {
-        setError(`Invalid number for ${row.key}`)
-        return
-      }
-      void save(row, parsed)
-      return
-    }
-    void save(row, raw.trim())
+  const scopeLabel = (scope: ConfigScope): string => {
+    if (scope === 'user') return t(isDesktopProfile ? 'cfgScopeDesktopGlobal' : 'cfgScopeWebGlobal')
+    return t(scope === 'project' ? 'cfgScopeProject' : 'cfgScopeLocal')
   }
+
+  const effectiveSourceBadge = (row: ConfigRow): { label: string; tone: 'completed' | 'idle' } | undefined => {
+    if (row.isLocked || row.effectiveSource === 'policy') return undefined
+    if (row.effectiveSource === 'local') return { label: t('cfgEffLocal'), tone: 'completed' }
+    if (row.effectiveSource === 'project') return { label: t('cfgEffProject'), tone: 'completed' }
+    if (row.effectiveSource === 'user') {
+      return { label: t(isDesktopProfile ? 'cfgEffDesktopGlobal' : 'cfgEffWebGlobal'), tone: 'idle' }
+    }
+    if (row.effectiveSource === 'default') return { label: t('cfgEffDefault'), tone: 'idle' }
+    return undefined
+  }
+
+  const activeScopePath = scopeMeta.scopePaths[configScope] ?? scopeMeta.scopePaths.user
 
   return (
     <div className="cfg-pane">
@@ -746,9 +822,35 @@ function ConfigTab({
         <span className={`badge ${sourceMode === 'live' ? 'completed' : 'idle'}`}>
           {t(sourceMode === 'live' ? 'cfgScopeLive' : 'cfgScopeWorkspace')}
         </span>
-        <button type="button" className="btn" disabled={loading} onClick={() => void load()}>
+        <button type="button" className="btn" disabled={loading || savingAll} onClick={() => void load(configScope)}>
           {t('cfgRefresh')}
         </button>
+      </div>
+      <div className="cfg-scope-bar">
+        <div className="cfg-scope-tabs" role="radiogroup" aria-label={t('configTab')}>
+          {CONFIG_SCOPES.map(scope => {
+            const count = Object.keys(stagedByScope[scope]).length
+            const disabled = scope !== 'user' && !scopeMeta.hasProjectScope
+            return (
+              <button
+                type="button"
+                role="radio"
+                key={scope}
+                data-config-scope={scope}
+                aria-checked={configScope === scope}
+                disabled={disabled || savingAll}
+                onClick={() => setConfigScope(scope)}
+              >
+                {scopeLabel(scope)}
+                {count > 0 && <span className="cfg-scope-count">{count}</span>}
+              </button>
+            )
+          })}
+        </div>
+        <div className="cfg-scope-path mono">
+          {activeScopePath}
+          {!scopeMeta.hasProjectScope && ` · ${t('cfgNoProjectScopeHint')}`}
+        </div>
       </div>
       <div className="cfg-cats" role="tablist" aria-label={t('configTab')}>
         {categories.map(([id, label]) =>
@@ -791,11 +893,27 @@ function ConfigTab({
                     : copy
                       ? t(copy[1])
                       : (row.description ?? '')
-            const disabled = busyKey === row.key || row.isLocked || !row.editable
-            const currentDraft = drafts[row.key]
+            const disabled = savingAll || row.isLocked || !row.editable
+            const staged = activeDrafts[row.key]
             const committedText = formatConfigDraft(row.value)
-            const draftValue = currentDraft ?? committedText
-            const isDirty = currentDraft !== undefined && currentDraft !== committedText
+            const displayValue =
+              staged?.kind === 'set'
+                ? staged.value
+                : staged?.kind === 'raw'
+                  ? staged.raw
+                  : row.value
+            const draftText = staged?.kind === 'raw' ? staged.raw : formatConfigDraft(displayValue)
+            const effBadge = isSensitiveMod ? undefined : effectiveSourceBadge(row)
+            const showOverridden =
+              (configScope === 'project' || configScope === 'local') &&
+              Boolean(row.hasScopeOverride) &&
+              staged?.kind !== 'unset'
+            const canResetOverride =
+              !staged &&
+              (configScope === 'project' || configScope === 'local') &&
+              Boolean(row.hasScopeOverride) &&
+              row.editable &&
+              !row.isLocked
             const readonlyText =
               row.key === 'model' && committedText === 'Default (recommended)'
                 ? t('cfgModelDefault')
@@ -805,12 +923,23 @@ function ConfigTab({
                     ? t('cfgTeammateInherit')
                     : committedText || (row.key === 'language' ? t('cfgLangDefault') : '—')
             return (
-              <div className="setrow cfg-row" key={row.key} data-config-key={row.key}>
+              <div
+                className={staged ? 'setrow cfg-row is-dirty' : 'setrow cfg-row'}
+                key={row.key}
+                data-config-key={row.key}
+              >
                 <div>
                   <div className="cfg-meta">
                     <b>{title}</b>
                     {isMod && <span className="badge idle">{row.provider.plugin}</span>}
                     {row.isLocked && <span className="badge idle">{t('cfgLocked')}</span>}
+                    {effBadge && <span className={`badge ${effBadge.tone}`}>{effBadge.label}</span>}
+                    {showOverridden && <span className="badge idle">{t('cfgOverriddenHere')}</span>}
+                    {staged && (
+                      <span className="badge cfg-badge-unsaved">
+                        {t(staged.kind === 'unset' ? 'cfgPendingUnsetBadge' : 'cfgUnsavedBadge')}
+                      </span>
+                    )}
                     {isSensitiveMod ? (
                       <span className="badge idle">{t('cfgSensitive')}</span>
                     ) : (
@@ -828,10 +957,10 @@ function ConfigTab({
                       className="switch"
                       type="button"
                       role="switch"
-                      aria-checked={Boolean(row.value)}
+                      aria-checked={Boolean(displayValue)}
                       aria-label={title}
                       disabled={disabled}
-                      onClick={() => void save(row, !row.value)}
+                      onClick={() => stageSet(row, !Boolean(displayValue))}
                     />
                   ) : Array.isArray(row.value) && row.editable && !row.isLocked ? (
                     <div className="cfg-inline-edit">
@@ -839,47 +968,25 @@ function ConfigTab({
                         type="text"
                         aria-label={title}
                         placeholder={t('cfgArrayPh')}
-                        value={draftValue}
-                        disabled={busyKey === row.key}
-                        onFocus={() => {
-                          focusedKeyRef.current = row.key
-                        }}
-                        onBlur={() => {
-                          if (focusedKeyRef.current === row.key) focusedKeyRef.current = undefined
-                        }}
-                        onChange={e => {
-                          const v = e.target.value
-                          setDrafts(prev => ({ ...prev, [row.key]: v }))
-                        }}
+                        value={draftText}
+                        disabled={savingAll}
+                        onChange={e => stageRaw(row, e.target.value)}
                         onKeyDown={e => {
                           if (e.key === 'Enter') {
                             e.preventDefault()
-                            if (isDirty) commitInline(row)
                           } else if (e.key === 'Escape') {
                             e.stopPropagation()
-                            setDrafts(prev => {
-                              const next = { ...prev }
-                              delete next[row.key]
-                              return next
-                            })
+                            clearStage(row.key)
                           }
                         }}
                       />
-                      <button
-                        type="button"
-                        className={isDirty ? 'btn dirty' : 'btn'}
-                        disabled={busyKey === row.key || !isDirty}
-                        onClick={() => commitInline(row)}
-                      >
-                        {t('save')}
-                      </button>
                     </div>
                   ) : row.kind === 'choice' && row.editable && !row.isLocked ? (
                     <select
                       aria-label={title}
-                      value={String(row.value)}
+                      value={String(displayValue)}
                       disabled={disabled}
-                      onChange={e => void save(row, e.target.value)}
+                      onChange={e => stageSet(row, e.target.value)}
                     >
                       {(row.options ?? []).map(opt => (
                         <option key={opt} value={opt}>
@@ -888,18 +995,24 @@ function ConfigTab({
                       ))}
                     </select>
                   ) : row.key === 'language' && row.editable && !row.isLocked ? (() => {
-                    const langState = resolveLanguageControlState(committedText, customLangOpen)
-                    const customValue =
-                      currentDraft !== undefined
-                        ? currentDraft
-                        : langState.isKnownPreset
-                          ? ''
+                    const effectiveLangText =
+                      staged?.kind === 'set'
+                        ? String(staged.value)
+                        : staged?.kind === 'raw'
+                          ? staged.raw
                           : committedText
-                    const trimmedCustom = customValue.trim()
-                    const showSaveCustom =
-                      langState.showCustomInput &&
-                      trimmedCustom.length > 0 &&
-                      trimmedCustom !== committedText
+                    const langState = resolveLanguageControlState(
+                      staged?.kind === 'set' ? effectiveLangText : committedText,
+                      customLangOpen[configScope] || staged?.kind === 'raw',
+                    )
+                    const customValue =
+                      staged?.kind === 'raw'
+                        ? staged.raw
+                        : staged?.kind === 'set'
+                          ? String(staged.value)
+                          : langState.isKnownPreset
+                            ? ''
+                            : committedText
                     return (
                       <div className="cfg-inline-edit">
                         <select
@@ -909,22 +1022,12 @@ function ConfigTab({
                           onChange={e => {
                             const next = e.target.value
                             if (next === CUSTOM_LANG_VALUE) {
-                              setCustomLangOpen(true)
-                              setDrafts(prev => ({
-                                ...prev,
-                                [row.key]: langState.isKnownPreset ? '' : committedText,
-                              }))
+                              setCustomLangOpen(prev => ({ ...prev, [configScope]: true }))
                               queueMicrotask(() => customLangInputRef.current?.focus())
                               return
                             }
-                            setCustomLangOpen(false)
-                            setDrafts(prev => {
-                              if (!(row.key in prev)) return prev
-                              const copyDrafts = { ...prev }
-                              delete copyDrafts[row.key]
-                              return copyDrafts
-                            })
-                            if (next !== committedText) void save(row, next)
+                            setCustomLangOpen(prev => ({ ...prev, [configScope]: false }))
+                            stageSet(row, next)
                           }}
                         >
                           <option value="">{t('cfgLangDefault')}</option>
@@ -936,59 +1039,27 @@ function ConfigTab({
                           <option value={CUSTOM_LANG_VALUE}>{t('cfgLangCustom')}</option>
                         </select>
                         {langState.showCustomInput && (
-                          <>
-                            <input
-                              ref={customLangInputRef}
-                              type="text"
-                              className="cfg-lang-custom"
-                              aria-label={`${title} (${t('cfgLangCustom')})`}
-                              placeholder={t('cfgLangPh')}
-                              value={customValue}
-                              disabled={busyKey === row.key}
-                              onFocus={() => {
-                                focusedKeyRef.current = row.key
-                              }}
-                              onBlur={() => {
-                                if (focusedKeyRef.current === row.key) focusedKeyRef.current = undefined
-                              }}
-                              onChange={e => {
-                                const v = e.target.value
-                                setDrafts(prev => ({ ...prev, [row.key]: v }))
-                              }}
-                              onKeyDown={e => {
-                                if (e.key === 'Enter') {
-                                  e.preventDefault()
-                                  if (!trimmedCustom) {
-                                    setCustomLangOpen(false)
-                                    setDrafts(prev => {
-                                      const next = { ...prev }
-                                      delete next[row.key]
-                                      return next
-                                    })
-                                    if (!langState.isKnownPreset) void save(row, '')
-                                  } else if (trimmedCustom !== committedText) {
-                                    void save(row, trimmedCustom)
-                                  }
-                                } else if (e.key === 'Escape') {
-                                  e.stopPropagation()
-                                  setDrafts(prev => {
-                                    const next = { ...prev }
-                                    delete next[row.key]
-                                    return next
-                                  })
-                                  if (langState.isKnownPreset) setCustomLangOpen(false)
+                          <input
+                            ref={customLangInputRef}
+                            type="text"
+                            className="cfg-lang-custom"
+                            aria-label={`${title} (${t('cfgLangCustom')})`}
+                            placeholder={t('cfgLangPh')}
+                            value={customValue}
+                            disabled={savingAll}
+                            onChange={e => stageRaw(row, e.target.value)}
+                            onKeyDown={e => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault()
+                              } else if (e.key === 'Escape') {
+                                e.stopPropagation()
+                                clearStage(row.key)
+                                if (resolveLanguageControlState(committedText, false).isKnownPreset) {
+                                  setCustomLangOpen(prev => ({ ...prev, [configScope]: false }))
                                 }
-                              }}
-                            />
-                            <button
-                              type="button"
-                              className={showSaveCustom ? 'btn dirty' : 'btn'}
-                              disabled={busyKey === row.key || !showSaveCustom}
-                              onClick={() => void save(row, trimmedCustom)}
-                            >
-                              {t('save')}
-                            </button>
-                          </>
+                              }
+                            }}
+                          />
                         )}
                       </div>
                     )
@@ -997,40 +1068,18 @@ function ConfigTab({
                       <input
                         type={row.kind === 'number' ? 'number' : 'text'}
                         aria-label={title}
-                        value={draftValue}
-                        disabled={busyKey === row.key}
-                        onFocus={() => {
-                          focusedKeyRef.current = row.key
-                        }}
-                        onBlur={() => {
-                          if (focusedKeyRef.current === row.key) focusedKeyRef.current = undefined
-                        }}
-                        onChange={e => {
-                          const v = e.target.value
-                          setDrafts(prev => ({ ...prev, [row.key]: v }))
-                        }}
+                        value={draftText}
+                        disabled={savingAll}
+                        onChange={e => stageRaw(row, e.target.value)}
                         onKeyDown={e => {
                           if (e.key === 'Enter') {
                             e.preventDefault()
-                            if (isDirty) commitInline(row)
                           } else if (e.key === 'Escape') {
                             e.stopPropagation()
-                            setDrafts(prev => {
-                              const next = { ...prev }
-                              delete next[row.key]
-                              return next
-                            })
+                            clearStage(row.key)
                           }
                         }}
                       />
-                      <button
-                        type="button"
-                        className={isDirty ? 'btn dirty' : 'btn'}
-                        disabled={busyKey === row.key || !isDirty}
-                        onClick={() => commitInline(row)}
-                      >
-                        {t('save')}
-                      </button>
                     </div>
                   ) : isSensitiveMod ? (
                     <span className="badge idle cfg-readonly">{t('cfgConfigureInPlugins')}</span>
@@ -1038,6 +1087,35 @@ function ConfigTab({
                     <span className="mono badge idle cfg-readonly" title={readonlyText}>
                       {readonlyText}
                     </span>
+                  )}
+                  {staged && (
+                    <button
+                      type="button"
+                      className="btn cfg-mini-btn"
+                      disabled={savingAll}
+                      onClick={() => {
+                        clearStage(row.key)
+                        if (
+                          row.key === 'language' &&
+                          resolveLanguageControlState(committedText, false).isKnownPreset
+                        ) {
+                          setCustomLangOpen(prev => ({ ...prev, [configScope]: false }))
+                        }
+                      }}
+                    >
+                      {t('cfgUndo')}
+                    </button>
+                  )}
+                  {canResetOverride && (
+                    <button
+                      type="button"
+                      className="btn cfg-mini-btn"
+                      data-reset-override={row.key}
+                      disabled={savingAll}
+                      onClick={() => stageUnset(row.key)}
+                    >
+                      {t('cfgResetOverride')}
+                    </button>
                   )}
                 </div>
               </div>
@@ -1087,7 +1165,7 @@ export function SettingsBody({
   initialTab?: SettingsTab
   workspace?: string
   settings?: WebSettings
-  onSettings: (patch: { uiName?: string; features?: Partial<Record<FeatureKey, boolean>> }) => void
+  onSettings: (patch: { uiName?: string; features?: Partial<Record<FeatureKey, boolean>> }) => void | Promise<void>
   account?: Account
   usage: UsageSource
   models: ModelOption[]
@@ -1098,25 +1176,157 @@ export function SettingsBody({
   configRevision?: number
   onConfigSynced?: (key?: string, value?: unknown) => void
 }) {
+  const desktop = isDesktop()
   const [tab, setTab] = useState<Exclude<SettingsTab, 'features'>>(() => normalizeSettingsTab(initialTab))
   useEffect(() => {
     if (initialTab) setTab(normalizeSettingsTab(initialTab))
   }, [initialTab])
+
   const [uiName, setUiName] = useState(settings?.uiName ?? '')
-  const typing = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const [uiNameEdited, setUiNameEdited] = useState(false)
   const loadedName = settings?.uiName
+  const committedUiName = (loadedName ?? '').trim()
   useEffect(() => {
-    if (loadedName !== undefined && !typing.current) setUiName(loadedName)
-  }, [loadedName])
+    if (loadedName !== undefined && !uiNameEdited) setUiName(loadedName)
+  }, [loadedName, uiNameEdited])
+  const uiNameDirty = settings !== undefined && uiNameEdited && uiName.trim() !== committedUiName
   const changeName = (value: string) => {
     setUiName(value)
-    clearTimeout(typing.current)
-    typing.current = setTimeout(() => {
-      typing.current = undefined
-      onSettings({ uiName: value.trim() })
-    }, 400)
+    setUiNameEdited(value.trim() !== committedUiName)
   }
-  const desktop = isDesktop()
+
+  const [configScope, setConfigScope] = useState<ConfigScope>('user')
+  const [scopeMeta, setScopeMeta] = useState<ScopeMeta>(() => ({
+    profile: desktop ? 'desktop' : 'web',
+    hasProjectScope: false,
+    scopePaths: {
+      user: desktop ? '~/.claude/desktop/settings.json' : '~/.claude/web/settings.json',
+      project: null,
+      local: null,
+    },
+  }))
+  const [rowsByScope, setRowsByScope] = useState<Partial<Record<ConfigScope, ConfigRow[]>>>({})
+  const [stagedByScope, setStagedByScope] = useState<Record<ConfigScope, Record<string, StagedConfigEdit>>>({
+    user: {},
+    project: {},
+    local: {},
+  })
+  const [sourceMode, setSourceMode] = useState<'live' | 'workspace'>(control ? 'live' : 'workspace')
+  const [savingAll, setSavingAll] = useState(false)
+  const [saveError, setSaveError] = useState<string>()
+  const [reloadTick, setReloadTick] = useState(0)
+
+  const ctx = useMemo(
+    () => (sessionId || projectId ? { sessionId, projectId } : undefined),
+    [sessionId, projectId],
+  )
+  const prevCtxKeyRef = useRef(`${sessionId ?? ''}:${projectId ?? ''}`)
+  useEffect(() => {
+    const nextKey = `${sessionId ?? ''}:${projectId ?? ''}`
+    if (prevCtxKeyRef.current === nextKey) return
+    prevCtxKeyRef.current = nextKey
+    setConfigScope('user')
+    setRowsByScope({})
+    setStagedByScope({ user: {}, project: {}, local: {} })
+    setSaveError(undefined)
+  }, [sessionId, projectId])
+
+  useEffect(() => {
+    if (!scopeMeta.hasProjectScope && configScope !== 'user') {
+      setConfigScope('user')
+    }
+  }, [scopeMeta.hasProjectScope, configScope])
+
+  const stagedCount =
+    Object.keys(stagedByScope.user).length +
+    Object.keys(stagedByScope.project).length +
+    Object.keys(stagedByScope.local).length
+  const pendingCount = (uiNameDirty ? 1 : 0) + stagedCount
+
+  const discardAll = () => {
+    setUiName(settings?.uiName ?? '')
+    setUiNameEdited(false)
+    setStagedByScope({ user: {}, project: {}, local: {} })
+    setSaveError(undefined)
+    setReloadTick(v => v + 1)
+  }
+
+  const saveAll = async () => {
+    if (savingAll || pendingCount === 0) return
+    const batches: { scope: ConfigScope; entries: ConfigBatchEntry[] }[] = []
+    for (const scope of CONFIG_SCOPES) {
+      const scopeDrafts = stagedByScope[scope]
+      const entries: ConfigBatchEntry[] = []
+      for (const [key, edit] of Object.entries(scopeDrafts)) {
+        if (edit.kind === 'unset') {
+          entries.push({ key, unset: true })
+        } else if (edit.kind === 'set') {
+          entries.push({ key, value: edit.value })
+        } else if (edit.isArray) {
+          const parsed = parseConfigArrayDraft(edit.raw)
+          if (!Array.isArray(parsed)) {
+            setSaveError(`${parsed.error} for ${key}`)
+            return
+          }
+          entries.push({ key, value: parsed })
+        } else if (edit.rowKind === 'number') {
+          const parsed = Number(edit.raw.trim())
+          if (!edit.raw.trim() || !Number.isFinite(parsed)) {
+            setSaveError(`Invalid number for ${key}`)
+            return
+          }
+          entries.push({ key, value: parsed })
+        } else {
+          entries.push({ key, value: edit.raw.trim() })
+        }
+      }
+      if (entries.length > 0) batches.push({ scope, entries })
+    }
+
+    setSavingAll(true)
+    setSaveError(undefined)
+    try {
+      let savedCount = 0
+      let syncedSpecific = false
+      if (uiNameDirty) {
+        await onSettings({ uiName: uiName.trim() })
+        setUiNameEdited(false)
+        savedCount += 1
+      }
+      for (const { scope, entries } of batches) {
+        const result =
+          sourceMode === 'live' && control
+            ? ((await control({ subtype: 'set_config', scope, entries })) as {
+                rows?: ConfigRow[]
+              })
+            : await ext.batchSetConfig(entries, ctx, scope)
+        if (Array.isArray(result.rows)) {
+          setRowsByScope(prev => ({ ...prev, [scope]: result.rows }))
+        }
+        setStagedByScope(prev => ({ ...prev, [scope]: {} }))
+        savedCount += entries.length
+        for (const entry of entries) {
+          if (entry.key === 'theme' || entry.key === 'prefersReducedMotion') {
+            const updatedRow = Array.isArray(result.rows)
+              ? result.rows.find(r => r.key === entry.key)
+              : undefined
+            onConfigSynced?.(entry.key, updatedRow?.effectiveValue ?? entry.value)
+            syncedSpecific = true
+          }
+        }
+      }
+      if (batches.length > 0 && !syncedSpecific) {
+        onConfigSynced?.()
+      }
+      setReloadTick(v => v + 1)
+      flash?.(t('cfgSavedBatch', { n: String(savedCount) }))
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSavingAll(false)
+    }
+  }
+
   const tabs = [
     ['general', t('general')],
     ['usage', t('usageTab')],
@@ -1140,9 +1350,16 @@ export function SettingsBody({
             </div>
             <Seg label="Language" value={lang} options={LANGS.map(l => ({ value: l.id, label: l.label }))} onChange={setLang} />
           </div>
-          <div className="setrow">
+          <div className={uiNameDirty ? 'setrow is-dirty' : 'setrow'}>
             <div>
-              <b>{t('uiName')}</b>
+              <div className="cfg-meta">
+                <b>{t('uiName')}</b>
+                {uiNameDirty && (
+                  <span className="badge cfg-badge-unsaved" style={{ marginLeft: 6 }}>
+                    {t('cfgUnsavedBadge')}
+                  </span>
+                )}
+              </div>
               <small>{t(desktop ? 'uiNameHintDesktop' : 'uiNameHint')}</small>
             </div>
             <input
@@ -1152,7 +1369,7 @@ export function SettingsBody({
               value={uiName}
               placeholder="EsonClaw"
               aria-label="uiName"
-              disabled={!settings}
+              disabled={!settings || savingAll}
               onChange={e => changeName(e.target.value)}
             />
           </div>
@@ -1253,13 +1470,63 @@ export function SettingsBody({
       {tab === 'config' && (
         <ConfigTab
           t={t}
+          desktop={desktop}
           control={control}
           sessionId={sessionId}
           projectId={projectId}
-          flash={flash}
+          configScope={configScope}
+          setConfigScope={setConfigScope}
+          scopeMeta={scopeMeta}
+          setScopeMeta={setScopeMeta}
+          rowsByScope={rowsByScope}
+          setRowsByScope={setRowsByScope}
+          stagedByScope={stagedByScope}
+          setStagedByScope={setStagedByScope}
+          sourceMode={sourceMode}
+          setSourceMode={setSourceMode}
+          reloadTick={reloadTick}
           configRevision={configRevision}
-          onConfigSynced={onConfigSynced}
+          savingAll={savingAll}
         />
+      )}
+      {(pendingCount > 0 || saveError) && (
+        <div
+          className="settings-savebar"
+          role="region"
+          aria-label={t('cfgSaveChanges', { n: String(pendingCount) })}
+        >
+          <div className="settings-savebar-info">
+            {saveError ? (
+              <span style={{ color: 'var(--bad)' }} role="alert">
+                {saveError}
+              </span>
+            ) : (
+              t('cfgPendingChanges', { n: String(pendingCount) })
+            )}
+          </div>
+          {pendingCount > 0 && (
+            <div className="settings-savebar-actions">
+              <button
+                type="button"
+                className="btn"
+                data-settings-discard
+                disabled={savingAll}
+                onClick={discardAll}
+              >
+                {t('cfgDiscardChanges')}
+              </button>
+              <button
+                type="button"
+                className="btn primary"
+                data-settings-save
+                disabled={savingAll}
+                onClick={() => void saveAll()}
+              >
+                {savingAll ? t('cfgSaving') : t('cfgSaveChanges', { n: String(pendingCount) })}
+              </button>
+            </div>
+          )}
+        </div>
       )}
     </>
   )

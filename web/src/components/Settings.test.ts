@@ -277,4 +277,51 @@ describe('SettingsBody desktop mode', () => {
     expect(src).not.toContain('<datalist')
     expect(src).not.toContain('cfg-lang-presets')
   })
+
+  it('renders 3-scope switcher with Web/Desktop labels and disables project/local without project scope', async () => {
+    const { SettingsBody } = await import('./Settings')
+    const renderConfig = (desktop: boolean, lang: Lang) => {
+      const original = Object.getOwnPropertyDescriptor(globalThis, 'window')
+      try {
+        Object.defineProperty(globalThis, 'window', {
+          configurable: true,
+          value: desktop ? { claudeDesktop: {} } : {},
+        })
+        return renderToStaticMarkup(
+          React.createElement(SettingsBody, {
+            t: (key, vars) => translate(lang, key, vars),
+            lang,
+            setLang: () => {},
+            theme: 'dark',
+            setTheme: () => {},
+            palette: 'clay',
+            setPalette: () => {},
+            motion: 'system',
+            setMotion: () => {},
+            initialTab: 'config',
+            onSettings: () => {},
+            usage: { usage: async () => ({}), tools: {}, subagents: { total: 0, running: 0 }, live: false },
+            models: [],
+          }),
+        )
+      } finally {
+        if (original) Object.defineProperty(globalThis, 'window', original)
+        else Reflect.deleteProperty(globalThis, 'window')
+      }
+    }
+
+    const webZh = renderConfig(false, 'zh-Hans')
+    expect(webZh).toContain('data-config-scope="user"')
+    expect(webZh).toContain('Web 全局')
+    expect(webZh).toContain('项目共享')
+    expect(webZh).toContain('项目本地')
+    expect(webZh).toContain('~/.claude/web/settings.json')
+    expect(webZh).toMatch(/data-config-scope="project"[^>]*disabled/)
+    expect(webZh).toMatch(/data-config-scope="local"[^>]*disabled/)
+    expect(webZh).not.toContain('settings-savebar')
+
+    const desktopEn = renderConfig(true, 'en')
+    expect(desktopEn).toContain('Desktop global')
+    expect(desktopEn).toContain('~/.claude/desktop/settings.json')
+  })
 })
