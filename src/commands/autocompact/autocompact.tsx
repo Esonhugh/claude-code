@@ -95,7 +95,7 @@ function AutoCompactDialog({
   const labels = choices.map(choice =>
     choice === AUTO ? 'auto' : formatTokens(choice),
   )
-  const gap = 4
+  const gap = choices.length > 7 ? 2 : 4
   const starts = labels.map((_, i) =>
     labels.slice(0, i).reduce((sum, label) => sum + label.length + gap, 0),
   )

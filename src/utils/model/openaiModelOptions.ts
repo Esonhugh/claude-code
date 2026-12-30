@@ -66,6 +66,7 @@ type OpenAIModel = {
   max_input_tokens?: unknown
   context_window?: unknown
   context_length?: unknown
+  max_context_window?: unknown
 }
 
 type CodexModel = {
@@ -199,14 +200,15 @@ export function getOpenAICatalogEffort(model: string): Pick<ModelOption, 'effort
 }
 
 /**
- * The cached ChatGPT /codex/models input window for `model`, like Codex:
+ * The cached OpenAI (/codex/models or /v1/models) input window for `model`:
  * context_window by default, max_context_window for a [1m] opt-in, never above
  * max_context_window.
  */
 export function getOpenAICatalogContextWindow(model: string): number | undefined {
-  if (!getOpenAIAuthInfo()?.isChatGPT) return undefined
+  const cacheKey = getModelDiscoveryCacheKey()
+  if (!cacheKey) return undefined
   const config = getGlobalConfig()
-  if (config.additionalModelOptionsCacheKey !== getModelDiscoveryCacheKey()) return undefined
+  if (config.additionalModelOptionsCacheKey !== cacheKey) return undefined
   const optIn = /\[1m\]$/i.test(model)
   const slug = model.replace(/\[1m\]$/i, '')
   const option = config.additionalModelOptionsCache?.find(o => o.value === slug)
@@ -708,12 +710,18 @@ export function parseOpenAIModelOptions(
         ? (model.description as string)
         : 'OpenAI model'
       const isHidden = model.visibility === 'hide'
+      const window =
+        model.max_input_tokens ?? model.context_window ?? model.context_length
       return {
         value: model.id as string,
         label: isHidden ? `${label} (Hidden)` : label,
         description: isHidden
           ? `Hidden by OpenAI; API support is enabled.${hasDescription ? ` ${description}` : ''}`
           : description,
+        ...(isTokenCount(window) ? { contextWindow: window } : {}),
+        ...(isTokenCount(model.max_context_window)
+          ? { maxContextWindow: model.max_context_window }
+          : {}),
       }
     })
 }

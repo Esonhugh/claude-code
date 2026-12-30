@@ -30,10 +30,13 @@ const interactive = spyOn(bootstrap, 'getIsInteractive').mockReturnValue(true)
 const originalEntrypoint = process.env.CLAUDE_CODE_ENTRYPOINT
 const originalAnthropicBaseURL = process.env.ANTHROPIC_BASE_URL
 const {
+  CONTEXT_WINDOW_TIERS,
   getContextWindowForModel,
+  getContextWindowTiers,
   getModelMaxOutputTokens,
   getSonnet1mExpTreatmentEnabled,
   modelSupports1M,
+  pickSweetSpotCompactionWindow,
   resolveContextWindow,
 } = await import('./context.js')
 
@@ -162,7 +165,7 @@ test('non-ant users take models.list limits only for models the client does not 
   capability.mockReturnValue({ id: 'claude-new-model', max_input_tokens: 500_000, max_tokens: 16_000 })
   expect(getContextWindowForModel('claude-new-model')).toBe(500_000)
   expect(getModelMaxOutputTokens('claude-new-model').upperLimit).toBe(16_000)
-  expect(resolveContextWindow('claude-new-model')).toEqual({ window: 500_000, source: 'auto' })
+  expect(resolveContextWindow('claude-new-model')).toEqual({ window: 400_000, source: 'model-default' })
 })
 
 test('claude-haiku-5-5 has a native 1M window like official', () => {
@@ -236,7 +239,7 @@ test('context window resolver reports real compaction sources', () => {
     source: 'model-default',
   })
   expect(resolveContextWindow('claude-sonnet-5')).toEqual({
-    window: 967_000,
+    window: 400_000,
     source: 'model-default',
   })
 })
@@ -297,14 +300,14 @@ test('bootstrap client data is ignored when its identity is not current', () => 
     bootstrapCacheKey: 'anthropic:account-a',
     additionalModelOptionsCacheKey: 'openai:account-b',
     clientDataCache: {
-      rowan_thicket: { 'claude-sonnet-5': 400_000 },
+      rowan_thicket: { 'claude-sonnet-5': 500_000 },
       coral_reef_sonnet: 'true',
     },
     autoCompactWindowsCache: { 'claude-sonnet-5': 300_000 },
   } as unknown as ReturnType<typeof config.getGlobalConfig>)
 
   expect(resolveContextWindow('claude-sonnet-5')).toEqual({
-    window: 967_000,
+    window: 400_000,
     source: 'model-default',
   })
   expect(getSonnet1mExpTreatmentEnabled('claude-sonnet-4-6')).toBe(false)
@@ -317,14 +320,14 @@ test('bootstrap client data is ignored when the current account changes', () => 
     bootstrapCacheKey: 'anthropic:account-a',
     additionalModelOptionsCacheKey: 'anthropic:account-a',
     clientDataCache: {
-      rowan_thicket: { 'claude-sonnet-5': 400_000 },
+      rowan_thicket: { 'claude-sonnet-5': 500_000 },
       coral_reef_sonnet: 'true',
     },
     autoCompactWindowsCache: { 'claude-sonnet-5': 300_000 },
   } as unknown as ReturnType<typeof config.getGlobalConfig>)
 
   expect(resolveContextWindow('claude-sonnet-5')).toEqual({
-    window: 967_000,
+    window: 400_000,
     source: 'model-default',
   })
   expect(getSonnet1mExpTreatmentEnabled('claude-sonnet-4-6')).toBe(false)
@@ -339,14 +342,14 @@ test('bootstrap client data is ignored after switching to a gateway', () => {
     additionalModelOptionsCacheKey:
       'anthropic:https://api.anthropic.com/v1:oauth:account-a',
     clientDataCache: {
-      rowan_thicket: { 'claude-sonnet-5': 400_000 },
+      rowan_thicket: { 'claude-sonnet-5': 500_000 },
       coral_reef_sonnet: 'true',
     },
     autoCompactWindowsCache: { 'claude-sonnet-5': 300_000 },
   } as unknown as ReturnType<typeof config.getGlobalConfig>)
 
   expect(resolveContextWindow('claude-sonnet-5')).toEqual({
-    window: 967_000,
+    window: 400_000,
     source: 'model-default',
   })
   expect(getSonnet1mExpTreatmentEnabled('claude-sonnet-4-6')).toBe(false)
@@ -368,7 +371,7 @@ test('experiment compaction window applies only to interactive Opus 4.8', () => 
 
   interactive.mockReturnValue(false)
   expect(resolveContextWindow('claude-opus-4-8')).toEqual({
-    window: 1_000_000,
+    window: 400_000,
     source: 'model-default',
   })
 })
@@ -412,17 +415,36 @@ test('bootstrap model defaults retain official surface-aware fallback values', (
   })
 })
 
-// Official 2.1.292 real remote CLI, isolated API-key config and no API traffic.
 test.each([
-  ['claude-sonnet-5-5', 1_000_000, 'model-default'],
-  ['claude-opus-5-5', 1_000_000, 'model-default'],
-  ['claude-opus-4-8', 1_000_000, 'model-default'],
+  ['claude-sonnet-5-5', 400_000, 'model-default'],
+  ['claude-opus-5-5', 400_000, 'model-default'],
+  ['claude-opus-4-8', 400_000, 'model-default'],
+  ['claude-haiku-5-5', 128_000, 'model-default'],
   ['claude-haiku-4-5', 200_000, 'auto'],
   ['claude-sonnet-4-6[1m]', 1_000_000, 'auto'],
   ['custom-model[1m]', 1_000_000, 'auto'],
+  ['gpt-5.6-sol', 272_000, 'model-default'],
+  ['gpt-5.6-sol[1m]', 922_000, 'auto'],
+  ['gemini-4-carbon', 400_000, 'model-default'],
+  ['gemini-3.8-flash', 272_000, 'model-default'],
+  ['gemini-3.1-pro', 200_000, 'model-default'],
+  ['gemini-2.5-pro', 200_000, 'model-default'],
+  ['gemini-3.1-pro[1m]', 1_000_000, 'auto'],
   ['custom-model', 200_000, 'unknown-model'],
 ] as const)('default window provenance for %s', (model, window, source) => {
   expect(resolveContextWindow(model)).toEqual({ window, source })
+})
+
+test('pickSweetSpotCompactionWindow selects the largest fitting stop from [200k, 272k, 320k, 400k]', () => {
+  expect(pickSweetSpotCompactionWindow(1_000_000)).toBe(400_000)
+  expect(pickSweetSpotCompactionWindow(400_000)).toBe(400_000)
+  expect(pickSweetSpotCompactionWindow(380_000)).toBe(320_000)
+  expect(pickSweetSpotCompactionWindow(320_000)).toBe(320_000)
+  expect(pickSweetSpotCompactionWindow(300_000)).toBe(272_000)
+  expect(pickSweetSpotCompactionWindow(272_000)).toBe(272_000)
+  expect(pickSweetSpotCompactionWindow(262_144)).toBe(200_000)
+  expect(pickSweetSpotCompactionWindow(200_000)).toBe(200_000)
+  expect(pickSweetSpotCompactionWindow(128_000)).toBe(128_000)
 })
 
 test('unknown-model protection can be disabled without changing the window', () => {
@@ -445,11 +467,29 @@ test.each(['DISABLE_AUTO_COMPACT', 'DISABLE_COMPACT', 'global'])(
 test('disabling native 1M context still reports the enforced model default', () => {
   process.env.CLAUDE_CODE_DISABLE_1M_CONTEXT = '1'
   expect(resolveContextWindow('claude-opus-5-5')).toEqual({ window: 200_000, source: 'model-default' })
+  expect(resolveContextWindow('claude-haiku-5-5')).toEqual({ window: 128_000, source: 'model-default' })
 })
 
-test('declared capabilities and unresolved inference profiles do not count as unknown models', () => {
+test('declared capabilities pick the largest fitting sweet-spot stop and unresolved inference profiles do not count as unknown models', () => {
+  capability.mockReturnValue({ id: 'custom-model', max_input_tokens: 350_000 })
+  expect(resolveContextWindow('custom-model')).toEqual({ window: 320_000, source: 'model-default' })
   capability.mockReturnValue({ id: 'custom-model', max_input_tokens: 300_000 })
-  expect(resolveContextWindow('custom-model')).toEqual({ window: 300_000, source: 'auto' })
+  expect(resolveContextWindow('custom-model')).toEqual({ window: 272_000, source: 'model-default' })
+  capability.mockReturnValue({ id: 'custom-model', max_input_tokens: 200_000 })
+  expect(resolveContextWindow('custom-model')).toEqual({ window: 200_000, source: 'auto' })
   capability.mockReturnValue(undefined)
   expect(resolveContextWindow('arn:aws:bedrock:us-east-1:123:application-inference-profile/owned')).toEqual({ window: 200_000, source: 'auto' })
+})
+
+test('models without a reported context window offer all tiers and honor explicit window overrides up to 1M', () => {
+  expect(getContextWindowTiers('custom-model')).toEqual(CONTEXT_WINDOW_TIERS)
+  expect(resolveContextWindow('custom-model', 400_000)).toEqual({
+    window: 400_000,
+    source: 'settings',
+  })
+  process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = '500k'
+  expect(resolveContextWindow('custom-model')).toEqual({
+    window: 500_000,
+    source: 'env',
+  })
 })

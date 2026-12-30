@@ -145,6 +145,41 @@ export const POST_COMPACT_SKILLS_TOKEN_BUDGET = 25_000
 const MAX_COMPACT_STREAMING_RETRIES = 2
 
 /**
+ * Scales post-compact file and skill restoration budgets down on compact
+ * windows like 100k (67k trigger) or 128k (95k trigger) so restored
+ * attachments leave >=50% conversation headroom instead of retriggering.
+ */
+export function resolvePostCompactAttachmentBudgets(
+  autoCompactThreshold?: number,
+): {
+  fileTokenBudget: number
+  skillTokenBudget: number
+} {
+  if (autoCompactThreshold === undefined || autoCompactThreshold <= 0) {
+    return {
+      fileTokenBudget: POST_COMPACT_TOKEN_BUDGET,
+      skillTokenBudget: POST_COMPACT_SKILLS_TOKEN_BUDGET,
+    }
+  }
+  return {
+    fileTokenBudget: Math.min(
+      POST_COMPACT_TOKEN_BUDGET,
+      Math.max(
+        POST_COMPACT_MAX_TOKENS_PER_FILE,
+        Math.floor(autoCompactThreshold * 0.22),
+      ),
+    ),
+    skillTokenBudget: Math.min(
+      POST_COMPACT_SKILLS_TOKEN_BUDGET,
+      Math.max(
+        POST_COMPACT_MAX_TOKENS_PER_SKILL,
+        Math.floor(autoCompactThreshold * 0.12),
+      ),
+    ),
+  }
+}
+
+/**
  * Strip image blocks from user messages before sending for compaction.
  * Images are not needed for generating a conversation summary and can
  * cause the compaction API call itself to hit the prompt-too-long limit,
@@ -769,6 +804,7 @@ export async function compactConversation(
         messagesToKeep,
         'compact_full',
         true,
+        recompactionInfo?.autoCompactThreshold,
       )
 
     // Create the compact boundary marker and summary messages before the
@@ -944,6 +980,7 @@ async function collectPostCompactAttachments(
   messagesToKeep: Message[],
   callSite: 'compact_full' | 'compact_partial',
   clearGitStatusCache: boolean,
+  autoCompactThreshold?: number,
 ): Promise<{
   postCompactFileAttachments: AttachmentMessage[]
   hookMessages: Awaited<ReturnType<typeof processSessionStartHooks>>
@@ -952,6 +989,8 @@ async function collectPostCompactAttachments(
   const preCompactReadFileState = cacheToObject(context.readFileState)
   context.readFileState.clear()
   context.loadedNestedMemoryPaths?.clear()
+  const { fileTokenBudget, skillTokenBudget } =
+    resolvePostCompactAttachmentBudgets(autoCompactThreshold)
 
   const [fileAttachments, asyncAgentAttachments] = await Promise.all([
     createPostCompactFileAttachments(
@@ -959,6 +998,7 @@ async function collectPostCompactAttachments(
       context,
       POST_COMPACT_MAX_FILES_TO_RESTORE,
       messagesToKeep,
+      fileTokenBudget,
     ),
     createAsyncAgentAttachmentsIfNeeded(context),
   ])
@@ -971,7 +1011,7 @@ async function collectPostCompactAttachments(
   const optionalAttachments = [
     createPlanAttachmentIfNeeded(context.agentId),
     await createPlanModeAttachmentIfNeeded(context),
-    createSkillAttachmentIfNeeded(context.agentId),
+    createSkillAttachmentIfNeeded(context.agentId, skillTokenBudget),
     createGoalAttachmentIfNeeded(goalStatus),
     createGoalRestoredMarkerIfNeeded(goalStatus),
     createTerminalPaneAttachmentIfNeeded(context),
@@ -1680,6 +1720,7 @@ export async function createPostCompactFileAttachments(
   toolUseContext: ToolUseContext,
   maxFiles: number,
   preservedMessages: Message[] = [],
+  tokenBudget: number = POST_COMPACT_TOKEN_BUDGET,
 ): Promise<AttachmentMessage[]> {
   const preservedReadPaths = collectReadToolFilePaths(preservedMessages)
   const recentFiles = Object.entries(readFileState)
@@ -1718,7 +1759,7 @@ export async function createPostCompactFileAttachments(
       return false
     }
     const attachmentTokens = roughTokenCountEstimation(jsonStringify(result))
-    if (usedTokens + attachmentTokens <= POST_COMPACT_TOKEN_BUDGET) {
+    if (usedTokens + attachmentTokens <= tokenBudget) {
       usedTokens += attachmentTokens
       return true
     }
@@ -1812,6 +1853,7 @@ export function createGoalRestoredMarkerIfNeeded(
  */
 export function createSkillAttachmentIfNeeded(
   agentId?: string,
+  tokenBudget: number = POST_COMPACT_SKILLS_TOKEN_BUDGET,
 ): AttachmentMessage | null {
   const invokedSkills = getInvokedSkillsForAgent(agentId)
 
@@ -1835,7 +1877,7 @@ export function createSkillAttachmentIfNeeded(
     }))
     .filter(skill => {
       const tokens = roughTokenCountEstimation(skill.content)
-      if (usedTokens + tokens > POST_COMPACT_SKILLS_TOKEN_BUDGET) {
+      if (usedTokens + tokens > tokenBudget) {
         return false
       }
       usedTokens += tokens

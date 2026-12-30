@@ -259,15 +259,26 @@ try {
     accessToken: 'cached-api-token',
     isChatGPT: false,
   })
+  const apiDataModels = openAIModelOptions.parseOpenAIModelOptions(
+    {
+      data: [
+        { id: 'gpt-online', display_name: 'GPT Online', description: 'From API' },
+        { id: 'deepseek-r2', context_length: 262_144 },
+        { id: 'gpt-gateway', context_window: 320_000, max_context_window: 922_000 },
+      ],
+    },
+    { includeUnknownModels: true },
+  )
   saveGlobalConfig(current => ({
     ...current,
-    additionalModelOptionsCache: [
-      { value: 'gpt-online', label: 'GPT Online', description: 'From API' },
-    ],
+    additionalModelOptionsCache: apiDataModels,
     additionalModelOptionsCacheKey: cachedDiscoveryKey,
   }))
   // API-key and gateway lists carry no priority, so the static default stays.
   assert.equal(getDefaultMainLoopModelSetting(), 'gpt-5.6-sol')
+  assert.equal(getContextWindowForModel('deepseek-r2'), 262_144)
+  assert.equal(getContextWindowForModel('gpt-gateway'), 320_000)
+  assert.equal(getContextWindowForModel('gpt-gateway[1m]'), 922_000)
 
   const requests: Array<{
     url: string

@@ -82,16 +82,34 @@ export function effortChoices(model: string | undefined, models: ModelOption[], 
   return effort && !levels.includes(effort) ? [...levels, effort] : levels
 }
 
+export const DEFAULT_CONTEXT_WINDOW_TIERS = [
+  100_000,
+  128_000,
+  200_000,
+  272_000,
+  320_000,
+  400_000,
+  500_000,
+  1_000_000,
+]
+
 /**
  * The context-window stops for `model`: auto (null), then its tiers, plus a configured window that is
  * not a tier; a window above the model maximum shows as the maximum, which is what it resolves to.
+ * An unlisted custom model without reported window bounds offers all tiers, matching the CLI.
  */
 export function contextWindowChoices(
   model: string | undefined,
   models: ModelOption[],
   value: number | null | undefined,
 ): (number | null)[] {
-  const tiers = (modelOption(model, models) ?? models.find(m => m.value === 'default'))?.contextWindowTiers ?? []
+  const matched = modelOption(model, models)
+  const tiers = matched
+    ? (matched.contextWindowTiers ?? [])
+    : model && model !== 'default'
+      ? DEFAULT_CONTEXT_WINDOW_TIERS
+      : (models.find(m => m.value === 'default')?.contextWindowTiers ??
+          (models.length === 0 ? DEFAULT_CONTEXT_WINDOW_TIERS : []))
   if (tiers.length === 0) return []
   if (typeof value === 'number' && value < tiers.at(-1)! && !tiers.includes(value)) {
     return [null, ...[...tiers, value].sort((a, b) => a - b)]
