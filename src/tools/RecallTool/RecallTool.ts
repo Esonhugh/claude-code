@@ -14,21 +14,46 @@ import { lazySchema } from '../../utils/lazySchema.js'
 import { REMEMBER_TOOL_NAME } from '../RememberTool/constants.js'
 import { RECALL_TOOL_NAME } from './constants.js'
 
+const scopeEnum = z.enum(['user', 'project', 'session'])
+
 const inputSchema = lazySchema(() =>
-  z.strictObject({
-    query: z
-      .string()
-      .min(1)
-      .describe('Words to find. Results match any word, best matches first.'),
-    scopes: z
-      .array(z.enum(['user', 'project', 'session']))
-      .optional()
-      .describe(
-        'Where to search (default: every enabled scope). user: memories from other projects. project: this project\'s memory files. session: this project\'s past session messages.',
-      ),
-    // 25 results stay under maxResultSizeChars; more were saved to a file the model then had to read.
-    limit: z.number().int().min(1).max(25).optional().describe('Maximum results (default 10, at most 25)'),
-  }),
+  z.preprocess(
+    (val: unknown) => {
+      if (val && typeof val === 'object' && !Array.isArray(val)) {
+        const rec = val as Record<string, unknown>
+        let next: Record<string, unknown> | undefined
+        if ('scope' in rec && rec.scopes === undefined) {
+          const { scope, ...rest } = rec
+          next = {
+            ...rest,
+            ...(scope !== undefined
+              ? { scopes: Array.isArray(scope) ? scope : [scope] }
+              : {}),
+          }
+        }
+        const target = next ?? rec
+        if (typeof target.scopes === 'string') {
+          next = { ...target, scopes: [target.scopes] }
+        }
+        if (next) return next
+      }
+      return val
+    },
+    z.strictObject({
+      query: z
+        .string()
+        .min(1)
+        .describe('Words to find. Results match any word, best matches first.'),
+      scopes: z
+        .array(scopeEnum)
+        .optional()
+        .describe(
+          'List of scopes to search (array of "user" | "project" | "session"; default: all enabled scopes). user: memories from other projects. project: this project\'s memory files. session: this project\'s past session messages.',
+        ),
+      // 25 results stay under maxResultSizeChars; more were saved to a file the model then had to read.
+      limit: z.number().int().min(1).max(25).optional().describe('Maximum results (default 10, at most 25)'),
+    }),
+  ),
 )
 type InputSchema = ReturnType<typeof inputSchema>
 

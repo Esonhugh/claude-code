@@ -2745,8 +2745,32 @@ export function startRelevantMemoryPrefetch(
     return undefined
   }
 
+  const preservedUuids = new Set<string>()
+  for (const m of messages) {
+    if (m.type !== 'system' || m.subtype !== 'compact_boundary') continue
+    // @ts-ignore - recovered compactMetadata preserved fields
+    const meta = m.compactMetadata as {
+      preservedMessages?: { uuids?: string[] }
+      preservedSegment?: { headUuid?: string; tailUuid?: string }
+    } | undefined
+    for (const u of meta?.preservedMessages?.uuids ?? []) {
+      preservedUuids.add(u)
+    }
+    const headUuid = meta?.preservedSegment?.headUuid
+    const tailUuid = meta?.preservedSegment?.tailUuid
+    if (headUuid && tailUuid) {
+      const headIdx = messages.findIndex(x => x.uuid === headUuid)
+      const tailIdx = messages.findIndex(x => x.uuid === tailUuid)
+      if (headIdx !== -1 && tailIdx !== -1 && headIdx <= tailIdx) {
+        for (let i = headIdx; i <= tailIdx; i++) {
+          preservedUuids.add(messages[i]!.uuid)
+        }
+      }
+    }
+  }
+
   const lastUserMessage = messages.findLast(m => m.type === 'user' && !m.isMeta)
-  if (!lastUserMessage) {
+  if (!lastUserMessage || preservedUuids.has(lastUserMessage.uuid)) {
     return undefined
   }
 
@@ -2760,6 +2784,7 @@ export function startRelevantMemoryPrefetch(
     messages.some(
       (m, i) =>
         m !== lastUserMessage &&
+        !preservedUuids.has(m.uuid) &&
         m.type === 'user' &&
         !m.isCompactSummary &&
         !isLocalCommandEcho(m) &&

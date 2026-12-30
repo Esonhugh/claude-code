@@ -598,10 +598,12 @@ export async function gracefulShutdown(
   printResumeHint()
 
   if (extractionBudgetMs > 0) {
-    try {
-      writeSync(1, 'Saving memories…\n')
-    } catch {
-      // Terminal may be gone (SIGHUP). Still flush, then run cleanup.
+    if (process.stdout.isTTY && getIsInteractive()) {
+      try {
+        writeSync(1, 'Saving memories…\n')
+      } catch {
+        // Terminal may be gone (SIGHUP). Still flush, then run cleanup.
+      }
     }
     await extractMemories!.flushDeferredExtraction()
   }

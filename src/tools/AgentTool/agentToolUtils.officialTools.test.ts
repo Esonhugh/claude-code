@@ -35,4 +35,29 @@ assert.equal(ALL_AGENT_DISALLOWED_TOOLS.has(SCHEDULE_WAKEUP_TOOL_NAME), true)
 // drive a terminal does not fall back to a skill after ToolSearch finds nothing.
 assert.equal(ASYNC_AGENT_ALLOWED_TOOLS.has(TERMINAL_TOOL_NAME), true)
 
+// SQLite memory tools: async/background workers keep Recall only (Remember holds
+// both remember and forget and does unlocked MEMORY.md index writes). Foreground
+// agents keep both unless blocked by their own disallowedTools.
+import { RECALL_TOOL_NAME } from '../RecallTool/constants.js'
+import { REMEMBER_TOOL_NAME } from '../RememberTool/constants.js'
+import { EXPLORE_AGENT } from './built-in/exploreAgent.js'
+import { PLAN_AGENT } from './built-in/planAgent.js'
+import { VERIFICATION_AGENT } from './built-in/verificationAgent.js'
+
+assert.equal(ASYNC_AGENT_ALLOWED_TOOLS.has(RECALL_TOOL_NAME), true, 'Recall in ASYNC_AGENT_ALLOWED_TOOLS')
+assert.equal(ASYNC_AGENT_ALLOWED_TOOLS.has(REMEMBER_TOOL_NAME), false, 'Remember excluded from ASYNC_AGENT_ALLOWED_TOOLS')
+const memTools = [{ name: RECALL_TOOL_NAME }, { name: REMEMBER_TOOL_NAME }] as unknown as Tools
+assert.deepEqual(
+  filterToolsForAgent({ tools: memTools, isBuiltIn: false, isAsync: true }).map(t => t.name),
+  [RECALL_TOOL_NAME],
+)
+assert.deepEqual(
+  filterToolsForAgent({ tools: memTools, isBuiltIn: false, isAsync: false }).map(t => t.name),
+  [RECALL_TOOL_NAME, REMEMBER_TOOL_NAME],
+)
+for (const agent of [EXPLORE_AGENT, PLAN_AGENT, VERIFICATION_AGENT]) {
+  assert.equal(agent.disallowedTools?.includes(REMEMBER_TOOL_NAME), true, `${agent.agentType} blocks Remember`)
+  assert.equal(agent.disallowedTools?.includes(RECALL_TOOL_NAME), false, `${agent.agentType} allows Recall`)
+}
+
 console.log('agentToolUtils.officialTools.test.ts passed')
