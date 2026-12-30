@@ -1372,7 +1372,7 @@ body.proj.art .artview { position: fixed; z-index: 24; inset: 0 0 0 var(--left-w
 .pj-path-row { display: flex; gap: 6px; align-items: center }
 .pj-path-row .btn { flex: none; padding: 6px 10px; border-radius: 8px; white-space: nowrap }
 .dialog > div:has(#session-config),
-.dialog > div:has(.cfg-editor) { width: min(680px, 100%) }
+.dialog > div:has(.cfg-editor) { width: min(680px, 100%); max-height: min(760px, 100%) }
 #session-config { gap: 12px }
 .cfg-top-hint { margin: 0; line-height: 1.45 }
 .cfg-profile-bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--sunken) }
