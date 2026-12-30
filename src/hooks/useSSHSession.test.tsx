@@ -92,6 +92,9 @@ const manager = {
     if (request.subtype === 'rewind_conversation') {
       return { rewound: true, prefillText: 'prev', precedingAssistantUuid: null }
     }
+    if (request.subtype === 'get_settings') {
+      return { applied: { model: 'claude-opus-5-5', effort: 'high', autoCompactWindow: 150_000 } }
+    }
     return {}
   },
   setPermissionMode: async () => ({ success: true as const }),
@@ -676,6 +679,34 @@ try {
   )
   assert.equal(snapshot.remoteSessionId, resetSessionId)
 
+  // Real top-level conversation_reset clears cwd/goal and picks up the new session_id from the next message
+  const topResetSessionId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+  await act(() =>
+    onMessage({
+      type: 'conversation_reset',
+      new_conversation_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      uuid: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      trigger: 'clear',
+      timestamp: new Date().toISOString(),
+      session_id: resetSessionId,
+    } as unknown as SDKMessage),
+  )
+  assert.equal(snapshot.messages.length, 0)
+  await act(() =>
+    onMessage({
+      type: 'system',
+      subtype: 'init',
+      uuid: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      session_id: topResetSessionId,
+      cwd: '/srv/project',
+      tools: [],
+      mcp_servers: [],
+      model: 'claude-sonnet-4-6',
+      permissionMode: 'default',
+    } as unknown as SDKMessage),
+  )
+  assert.equal(snapshot.remoteSessionId, topResetSessionId)
+
   // P2 (#1805): remoteSessionControl RPC forwarding
   const cwdRes = await snapshot.remoteSessionControl.setCwd('sub')
   assert.deepEqual(cwdRes, { status: 'ok', cwd: '/srv/project/sub', changed: true, transcript_relocated: false })
@@ -716,10 +747,39 @@ try {
   assert.deepEqual(snapshot.remoteTaskIds, [])
   assert.equal(snapshot.inProgressToolUseIDs.size, 0)
 
-  // P2 (#1805): manual reconnect() wires new session with cwd hint
+  // P2 (#1805): remoteSessionControl RPC forwarding & [Fix-8c/8d] state sync
+  const { getFlagSettingsInline } = await import('../bootstrap/state.js')
+  assert.equal(getFlagSettingsInline()?.autoCompactWindow, 150_000)
+  await act(async () => {
+    await snapshot!.remoteSessionControl!.setModel('claude-sonnet-4-6')
+    await snapshot!.remoteSessionControl!.setEffort!('low')
+    await snapshot!.remoteSessionControl!.setAutoCompactWindow!(128_000)
+  })
+  assert.equal(getFlagSettingsInline()?.autoCompactWindow, 128_000)
+  assert.equal(snapshot.appState.effortValue, 'low')
+  assert.equal(
+    controlRequests.some(
+      r =>
+        r.subtype === 'apply_flag_settings' &&
+        (r.settings as Record<string, unknown> | undefined)?.autoCompactWindow === 128_000,
+    ),
+    true,
+  )
+  assert.equal(
+    controlRequests.some(
+      r =>
+        r.subtype === 'apply_flag_settings' &&
+        (r.settings as Record<string, unknown> | undefined)?.effortLevel === 'low',
+    ),
+    true,
+  )
+
+  // P2 (#1805): manual reconnect() wires new session with cwd, model, and permissionMode hints
   ;(session as { reconnect?: unknown }).reconnect = async (opts: {
     resumeSessionId?: string
     cwd?: string
+    model?: string
+    permissionMode?: string
   }) => {
     reconnectCalls.push(opts)
     return session
@@ -728,11 +788,32 @@ try {
   assert.equal(reconnectOutcome.ok, true)
   assert.equal(reconnectCalls.length, 1)
   assert.equal(reconnectCalls[0]?.cwd, '/srv/project/sub')
+  assert.equal((reconnectCalls[0] as { model?: string })?.model, 'claude-sonnet-4-6')
+
+  // Bootstrap after reconnect re-applies mid-session effort & autoCompactWindow overrides
+  const reqCountBeforeRebootstrap = controlRequests.length
+  await act(() =>
+    onBootstrap({
+      sessionId: resetSessionId,
+      history: [],
+    }),
+  )
+  const rebootstrapReqs = controlRequests.slice(reqCountBeforeRebootstrap)
+  assert.equal(
+    rebootstrapReqs.some(
+      r =>
+        r.subtype === 'apply_flag_settings' &&
+        (r.settings as Record<string, unknown> | undefined)?.effortLevel === 'low' &&
+        (r.settings as Record<string, unknown> | undefined)?.autoCompactWindow === 128_000,
+    ),
+    true,
+  )
 
   const disconnectsBeforeManual = disconnectCount
   const stopsBeforeManual = proxyStopCount
   const { disconnect } = snapshot
   await act(() => disconnect())
+  assert.equal(getFlagSettingsInline()?.autoCompactWindow, undefined)
   assert.equal(disconnectCount, disconnectsBeforeManual + 1)
   assert.equal(proxyStopCount, stopsBeforeManual + 1)
   assert.equal(snapshot.permissionQueueSize, 0)

@@ -19,7 +19,7 @@ type Fake = {
 // Scripted stand-in for `claude server`: POST /sessions, then a WS that
 // plays one turn — assistant text, a can_use_tool request, and a result once
 // the permission answer arrives.
-function startFakeServer(): Fake {
+function startFakeServer(extraResponse: Record<string, unknown> = {}): Fake {
   const fake: Omit<Fake, 'server'> = { posts: [], received: [], wsAuth: [] }
   const send = (ws: ServerWebSocket<unknown>, msg: unknown) =>
     ws.send(JSON.stringify(msg) + '\n')
@@ -38,6 +38,7 @@ function startFakeServer(): Fake {
           session_id: 'sess-1',
           ws_url: `ws://${url.host}/sessions/sess-1/ws`,
           work_dir: '/remote/dir',
+          ...extraResponse,
         })
       }
       if (url.pathname === '/sessions/sess-1/ws') {
@@ -169,6 +170,16 @@ describe('direct connect client against a fake server', () => {
       },
       workDir: '/remote/dir',
     })
+  })
+
+  it('propagates the server default model when POST /sessions returns one', async () => {
+    fake = startFakeServer({ model: 'neo/deepseek-flash' })
+    const session = await createDirectConnectSession({
+      serverUrl: `http://127.0.0.1:${fake.server.port}`,
+      authToken: TOKEN,
+      cwd: '/local/dir',
+    })
+    expect(session.model).toBe('neo/deepseek-flash')
   })
 
   it('includes the response body when session creation fails', async () => {
