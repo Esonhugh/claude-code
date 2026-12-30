@@ -224,15 +224,21 @@ function forcedContextWindow(): number | undefined {
   return override > 0 ? override : undefined
 }
 
-export function getContextWindowForModel(
+export function getKnownContextWindowForModel(
   model: string,
   betas?: string[],
-): number {
+): number | undefined {
   const forced = forcedContextWindow()
   if (forced !== undefined) return forced
 
-  const catalogWindow = getOpenAICatalogContextWindow(is1mContextDisabled() ? model.replace(/\[1m\]$/i, '') : model)
-  if (catalogWindow) return catalogWindow
+  const catalogWindow = getOpenAICatalogContextWindow(
+    is1mContextDisabled() ? model.replace(/\[1m\]$/i, '') : model,
+  )
+  if (catalogWindow) {
+    return catalogWindow > MODEL_CONTEXT_WINDOW_DEFAULT && is1mContextDisabled()
+      ? MODEL_CONTEXT_WINDOW_DEFAULT
+      : catalogWindow
+  }
 
   const geminiCatalogWindow = getGeminiCatalogContextWindow(model)
   if (geminiCatalogWindow && geminiCatalogWindow >= 100_000) {
@@ -266,16 +272,7 @@ export function getContextWindowForModel(
   }
 
   const canonical = getCanonicalName(model)
-  if (
-    canonical.startsWith('claude-fable-5') ||
-    canonical.startsWith('claude-mythos-5') ||
-    canonical === 'claude-mythos-preview' ||
-    canonical.startsWith('claude-opus-5') ||
-    canonical.startsWith('claude-sonnet-5') ||
-    canonical === 'claude-haiku-5-5' ||
-    canonical === 'claude-opus-4-7' ||
-    canonical === 'claude-opus-4-8'
-  ) {
+  if (isNative1MModel(canonical)) {
     return is1mContextDisabled() ? MODEL_CONTEXT_WINDOW_DEFAULT : 1_000_000
   }
   if (isOpenAI1MModel(model)) {
@@ -300,20 +297,82 @@ export function getContextWindowForModel(
       return antModel.contextWindow
     }
   }
-  return MODEL_CONTEXT_WINDOW_DEFAULT
+  if (recognizedModels.has(canonical) || is1mContextDisabled()) {
+    return MODEL_CONTEXT_WINDOW_DEFAULT
+  }
+  return undefined
 }
 
-const CONTEXT_WINDOW_TIERS = [128_000, 200_000, 272_000, 500_000, 1_000_000]
+export function getContextWindowForModel(
+  model: string,
+  betas?: string[],
+): number {
+  return (
+    getKnownContextWindowForModel(model, betas) ?? MODEL_CONTEXT_WINDOW_DEFAULT
+  )
+}
+
+export const CONTEXT_WINDOW_TIERS = [
+  100_000,
+  128_000,
+  200_000,
+  272_000,
+  320_000,
+  400_000,
+  500_000,
+  1_000_000,
+]
+
+// Sweet-spot candidates for `auto`: the two 200k-band stops (200k, 272k) and
+// the two 400k-band stops (320k, 400k). Pick the largest one that fits.
+export const SWEET_SPOT_COMPACTION_TIERS = [
+  200_000,
+  272_000,
+  320_000,
+  400_000,
+]
+
+export function pickSweetSpotCompactionWindow(maxWindow: number): number {
+  for (let i = SWEET_SPOT_COMPACTION_TIERS.length - 1; i >= 0; i--) {
+    const tier = SWEET_SPOT_COMPACTION_TIERS[i]!
+    if (tier <= maxWindow) return tier
+  }
+  return maxWindow
+}
+
+function getSpecialModelCompactionCap(
+  model: string,
+  canonical: string,
+): number | undefined {
+  // Haiku 5.5 has a 5x full-prompt pricing cliff above 100k tokens (128k - 33k = 95k trigger).
+  if (canonical === 'claude-haiku-5-5') return 128_000
+  const normalized = model
+    .replace(/^models\//i, '')
+    .replace(/\[1m\]$/i, '')
+    .toLowerCase()
+  // Gemini 2.5 Pro and 3.1 Pro have a 2x full-prompt pricing cliff above 200k tokens.
+  if (/^gemini-(?:2\.5|3\.1)-pro(?:$|-)/i.test(normalized)) return 200_000
+  // OpenAI 1M models (without [1m]) and Gemini 2.5/3 Flash use the 272k Codex/fast sweet spot.
+  if (
+    isOpenAI1MModel(model) ||
+    /^gemini-(?:2\.5|3(?:\.\d+)?)-flash(?:$|-)/i.test(normalized)
+  ) {
+    return 272_000
+  }
+  return undefined
+}
 
 /**
  * The context-window picker's stops for this model: the tiers below the
- * model's maximum, then the maximum itself (262k, 872k, 1M, ...).
+ * model's maximum, then the maximum itself (262k, 872k, 1M, ...). When no
+ * context window or maximum size is reported for the model, offer all tiers.
  */
 export function getContextWindowTiers(model: string): number[] {
-  const max = Math.min(
-    getContextWindowForModel(model, getSdkBetas()),
-    MAX_COMPACTION_WINDOW,
-  )
+  const knownMax = getKnownContextWindowForModel(model, getSdkBetas())
+  if (knownMax === undefined) {
+    return [...CONTEXT_WINDOW_TIERS]
+  }
+  const max = Math.min(knownMax, MAX_COMPACTION_WINDOW)
   if (max < MIN_COMPACTION_WINDOW) return []
   return [...CONTEXT_WINDOW_TIERS.filter(tier => tier < max), max]
 }
@@ -322,18 +381,24 @@ export function resolveContextWindow(
   model: string,
   settingsWindow?: number,
 ): { window: number; source: ContextWindowSource } {
-  const modelWindow = getContextWindowForModel(model, getSdkBetas())
+  const betas = getSdkBetas()
+  const knownMax = getKnownContextWindowForModel(model, betas)
+  const modelWindow = knownMax ?? MODEL_CONTEXT_WINDOW_DEFAULT
+  const explicitCeiling = knownMax ?? MAX_COMPACTION_WINDOW
   const configuredWindow = process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
 
   if (configuredWindow) {
     const parsed = parseEnvironmentCompactionWindow(configuredWindow)
     if (parsed !== undefined) {
-      return { window: Math.min(modelWindow, parsed), source: 'env' }
+      return { window: Math.min(explicitCeiling, parsed), source: 'env' }
     }
   }
 
   if (settingsWindow !== undefined) {
-    return { window: Math.min(modelWindow, settingsWindow), source: 'settings' }
+    return {
+      window: Math.min(explicitCeiling, settingsWindow),
+      source: 'settings',
+    }
   }
 
   if (forcedContextWindow() !== undefined) {
@@ -341,8 +406,10 @@ export function resolveContextWindow(
   }
 
   const canonical = getCanonicalName(model)
-  const autoCompactEnabled = !isEnvTruthy(process.env.DISABLE_COMPACT) &&
-    !isEnvTruthy(process.env.DISABLE_AUTO_COMPACT) && getGlobalConfig().autoCompactEnabled
+  const autoCompactEnabled =
+    !isEnvTruthy(process.env.DISABLE_COMPACT) &&
+    !isEnvTruthy(process.env.DISABLE_AUTO_COMPACT) &&
+    getGlobalConfig().autoCompactEnabled
   const clientData = autoCompactEnabled
     ? clientDataCompactionWindow(canonical)
     : { replacesDefault: false }
@@ -353,7 +420,9 @@ export function resolveContextWindow(
     }
   }
 
-  const experiment = experimentCompactionWindow(model)
+  const experiment = autoCompactEnabled
+    ? experimentCompactionWindow(model)
+    : undefined
   if (experiment !== undefined) {
     return {
       window: Math.min(modelWindow, experiment),
@@ -361,45 +430,39 @@ export function resolveContextWindow(
     }
   }
 
-  if (modelWindow < 1_000_000 && (modelSupports1M(model) || isNative1MModel(canonical))) {
-    return {
-      window: Math.min(modelWindow, MODEL_DEFAULT_COMPACTION_WINDOW),
-      source: 'model-default',
-    }
-  }
+  const optedIn =
+    has1mContext(model) ||
+    (Boolean(betas?.includes(CONTEXT_1M_BETA_HEADER)) &&
+      modelSupports1M(model) &&
+      !isNative1MModel(canonical))
 
-  if (!clientData.replacesDefault) {
-    const fallback = canonical === 'claude-sonnet-5'
-      ? selectCompactionWindow({
-          default: 967_000,
-          surfaces: {
-            remote_cowork: { default: 500_000 },
-            'local-agent': { default: 500_000 },
-          },
-        })
-      : undefined
-    if (fallback !== undefined) {
-      return {
-        window: Math.min(modelWindow, fallback),
-        source: 'model-default',
-      }
+  if (autoCompactEnabled && !optedIn && !clientData.replacesDefault) {
+    const specialCap = getSpecialModelCompactionCap(model, canonical)
+    const sweetSpot = pickSweetSpotCompactionWindow(modelWindow)
+    const targetWindow =
+      specialCap !== undefined ? Math.min(sweetSpot, specialCap) : sweetSpot
+    if (targetWindow < modelWindow) {
+      return { window: targetWindow, source: 'model-default' }
     }
-    if (autoCompactEnabled && modelWindow >= 1_000_000 &&
-      !is1mContextDisabled() && isNative1MModel(canonical)) {
-      return { window: modelWindow, source: 'model-default' }
+    if (
+      modelWindow <= MODEL_DEFAULT_COMPACTION_WINDOW &&
+      (modelSupports1M(model) || isNative1MModel(canonical))
+    ) {
+      return { window: targetWindow, source: 'model-default' }
     }
   }
 
   // Official wE: an explicit 1M opt-in, believed capability, or unresolved
   // application inference profile must not trigger unknown-model protection.
-  const declaredWindow = getDeclaredModelCapability(model)?.max_input_tokens
-  const hasDeclaredWindow = declaredWindow !== undefined && declaredWindow === modelWindow
-  const optedIn = has1mContext(model) ||
-    (getSdkBetas()?.includes(CONTEXT_1M_BETA_HEADER) && modelSupports1M(model))
-  if (autoCompactEnabled &&
-    !isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT) &&
-    !optedIn && !hasDeclaredWindow && !recognizedModels.has(canonical) &&
-    !model.includes('application-inference-profile')) {
+  if (
+    autoCompactEnabled &&
+    !isEnvTruthy(
+      process.env.CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT,
+    ) &&
+    !optedIn &&
+    knownMax === undefined &&
+    !model.includes('application-inference-profile')
+  ) {
     return { window: modelWindow, source: 'unknown-model' }
   }
 

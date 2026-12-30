@@ -228,22 +228,30 @@ describe('decoratedRuns', () => {
 })
 
 describe('context window choices', () => {
+  const allTiers = [
+    100_000, 128_000, 200_000, 272_000, 320_000, 400_000, 500_000, 1_000_000,
+  ]
   const models = [
-    { value: 'default', displayName: 'Default', contextWindowTiers: [128_000, 200_000, 272_000, 500_000, 1_000_000] },
-    { value: 'gpt-5.5', displayName: 'GPT', contextWindowTiers: [128_000, 200_000, 272_000] },
+    { value: 'default', displayName: 'Default', contextWindowTiers: allTiers },
+    { value: 'gpt-5.5', displayName: 'GPT', contextWindowTiers: [100_000, 128_000, 200_000, 272_000] },
     { value: 'small', displayName: 'Small' },
   ]
-  it('offers auto, then the model tiers', () => {
-    expect(contextWindowChoices('gpt-5.5', models, null)).toEqual([null, 128_000, 200_000, 272_000])
-    expect(contextWindowChoices(undefined, models, undefined)).toEqual([null, 128_000, 200_000, 272_000, 500_000, 1_000_000])
+  it('offers auto, then the model tiers, and falls back to all tiers for unlisted custom models', () => {
+    expect(contextWindowChoices('gpt-5.5', models, null)).toEqual([null, 100_000, 128_000, 200_000, 272_000])
+    expect(contextWindowChoices(undefined, models, undefined)).toEqual([null, ...allTiers])
     expect(contextWindowChoices('small', models, null)).toEqual([])
+    const narrowDefault = [{ value: 'default', displayName: 'Haiku', contextWindowTiers: [100_000, 128_000, 200_000] }]
+    expect(contextWindowChoices('custom-gateway-model', narrowDefault, null)).toEqual([null, ...allTiers])
+    expect(contextWindowChoices(undefined, [], null)).toEqual([null, ...allTiers])
   })
   it('keeps a configured window that is not a tier, and shows one above the maximum as the maximum', () => {
-    expect(contextWindowChoices('gpt-5.5', models, 150_000)).toEqual([null, 128_000, 150_000, 200_000, 272_000])
-    expect(contextWindowChoices('gpt-5.5', models, 1_000_000)).toEqual([null, 128_000, 200_000, 272_000])
+    expect(contextWindowChoices('gpt-5.5', models, 150_000)).toEqual([null, 100_000, 128_000, 150_000, 200_000, 272_000])
+    expect(contextWindowChoices('gpt-5.5', models, 1_000_000)).toEqual([null, 100_000, 128_000, 200_000, 272_000])
   })
   it('labels windows like the TUI', () => {
-    expect([128_000, 272_000, 872_000, 1_000_000].map(formatWindow)).toEqual(['128k', '272k', '872k', '1M'])
+    expect([100_000, 128_000, 272_000, 320_000, 400_000, 872_000, 1_000_000].map(formatWindow)).toEqual([
+      '100k', '128k', '272k', '320k', '400k', '872k', '1M',
+    ])
   })
 })
 

@@ -26,16 +26,16 @@ const MODELS = {
   anthropic: {
     model: 'claude-opus-5-5',
     models: [
-      { value: 'claude-opus-5-5', displayName: 'Opus 5.5', description: 'Most capable', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'], contextWindowTiers: [128000, 200000, 500000, 1000000] },
-      { value: 'claude-sonnet-5-5', displayName: 'Sonnet 5.5', description: 'Fast and capable', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high'], contextWindowTiers: [128000, 200000, 1000000] },
-      { value: 'claude-haiku-5-5', displayName: 'Haiku 5.5', description: 'Fastest' },
+      { value: 'claude-opus-5-5', displayName: 'Opus 5.5', description: 'Most capable', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'], contextWindowTiers: [100000, 128000, 200000, 272000, 320000, 400000, 500000, 1000000] },
+      { value: 'claude-sonnet-5-5', displayName: 'Sonnet 5.5', description: 'Fast and capable', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high'], contextWindowTiers: [100000, 128000, 200000, 272000, 320000, 400000, 500000, 1000000] },
+      { value: 'claude-haiku-5-5', displayName: 'Haiku 5.5', description: 'Fastest', contextWindowTiers: [100000, 128000, 200000, 272000, 320000, 400000, 500000, 1000000] },
     ],
   },
   openai: {
     model: 'gpt-6.1-sol',
     models: [
-      { value: 'gpt-6.1-sol', displayName: 'GPT-6.1 Sol', description: 'From your ChatGPT account catalog', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh'], contextWindowTiers: [128000, 272000] },
-      { value: 'gpt-6.1-sol-codex', displayName: 'GPT-6.1 Sol Codex', description: 'Coding model', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high'], contextWindowTiers: [128000, 272000] },
+      { value: 'gpt-6.1-sol', displayName: 'GPT-6.1 Sol', description: 'From your ChatGPT account catalog', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh'], contextWindowTiers: [100000, 128000, 200000, 272000] },
+      { value: 'gpt-6.1-sol-codex', displayName: 'GPT-6.1 Sol Codex', description: 'Coding model', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high'], contextWindowTiers: [100000, 128000, 200000, 272000] },
     ],
   },
 }
