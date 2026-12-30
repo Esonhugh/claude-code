@@ -77,7 +77,7 @@ Staging deploys go to the fly.io app demo-staging; production is demo-prod.
 
 ![/memory](images/memory-menu.png)
 
-**3. 退出时自动整理。** 把 `memory.extraction` 设为 `sessionEnd` 后，会话结束（退出、`/clear`、`/resume`）时后台会再过一遍这次对话，把漏记的内容补进记忆；默认关闭，退出不会多花时间。在无头 `-p` / `claude web` / 桌面端显式开启 `memory.extraction` 后，系统会放行后台提取并保持非 TTY stdout 为纯净 NDJSON（不打印文本提示），停机删除会话提供 `35s` 提取宽限期；鉴权/Provider 热重启时发送 `end_session` (`reason: 'restart'`) 并跳过冗余提取。
+**3. 退出时自动整理。** 把 `memory.extraction` 设为 `sessionEnd` 后，会话结束（退出、`/clear`、`/resume`）时后台会再过一遍这次对话，把漏记的内容补进记忆；默认关闭，退出不会多花时间。在无头 `-p` / `claude web` / 桌面端显式开启 `memory.extraction` 后，系统会放行后台提取并保持非 TTY stdout 为纯净 NDJSON（不打印文本提示），停机删除会话提供 `35s` 提取宽限期；会话进程重启（respawn）时发送 `end_session` (`reason: 'restart'`) 并跳过冗余提取（本地会话切换鉴权/Provider 现走进程内 `reload_auth` 热重载，不触发子进程重启）。
 
 在 Web 与桌面端 **自定义 → Memory** 中，若个人或项目 `CLAUDE.md` 尚不存在，界面提供一键创建按钮（`POST /api/ext/memory`）。
 
