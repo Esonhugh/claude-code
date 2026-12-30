@@ -127,6 +127,7 @@ export function ConfigEditor({
   }
   if (sources.error) return <p className="note">{sources.error}</p>
   const localDisabled = Boolean(sshHost)
+  const mcpList = mcpChoices(mcpServers, { mcp: { ...base.mcp, ...config.mcp } })
   return (
     <div className="cfg-editor">
       {sshHost && (
@@ -134,136 +135,160 @@ export function ConfigEditor({
           {t('cfgSshNotice', { host: sshHost })}
         </div>
       )}
-      <fieldset disabled={localDisabled} style={{ border: 0, padding: 0, margin: 0, opacity: localDisabled ? 0.55 : undefined }}>
-        <div className="grp-h">{t('cfgPlugins')}</div>
-        {!sources.plugins ? (
-          <p className="note">…</p>
-        ) : !sources.plugins.length ? (
-          <p className="note">{t('cfgNoPlugins')}</p>
-        ) : (
-          sources.plugins.map(p => (
-            <div className="xrow" key={p.id} data-cfg-plugin={p.id}>
-              <div>
-                <b>{p.name}</b> <span className="note mono">@{p.marketplace}</span>
-                {p.parts.mods ? <span className="note"> · mod</span> : null}
-              </div>
-              <div className="acts">
-                <Tri
-                  t={t}
-                  label={p.id}
-                  value={config.plugins?.[p.id]}
-                  inherited={base.plugins?.[p.id] ?? p.on}
-                  onChange={v => set({ plugins: withEntry(config.plugins, p.id, v) })}
-                />
-              </div>
+      <fieldset className="cfg-fieldset" disabled={localDisabled}>
+        <section className="cfg-sec">
+          <div className="cfg-sec-head">
+            <b>{t('cfgPlugins')}</b>
+            {!sources.plugins ? (
+              <span className="cfg-empty-pill">…</span>
+            ) : !sources.plugins.length ? (
+              <span className="cfg-empty-pill">{t('cfgNoPlugins')}</span>
+            ) : null}
+          </div>
+          {sources.plugins && sources.plugins.length > 0 && (
+            <div className="cfg-sec-list">
+              {sources.plugins.map(p => (
+                <div className="xrow" key={p.id} data-cfg-plugin={p.id}>
+                  <div>
+                    <b>{p.name}</b> <span className="note mono">@{p.marketplace}</span>
+                    {p.parts.mods ? <span className="tag">mod</span> : null}
+                  </div>
+                  <div className="acts">
+                    <Tri
+                      t={t}
+                      label={p.id}
+                      value={config.plugins?.[p.id]}
+                      inherited={base.plugins?.[p.id] ?? p.on}
+                      onChange={v => set({ plugins: withEntry(config.plugins, p.id, v) })}
+                    />
+                  </div>
+                </div>
+              ))}
             </div>
-          ))
-        )}
+          )}
+        </section>
 
-        <div className="grp-h">{t('cfgMcp')}</div>
-        {mcpChoices(mcpServers, { mcp: { ...base.mcp, ...config.mcp } }).map(name => (
-          <div className="xrow" key={name} data-cfg-mcp={name}>
+        <section className="cfg-sec">
+          <div className="cfg-sec-split">
             <div>
-              <b className="mono">{name}</b>
+              <b>{t('cfgMcp')}</b>
+              {!mcpList.length && <small>{t('cfgMcpNone')}</small>}
+            </div>
+            <div className="cfg-add">
+              <input
+                className="mono"
+                value={mcpName}
+                placeholder={t('cfgMcpAdd')}
+                aria-label={t('cfgMcpAdd')}
+                maxLength={200}
+                onChange={e => setMcpName(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    addMcp()
+                  }
+                }}
+              />
+              <button className="btn" type="button" disabled={!mcpName.trim() || localDisabled} onClick={addMcp}>
+                {t('cfgAdd')}
+              </button>
+            </div>
+          </div>
+          {mcpList.length > 0 && (
+            <div className="cfg-sec-list">
+              {mcpList.map(name => (
+                <div className="xrow" key={name} data-cfg-mcp={name}>
+                  <div>
+                    <b className="mono">{name}</b>
+                  </div>
+                  <div className="acts">
+                    <Tri
+                      t={t}
+                      label={name}
+                      value={config.mcp?.[name]}
+                      inherited={base.mcp?.[name]}
+                      onChange={v => set({ mcp: withEntry(config.mcp, name, v) })}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </fieldset>
+
+      <section className="cfg-sec">
+        <div className="cfg-sec-split">
+          <div>
+            <b>{t('cfgChannels')}</b>
+            <small>
+              {inheritedChannels
+                ? t('cfgInheritState', { state: configSummary(t, { channels: inheritedChannels }) })
+                : t('cfgChannelsInherit')}
+            </small>
+          </div>
+          <div className="acts">
+            <div className="seg" role="radiogroup" aria-label={t('cfgChannels')}>
+              <button type="button" role="radio" aria-checked={!config.channels} onClick={() => set({ channels: undefined })}>
+                {t('cfgInherit')}
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={!!config.channels}
+                onClick={() => set({ channels: config.channels ?? inheritedChannels ?? [] })}
+              >
+                {t('cfgChannelsPick')}
+              </button>
+            </div>
+          </div>
+        </div>
+        {config.channels && (
+          <div className="cfg-sec-list">
+            {entries.length ? (
+              entries.map(e => (
+                <label className="xrow cfg-check" key={e.entry} data-cfg-channel={e.entry}>
+                  <div>
+                    <b className="mono">{e.names.join(', ')}</b> <span className="note mono">{e.plugin}</span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={config.channels!.includes(e.entry)}
+                    onChange={ev =>
+                      set({
+                        channels: ev.target.checked
+                          ? [...config.channels!, e.entry]
+                          : config.channels!.filter(c => c !== e.entry),
+                      })
+                    }
+                  />
+                </label>
+              ))
+            ) : (
+              <p className="cfg-empty-note">{t('cfgNoChannels')}</p>
+            )}
+          </div>
+        )}
+      </section>
+
+      <fieldset className="cfg-fieldset" disabled={localDisabled}>
+        <section className="cfg-sec">
+          <div className="cfg-sec-split">
+            <div>
+              <b>{t('cfgHooks')}</b>
+              <small>{t('cfgHooksHint')}</small>
             </div>
             <div className="acts">
               <Tri
                 t={t}
-                label={name}
-                value={config.mcp?.[name]}
-                inherited={base.mcp?.[name]}
-                onChange={v => set({ mcp: withEntry(config.mcp, name, v) })}
+                label={t('cfgHooks')}
+                value={config.hooks}
+                inherited={base.hooks ?? true}
+                onChange={v => set({ hooks: v })}
               />
             </div>
           </div>
-        ))}
-        {!mcpChoices(mcpServers, { mcp: { ...base.mcp, ...config.mcp } }).length && <p className="note">{t('cfgMcpNone')}</p>}
-        <div className="cfg-add">
-          <input
-            className="mono"
-            value={mcpName}
-            placeholder={t('cfgMcpAdd')}
-            aria-label={t('cfgMcpAdd')}
-            maxLength={200}
-            onChange={e => setMcpName(e.target.value)}
-            onKeyDown={e => {
-              if (e.key === 'Enter') {
-                e.preventDefault()
-                addMcp()
-              }
-            }}
-          />
-          <button className="btn" type="button" disabled={!mcpName.trim() || localDisabled} onClick={addMcp}>
-            {t('cfgAdd')}
-          </button>
-        </div>
-      </fieldset>
-
-      <div className="grp-h">{t('cfgChannels')}</div>
-      <div className="xrow">
-        <div>
-          <small>
-            {inheritedChannels
-              ? t('cfgInheritState', { state: configSummary(t, { channels: inheritedChannels }) })
-              : t('cfgChannelsInherit')}
-          </small>
-        </div>
-        <div className="acts">
-          <div className="seg" role="radiogroup" aria-label={t('cfgChannels')}>
-            <button type="button" role="radio" aria-checked={!config.channels} onClick={() => set({ channels: undefined })}>
-              {t('cfgInherit')}
-            </button>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={!!config.channels}
-              onClick={() => set({ channels: config.channels ?? inheritedChannels ?? [] })}
-            >
-              {t('cfgChannelsPick')}
-            </button>
-          </div>
-        </div>
-      </div>
-      {config.channels &&
-        (entries.length ? (
-          entries.map(e => (
-            <label className="xrow cfg-check" key={e.entry} data-cfg-channel={e.entry}>
-              <div>
-                <b className="mono">{e.names.join(', ')}</b> <span className="note mono">{e.plugin}</span>
-              </div>
-              <input
-                type="checkbox"
-                checked={config.channels!.includes(e.entry)}
-                onChange={ev =>
-                  set({
-                    channels: ev.target.checked
-                      ? [...config.channels!, e.entry]
-                      : config.channels!.filter(c => c !== e.entry),
-                  })
-                }
-              />
-            </label>
-          ))
-        ) : (
-          <p className="note">{t('cfgNoChannels')}</p>
-        ))}
-
-      <fieldset disabled={localDisabled} style={{ border: 0, padding: 0, margin: 0, opacity: localDisabled ? 0.55 : undefined }}>
-        <div className="grp-h">{t('cfgHooks')}</div>
-        <div className="xrow">
-          <div>
-            <small>{t('cfgHooksHint')}</small>
-          </div>
-          <div className="acts">
-            <Tri
-              t={t}
-              label={t('cfgHooks')}
-              value={config.hooks}
-              inherited={base.hooks ?? true}
-              onChange={v => set({ hooks: v })}
-            />
-          </div>
-        </div>
+        </section>
       </fieldset>
     </div>
   )
@@ -309,7 +334,7 @@ export function ProfilesDialog({
     }
   }
   return (
-    <Dialog t={t} title={editing ? (editing.id ? editing.name || t('profiles') : t('newProfile')) : t('profiles')} xl onClose={onClose}>
+    <Dialog t={t} title={editing ? (editing.id ? editing.name || t('profiles') : t('newProfile')) : t('profiles')} onClose={onClose}>
       {editing ? (
         <form
           className="pjform"
@@ -340,12 +365,12 @@ export function ProfilesDialog({
               {error}
             </p>
           )}
-          <div className="btns">
-            <button className="btn primary" type="submit" disabled={busy || !editing.name.trim()}>
-              {t('save')}
-            </button>
+          <div className="btns cfg-profile-btns">
             <button className="btn" type="button" onClick={() => setEditing(undefined)}>
               {t('cancel')}
+            </button>
+            <button className="btn primary" type="submit" disabled={busy || !editing.name.trim()}>
+              {t('save')}
             </button>
           </div>
         </form>
@@ -378,7 +403,7 @@ export function ProfilesDialog({
               {error}
             </p>
           )}
-          <div className="btns" style={{ marginTop: 12 }}>
+          <div className="btns cfg-profile-btns" style={{ marginTop: 12 }}>
             <button className="btn primary" type="button" onClick={() => setEditing({ name: '', config: {} })}>
               {t('newProfile')}
             </button>
@@ -455,18 +480,18 @@ export function SessionConfigDialog({
   }
   return (
     <>
-      <Dialog t={t} title={`${t('sessionConfig')} · ${title}`} xl onClose={onClose}>
+      <Dialog t={t} title={`${t('sessionConfig')} · ${title}`} onClose={onClose}>
         {!state ? (
           <p className="note">{error ?? '…'}</p>
         ) : (
           <div className="pjform" id="session-config">
-            <p className="note">{t('sessionConfigHint')}</p>
-            <div className="setrow">
+            <p className="note cfg-top-hint">{t('sessionConfigHint')}</p>
+            <div className="cfg-profile-bar">
               <div>
                 <b>{t('profile')}</b>
                 <small>{profile ? configSummary(t, profile.config) : t('cfgSumEmpty')}</small>
               </div>
-              <span style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+              <div className="cfg-profile-acts">
                 <select
                   aria-label={t('profile')}
                   value={profile ? profile.id : ''}
@@ -482,32 +507,34 @@ export function SessionConfigDialog({
                 <button className="btn" type="button" onClick={() => setManaging(true)}>
                   {t('manageProfiles')}
                 </button>
-              </span>
+              </div>
             </div>
-            <div>
+            <div className="cfg-own-head">
               <b>{t('cfgOwnEntries')}</b>
-              <small className="note" style={{ display: 'block' }}>
-                {t('cfgOwnHint')}
-              </small>
+              <small>{t('cfgOwnHint')}</small>
             </div>
             <ConfigEditor t={t} config={overrides} base={profile?.config} mcpServers={mcpServers} sshHost={sshHost} onChange={setOverrides} />
-            <p className="note" data-cfg-effective>
-              {t('cfgEffective', { summary: configSummary(t, overlayConfig(profile?.config, overrides)) })}
-            </p>
-            {status && (
-              <p className="note" role="status">
-                {status}
-              </p>
-            )}
-            {error && (
-              <p className="note" role="alert">
-                {error}
-              </p>
-            )}
-            <div className="btns">
-              <button className="btn primary" type="button" disabled={busy} onClick={() => void save()}>
-                {t('save')}
-              </button>
+            <div className="settings-savebar cfg-savebar">
+              <div className="cfg-foot-meta">
+                <span className="cfg-eff-badge" data-cfg-effective>
+                  {t('cfgEffective', { summary: configSummary(t, overlayConfig(profile?.config, overrides)) })}
+                </span>
+                {status && (
+                  <span className="cfg-status-pill" role="status">
+                    {status}
+                  </span>
+                )}
+                {error && (
+                  <span className="cfg-err-pill" role="alert">
+                    {error}
+                  </span>
+                )}
+              </div>
+              <div className="settings-savebar-actions">
+                <button className="btn primary" type="button" disabled={busy} onClick={() => void save()}>
+                  {t('save')}
+                </button>
+              </div>
             </div>
           </div>
         )}

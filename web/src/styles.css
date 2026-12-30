@@ -1371,13 +1371,55 @@ body.proj.art .artview { position: fixed; z-index: 24; inset: 0 0 0 var(--left-w
 .pjform .setrow.col { grid-template-columns: minmax(0, 1fr) }
 .pj-path-row { display: flex; gap: 6px; align-items: center }
 .pj-path-row .btn { flex: none; padding: 6px 10px; border-radius: 8px; white-space: nowrap }
-.cfg-editor { display: grid; grid-template-columns: minmax(0, 1fr) }
+.dialog > div:has(#session-config),
+.dialog > div:has(.cfg-editor) { width: min(680px, 100%) }
+#session-config { gap: 12px }
+.cfg-top-hint { margin: 0; line-height: 1.45 }
+.cfg-profile-bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--sunken) }
+.cfg-profile-bar b { font-weight: 500; font-size: 13.5px }
+.cfg-profile-bar small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px }
+.cfg-profile-acts { display: flex; gap: 6px; align-items: center }
+.cfg-profile-acts select { appearance: none; -webkit-appearance: none; font: inherit; font-size: 12.5px; border: 1px solid var(--line); border-radius: 8px; padding: 5px 28px 5px 10px; background: var(--bg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23888' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 10px center; color: var(--fg); cursor: pointer }
+.cfg-profile-acts .btn { border-radius: 8px; padding: 5px 11px; font-size: 12.5px; white-space: nowrap }
+.cfg-own-head { display: flex; flex-direction: column; gap: 2px; margin-top: 2px }
+.cfg-own-head b { font-size: 13.5px; font-weight: 600 }
+.cfg-own-head small { color: var(--muted); font-size: 12px }
+.cfg-editor { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px }
+.cfg-fieldset { border: 0; padding: 0; margin: 0; display: grid; gap: 8px; min-width: 0 }
+.cfg-fieldset:disabled { opacity: .55 }
+.cfg-sec { border: 1px solid var(--line); border-radius: 10px; background: var(--bg); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px }
+.cfg-sec-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 24px }
+.cfg-sec-head b, .cfg-sec-split b { font-size: 13px; font-weight: 500; color: var(--fg) }
+.cfg-sec-split { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center }
+.cfg-sec-split small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; line-height: 1.4 }
+.cfg-sec-split .acts { display: flex; align-items: center; justify-content: flex-end }
+.cfg-sec-list { border-top: 1px solid var(--line); padding-top: 4px; display: flex; flex-direction: column }
+.cfg-sec-list .xrow { padding: 8px 0 }
+.cfg-sec-list .xrow .tag { margin-left: 6px }
+.cfg-empty-pill { font-size: 11.5px; color: var(--muted); background: var(--sunken); border: 1px solid var(--line); border-radius: 999px; padding: 2px 9px; white-space: nowrap }
+.cfg-empty-note { margin: 4px 0 2px; font-size: 12px; color: var(--muted) }
+.cfg-editor .seg { background: var(--sunken); border: 1px solid var(--line); border-radius: 9px; padding: 2px; gap: 2px; overflow: visible }
+.cfg-editor .seg button { border: 1px solid transparent; border-radius: 7px; padding: 3px 10px; font-size: 12px; background: transparent; color: var(--muted); white-space: nowrap; transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease }
+.cfg-editor .seg button + button { border-left: 1px solid transparent }
+.cfg-editor .seg button:hover:not([aria-checked="true"]):not(:disabled) { color: var(--fg); background: color-mix(in srgb, var(--fg) 5%, transparent) }
+.cfg-editor .seg button[aria-checked="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 500 }
 .cfg-editor .grp-h { margin-left: 0 }
-.cfg-add { display: flex; gap: 8px; padding: 8px 0; align-items: stretch }
-.cfg-add input { flex: 1; min-width: 0 }
-.cfg-add .btn { flex: none; border-radius: 8px; padding: 6px 14px }
+.cfg-add { display: flex; gap: 6px; align-items: center }
+.cfg-add input { width: min(200px, 42vw); min-width: 0; font-size: 12.5px; padding: 5px 9px }
+.cfg-add .btn { flex: none; border-radius: 8px; padding: 5px 12px; font-size: 12.5px; white-space: nowrap }
 .cfg-check { cursor: pointer }
 .cfg-check input { width: auto }
+.cfg-savebar { margin-top: 2px }
+.cfg-foot-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0 }
+.cfg-eff-badge { font-size: 12px; color: var(--muted); background: var(--sunken); border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px }
+.cfg-status-pill { font-size: 12px; color: var(--ok); font-weight: 500 }
+.cfg-err-pill { font-size: 12px; color: var(--bad) }
+.cfg-profile-btns { justify-content: flex-end }
+@media (max-width: 560px) {
+  .cfg-profile-bar, .cfg-sec-split { grid-template-columns: minmax(0, 1fr) }
+  .cfg-profile-acts, .cfg-sec-split .acts { justify-content: flex-start }
+  .cfg-add input { width: 100%; flex: 1 }
+}
 .pv-seg { display: none }
 @media (max-width: 1100px) { body.proj .app { grid-template-columns: minmax(0, 1fr) } }
 @media (max-width: 760px) {
