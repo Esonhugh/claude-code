@@ -215,7 +215,7 @@ export function ProjectDialog({
   const [error, setError] = useState<string>()
   const [busy, setBusy] = useState(false)
 
-  const save = async (trust = false, wantRestart = false) => {
+  const save = async (trust = false) => {
     if (!name.trim() || busy) return
     setBusy(true)
     setError(undefined)
@@ -230,7 +230,7 @@ export function ProjectDialog({
       }
       onSaved(
         project
-          ? await patchProject(project.id, { ...fields, restart: wantRestart })
+          ? await patchProject(project.id, fields)
           : await createProject({ ...fields, cwd: cwd.trim(), ...(trust && { trust }) }),
       )
     } catch (err) {
@@ -242,7 +242,7 @@ export function ProjectDialog({
   }
   const submit = (e: FormEvent) => {
     e.preventDefault()
-    void save(false, false)
+    void save(false)
   }
   return (
     <Dialog t={t} title={project ? t('projectSettings') : t('newProject')} onClose={onClose}>
@@ -372,7 +372,7 @@ export function ProjectDialog({
             <b>{t('trustTitle')}</b>
             <span className="note">{t('trustNote', { dir: tilde(trustDir) })}</span>
             <div className="gopts">
-              <button className="btn primary" type="button" onClick={() => void save(true, false)}>
+              <button className="btn primary" type="button" onClick={() => void save(true)}>
                 {t('trustAccept')}
               </button>
               <button className="btn" type="button" onClick={() => setTrustDir(undefined)}>
@@ -386,27 +386,10 @@ export function ProjectDialog({
             {error}
           </p>
         )}
-        {project?.coordinator_session_id && <p className="note">{t('cfgManualRestartNote')}</p>}
         <div className="btns">
-          {project?.coordinator_session_id ? (
-            <>
-              <button
-                className="btn"
-                type="button"
-                disabled={busy}
-                onClick={() => void save(false, true)}
-              >
-                {t('saveRestart')}
-              </button>
-              <button className="btn primary" type="submit" disabled={busy}>
-                {t('saveNextStart')}
-              </button>
-            </>
-          ) : (
-            <button className="btn primary" type="submit" disabled={busy}>
-              {project ? t('save') : t('createProject')}
-            </button>
-          )}
+          <button className="btn primary" type="submit" disabled={busy}>
+            {project ? t('save') : t('createProject')}
+          </button>
         </div>
       </form>
     </Dialog>

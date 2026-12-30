@@ -228,6 +228,8 @@ export type SessionEnv = {
   hooks?: Hook[]
   /** Settings allow plan mode (`planModeAvailable`). */
   planMode?: boolean
+  /** Settings allow prompt suggestions (`promptSuggestionEnabled !== false`). */
+  promptSuggestions?: boolean
   /** Enabled ChatGPT (Codex) apps, for `@codex-app:<mention>` (`codex_apps`). */
   codexApps?: CodexAppMention[]
 }
@@ -1723,9 +1725,44 @@ function reduceControlResponse(state: ChatState, raw: Json): ChatState {
   if (id.startsWith(REQUEST_PREFIX.mods) && Array.isArray(body.surfaces) && !state.mods.attached) {
     return { ...state, mods: { ...state.mods, attached: true } }
   }
-  // A plugins dialog's reload_plugins answers with the session's commands now, a Mod switched on or off included.
+  // A plugins dialog's reload_plugins or apply_session_config answers with current commands, plugins and MCP statuses.
   if (id.startsWith(REQUEST_PREFIX.ext) && Array.isArray(body.commands) && Array.isArray(body.plugins)) {
-    return { ...state, commands: parseCommands(body.commands) }
+    return {
+      ...state,
+      commands: parseCommands(body.commands),
+      env: {
+        ...state.env,
+        plugins: body.plugins
+          .filter(isObj)
+          .filter(p => !str(p.source)?.endsWith('@builtin'))
+          .map(p => ({ name: str(p.name) ?? '', path: str(p.path) ?? '' })),
+        ...(Array.isArray(body.mcpServers) && {
+          mcpServers: body.mcpServers
+            .filter(isObj)
+            .map(m => ({ name: str(m.name) ?? '', status: str(m.status) ?? '' })),
+        }),
+      },
+    }
+  }
+  // A hot-reloaded reload_auth answers with the new provider's models, active model and account.
+  if (id.startsWith(REQUEST_PREFIX.ext) && Array.isArray(body.models)) {
+    const account = isObj(body.account) ? body.account : undefined
+    return {
+      ...state,
+      models: parseModels(body.models),
+      model: str(body.model) ?? state.model,
+      env: {
+        ...state.env,
+        ...(account && {
+          account: withoutUndefined({
+            email: str(account.email),
+            subscriptionType: str(account.subscriptionType),
+            apiKeySource: str(account.apiKeySource),
+            apiProvider: str(account.apiProvider),
+          }),
+        }),
+      },
+    }
   }
   if (id.startsWith(REQUEST_PREFIX.initialize)) {
     const commands = Array.isArray(body.commands) ? parseCommands(body.commands) : []
@@ -1753,6 +1790,7 @@ function reduceControlResponse(state: ChatState, raw: Json): ChatState {
   if (id.startsWith(REQUEST_PREFIX.settings)) {
     const effective = isObj(body.effective) ? body.effective : {}
     const applied = isObj(body.applied) ? body.applied : {}
+    const promptSuggestions = effective.promptSuggestionEnabled !== false
     return {
       ...state,
       // A reattached page is sent the session's first init; `applied` has the model in use now.
@@ -1765,11 +1803,13 @@ function reduceControlResponse(state: ChatState, raw: Json): ChatState {
           : typeof applied.autoCompactWindow === 'number'
             ? applied.autoCompactWindow
             : state.contextWindow,
+      ...(!promptSuggestions && { suggestion: undefined }),
       env: {
         ...state.env,
         uiName: str(effective.uiName),
         hooks: hooksFrom(effective.hooks),
         planMode: effective.planModeAvailable === true,
+        promptSuggestions,
       },
     }
   }

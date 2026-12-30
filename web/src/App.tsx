@@ -144,6 +144,7 @@ const THEME_KEY = 'claude-web-theme'
 const CLI_THEME_KEY = 'claude-web-cli-theme'
 const PALETTE_KEY = 'claude-web-palette'
 const MOTION_KEY = 'claude-web-motion'
+const CLI_MOTION_KEY = 'claude-web-cli-motion'
 const DEFAULT_UI_NAME = 'EsonClaw'
 const VERBS = ['Cogitating', 'Pondering', 'Brewing', 'Crunching']
 const GLYPHS = ['·', '✢', '✳', '✶', '✻', '✽']
@@ -317,8 +318,6 @@ export function App() {
   const [scheduleCount, setScheduleCount] = useState<number>(0)
   const [keyDialog, setKeyDialog] = useState<AuthProvider>()
   const [webSettings, setWebSettings] = useState<WebSettings>()
-  const webSettingsRef = useRef<WebSettings | undefined>(undefined)
-  webSettingsRef.current = webSettings
   const [projects, setProjects] = useState<Project[]>([])
   const [archivedProjects, setArchivedProjects] = useState<Project[]>([])
   const projectsRef = useRef(projects)
@@ -908,6 +907,11 @@ export function App() {
           writeStored(CLI_THEME_KEY, res.theme)
           if (readStored<Theme | undefined>(THEME_KEY, undefined) === undefined) setThemeState(res.theme)
         }
+        if (res.prefers_reduced_motion !== undefined) {
+          const nextMotion: Motion = res.prefers_reduced_motion ? 'reduce' : 'system'
+          writeStored(CLI_MOTION_KEY, nextMotion)
+          if (readStored<Motion | undefined>(MOTION_KEY, undefined) === undefined) setMotionState(nextMotion)
+        }
         setInfo({ workspace: res.workspace, tempRoot: res.temp_root, previewOrigins: res.preview_origins ?? [], version: res.version, local: res.local, brandIcon: res.brand_icon, workspaceTree: res.workspace_tree, coordinatorMode: res.coordinator_mode })
       },
       () => {},
@@ -922,30 +926,6 @@ export function App() {
     if (dialog !== 'settings') return
     getWebSettings().then(setWebSettings, () => {})
   }, [dialog])
-
-  const promptSuggestionsEnabled = webSettings?.features.promptSuggestions
-  useEffect(() => {
-    if (promptSuggestionsEnabled === undefined) return
-    const paused = !promptSuggestionsEnabled
-    for (const id of sockets.current.keys()) {
-      requestSeq.current += 1
-      sockets.current.get(id)?.send(
-        JSON.stringify(
-          controlRequest(`${REQUEST_PREFIX.promptSuggestions}${requestSeq.current}`, {
-            subtype: 'set_prompt_suggestions_paused',
-            paused,
-          }),
-        ) + '\n',
-      )
-    }
-    if (paused) {
-      for (const [id, c] of Object.entries(stateRef.current.chats)) {
-        if (c.suggestion) {
-          dispatch({ type: 'chat', id, action: { type: 'local', patch: { suggestion: undefined } } })
-        }
-      }
-    }
-  }, [promptSuggestionsEnabled])
 
   useEffect(() => {
     const url = info.brandIcon
@@ -1159,12 +1139,6 @@ export function App() {
       promptSuggestions: true,
       agentProgressSummaries: true,
     })
-    if (webSettingsRef.current?.features.promptSuggestions === false) {
-      request(id, REQUEST_PREFIX.promptSuggestions, {
-        subtype: 'set_prompt_suggestions_paused',
-        paused: true,
-      })
-    }
     // This page draws Mods' panes, band, themes and toasts (the session refuses when it runs no Mods).
     request(id, REQUEST_PREFIX.mods, {
       subtype: 'ui_attach',
@@ -1195,10 +1169,32 @@ export function App() {
       })
     }
     if (key === 'prefersReducedMotion' && typeof value === 'boolean') {
-      setMotion(value ? 'reduce' : 'system')
+      const nextMotion: Motion = value ? 'reduce' : 'system'
+      writeStored(CLI_MOTION_KEY, nextMotion)
+      setMotion(nextMotion)
     }
     if (key === 'theme' && typeof value === 'string') {
-      setTheme(value.startsWith('light') ? 'light' : value.startsWith('dark') ? 'dark' : 'system')
+      const nextTheme: Theme = value.startsWith('light') ? 'light' : value.startsWith('dark') ? 'dark' : 'system'
+      writeStored(CLI_THEME_KEY, nextTheme)
+      setTheme(nextTheme)
+    }
+    if (key === undefined) {
+      getInfo().then(
+        res => {
+          if (res.theme && res.theme !== readStored<Theme | undefined>(CLI_THEME_KEY, undefined)) {
+            writeStored(CLI_THEME_KEY, res.theme)
+            setTheme(res.theme)
+          }
+          if (res.prefers_reduced_motion !== undefined) {
+            const nextMotion: Motion = res.prefers_reduced_motion ? 'reduce' : 'system'
+            if (nextMotion !== readStored<Motion | undefined>(CLI_MOTION_KEY, undefined)) {
+              writeStored(CLI_MOTION_KEY, nextMotion)
+              setMotion(nextMotion)
+            }
+          }
+        },
+        () => {},
+      )
     }
   }
   const syncFrontendAfterConfigChangeRef = useRef(syncFrontendAfterConfigChange)
@@ -3286,7 +3282,7 @@ export function App() {
             {(() => {
               const activeSuggestion =
                 modBox?.suggestion ??
-                (webSettings?.features.promptSuggestions !== false ? chat.suggestion : undefined)
+                (chat.env.promptSuggestions !== false ? chat.suggestion : undefined)
               if (!activeSuggestion || draft.trim() || chat.busy) return null
               return (
                 <div className="mod-suggest">
@@ -3805,14 +3801,6 @@ export function App() {
               patchSettings(patch).then(next => {
                 setWebSettings(next)
                 setConfigRevision(v => v + 1)
-                if (patch.features?.autoCompact !== undefined) {
-                  for (const sid of sockets.current.keys()) {
-                    request(sid, REQUEST_PREFIX.context, {
-                      subtype: 'get_context_usage',
-                      ...(contextTabOpenRef.current ? {} : { include_details: false }),
-                    })
-                  }
-                }
               }),
             configRevision,
             onConfigSynced: (key, value) => syncFrontendAfterConfigChange(key, value, true),

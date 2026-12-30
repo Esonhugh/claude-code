@@ -224,6 +224,7 @@ export const getInfo = () =>
     workspace_tree?: boolean
     // The CLI's theme as the page's, for a page whose own theme was never picked.
     theme?: 'system' | 'light' | 'dark'
+    prefers_reduced_motion?: boolean
     coordinator_mode?: boolean
   }>('/api/info')
 
@@ -410,11 +411,9 @@ export const cancelOAuth = () => sendJson('/api/account/oauth', 'DELETE')
 
 export const logout = () => sendJson('/api/account/logout', 'POST', {}) as Promise<Account>
 
-export type FeatureKey = 'autoCompact' | 'gitInstructions' | 'memoryExtraction' | 'agentSummary' | 'promptSuggestions'
 export type Daybreak = 'off' | 'blue' | 'red'
 export type WebSettings = {
   uiName: string
-  features: Record<FeatureKey, boolean>
   /** The OpenAI Daybreak access program (`/daybreak`), shown under a ChatGPT sign-in. */
   daybreak?: Daybreak
   allow_local_network: boolean
@@ -422,7 +421,7 @@ export type WebSettings = {
 
 export const getSettings = () => getJson<WebSettings>('/api/settings')
 
-export const patchSettings = (patch: { uiName?: string; features?: Partial<Record<FeatureKey, boolean>>; daybreak?: Daybreak }) =>
+export const patchSettings = (patch: { uiName?: string; daybreak?: Daybreak }) =>
   sendJson('/api/settings', 'PATCH', patch) as Promise<WebSettings>
 
 export type UsageWindow = { utilization: number | null; resets_at?: string | null }
@@ -526,7 +525,7 @@ export async function createProject(body: ProjectFields & { name: string; cwd: s
   return (await res.json()) as Project
 }
 
-export const patchProject = (id: string, patch: ProjectFields & { restart?: boolean }) =>
+export const patchProject = (id: string, patch: ProjectFields) =>
   sendJson(`/api/projects/${encodeURIComponent(id)}`, 'PATCH', patch) as Promise<Project>
 
 /** Starts the project's coordinator, or resumes it; a running one is reused. */
@@ -595,7 +594,9 @@ export type SessionConfigState = {
   profile_id: string | null
   overrides: SessionConfig
   effective: SessionConfig
-  /** After a save: the running process restarted (or will once its turn ends); null when none runs. */
+  /** After a save: whether changes hot-reloaded in-process or were saved for next start. */
+  applied?: 'hot_reloaded' | 'saved'
+  /** After a save on a remote SSH session that restarted; null for hot-reloaded/stopped sessions. */
   restart?: 'restarted' | 'pending' | null
 }
 
@@ -619,7 +620,7 @@ export const deleteProfile = (id: string) =>
 export const getSessionConfig = (id: string) => getJson<SessionConfigState>(`/api/sessions/${encodeURIComponent(id)}/config`)
 export const saveSessionConfig = (
   id: string,
-  body: { profile_id: string | null; overrides: SessionConfig; restart?: boolean },
+  body: { profile_id: string | null; overrides: SessionConfig },
 ) => sendJsonResult<SessionConfigState>(`/api/sessions/${encodeURIComponent(id)}/config`, 'PUT', body)
 
 export type WebTerminalSnapshot = {

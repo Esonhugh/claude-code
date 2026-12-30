@@ -1,6 +1,6 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { usageResetTimestamp } from '../../../src/services/api/usage-types'
-import type { Account, FeatureKey, Usage, UsageWindow, WebSettings } from '../api'
+import type { Account, Usage, UsageWindow, WebSettings } from '../api'
 import { type ConfigBatchEntry, type ConfigResponse, type ConfigRow, type ConfigScope, ext } from '../extApi'
 import { type Lang, LANGS } from '../i18n'
 import type { ModelOption } from '../protocol'
@@ -9,7 +9,7 @@ import type { Control } from './extShared'
 import { modelName } from './Message'
 import { compactHint, formatElapsed, isDesktop, type T } from './ui'
 
-export type SettingsTab = 'general' | 'usage' | 'features' | 'config'
+export type SettingsTab = 'general' | 'usage' | 'config'
 
 export type Theme = 'system' | 'light' | 'dark'
 export type Palette = 'default' | 'clay' | 'mono'
@@ -20,11 +20,6 @@ const PALETTES: [Palette, 'paletteDefault' | 'paletteClay' | 'paletteMono', stri
   ['default', 'paletteDefault', '#3a56c8', '#f3f4f7'],
   ['mono', 'paletteMono', '#111111', '#ffffff'],
 ]
-
-function normalizeSettingsTab(tab?: SettingsTab): Exclude<SettingsTab, 'features'> {
-  if (!tab) return 'general'
-  return tab === 'features' ? 'config' : tab
-}
 
 export type ContextUsage = {
   totalTokens?: number
@@ -1165,7 +1160,7 @@ export function SettingsBody({
   initialTab?: SettingsTab
   workspace?: string
   settings?: WebSettings
-  onSettings: (patch: { uiName?: string; features?: Partial<Record<FeatureKey, boolean>> }) => void | Promise<void>
+  onSettings: (patch: { uiName?: string }) => void | Promise<void>
   account?: Account
   usage: UsageSource
   models: ModelOption[]
@@ -1177,9 +1172,9 @@ export function SettingsBody({
   onConfigSynced?: (key?: string, value?: unknown) => void
 }) {
   const desktop = isDesktop()
-  const [tab, setTab] = useState<Exclude<SettingsTab, 'features'>>(() => normalizeSettingsTab(initialTab))
+  const [tab, setTab] = useState<SettingsTab>(() => initialTab ?? 'general')
   useEffect(() => {
-    if (initialTab) setTab(normalizeSettingsTab(initialTab))
+    if (initialTab) setTab(initialTab)
   }, [initialTab])
 
   const [uiName, setUiName] = useState(settings?.uiName ?? '')

@@ -409,6 +409,7 @@ import {
 } from 'src/utils/sessionRestore.js'
 import { parseSettingSourcesFlag } from 'src/utils/settings/constants.js'
 import { plural } from 'src/utils/stringUtils.js'
+import { parseChannelEntryStrings } from './services/mcp/channelNotification.js'
 import {
   type ChannelEntry,
   getInitialMainLoopModel,
@@ -2743,27 +2744,7 @@ async function run(): Promise<CommanderCommand> {
           raw: string[],
           flag: string,
         ): ChannelEntry[] => {
-          const entries: ChannelEntry[] = []
-          const bad: string[] = []
-          for (const c of raw) {
-            if (c.startsWith('plugin:')) {
-              const rest = c.slice(7)
-              const at = rest.indexOf('@')
-              if (at <= 0 || at === rest.length - 1) {
-                bad.push(c)
-              } else {
-                entries.push({
-                  kind: 'plugin',
-                  name: rest.slice(0, at),
-                  marketplace: rest.slice(at + 1),
-                })
-              }
-            } else if (c.startsWith('server:') && c.length > 7) {
-              entries.push({ kind: 'server', name: c.slice(7) })
-            } else {
-              bad.push(c)
-            }
-          }
+          const { entries, bad } = parseChannelEntryStrings(raw)
           if (bad.length > 0) {
             process.stderr.write(
               chalk.red(

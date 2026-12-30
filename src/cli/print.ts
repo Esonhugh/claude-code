@@ -137,6 +137,7 @@ import {
   ChannelPermissionNotificationSchema,
   type ChannelPermissionRequestParams,
   gateChannelServer,
+  parseChannelEntryStrings,
   wrapChannelMessage,
   findChannelEntry,
 } from 'src/services/mcp/channelNotification.js'
@@ -288,8 +289,18 @@ import {
 } from 'src/services/PromptSuggestion/promptSuggestion.js'
 import { getLastCacheSafeParams } from 'src/utils/forkedAgent.js'
 import {
+  clearApiKeyHelperCache,
+  clearAwsCredentialsCache,
+  clearCustomHeadersHelperCache,
+  clearGcpCredentialsCache,
+  clearOAuthTokenCache,
   getAccountInformation,
+  getApiKeyFromConfigOrMacOSKeychain,
   getChatGPTAccountInformation,
+  getChatGPTOAuthInfo,
+  getClaudeAIOAuthTokens,
+  getOpenAIApiKey,
+  getOpenAIAuthInfo,
 } from 'src/utils/auth.js'
 import { OAuthService } from 'src/services/oauth/index.js'
 import { installOAuthTokens } from 'src/cli/handlers/auth.js'
@@ -435,6 +446,7 @@ import {
   getIsRemoteMode,
   getFlagSettingsInline,
   setFlagSettingsInline,
+  setFlagSettingsPath,
   getMainThreadAgentType,
   getAllowedChannels,
   setAllowedChannels,
@@ -485,7 +497,16 @@ import {
   logQueryProfileReport,
 } from 'src/utils/queryProfiler.js'
 import { asAgentId, asSessionId } from 'src/types/ids.js'
-import { existsSync } from 'fs'
+import { existsSync, writeFileSync } from 'fs'
+import { clearGeminiAuthCaches } from '../services/gemini-auth/storage.js'
+import { resetGlobalConfigCache } from '../utils/config.js'
+import {
+  applyConfigEnvironmentVariables,
+  syncHostAuthEnv,
+} from '../utils/managedEnv.js'
+import { clearServedModelCatalogCache } from '../utils/model/servedModelCatalog.js'
+import { resetSettingsCache } from '../utils/settings/settingsCache.js'
+import { generateTempFilePath } from '../utils/tempfile.js'
 import { jsonStringify } from '../utils/slowOperations.js'
 import { skillChangeDetector } from '../utils/skills/skillChangeDetector.js'
 import { getCommands, clearCommandsCache } from '../commands.js'
@@ -5656,8 +5677,11 @@ function runHeadlessStreaming(
                   if ('error' in result) {
                     sendControlResponseError(message, result.error)
                   } else {
-                    const ps = result.applied.find(item => item.key === 'promptSuggestionEnabled')
-                    if (ps) promptSuggestionsPaused = ps.value === false
+                    if (getInitialSettings().promptSuggestionEnabled === false) {
+                      ;(
+                        suggestionState as { abortController?: AbortController | null }
+                      ).abortController?.abort()
+                    }
                     sendControlResponseSuccess(message, {
                       applied: result.applied,
                       rows: result.rows,
@@ -5680,8 +5704,10 @@ function runHeadlessStreaming(
                 if ('error' in result) {
                   sendControlResponseError(message, result.error)
                 } else {
-                  if (key === 'promptSuggestionEnabled') {
-                    promptSuggestionsPaused = result.value === false
+                  if (getInitialSettings().promptSuggestionEnabled === false) {
+                    ;(
+                      suggestionState as { abortController?: AbortController | null }
+                    ).abortController?.abort()
                   }
                   sendControlResponseSuccess(message, {
                     value: result.value,
@@ -5696,10 +5722,266 @@ function runHeadlessStreaming(
           }
         } else if (message.request.subtype === 'sync_config') {
           reloadRuntimeConfigIntoAppState({ getAppState, setAppState })
-          promptSuggestionsPaused =
-            getInitialSettings().promptSuggestionEnabled === false
+          if (getInitialSettings().promptSuggestionEnabled === false) {
+            ;(
+              suggestionState as { abortController?: AbortController | null }
+            ).abortController?.abort()
+          }
           options.modsSession?.runtime?.config.refresh()
           sendControlResponseSuccess(message, {})
+        } else if (message.request.subtype === 'reload_auth') {
+          try {
+            const request = message.request as {
+              env?: Record<string, string | null>
+              reset_model?: unknown
+            }
+            if (request.env && typeof request.env === 'object') {
+              syncHostAuthEnv(request.env)
+            }
+            resetSettingsCache()
+            resetGlobalConfigCache()
+            applyConfigEnvironmentVariables()
+            clearApiKeyHelperCache()
+            clearCustomHeadersHelperCache()
+            clearAwsCredentialsCache()
+            clearGcpCredentialsCache()
+            clearOAuthTokenCache()
+            getClaudeAIOAuthTokens.cache.clear?.()
+            getApiKeyFromConfigOrMacOSKeychain.cache.clear?.()
+            getOpenAIAuthInfo.cache.clear?.()
+            getChatGPTOAuthInfo.cache.clear?.()
+            getOpenAIApiKey.cache.clear?.()
+            clearGeminiAuthCaches()
+            clearServedModelCatalogCache()
+            if (request.reset_model === true) {
+              setMainLoopModelOverride(undefined)
+              activeUserSpecifiedModel = undefined
+              clearStartupEffort()
+              const cleaned = mergeFlagSettingsInline(
+                (getFlagSettingsInline() ?? {}) as Record<string, unknown>,
+                { model: null, effortLevel: null, autoCompactWindow: null },
+              )
+              setFlagSettingsInline(cleaned)
+              settingsChangeDetector.notifyChange('flagSettings')
+              delete process.env.CLAUDE_CODE_SUBAGENT_MODEL
+              delete process.env.CLAUDE_CODE_SUBAGENT_EFFORT
+              reloadRuntimeConfigIntoAppState({ getAppState, setAppState })
+              const nextModel = getMainLoopModel()
+              setAppState(prev => ({
+                ...prev,
+                mainLoopModel: nextModel,
+                mainLoopModelForSession: null,
+                effortValue: getEffortForModel(nextModel),
+              }))
+              streamState.refresh()
+            } else {
+              reloadRuntimeConfigIntoAppState({ getAppState, setAppState })
+            }
+            const accountInfo = getAccountInformation()
+            sendControlResponseSuccess(message, {
+              provider: getAPIProvider(),
+              model: getMainLoopModel(),
+              models: getModelInfos(),
+              account: {
+                email: accountInfo?.email,
+                organization: accountInfo?.organization,
+                subscriptionType: accountInfo?.subscription,
+                tokenSource: accountInfo?.tokenSource,
+                apiKeySource: accountInfo?.apiKeySource,
+                apiProvider: getAPIProvider(),
+              },
+            })
+          } catch (error) {
+            sendControlResponseError(message, errorMessage(error))
+          }
+        } else if (message.request.subtype === 'apply_session_config') {
+          try {
+            const request = message.request as {
+              settings_json?: unknown
+              base_settings_path?: unknown
+              channels?: unknown
+              coordinator?: {
+                append_system_prompt?: unknown
+                subagent_model?: unknown
+                subagent_effort?: unknown
+              }
+            }
+            if (request.coordinator && typeof request.coordinator === 'object') {
+              if ('append_system_prompt' in request.coordinator) {
+                const raw = request.coordinator.append_system_prompt
+                options.appendSystemPrompt =
+                  typeof raw === 'string' && raw.trim() ? raw.trim() : undefined
+              }
+              if ('subagent_model' in request.coordinator) {
+                const raw = request.coordinator.subagent_model
+                if (typeof raw === 'string' && raw.trim()) {
+                  process.env.CLAUDE_CODE_SUBAGENT_MODEL = raw.trim()
+                } else {
+                  delete process.env.CLAUDE_CODE_SUBAGENT_MODEL
+                }
+              }
+              if ('subagent_effort' in request.coordinator) {
+                const raw = request.coordinator.subagent_effort
+                if (typeof raw === 'string' && raw.trim()) {
+                  process.env.CLAUDE_CODE_SUBAGENT_EFFORT = raw.trim()
+                } else {
+                  delete process.env.CLAUDE_CODE_SUBAGENT_EFFORT
+                }
+              }
+            }
+            const hasChannels = Array.isArray(request.channels)
+            const hasSettings = 'settings_json' in request
+            if (hasChannels) {
+              const rawChannels = (request.channels as unknown[]).filter(
+                (item): item is string => typeof item === 'string',
+              )
+              if (rawChannels.length > 0) {
+                const { entries, bad } = parseChannelEntryStrings(rawChannels)
+                if (bad.length > 0) {
+                  throw new Error(`Invalid channel entries: ${bad.join(', ')}`)
+                }
+                setAllowedChannels(entries)
+              } else {
+                setAllowedChannels([])
+              }
+            }
+            if (hasSettings) {
+              if (
+                typeof request.settings_json === 'string' &&
+                request.settings_json.trim()
+              ) {
+                const trimmed = request.settings_json.trim()
+                const tempPath = generateTempFilePath('claude-settings', '.json', {
+                  contentHash: trimmed,
+                })
+                writeFileSync(tempPath, trimmed, 'utf8')
+                setFlagSettingsPath(tempPath)
+              } else {
+                const basePath =
+                  typeof request.base_settings_path === 'string' &&
+                  request.base_settings_path
+                    ? request.base_settings_path
+                    : undefined
+                setFlagSettingsPath(basePath)
+              }
+              const cleaned = mergeFlagSettingsInline(
+                (getFlagSettingsInline() ?? {}) as Record<string, unknown>,
+                {
+                  enabledPlugins: null,
+                  sessionMcpServers: null,
+                  disableAllHooks: null,
+                },
+              )
+              setFlagSettingsInline(cleaned)
+              settingsChangeDetector.notifyChange('flagSettings')
+            }
+            if (hasSettings || hasChannels) {
+              const r = await refreshActivePlugins(setAppState)
+              const sdkAgents = currentAgents.filter(
+                a => a.source === 'flagSettings',
+              )
+              currentAgents = [...r.agentDefinitions.allAgents, ...sdkAgents]
+              await applyPluginMcpDiff()
+              const seen = new Set<string>()
+              const clients = [
+                ...getAppState().mcp.clients,
+                ...dynamicMcpState.clients,
+              ].filter(c => {
+                if (seen.has(c.name)) return false
+                seen.add(c.name)
+                return true
+              })
+              for (const client of clients) {
+                if (client.config.type === 'sdk') continue
+                const shouldDisable = isMcpServerDisabled(client.name)
+                if (shouldDisable && client.type === 'connected') {
+                  elicitationRegistered.delete(client.name)
+                  await clearServerCache(client.name, client.config)
+                  const disabled = {
+                    name: client.name,
+                    type: 'disabled' as const,
+                    config: client.config,
+                  }
+                  setAppState(prev => ({
+                    ...prev,
+                    mcp: {
+                      ...prev.mcp,
+                      clients: prev.mcp.clients.map(c =>
+                        c.name === client.name ? disabled : c,
+                      ),
+                      tools: reject(prev.mcp.tools, t =>
+                        isToolOfServer(t, client.name),
+                      ),
+                      commands: reject(prev.mcp.commands, c =>
+                        commandBelongsToServer(c, client.name),
+                      ),
+                      resources: omit(prev.mcp.resources, client.name),
+                    },
+                  }))
+                  if (dynamicMcpState.clients.some(c => c.name === client.name)) {
+                    dynamicMcpState = {
+                      ...dynamicMcpState,
+                      clients: dynamicMcpState.clients.map(c =>
+                        c.name === client.name ? disabled : c,
+                      ),
+                      tools: dynamicMcpState.tools.filter(
+                        t => !isToolOfServer(t, client.name),
+                      ),
+                    }
+                  }
+                } else if (!shouldDisable && client.type === 'disabled') {
+                  await connectServerIntoAppState(client.name, client.config)
+                }
+              }
+              let plugins: Array<{
+                name: string
+                path: string
+                source: string
+                version?: string
+              }> = []
+              const [cmdsR, pluginsR] = await Promise.allSettled([
+                getCommands(cwd()),
+                loadAllPluginsCacheOnly(),
+              ])
+              if (cmdsR.status === 'fulfilled') currentCommands = cmdsR.value
+              else logError(cmdsR.reason)
+              if (pluginsR.status === 'fulfilled') {
+                plugins = pluginsR.value.enabled.map(p => ({
+                  name: p.name,
+                  path: p.path,
+                  source: p.source,
+                  ...(typeof p.manifest.version === 'string'
+                    ? { version: p.manifest.version }
+                    : {}),
+                }))
+              } else {
+                logError(pluginsR.reason)
+              }
+              const describedCommands = options.modsSession
+                ? await options.modsSession.commands
+                    .describe(currentCommands)
+                    .catch(error => {
+                      logError(error)
+                      return currentCommands
+                    })
+                : currentCommands
+              sendControlResponseSuccess(message, {
+                commands: toSdkSlashCommands(describedCommands),
+                agents: currentAgents.map(a => ({
+                  name: a.agentType,
+                  description: a.whenToUse,
+                  model: a.model,
+                })),
+                plugins,
+                mcpServers: buildMcpServerStatuses(),
+                error_count: r.error_count,
+              })
+            } else {
+              sendControlResponseSuccess(message, {})
+            }
+          } catch (error) {
+            sendControlResponseError(message, errorMessage(error))
+          }
         } else if (message.request.subtype === 'rename_session') {
           const request = message.request as { title?: unknown; session_id?: unknown }
           const title = typeof request.title === 'string' ? request.title.trim() : ''

@@ -664,4 +664,108 @@ if (process.env[childFlag] !== '1') {
     expect(listProjectUnsupported.subtype).toBe('error')
     expect(listProjectUnsupported.error).toContain('not supported in project scope')
   })
+
+  test('reload_auth updates host auth env and resets model/effort on cross-provider switch', async () => {
+    const { getSettingsForSource } = await import('../utils/settings/settings.js')
+    const {
+      getAllowedChannels,
+      getFlagSettingsInline,
+      getFlagSettingsPath,
+      setAllowedChannels,
+      setFlagSettingsInline,
+      setFlagSettingsPath,
+    } = await import('../bootstrap/state.js')
+    const prevEnv = {
+      ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL,
+      OPENAI_BASE_URL: process.env.OPENAI_BASE_URL,
+      CLAUDE_CODE_USE_OPENAI: process.env.CLAUDE_CODE_USE_OPENAI,
+      CLAUDE_CODE_SUBAGENT_MODEL: process.env.CLAUDE_CODE_SUBAGENT_MODEL,
+      CLAUDE_CODE_SUBAGENT_EFFORT: process.env.CLAUDE_CODE_SUBAGENT_EFFORT,
+    }
+    const prevChannels = getAllowedChannels()
+    const prevFlagPath = getFlagSettingsPath()
+    const prevFlagInline = getFlagSettingsInline()
+    try {
+      setFlagSettingsInline({ model: 'opus', effortLevel: 'high' })
+      process.env.CLAUDE_CODE_SUBAGENT_MODEL = 'sonnet'
+      process.env.CLAUDE_CODE_SUBAGENT_EFFORT = 'low'
+
+      const [sameRes] = await run([
+        {
+          subtype: 'reload_auth',
+          env: { ANTHROPIC_BASE_URL: 'https://proxy.example/v1' },
+          reset_model: false,
+        },
+      ])
+      expect(sameRes.subtype).toBe('success')
+      expect(process.env.ANTHROPIC_BASE_URL).toBe('https://proxy.example/v1')
+      expect(Array.isArray(sameRes.response.models)).toBe(true)
+
+      const [crossRes] = await run([
+        {
+          subtype: 'reload_auth',
+          env: {
+            ANTHROPIC_BASE_URL: null,
+            CLAUDE_CODE_USE_OPENAI: '1',
+            OPENAI_BASE_URL: 'https://oai.example/v1',
+          },
+          reset_model: true,
+        },
+      ])
+      expect(crossRes.subtype).toBe('success')
+      expect(crossRes.response.provider).toBe('openai')
+      expect(process.env.ANTHROPIC_BASE_URL).toBeUndefined()
+      expect(process.env.OPENAI_BASE_URL).toBe('https://oai.example/v1')
+      expect(process.env.CLAUDE_CODE_SUBAGENT_MODEL).toBeUndefined()
+      expect(process.env.CLAUDE_CODE_SUBAGENT_EFFORT).toBeUndefined()
+      expect(getFlagSettingsInline()?.model).toBeUndefined()
+      expect(getFlagSettingsInline()?.effortLevel).toBeUndefined()
+
+      // apply_session_config updates coordinator fields, channels, and flagSettingsPath in-process.
+      const [coordOnly] = await run([
+        {
+          subtype: 'apply_session_config',
+          coordinator: {
+            append_system_prompt: 'Updated instructions',
+            subagent_model: 'haiku',
+            subagent_effort: 'medium',
+          },
+        },
+      ])
+      expect(coordOnly.subtype).toBe('success')
+      expect(process.env.CLAUDE_CODE_SUBAGENT_MODEL).toBe('haiku')
+      expect(process.env.CLAUDE_CODE_SUBAGENT_EFFORT).toBe('medium')
+
+      const [cfgRes] = await run([
+        {
+          subtype: 'apply_session_config',
+          settings_json: JSON.stringify({ disableAllHooks: true }),
+          base_settings_path: null,
+          channels: ['plugin:fakechat@claude-plugins-official'],
+        },
+      ])
+      expect(cfgRes.subtype).toBe('success')
+      expect(getAllowedChannels()).toEqual([
+        { kind: 'plugin', name: 'fakechat', marketplace: 'claude-plugins-official' },
+      ])
+      expect(getSettingsForSource('flagSettings')?.disableAllHooks).toBe(true)
+
+      const [badCh] = await run([
+        {
+          subtype: 'apply_session_config',
+          channels: ['not-tagged'],
+        },
+      ])
+      expect(badCh.subtype).toBe('error')
+      expect(String(badCh.error)).toContain('Invalid channel entries')
+    } finally {
+      for (const [k, v] of Object.entries(prevEnv)) {
+        if (v === undefined) delete process.env[k]
+        else process.env[k] = v
+      }
+      setAllowedChannels(prevChannels)
+      setFlagSettingsPath(prevFlagPath)
+      setFlagSettingsInline(prevFlagInline)
+    }
+  })
 }

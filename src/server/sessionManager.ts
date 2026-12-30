@@ -718,6 +718,20 @@ export class SessionManager {
     return holds
   }
 
+  /** Updates a running session's held channels after an in-process config hot reload. */
+  setChannelHolds(id: string, channels: string[]): void {
+    const session = this.sessions.get(id)
+    if (!session || session.status === 'stopping') return
+    session.spawnOptions = { ...session.spawnOptions, channels }
+    if (channels.length > 0) {
+      session.channelHolds = spawnHolds(channels)
+      session.channelSince = Date.now()
+    } else {
+      session.channelHolds = undefined
+      session.channelSince = undefined
+    }
+  }
+
   /** Sends a JSON message to every active session socket matching `filter`. */
   broadcast(message: Record<string, unknown>, filter?: (id: string) => boolean): void {
     const payload = JSON.stringify(message) + '\n'

@@ -133,6 +133,38 @@ export type ChannelGateResult =
     }
 
 /**
+ * Parse raw `--channels` / `--dangerously-load-development-channels` strings
+ * into typed `ChannelEntry` items without terminating the process.
+ */
+export function parseChannelEntryStrings(raw: readonly string[]): {
+  entries: ChannelEntry[]
+  bad: string[]
+} {
+  const entries: ChannelEntry[] = []
+  const bad: string[] = []
+  for (const c of raw) {
+    if (c.startsWith('plugin:')) {
+      const rest = c.slice(7)
+      const at = rest.indexOf('@')
+      if (at <= 0 || at === rest.length - 1) {
+        bad.push(c)
+      } else {
+        entries.push({
+          kind: 'plugin',
+          name: rest.slice(0, at),
+          marketplace: rest.slice(at + 1),
+        })
+      }
+    } else if (c.startsWith('server:') && c.length > 7) {
+      entries.push({ kind: 'server', name: c.slice(7) })
+    } else {
+      bad.push(c)
+    }
+  }
+  return { entries, bad }
+}
+
+/**
  * Match a connected MCP server against the user's parsed --channels entries.
  * server-kind is exact match on bare name; plugin-kind matches on the second
  * segment of plugin:X:Y. Returns the matching entry so callers can read its

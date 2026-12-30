@@ -28,13 +28,6 @@ function fakeBackend() {
     oauth: [] as OAuthProvider[],
     settings: {
       uiName: '',
-      features: {
-        autoCompact: true,
-        gitInstructions: false,
-        memoryExtraction: false,
-        agentSummary: true,
-        promptSuggestions: true,
-      },
       daybreak: 'off',
     } as WebSettings,
     submitted: [] as string[],
@@ -99,10 +92,9 @@ function fakeBackend() {
       state.stored = {}
     },
     readSettings: async () => structuredClone(state.settings),
-    writeSettings: async ({ uiName, features, daybreak }) => {
+    writeSettings: async ({ uiName, daybreak }) => {
       if (uiName !== undefined) state.settings.uiName = uiName
       if (daybreak !== undefined) state.settings.daybreak = daybreak
-      Object.assign(state.settings.features, features)
     },
     usage: async () => ({ rate_limits: null }),
   }
@@ -361,18 +353,16 @@ describe('removing a key', () => {
 })
 
 describe('settings endpoints', () => {
-  it('reads and writes uiName and feature switches', async () => {
+  it('reads and writes uiName and daybreak while rejecting legacy features', async () => {
     const { call, state } = await start(true)
     const read = (await (await call('/api/settings')).json()) as WebSettings & { allow_local_network: boolean }
     expect(read.allow_local_network).toBe(true)
-    expect(read.features.autoCompact).toBe(true)
-    const res = await call('/api/settings', 'PATCH', { uiName: '  MyClaw ', features: { gitInstructions: true } })
+    expect('features' in read).toBe(false)
+    const res = await call('/api/settings', 'PATCH', { uiName: '  MyClaw ' })
     expect(res.status).toBe(200)
     expect(state.settings.uiName).toBe('MyClaw')
-    expect(state.settings.features.gitInstructions).toBe(true)
     expect((await call('/api/settings', 'PATCH', { uiName: 'x'.repeat(33) })).status).toBe(400)
-    expect((await call('/api/settings', 'PATCH', { features: { apiKeyHelper: true } })).status).toBe(400)
-    expect((await call('/api/settings', 'PATCH', { features: { autoCompact: 'yes' } })).status).toBe(400)
+    expect((await call('/api/settings', 'PATCH', { features: { autoCompact: false } })).status).toBe(400)
     expect((await call('/api/settings', 'PATCH', { daybreak: 'red' })).status).toBe(200)
     expect(state.settings.daybreak).toBe('red')
     expect((await call('/api/settings', 'PATCH', { daybreak: 'green' })).status).toBe(400)

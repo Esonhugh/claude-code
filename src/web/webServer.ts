@@ -328,7 +328,6 @@ const createProjectBodySchema = lazySchema(() =>
 const patchProjectBodySchema = lazySchema(() =>
   projectFieldsSchema()
     .partial()
-    .extend({ restart: z.boolean().optional() })
     .strict(),
 )
 
@@ -556,7 +555,6 @@ const sessionConfigBodySchema = lazySchema(() =>
   z.strictObject({
     profile_id: z.string().regex(PROFILE_ID).nullable(),
     overrides: sessionConfigSchema(),
-    restart: z.boolean().optional(),
   }),
 )
 const channelBodySchema = lazySchema(() => z.object({ plugin: z.string().max(300), on: z.boolean() }))
@@ -629,6 +627,7 @@ async function handleExtApi(
   {
     desktop,
     pluginsChanged,
+    skillsChanged,
     configChanged,
     channelHolds = () => [],
     resolveContextCwd,
@@ -636,6 +635,7 @@ async function handleExtApi(
   }: {
     desktop: boolean
     pluginsChanged: () => void
+    skillsChanged?: () => void
     configChanged?: () => void
     channelHolds?: () => ChannelHold[]
     resolveContextCwd?: (url: URL) => Promise<string | null | undefined>
@@ -659,6 +659,8 @@ async function handleExtApi(
         return Response.json(await ext.skillContent(arg!))
       case 'PUT skills/:arg':
         await ext.setSkillEnabled(arg!, (await parseBody(req, onBodySchema())).on)
+        skillsChanged?.()
+        configChanged?.()
         return ok()
       case 'GET plugins':
         return Response.json({ ...(await ext.listPlugins()), localSources: desktop })
@@ -726,6 +728,7 @@ async function handleExtApi(
         return Response.json(await ext.modSource(arg!))
       case 'PUT mods/:arg/source':
         await ext.saveModSource(arg!, (await parseBody(req, modSourceSchema())).source)
+        pluginsChanged()
         return ok()
       case 'GET stats':
         return Response.json(await ext.loadStats())
@@ -952,9 +955,7 @@ export function startWebServer(
       {
         allowLocalNetwork: config.allowLocalNetwork === true,
         onAuthChanged: () => {
-          if (discoverModels) {
-            void fetchBootstrapData().catch(() => {})
-          }
+          hotReloadAuthEverywhere()
         },
         onSettingsChanged: () => {
           syncConfigEverywhere()
@@ -1705,6 +1706,110 @@ export function startWebServer(
         JSON.stringify({ type: 'control_request', request_id: `web-ext-reload-${++reloadRequests}`, request }),
       )
     }
+  }
+
+  const reloadSkillsEverywhere = () => {
+    for (const session of sessionManager.list()) {
+      if (session.status === 'stopping' || sessionSSH(session.id)) continue
+      sessionManager.write(
+        session.id,
+        JSON.stringify({
+          type: 'control_request',
+          request_id: `web-ext-skills-${++reloadRequests}`,
+          request: { subtype: 'reload_skills' },
+        }),
+      )
+    }
+  }
+
+  const AUTH_SYNC_ENV_KEYS = [
+    'CLAUDE_CODE_USE_OPENAI',
+    'CLAUDE_CODE_USE_GEMINI',
+    'ANTHROPIC_BASE_URL',
+    'OPENAI_BASE_URL',
+    'GEMINI_BASE_URL',
+    'ANTHROPIC_API_KEY',
+    'ANTHROPIC_AUTH_TOKEN',
+    'OPENAI_API_KEY',
+    'OPENAI_AUTH_TOKEN',
+    'GEMINI_API_KEY',
+  ] as const
+
+  const hotReloadAuthEverywhere = () => {
+    resetSettingsCache()
+    resetGlobalConfigCache()
+    const nextProvider = getAPIProvider()
+    const envPatch: Record<string, string | null> = Object.fromEntries(
+      AUTH_SYNC_ENV_KEYS.map(key => [key, process.env[key] ?? null]),
+    )
+    for (const session of sessionManager.list()) {
+      if (session.status === 'stopping' || sessionSSH(session.id)) continue
+      const prevProvider = sessionProviders.get(session.id)
+      const crossProvider = prevProvider !== undefined && prevProvider !== nextProvider
+      sessionProviders.set(session.id, nextProvider)
+      if (crossProvider) {
+        const row = readSessionSettings(db(), session.id)
+        patchSessionSettings(db(), session.id, nextProvider, {
+          ...(row?.permission_mode && { permission_mode: row.permission_mode }),
+        })
+        const projectId = coordinators.get(session.id)
+        if (projectId) {
+          projects().update(projectId, {
+            coordinator_model: null,
+            coordinator_effort: null,
+            coordinator_context_window: null,
+          })
+        }
+      }
+      sessionManager.write(
+        session.id,
+        JSON.stringify({
+          type: 'control_request',
+          request_id: `web-ext-auth-${++reloadRequests}`,
+          request: {
+            subtype: 'reload_auth',
+            env: envPatch,
+            reset_model: crossProvider,
+          },
+        }),
+      )
+    }
+    sessionManager.broadcast({ type: 'system', subtype: 'config_changed' })
+    if (discoverModels) {
+      void fetchBootstrapData().then(
+        () => sessionManager.broadcast({ type: 'system', subtype: 'config_changed' }),
+        () => {},
+      )
+    }
+  }
+
+  const hotReloadSessionConfig = (
+    sessionId: string,
+    cfg?: { channels: string[]; settings?: string },
+    coordinator?: {
+      append_system_prompt: string | null
+      subagent_model: string | null
+      subagent_effort: string | null
+    },
+  ) => {
+    if (cfg) sessionManager.setChannelHolds(sessionId, cfg.channels)
+    sessionManager.write(
+      sessionId,
+      JSON.stringify({
+        type: 'control_request',
+        request_id: `web-ext-session-cfg-${++reloadRequests}`,
+        request: {
+          subtype: 'apply_session_config',
+          ...(cfg && {
+            settings_json: cfg.settings ?? null,
+            base_settings_path: getFlagSettingsPath() ?? null,
+            channels: cfg.channels,
+          }),
+          ...(coordinator && { coordinator }),
+        },
+      }),
+    )
+    sessionManager.broadcast({ type: 'system', subtype: 'config_changed' }, sid => sid === sessionId)
   }
 
   let configSyncSeq = 0
@@ -2460,34 +2565,25 @@ export function startWebServer(
     if (req.method === 'PATCH') {
       const parsed = patchProjectBodySchema().safeParse(await readJson(req))
       if (!parsed.success) return errorResponse(400, 'Invalid request')
-      const { restart: wantRestart, ...patchFields } = parsed.data
-      if (unknownProfile(patchFields.coordinator_profile_id)) return errorResponse(400, 'Unknown profile')
-      const updated = projects().update(id, patchFields)!
-      const changed =
+      if (unknownProfile(parsed.data.coordinator_profile_id)) return errorResponse(400, 'Unknown profile')
+      const updated = projects().update(id, parsed.data)!
+      const coordPromptChanged =
         updated.instructions !== project.instructions ||
         updated.worker_model !== project.worker_model ||
-        updated.worker_effort !== project.worker_effort ||
-        updated.coordinator_profile_id !== project.coordinator_profile_id
-      // A running coordinator picks up new instructions, task model, profile, or auth by restarting with --resume
-      // unless the caller opted into save-only (`restart: false`).
-      if ((wantRestart === true || (wantRestart !== false && changed)) && updated.coordinator_session_id) {
-        const coordId = updated.coordinator_session_id
-        const nextProvider = getAPIProvider()
-        const prevProvider = sessionProviders.get(coordId) ?? nextProvider
-        const sameProvider = prevProvider === nextProvider
-        sessionProviders.set(coordId, nextProvider)
-        sessionManager.restart(coordId, {
-          permissionMode: updated.permission_mode,
-          ...(sameProvider && updated.coordinator_model && { model: updated.coordinator_model }),
-          ...(sameProvider && updated.coordinator_effort && { effort: updated.coordinator_effort }),
-          ...(sameProvider && updated.coordinator_context_window && { autoCompactWindow: updated.coordinator_context_window }),
-          coordinator: coordinatorSpawn(
-            sameProvider
-              ? updated
-              : { instructions: updated.instructions, worker_model: null, worker_effort: null },
-          ),
-          config: coordinatorConfig(updated),
-        })
+        updated.worker_effort !== project.worker_effort
+      const profileChanged = updated.coordinator_profile_id !== project.coordinator_profile_id
+      if ((coordPromptChanged || profileChanged) && updated.coordinator_session_id && sessionManager.get(updated.coordinator_session_id)) {
+        hotReloadSessionConfig(
+          updated.coordinator_session_id,
+          profileChanged ? coordinatorConfig(updated) : undefined,
+          coordPromptChanged
+            ? {
+                append_system_prompt: updated.instructions.trim() || null,
+                subagent_model: updated.worker_model ?? null,
+                subagent_effort: updated.worker_effort ?? null,
+              }
+            : undefined,
+        )
       }
       return Response.json(projectJson(updated))
     }
@@ -2603,14 +2699,54 @@ export function startWebServer(
       return Response.json(createSessionProfile(db(), parsed.data.name, parsed.data.config), { status: 201 })
     }
     if (!PROFILE_ID.test(id)) return errorResponse(400, 'Invalid profile id')
+    const snapshotAffected = () => {
+      const affected: Array<
+        { kind: 'coordinator'; sessionId: string; projectId: string } | { kind: 'session'; sessionId: string }
+      > = []
+      for (const s of sessionManager.list()) {
+        if (s.status === 'stopping' || sessionSSH(s.id)) continue
+        const pid = coordinators.get(s.id)
+        if (pid) {
+          if (projects().get(pid)?.coordinator_profile_id === id) {
+            affected.push({ kind: 'coordinator', sessionId: s.id, projectId: pid })
+          }
+        } else if (readSessionConfig(db(), s.id)?.profile_id === id) {
+          affected.push({ kind: 'session', sessionId: s.id })
+        }
+      }
+      return affected
+    }
+    const reloadAffected = (
+      affected: Array<
+        { kind: 'coordinator'; sessionId: string; projectId: string } | { kind: 'session'; sessionId: string }
+      >,
+    ) => {
+      for (const target of affected) {
+        if (target.kind === 'coordinator') {
+          const proj = projects().get(target.projectId)
+          if (proj) hotReloadSessionConfig(target.sessionId, coordinatorConfig(proj))
+        } else {
+          hotReloadSessionConfig(
+            target.sessionId,
+            spawnConfig(effectiveSessionConfig(db(), readSessionConfig(db(), target.sessionId))),
+          )
+        }
+      }
+    }
     if (req.method === 'PATCH') {
       const parsed = patchProfileBodySchema().safeParse(await readJson(req))
       if (!parsed.success) return errorResponse(400, 'Invalid request')
+      const affected = parsed.data.config !== undefined ? snapshotAffected() : []
       const profile = updateSessionProfile(db(), id, parsed.data)
-      return profile ? Response.json(profile) : errorResponse(404, 'Profile not found')
+      if (!profile) return errorResponse(404, 'Profile not found')
+      reloadAffected(affected)
+      return Response.json(profile)
     }
     if (req.method === 'DELETE') {
-      return deleteSessionProfile(db(), id) ? new Response(null, { status: 204 }) : errorResponse(404, 'Profile not found')
+      const affected = snapshotAffected()
+      if (!deleteSessionProfile(db(), id)) return errorResponse(404, 'Profile not found')
+      reloadAffected(affected)
+      return new Response(null, { status: 204 })
     }
     return errorResponse(405, 'Method not allowed')
   }
@@ -2783,8 +2919,8 @@ export function startWebServer(
 
   /**
    *   GET /api/sessions/:id/config → { profile_id, overrides, effective }
-   *   PUT /api/sessions/:id/config { profile_id, overrides } → saved; a running session restarts with
-   *       --resume and the new config, keeping its model, effort, context window and permission mode
+   *   PUT /api/sessions/:id/config { profile_id, overrides } → saved; a running local session hot-reloads
+   *       in-process; a running SSH session restarts with --resume so remote flags take effect
    *
    * A coordinator's config is its project's coordinator profile, so it has none of its own.
    */
@@ -2807,8 +2943,12 @@ export function startWebServer(
     if (unknownProfile(parsed.data.profile_id)) return errorResponse(400, 'Unknown profile')
     const stored: StoredSessionConfig = { profile_id: parsed.data.profile_id ?? null, overrides: parsed.data.overrides }
     writeSessionConfig(db(), id, stored)
-    if (!sessionManager.get(id) || parsed.data.restart === false) return json(stored, { restart: null })
-    // The model, effort, context window and permission mode the session runs with, as the page shows them.
+    if (!sessionManager.get(id)) return json(stored, { applied: 'saved', restart: null })
+    if (!sessionSSH(id)) {
+      hotReloadSessionConfig(id, spawnConfig(effectiveSessionConfig(db(), stored)))
+      return json(stored, { applied: 'hot_reloaded', restart: null })
+    }
+    // Remote SSH sessions still restart so remote `--channels` flags are applied.
     const nextProvider = getAPIProvider()
     const prevProvider = sessionProviders.get(id) ?? nextProvider
     const sameProvider = prevProvider === nextProvider
@@ -2829,7 +2969,7 @@ export function startWebServer(
       ...(kept.context_window && { autoCompactWindow: kept.context_window }),
       config: spawnConfig(effectiveSessionConfig(db(), stored)),
     })
-    return json(stored, { restart: restart ?? null })
+    return json(stored, { applied: 'saved', restart: restart ?? null })
   }
 
   async function createSession(req: Request, local: boolean): Promise<Response> {
@@ -3050,8 +3190,9 @@ export function startWebServer(
         // The browser runs on this machine, so it may open files there.
         local,
         workspace_tree: treeAvailable(local),
-        // Read each time: `/theme` in a session may have changed it.
+        // Read each time: `/theme` or `/config` in a session may have changed them.
         theme: cliWebTheme(getGlobalConfig().theme),
+        prefers_reduced_motion: (resetSettingsCache(), getInitialSettings().prefersReducedMotion === true),
         ...((isCoordinatorMode() || isEnvTruthy(process.env.CLAUDE_CODE_COORDINATOR_MODE)) && {
           coordinator_mode: true,
         }),
@@ -3624,6 +3765,7 @@ export function startWebServer(
       return handleExtApi(req, url, config.configDir ?? getClaudeConfigHomeDir(), {
         desktop: !!config.stdio,
         pluginsChanged: reloadPluginsEverywhere,
+        skillsChanged: reloadSkillsEverywhere,
         configChanged: () => syncConfigEverywhere(),
         channelHolds: () => sessionManager.channelHolds(),
         resolveContextCwd: async reqUrl => {

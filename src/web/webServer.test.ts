@@ -428,6 +428,7 @@ describe('claude web server', () => {
       workspace_tree: projectTreeSupported(),
       version: '9.9.9-test',
       theme: 'light',
+      prefers_reduced_motion: false,
     })
     const models = (await (await fetch(`${r.base}/api/models`, { headers: { cookie } })).json()) as {
       models: { value: string }[]
@@ -1022,7 +1023,7 @@ describe('claude web server', () => {
     expect((await fetch(`${r.base}/api/projects/${id}/coordinator`, { method: 'POST', headers })).status).toBe(404)
   })
 
-  it('restarts the coordinator with new instructions or task model once its turn ends', async () => {
+  it('hot-reloads the coordinator in-process with new instructions or task model without restarting', async () => {
     const r = start()
     const cookie = await signIn(r)
     const headers = { cookie, origin: r.origin }
@@ -1037,6 +1038,20 @@ describe('claude web server', () => {
     const opened = await fetch(`${r.base}/api/projects/${id}/coordinator`, { method: 'POST', headers })
     const { session_id: sessionId } = (await opened.json()) as { session_id: string }
 
+    const written: Record<string, unknown>[] = []
+    const origWrite = r.manager.write.bind(r.manager)
+    spyOn(r.manager, 'write').mockImplementation((sid, data) => {
+      for (const line of data.split('\n').filter(Boolean)) {
+        try {
+          const parsed = JSON.parse(line) as Record<string, unknown>
+          if (sid === sessionId && parsed.type === 'control_request') written.push(parsed)
+        } catch {
+          // ignore non-JSON
+        }
+      }
+      origWrite(sid, data)
+    })
+
     const ws = new WebSocket(`${r.base.replace('http', 'ws')}/api/sessions/${sessionId}/ws`, {
       headers,
     } as unknown as string[])
@@ -1050,36 +1065,42 @@ describe('claude web server', () => {
       expect(check()).toBe(true)
     }
     const resultSeen = (text: string) => () => lines.some(l => l.result === `${text} in ${r.workspace}`)
+    const sessionCfgRequests = () =>
+      written.filter(m => (m.request as { subtype?: string })?.subtype === 'apply_session_config')
 
-    // No turn yet, so no transcript to resume: it starts again under the same id.
     expect((await patch({ instructions: 'FIRST' })).status).toBe(200)
-    await waitFor(() => r.spawned.length === 2)
-    expect(r.spawned[1]).toMatchObject({ sessionId, appendSystemPrompt: 'FIRST' })
-    expect(r.spawned[1]!.resume).toBeUndefined()
-    r.spawned.shift()
+    await waitFor(() => sessionCfgRequests().length === 1)
+    expect(r.spawned).toHaveLength(1)
+    expect(sessionCfgRequests()[0]!.request).toMatchObject({
+      subtype: 'apply_session_config',
+      coordinator: { append_system_prompt: 'FIRST', subagent_model: null, subagent_effort: null },
+    })
 
-    // A turn is running: the restart waits for it.
+    // Mid-turn instructions update hot-reloads in-process without waiting to respawn.
     say('hold')
     await waitFor(() => lines.some(l => l.state === 'running'))
     expect((await patch({ instructions: 'NEW' })).status).toBe(200)
-    await Bun.sleep(50)
+    await waitFor(() => sessionCfgRequests().length === 2)
     expect(r.spawned).toHaveLength(1)
+    expect(sessionCfgRequests()[1]!.request).toMatchObject({
+      subtype: 'apply_session_config',
+      coordinator: { append_system_prompt: 'NEW' },
+    })
     say('finish')
-    await waitFor(() => r.spawned.length === 2)
-    expect(r.spawned[1]).toMatchObject({ sessionId, resume: true, appendSystemPrompt: 'NEW' })
+    await waitFor(resultSeen('finish'))
 
-    // The same socket talks to the new process.
-    say('again')
-    await waitFor(resultSeen('again'))
-
-    // Renaming leaves it alone; a new task model while idle restarts at once.
+    // Renaming leaves the running coordinator untouched; changing worker_model hot-reloads in-process.
     await patch({ name: 'Q' })
     await Bun.sleep(50)
-    expect(r.spawned).toHaveLength(2)
+    expect(sessionCfgRequests()).toHaveLength(2)
+    expect(r.spawned).toHaveLength(1)
     await patch({ worker_model: 'opus' })
-    await waitFor(() => r.spawned.length === 3)
-    expect(r.spawned[2]!.env).toMatchObject({ CLAUDE_CODE_SUBAGENT_MODEL: 'opus' })
-    expect(r.spawned[2]!.appendSystemPrompt).toBe('NEW')
+    await waitFor(() => sessionCfgRequests().length === 3)
+    expect(r.spawned).toHaveLength(1)
+    expect(sessionCfgRequests()[2]!.request).toMatchObject({
+      subtype: 'apply_session_config',
+      coordinator: { append_system_prompt: 'NEW', subagent_model: 'opus', subagent_effort: null },
+    })
     say('last')
     await waitFor(resultSeen('last'))
     expect(ws.readyState).toBe(WebSocket.OPEN)
@@ -1228,11 +1249,25 @@ describe('claude web server', () => {
       const [p] = (await (await fetch(`${r.base}/api/projects`, { headers })).json()) as Record<string, unknown>[]
       return p!.coordinator_model === 'Opus 5.5' && p!.coordinator_effort === 'high' && p!.coordinator_context_window === 300000
     })
-    // A permission request still open when it restarts goes with the old process: the page is told to take it down.
+    // PATCH hot-reloads in-process without dropping the open permission prompt.
     send({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'ask' }] } })
     await waitFor(() => lines.some(l => l.type === 'control_request' && l.request_id === 'ask-1'))
     await waitFor(async () => ((await (await api('/tasks')).json()) as { state: string }[])[0]?.state === 'blocked')
     await api('', { method: 'PATCH', body: JSON.stringify({ instructions: 'NEW' }) })
+    await Bun.sleep(50)
+    expect(r.spawned.length).toBe(1)
+    expect(((await (await api('/tasks')).json()) as { state: string }[])[0]?.state).toBe('blocked')
+    // A permission request still open when it restarts goes with the old process: the page is told to take it down.
+    r.manager.restart(sessionId, {
+      model: 'Opus 5.5',
+      effort: 'high',
+      autoCompactWindow: 300000,
+      coordinator: {
+        systemPrompt: r.spawned[0]!.systemPrompt!,
+        appendSystemPrompt: 'NEW',
+        env: r.spawned[0]!.env!,
+      },
+    })
     await waitFor(() => r.spawned.length === 2)
     expect(r.spawned[1]).toMatchObject({ resume: true, model: 'Opus 5.5', effort: 'high', autoCompactWindow: 300000, appendSystemPrompt: 'NEW' })
     await waitFor(() => lines.some(l => l.type === 'control_cancel_request' && l.request_id === 'ask-1'))
@@ -1250,7 +1285,7 @@ describe('claude web server', () => {
     await fetch(`${r.base}/api/sessions/${sessionId}`, { method: 'DELETE', headers })
     // Reopened, it starts on the model and effort it had.
     const reopened = await fetch(`${r.base}/api/projects/${id}/coordinator`, { method: 'POST', headers })
-    expect(r.spawned.at(-1)).toMatchObject({ model: 'opus', autoCompactWindow: 300000 })
+    expect(r.spawned.at(-1)).toMatchObject({ model: 'opus', autoCompactWindow: 300000, appendSystemPrompt: 'NEW' })
     expect(r.spawned.at(-1)!.effort).toBeUndefined()
 
     // A worker killed because the server stops can be continued after the restart.
@@ -1904,20 +1939,41 @@ describe('session config and profiles (#796)', () => {
     })
   })
 
-  it('restarts a running session with a changed config, keeping the model it runs', async () => {
+  it('hot-reloads a running session in-process with a changed config without restarting', async () => {
     const { r, call, waitFor } = await setup()
     const { session_id: id } = (await call('POST', '/api/sessions', { model: 'opus' })).json
+    const written: Record<string, unknown>[] = []
+    const origWrite = r.manager.write.bind(r.manager)
+    spyOn(r.manager, 'write').mockImplementation((sid, data) => {
+      for (const line of data.split('\n').filter(Boolean)) {
+        try {
+          const parsed = JSON.parse(line) as Record<string, unknown>
+          if (sid === id && parsed.type === 'control_request') written.push(parsed)
+        } catch {
+          // ignore
+        }
+      }
+      origWrite(sid, data)
+    })
     const put = await call('PUT', `/api/sessions/${id}/config`, { profile_id: null, overrides: { channels: ['plugin:fakechat@lab'], hooks: false } })
-    expect(put.json).toMatchObject({ restart: 'restarted', effective: { channels: ['plugin:fakechat@lab'], hooks: false } })
-    await waitFor(() => r.spawned.length === 2)
-    expect(r.spawned[1]).toMatchObject({ sessionId: id, model: 'opus', channels: ['plugin:fakechat@lab'], settings: '{"disableAllHooks":true}' })
+    expect(put.json).toMatchObject({ applied: 'hot_reloaded', restart: null, effective: { channels: ['plugin:fakechat@lab'], hooks: false } })
+    await waitFor(() =>
+      written.some(m => (m.request as { subtype?: string })?.subtype === 'apply_session_config'),
+    )
+    expect(r.spawned.length).toBe(1)
+    const req = written.find(m => (m.request as { subtype?: string })?.subtype === 'apply_session_config')!.request
+    expect(req).toMatchObject({
+      subtype: 'apply_session_config',
+      channels: ['plugin:fakechat@lab'],
+      settings_json: '{"disableAllHooks":true}',
+    })
     expect(r.manager.channelHolds().map(h => h.channel)).toEqual(['plugin:fakechat@lab'])
 
     expect((await call('PUT', `/api/sessions/${id}/config`, { profile_id: 'missing', overrides: {} })).status).toBe(400)
     expect((await call('PUT', `/api/sessions/${id}/config`, { overrides: {} })).status).toBe(400)
   })
 
-  it('starts the coordinator with its project\'s profile and restarts it when the profile changes', async () => {
+  it('starts the coordinator with its project\'s profile and hot-reloads it when the profile changes', async () => {
     const { r, call, waitFor } = await setup()
     const profile = (await call('POST', '/api/session-profiles', { name: 'P', config: { hooks: false } })).json
     expect((await call('POST', '/api/projects', { name: 'X', cwd: r.workspace, coordinator_profile_id: 'missing' })).status).toBe(400)
@@ -1929,14 +1985,41 @@ describe('session config and profiles (#796)', () => {
     // Its config is the project's, not its own.
     expect((await call('PUT', `/api/sessions/${coordinator}/config`, { profile_id: null, overrides: {} })).status).toBe(400)
 
-    await call('PATCH', `/api/projects/${project.id}`, { coordinator_profile_id: null })
-    await waitFor(() => r.spawned.length === 2)
-    expect(r.spawned[1]!.settings).toBeUndefined()
-    expect(r.spawned[1]!.appendSystemPrompt).toBe(r.spawned[0]!.appendSystemPrompt)
+    const written: Record<string, unknown>[] = []
+    const origWrite = r.manager.write.bind(r.manager)
+    spyOn(r.manager, 'write').mockImplementation((sid, data) => {
+      for (const line of data.split('\n').filter(Boolean)) {
+        try {
+          const parsed = JSON.parse(line) as Record<string, unknown>
+          if (sid === coordinator && parsed.type === 'control_request') written.push(parsed)
+        } catch {
+          // ignore
+        }
+      }
+      origWrite(sid, data)
+    })
+    const cfgRequests = () =>
+      written.filter(m => (m.request as { subtype?: string })?.subtype === 'apply_session_config')
 
-    // A deleted profile leaves the project without one.
+    await call('PATCH', `/api/projects/${project.id}`, { coordinator_profile_id: null })
+    await waitFor(() => cfgRequests().length === 1)
+    expect(r.spawned.length).toBe(1)
+    expect(cfgRequests()[0]!.request).toMatchObject({
+      subtype: 'apply_session_config',
+      settings_json: null,
+      channels: ['plugin:telegram@claude-plugins-official'],
+    })
+
+    // Editing or deleting a profile hot-reloads the coordinator referencing it without restarting.
     await call('PATCH', `/api/projects/${project.id}`, { coordinator_profile_id: profile.id })
+    await waitFor(() => cfgRequests().length === 2)
     await call('DELETE', `/api/session-profiles/${profile.id}`)
+    await waitFor(() => cfgRequests().length === 3)
+    expect(r.spawned.length).toBe(1)
+    expect(cfgRequests()[2]!.request).toMatchObject({
+      subtype: 'apply_session_config',
+      settings_json: null,
+    })
     expect((await call('GET', '/api/projects')).json[0].coordinator_profile_id).toBeNull()
   })
 })
@@ -3712,13 +3795,6 @@ describe('manual restart on auth, session config, and project changes', () => {
       },
       readSettings: async () => ({
         uiName: '',
-        features: {
-          autoCompact: true,
-          gitInstructions: false,
-          memoryExtraction: false,
-          agentSummary: true,
-          promptSuggestions: true,
-        },
         daybreak: 'off',
       }),
       writeSettings: async () => {},
@@ -3739,56 +3815,59 @@ describe('manual restart on auth, session config, and project changes', () => {
     })
     expect(created.status).toBe(200)
     const { session_id: id } = (await created.json()) as { session_id: string }
+
+    const written: Array<{ sid: string; msg: Record<string, unknown> }> = []
+    const origWrite = r.manager.write.bind(r.manager)
+    spyOn(r.manager, 'write').mockImplementation((sid, data) => {
+      for (const line of data.split('\n').filter(Boolean)) {
+        try {
+          const parsed = JSON.parse(line) as Record<string, unknown>
+          if (parsed.type === 'control_request') written.push({ sid, msg: parsed })
+        } catch {
+          // ignore
+        }
+      }
+      origWrite(sid, data)
+    })
+
     const ws = new WebSocket(`${r.base.replace('http', 'ws')}/api/sessions/${id}/ws`, { headers } as unknown as string[])
     const received: Record<string, unknown>[] = []
     ws.onmessage = ev => received.push(JSON.parse(String(ev.data)) as Record<string, unknown>)
     await new Promise(resolve => (ws.onopen = resolve))
 
     try {
-      // Same-provider rotation and cross-provider switches do NOT auto-restart live sessions.
+      const authReqs = () =>
+        written.filter(w => w.sid === id && (w.msg.request as { subtype?: string })?.subtype === 'reload_auth')
+      const cfgReqs = (sid: string) =>
+        written.filter(w => w.sid === sid && (w.msg.request as { subtype?: string })?.subtype === 'apply_session_config')
+
+      // Same-provider rotation sends reload_auth with reset_model: false; no respawn.
       const rot = await fetch(`${r.base}/api/account/api-key`, {
         method: 'POST',
         headers,
         body: JSON.stringify({ provider: 'anthropic', key: 'sk-ant-rotated-1234567890' }),
       })
       expect(rot.status).toBe(200)
+      await waitFor(() => authReqs().length === 1)
+      expect(authReqs()[0]!.msg.request).toMatchObject({
+        subtype: 'reload_auth',
+        reset_model: false,
+      })
+
+      // Cross-provider switch sends reload_auth with reset_model: true and strips old-provider SQLite settings; no respawn.
       const swOpenAI = await fetch(`${r.base}/api/account/api-key`, {
         method: 'POST',
         headers,
         body: JSON.stringify({ provider: 'openai', key: 'sk-oai-test-1234567890' }),
       })
       expect(swOpenAI.status).toBe(200)
-      await Bun.sleep(150)
+      await waitFor(() => authReqs().length === 2)
+      expect(authReqs()[1]!.msg.request).toMatchObject({
+        subtype: 'reload_auth',
+        reset_model: true,
+      })
       expect(r.spawned.length).toBe(1)
       expect(received.some(m => m.type === 'system' && m.subtype === 'session_respawned')).toBe(false)
-
-      // Save-only session config update persists without restarting.
-      const saveOnly = await fetch(`${r.base}/api/sessions/${id}/config`, {
-        method: 'PUT',
-        headers,
-        body: JSON.stringify({ profile_id: null, overrides: { hooks: false }, restart: false }),
-      })
-      expect(saveOnly.status).toBe(200)
-      expect(((await saveOnly.json()) as { restart: unknown }).restart).toBeNull()
-      await Bun.sleep(100)
-      expect(r.spawned.length).toBe(1)
-
-      // Explicit restart: true restarts and strips old-provider model/effort while preserving permissionMode.
-      const saveRestart = await fetch(`${r.base}/api/sessions/${id}/config`, {
-        method: 'PUT',
-        headers,
-        body: JSON.stringify({ profile_id: null, overrides: { hooks: false }, restart: true }),
-      })
-      expect(saveRestart.status).toBe(200)
-      expect(((await saveRestart.json()) as { restart: string }).restart).toBe('restarted')
-      await waitFor(() => r.spawned.length === 2)
-      expect(r.spawned[1]).toMatchObject({
-        sessionId: id,
-        permissionMode: 'acceptEdits',
-      })
-      expect(r.spawned[1]!.model).toBeUndefined()
-      expect(r.spawned[1]!.effort).toBeUndefined()
-      await waitFor(() => received.some(m => m.type === 'system' && m.subtype === 'session_respawned'))
 
       const { openProjectsDb, readSessionSettings } = await import('./projectsDb.js')
       const db = openProjectsDb(join(r.configDir, 'web', 'projects.sqlite'))
@@ -3803,7 +3882,27 @@ describe('manual restart on auth, session config, and project changes', () => {
         db.close()
       }
 
-      // Project settings with restart: false saves without restarting coordinator; restart: true restarts it.
+      // PUT /api/sessions/:id/config hot-reloads in-process without restarting.
+      const saveCfg = await fetch(`${r.base}/api/sessions/${id}/config`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ profile_id: null, overrides: { hooks: false } }),
+      })
+      expect(saveCfg.status).toBe(200)
+      expect(await saveCfg.json()).toMatchObject({ applied: 'hot_reloaded', restart: null })
+      await waitFor(() => cfgReqs(id).length === 1)
+      expect(r.spawned.length).toBe(1)
+      expect(received.some(m => m.type === 'system' && m.subtype === 'session_respawned')).toBe(false)
+
+      // Legacy restart field is rejected by strict schema.
+      const badRestart = await fetch(`${r.base}/api/sessions/${id}/config`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ profile_id: null, overrides: { hooks: false }, restart: true }),
+      })
+      expect(badRestart.status).toBe(400)
+
+      // Project settings PATCH hot-reloads coordinator in-process without restarting.
       const projDir = realpathSync(mkdtempSync(join(tmpdir(), 'web-proj-restart-')))
       try {
         const projRes = await fetch(`${r.base}/api/projects`, {
@@ -3819,24 +3918,28 @@ describe('manual restart on auth, session config, and project changes', () => {
           body: JSON.stringify({}),
         })
         expect(coordRes.status).toBe(200)
-        await waitFor(() => r.spawned.length === 3)
+        const { session_id: coordId } = (await coordRes.json()) as { session_id: string }
+        await waitFor(() => r.spawned.length === 2)
 
-        const patchOnly = await fetch(`${r.base}/api/projects/${proj.id}`, {
+        const patchCoord = await fetch(`${r.base}/api/projects/${proj.id}`, {
           method: 'PATCH',
           headers,
-          body: JSON.stringify({ instructions: 'updated without restart', restart: false }),
+          body: JSON.stringify({ instructions: 'updated via hot reload' }),
         })
-        expect(patchOnly.status).toBe(200)
-        await Bun.sleep(100)
-        expect(r.spawned.length).toBe(3)
+        expect(patchCoord.status).toBe(200)
+        await waitFor(() => cfgReqs(coordId).length === 1)
+        expect(cfgReqs(coordId)[0]!.msg.request).toMatchObject({
+          subtype: 'apply_session_config',
+          coordinator: { append_system_prompt: 'updated via hot reload' },
+        })
+        expect(r.spawned.length).toBe(2)
 
-        const patchRestart = await fetch(`${r.base}/api/projects/${proj.id}`, {
+        const badProjRestart = await fetch(`${r.base}/api/projects/${proj.id}`, {
           method: 'PATCH',
           headers,
-          body: JSON.stringify({ instructions: 'updated with restart', restart: true }),
+          body: JSON.stringify({ instructions: 'bad', restart: true }),
         })
-        expect(patchRestart.status).toBe(200)
-        await waitFor(() => r.spawned.length === 4)
+        expect(badProjRestart.status).toBe(400)
       } finally {
         rmSync(projDir, { recursive: true, force: true })
       }

@@ -326,3 +326,29 @@ export function applyConfigEnvironmentVariables(): void {
   // Reconfigure proxy/mTLS agents to pick up any proxy env vars from settings
   configureGlobalAgents()
 }
+
+/**
+ * Applies host-pushed auth/provider routing env updates during in-process hot
+ * reload (`reload_auth`), updating both `process.env` and `launchEnv` so
+ * subsequent `applyConfigEnvironmentVariables()` runs do not restore stale
+ * credentials or provider flags.
+ */
+export function syncHostAuthEnv(patch: Record<string, string | null>): void {
+  launchEnv ??= { ...process.env }
+  for (const [key, value] of Object.entries(patch)) {
+    ccdSpawnEnvKeys?.delete(key)
+    if (value === null || value === '') {
+      delete process.env[key]
+      delete launchEnv[key]
+      appliedSettingsEnv.delete(key)
+    } else {
+      process.env[key] = value
+      launchEnv[key] = value
+      appliedSettingsEnv.set(key, value)
+    }
+  }
+  clearCACertsCache()
+  clearMTLSCache()
+  clearProxyCache()
+  configureGlobalAgents()
+}

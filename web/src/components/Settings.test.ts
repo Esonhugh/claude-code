@@ -180,7 +180,7 @@ describe('SettingsBody desktop mode', () => {
     expect(desktopEn).toContain('~/.claude/desktop/')
   })
 
-  it('exposes the interactive Config tab, removes Features, and routes /config and legacy features to it', async () => {
+  it('exposes the interactive Config tab and completely removes Features', async () => {
     const { SettingsBody } = await import('./Settings')
     const { nativeCommand } = await import('../commands')
     expect(nativeCommand('/config')).toEqual({ dialog: 'settings', tab: 'config' })
@@ -210,7 +210,7 @@ describe('SettingsBody desktop mode', () => {
     expect(html).toContain('工作区默认配置')
     expect(html).toContain('type="search"')
 
-    const featHtml = renderToStaticMarkup(
+    const enHtml = renderToStaticMarkup(
       React.createElement(SettingsBody, {
         t: (key, vars) => translate('en', key, vars),
         lang: 'en',
@@ -221,15 +221,15 @@ describe('SettingsBody desktop mode', () => {
         setPalette: () => {},
         motion: 'system',
         setMotion: () => {},
-        initialTab: 'features',
+        initialTab: 'config',
         onSettings: () => {},
         usage: { usage: async () => ({}), tools: {}, subagents: { total: 0, running: 0 }, live: false },
         models: [],
       }),
     )
-    expect(featHtml).not.toContain('>Features</button>')
-    expect(featHtml).toContain('class="cfg-pane"')
-    expect(featHtml).toContain('Config (/config)')
+    expect(enHtml).not.toContain('>Features</button>')
+    expect(enHtml).toContain('class="cfg-pane"')
+    expect(enHtml).toContain('Config (/config)')
   })
 
   it('localizes engine choice options and parses comma or JSON array drafts', async () => {

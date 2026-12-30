@@ -209,7 +209,7 @@ function route(method: string, url: URL, body: Json): Response {
   if (p.startsWith('/api/account')) return json(account())
   if (p === '/api/models') return json(MODELS[provider])
   if (p === '/api/settings') {
-    return json({ uiName: 'EsonClaw', features: { autoCompact: true, gitInstructions: false, memoryExtraction: false, agentSummary: true, promptSuggestions: true }, daybreak: 'off', allow_local_network: false })
+    return json({ uiName: 'EsonClaw', daybreak: 'off', allow_local_network: false })
   }
   if (p === '/api/sidebar') {
     const sessions = SESSIONS.map(s => ({ ...s, label: 'title' }))

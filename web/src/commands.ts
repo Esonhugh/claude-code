@@ -107,7 +107,7 @@ export function recallList(prompts: readonly string[], shared: readonly string[]
 /** Slash commands the page answers with its own panel instead of sending them: name → panel (and Settings tab). */
 const NATIVE_COMMANDS: Record<
   string,
-  | { dialog: 'stats' | 'settings' | 'mcp' | 'hooks' | 'mods' | 'plugins' | 'memory' | 'skills' | 'keys'; tab?: 'general' | 'usage' | 'features' | 'config' }
+  | { dialog: 'stats' | 'settings' | 'mcp' | 'hooks' | 'mods' | 'plugins' | 'memory' | 'skills' | 'keys'; tab?: 'general' | 'usage' | 'config' }
   | { menu: 'model' }
   | { clear: true }
   | { reload: true }

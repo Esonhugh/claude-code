@@ -69,7 +69,7 @@ describe('ProjectDialog directory picker', () => {
     expect(render({ claudeDesktop: { pickDirectory: async () => '/picked' } })).toContain('data-pick-dir')
   })
 
-  it('shows separate Save (next start) and Save and restart buttons when coordinator session exists', async () => {
+  it('shows a single Save button even when coordinator session exists (hot reload in-process)', async () => {
     const react = await import('react')
     ;(globalThis as { React?: unknown }).React ??= react
     const { renderToStaticMarkup } = await import('react-dom/server')
@@ -115,7 +115,8 @@ describe('ProjectDialog directory picker', () => {
     expect(noCoord).toContain('>Save</button>')
 
     const withCoord = render('11111111-1111-4111-8111-111111111111')
-    expect(withCoord).toContain('Save and restart')
-    expect(withCoord).toContain('Save (next start)')
+    expect(withCoord).not.toContain('Save and restart')
+    expect(withCoord).not.toContain('Save (next start)')
+    expect(withCoord).toContain('>Save</button>')
   })
 })

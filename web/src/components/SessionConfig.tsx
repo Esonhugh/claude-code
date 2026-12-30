@@ -426,7 +426,7 @@ export function SessionConfigDialog({
     )
   }, [sessionId])
   const profile = profiles?.find(p => p.id === profileId)
-  const save = async (wantRestart: boolean) => {
+  const save = async () => {
     setBusy(true)
     setError(undefined)
     setStatus(undefined)
@@ -434,10 +434,19 @@ export function SessionConfigDialog({
       const saved = await saveSessionConfig(sessionId, {
         profile_id: profile ? profileId : null,
         overrides,
-        restart: wantRestart,
       })
       setState(saved)
-      setStatus(t(saved.restart === 'restarted' ? 'cfgRestarted' : saved.restart === 'pending' ? 'cfgPending' : 'cfgSaved'))
+      setStatus(
+        t(
+          saved.applied === 'hot_reloaded'
+            ? 'cfgHotReloaded'
+            : saved.restart === 'restarted'
+              ? 'cfgRestarted'
+              : saved.restart === 'pending'
+                ? 'cfgPending'
+                : 'cfgSaved',
+        ),
+      )
     } catch (err) {
       setError(errorText(err))
     } finally {
@@ -485,7 +494,6 @@ export function SessionConfigDialog({
             <p className="note" data-cfg-effective>
               {t('cfgEffective', { summary: configSummary(t, overlayConfig(profile?.config, overrides)) })}
             </p>
-            {running && <p className="note">{t('cfgManualRestartNote')}</p>}
             {status && (
               <p className="note" role="status">
                 {status}
@@ -497,20 +505,9 @@ export function SessionConfigDialog({
               </p>
             )}
             <div className="btns">
-              {running ? (
-                <>
-                  <button className="btn" type="button" disabled={busy} onClick={() => void save(true)}>
-                    {t('saveRestart')}
-                  </button>
-                  <button className="btn primary" type="button" disabled={busy} onClick={() => void save(false)}>
-                    {t('saveNextStart')}
-                  </button>
-                </>
-              ) : (
-                <button className="btn primary" type="button" disabled={busy} onClick={() => void save(false)}>
-                  {t('save')}
-                </button>
-              )}
+              <button className="btn primary" type="button" disabled={busy} onClick={() => void save()}>
+                {t('save')}
+              </button>
             </div>
           </div>
         )}

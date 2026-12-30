@@ -546,34 +546,17 @@ async function readSettings(): Promise<WebSettings> {
   const settings = getInitialSettings()
   return {
     uiName: settings.uiName ?? '',
-    features: {
-      autoCompact: getGlobalConfig().autoCompactEnabled !== false,
-      gitInstructions: settings.includeGitInstructions === true,
-      memoryExtraction: (settings.memory?.extraction ?? 'off') !== 'off',
-      agentSummary: (settings.agentSummary ?? 'full') !== 'off',
-      promptSuggestions: settings.promptSuggestionEnabled !== false,
-    },
     daybreak: settings.daybreak ?? 'off',
   }
 }
 
-const writeSettings: AccountBackend['writeSettings'] = async ({ uiName, features = {}, daybreak }) => {
+const writeSettings: AccountBackend['writeSettings'] = async ({ uiName, daybreak }) => {
   const patch: SettingsJson = {}
   if (daybreak !== undefined) patch.daybreak = daybreak
   if (uiName !== undefined) patch.uiName = uiName || undefined
-  if (features.gitInstructions !== undefined) patch.includeGitInstructions = features.gitInstructions
-  if (features.memoryExtraction !== undefined) {
-    patch.memory = { extraction: features.memoryExtraction ? 'sessionEnd' : 'off' }
-  }
-  if (features.agentSummary !== undefined) patch.agentSummary = features.agentSummary ? 'full' : 'off'
-  if (features.promptSuggestions !== undefined) patch.promptSuggestionEnabled = features.promptSuggestions
   if (Object.keys(patch).length) {
     const { error } = updateSettingsForSource('userSettings', patch)
     if (error) throw error
-  }
-  const autoCompact = features.autoCompact
-  if (autoCompact !== undefined) {
-    saveGlobalConfig(current => ({ ...current, autoCompactEnabled: autoCompact }))
   }
 }
 
