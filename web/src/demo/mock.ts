@@ -179,6 +179,231 @@ const SSH_HOSTS = [
   { id: 'prod-staging', name: 'prod-staging', sshHost: 'prod-staging', hostName: 'staging.internal', user: 'ops', port: 2222, startDirectory: '/opt/app' },
 ]
 
+const DEMO_SETTINGS: { uiName: string; daybreak: 'off' | 'prefer' | 'only'; allow_local_network: boolean } = {
+  uiName: 'EsonClaw',
+  daybreak: 'off',
+  allow_local_network: false,
+}
+
+type DemoConfigScope = 'user' | 'project' | 'local'
+type DemoConfigValue = boolean | string | number | readonly string[]
+type DemoConfigSpec = {
+  key: string
+  label: string
+  description?: string
+  kind: 'boolean' | 'choice' | 'text' | 'number'
+  defaultValue: DemoConfigValue
+  options?: readonly string[]
+  provider: { plugin: string; tier: string }
+  editable: boolean
+  scopes: readonly DemoConfigScope[]
+  readOnly?: boolean
+}
+
+const ALL_DEMO_SCOPES: readonly DemoConfigScope[] = ['user', 'project', 'local']
+const USER_ONLY_DEMO_SCOPES: readonly DemoConfigScope[] = ['user']
+
+const DEMO_CONFIG_SPECS: readonly DemoConfigSpec[] = [
+  { key: 'autoCompact', label: 'Auto-compact', kind: 'boolean', defaultValue: true, provider: { plugin: 'engine', tier: 'core' }, editable: true, scopes: USER_ONLY_DEMO_SCOPES },
+  { key: 'thinkingEnabled', label: 'Thinking mode', kind: 'boolean', defaultValue: true, provider: { plugin: 'engine', tier: 'core' }, editable: true, scopes: ALL_DEMO_SCOPES },
+  { key: 'promptSuggestionEnabled', label: 'Prompt suggestions', kind: 'boolean', defaultValue: true, provider: { plugin: 'engine', tier: 'core' }, editable: true, scopes: ALL_DEMO_SCOPES },
+  { key: 'memoryExtraction', label: 'Memory extraction', kind: 'choice', defaultValue: 'off', options: ['off', 'sessionEnd', 'everyTurns'], provider: { plugin: 'engine', tier: 'core' }, editable: true, scopes: ALL_DEMO_SCOPES },
+  { key: 'agentSummary', label: 'Agent summary', kind: 'choice', defaultValue: 'full', options: ['full', 'short', 'off'], provider: { plugin: 'engine', tier: 'core' }, editable: true, scopes: ALL_DEMO_SCOPES },
+  { key: 'gitInstructions', label: 'Include git instructions', kind: 'boolean', defaultValue: false, provider: { plugin: 'engine', tier: 'core' }, editable: true, scopes: ALL_DEMO_SCOPES },
+  { key: 'outputStyle', label: 'Output style', kind: 'choice', defaultValue: 'Default', options: ['Default', 'Concise', 'Explanatory'], provider: { plugin: 'engine', tier: 'core' }, editable: true, scopes: ALL_DEMO_SCOPES },
+  { key: 'language', label: 'Language', kind: 'text', defaultValue: '', provider: { plugin: 'engine', tier: 'core' }, editable: true, scopes: ALL_DEMO_SCOPES },
+  { key: 'model', label: 'Model', kind: 'text', defaultValue: 'Default (recommended)', provider: { plugin: 'engine', tier: 'core' }, editable: false, readOnly: true, scopes: USER_ONLY_DEMO_SCOPES },
+  { key: 'defaultPermissionMode', label: 'Default permission mode', kind: 'choice', defaultValue: 'default', options: ['default', 'acceptEdits', 'plan', 'auto'], provider: { plugin: 'engine', tier: 'core' }, editable: true, scopes: ALL_DEMO_SCOPES },
+  { key: 'respectGitignore', label: 'Respect .gitignore', kind: 'boolean', defaultValue: true, provider: { plugin: 'engine', tier: 'core' }, editable: true, scopes: ALL_DEMO_SCOPES },
+  { key: 'fileCheckpointingEnabled', label: 'File checkpointing', kind: 'boolean', defaultValue: true, provider: { plugin: 'engine', tier: 'core' }, editable: true, scopes: USER_ONLY_DEMO_SCOPES },
+  { key: 'workflows', label: 'Workflows', kind: 'boolean', defaultValue: true, provider: { plugin: 'engine', tier: 'core' }, editable: true, scopes: USER_ONLY_DEMO_SCOPES },
+  { key: 'theme', label: 'Theme', kind: 'choice', defaultValue: 'dark', options: ['dark', 'light', 'dark-daltonized', 'light-daltonized', 'dark-ansi', 'light-ansi'], provider: { plugin: 'engine', tier: 'core' }, editable: true, scopes: USER_ONLY_DEMO_SCOPES },
+  { key: 'prefersReducedMotion', label: 'Reduce motion', kind: 'boolean', defaultValue: false, provider: { plugin: 'engine', tier: 'core' }, editable: true, scopes: ALL_DEMO_SCOPES },
+  { key: 'tips', label: 'Spinner tips', kind: 'boolean', defaultValue: true, provider: { plugin: 'engine', tier: 'core' }, editable: true, scopes: ALL_DEMO_SCOPES },
+  { key: 'verbose', label: 'Verbose output', kind: 'boolean', defaultValue: false, provider: { plugin: 'engine', tier: 'core' }, editable: true, scopes: USER_ONLY_DEMO_SCOPES },
+  { key: 'showTurnDuration', label: 'Show turn duration', kind: 'boolean', defaultValue: true, provider: { plugin: 'engine', tier: 'core' }, editable: true, scopes: ALL_DEMO_SCOPES },
+  {
+    key: 'blast-radius.maxPathsPreview',
+    label: 'Max paths in preview',
+    description: 'Maximum number of matched paths listed in the confirmation dialog.',
+    kind: 'number',
+    defaultValue: 12,
+    provider: { plugin: 'blast-radius', tier: 'mod' },
+    editable: true,
+    scopes: USER_ONLY_DEMO_SCOPES,
+  },
+]
+
+const DEMO_CONFIG_OVERRIDES: Record<DemoConfigScope, Record<string, DemoConfigValue>> = {
+  user: { memoryExtraction: 'sessionEnd' },
+  project: { respectGitignore: true },
+  local: {},
+}
+
+function normalizeDemoScope(raw: unknown): DemoConfigScope {
+  return raw === 'project' || raw === 'local' ? raw : 'user'
+}
+
+function hasOwnKey(obj: Record<string, unknown>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key)
+}
+
+function resolveDemoEffective(spec: DemoConfigSpec): {
+  effectiveValue: DemoConfigValue
+  effectiveSource: 'local' | 'project' | 'user' | 'default'
+} {
+  if (spec.readOnly) return { effectiveValue: spec.defaultValue, effectiveSource: 'default' }
+  if (spec.scopes.includes('local') && hasOwnKey(DEMO_CONFIG_OVERRIDES.local, spec.key)) {
+    return { effectiveValue: DEMO_CONFIG_OVERRIDES.local[spec.key]!, effectiveSource: 'local' }
+  }
+  if (spec.scopes.includes('project') && hasOwnKey(DEMO_CONFIG_OVERRIDES.project, spec.key)) {
+    return { effectiveValue: DEMO_CONFIG_OVERRIDES.project[spec.key]!, effectiveSource: 'project' }
+  }
+  if (hasOwnKey(DEMO_CONFIG_OVERRIDES.user, spec.key)) {
+    return { effectiveValue: DEMO_CONFIG_OVERRIDES.user[spec.key]!, effectiveSource: 'user' }
+  }
+  return { effectiveValue: spec.defaultValue, effectiveSource: 'default' }
+}
+
+function listDemoConfigRows(scope: DemoConfigScope) {
+  return DEMO_CONFIG_SPECS.filter(spec => spec.scopes.includes(scope)).map(spec => {
+    const { effectiveValue, effectiveSource } = resolveDemoEffective(spec)
+    let scopedValue: DemoConfigValue = effectiveValue
+    if (!spec.readOnly) {
+      if (scope === 'user') {
+        scopedValue = hasOwnKey(DEMO_CONFIG_OVERRIDES.user, spec.key)
+          ? DEMO_CONFIG_OVERRIDES.user[spec.key]!
+          : spec.defaultValue
+      } else if (scope === 'project') {
+        scopedValue = hasOwnKey(DEMO_CONFIG_OVERRIDES.project, spec.key)
+          ? DEMO_CONFIG_OVERRIDES.project[spec.key]!
+          : hasOwnKey(DEMO_CONFIG_OVERRIDES.user, spec.key)
+            ? DEMO_CONFIG_OVERRIDES.user[spec.key]!
+            : spec.defaultValue
+      } else {
+        scopedValue = hasOwnKey(DEMO_CONFIG_OVERRIDES.local, spec.key)
+          ? DEMO_CONFIG_OVERRIDES.local[spec.key]!
+          : hasOwnKey(DEMO_CONFIG_OVERRIDES.project, spec.key)
+            ? DEMO_CONFIG_OVERRIDES.project[spec.key]!
+            : hasOwnKey(DEMO_CONFIG_OVERRIDES.user, spec.key)
+              ? DEMO_CONFIG_OVERRIDES.user[spec.key]!
+              : spec.defaultValue
+      }
+    }
+    const isMultiScope = spec.scopes.length > 1
+    const hasScopeOverride = isMultiScope
+      ? hasOwnKey(DEMO_CONFIG_OVERRIDES[scope], spec.key)
+      : effectiveSource === 'user'
+    return {
+      key: spec.key,
+      label: spec.label,
+      ...(spec.description ? { description: spec.description } : {}),
+      kind: spec.kind,
+      value: scopedValue,
+      ...(spec.options ? { options: spec.options } : {}),
+      provider: spec.provider,
+      isLocked: false,
+      editable: spec.editable,
+      effectiveValue,
+      effectiveSource,
+      supportedScopes: spec.scopes,
+      hasScopeOverride,
+    }
+  })
+}
+
+function demoConfigEnvelope(scope: DemoConfigScope) {
+  return {
+    rows: listDemoConfigRows(scope),
+    scope,
+    profile: 'web' as const,
+    hasProjectScope: true,
+    projectCwd: WORK_DIR,
+    scopePaths: {
+      user: '~/.claude/web/settings.json',
+      project: `${WORK_DIR}/.claude/settings.json`,
+      local: `${WORK_DIR}/.claude/settings.local.json`,
+    },
+  }
+}
+
+type DemoConfigEntry = { key: string; value?: DemoConfigValue; unset?: boolean }
+
+function applyDemoConfigBatch(
+  scope: DemoConfigScope,
+  entries: readonly DemoConfigEntry[],
+): { key: string; value: DemoConfigValue }[] {
+  const applied: { key: string; value: DemoConfigValue }[] = []
+  for (const entry of entries) {
+    const spec = DEMO_CONFIG_SPECS.find(item => item.key === entry.key)
+    if (!spec || !spec.editable || !spec.scopes.includes(scope)) continue
+    if (entry.unset) {
+      delete DEMO_CONFIG_OVERRIDES[scope][spec.key]
+    } else if (entry.value !== undefined) {
+      DEMO_CONFIG_OVERRIDES[scope][spec.key] = entry.value
+    }
+    const updated = listDemoConfigRows(scope).find(row => row.key === spec.key)
+    applied.push({ key: spec.key, value: updated?.value ?? spec.defaultValue })
+  }
+  return applied
+}
+
+type DemoSessionConfig = {
+  plugins?: Record<string, boolean>
+  mcp?: Record<string, boolean>
+  channels?: string[]
+  hooks?: boolean
+}
+
+type DemoProfile = {
+  id: string
+  name: string
+  config: DemoSessionConfig
+  created_at: number
+  updated_at: number
+}
+
+const DEMO_PROFILES: DemoProfile[] = [
+  {
+    id: 'prof-audit',
+    name: zh ? '只读代码审计' : 'Read-only Audit',
+    config: { hooks: false, mcp: { postgres: false } },
+    created_at: now - 86_400_000,
+    updated_at: now - 3_600_000,
+  },
+]
+
+const DEMO_SESSION_CONFIGS = new Map<string, { profile_id: string | null; overrides: DemoSessionConfig }>()
+
+function mergeDemoSessionConfig(base: DemoSessionConfig, over: DemoSessionConfig): DemoSessionConfig {
+  const plugins = { ...(base.plugins ?? {}), ...(over.plugins ?? {}) }
+  const mcp = { ...(base.mcp ?? {}), ...(over.mcp ?? {}) }
+  return {
+    ...(Object.keys(plugins).length ? { plugins } : {}),
+    ...(Object.keys(mcp).length ? { mcp } : {}),
+    ...(over.channels !== undefined ? { channels: [...over.channels] } : base.channels !== undefined ? { channels: [...base.channels] } : {}),
+    ...(over.hooks !== undefined ? { hooks: over.hooks } : base.hooks !== undefined ? { hooks: base.hooks } : {}),
+  }
+}
+
+function demoSessionConfigState(id: string, applied?: 'hot_reloaded' | 'saved') {
+  const stored = DEMO_SESSION_CONFIGS.get(id) ?? { profile_id: null, overrides: {} }
+  const profile = stored.profile_id ? DEMO_PROFILES.find(item => item.id === stored.profile_id) : undefined
+  const effective = mergeDemoSessionConfig(profile?.config ?? {}, stored.overrides)
+  return {
+    profile_id: profile ? profile.id : null,
+    overrides: stored.overrides,
+    effective,
+    ...(applied ? { applied, restart: null } : {}),
+  }
+}
+
+const OPEN_SOCKETS = new Set<DemoSocket>()
+
+function broadcastDemoConfigChanged() {
+  for (const sock of OPEN_SOCKETS) sock.notifyConfigChanged()
+}
+
 function account(): Json {
   return {
     kind: provider === 'anthropic' ? 'claude' : 'chatgpt',
@@ -209,7 +434,19 @@ function route(method: string, url: URL, body: Json): Response {
   if (p.startsWith('/api/account')) return json(account())
   if (p === '/api/models') return json(MODELS[provider])
   if (p === '/api/settings') {
-    return json({ uiName: 'EsonClaw', daybreak: 'off', allow_local_network: false })
+    if (method === 'PATCH') {
+      if ('features' in body) {
+        return json({ error: 'Legacy WebSettings.features has been removed; use /api/ext/config' }, 400)
+      }
+      if (typeof body.uiName === 'string') DEMO_SETTINGS.uiName = body.uiName
+      if (body.daybreak === 'off' || body.daybreak === 'prefer' || body.daybreak === 'only') {
+        DEMO_SETTINGS.daybreak = body.daybreak
+      }
+      if (typeof body.allow_local_network === 'boolean') {
+        DEMO_SETTINGS.allow_local_network = body.allow_local_network
+      }
+    }
+    return json(DEMO_SETTINGS)
   }
   if (p === '/api/sidebar') {
     const sessions = SESSIONS.map(s => ({ ...s, label: 'title' }))
@@ -476,7 +713,49 @@ function route(method: string, url: URL, body: Json): Response {
     }
     return new Response(null, { status: 204 })
   }
-  if (p === '/api/session-profiles') return json([])
+  if (p === '/api/session-profiles' && method === 'GET') return json(DEMO_PROFILES)
+  if (p === '/api/session-profiles' && method === 'POST') {
+    const profile: DemoProfile = {
+      id: uid('prof'),
+      name: String(body.name ?? '').trim() || (zh ? '新配置方案' : 'New profile'),
+      config: (body.config as DemoSessionConfig) ?? {},
+      created_at: Date.now(),
+      updated_at: Date.now(),
+    }
+    DEMO_PROFILES.unshift(profile)
+    return json(profile, 201)
+  }
+  const profMatch = /^\/api\/session-profiles\/([^/]+)$/.exec(p)
+  if (profMatch && method === 'PATCH') {
+    const id = decodeURIComponent(profMatch[1]!)
+    const found = DEMO_PROFILES.find(item => item.id === id)
+    if (!found) return json({ error: 'Profile not found' }, 404)
+    if (typeof body.name === 'string' && body.name.trim()) found.name = body.name.trim()
+    if (body.config && typeof body.config === 'object') found.config = body.config as DemoSessionConfig
+    found.updated_at = Date.now()
+    return json(found)
+  }
+  if (profMatch && method === 'DELETE') {
+    const id = decodeURIComponent(profMatch[1]!)
+    const idx = DEMO_PROFILES.findIndex(item => item.id === id)
+    if (idx >= 0) DEMO_PROFILES.splice(idx, 1)
+    for (const [sid, cfg] of DEMO_SESSION_CONFIGS.entries()) {
+      if (cfg.profile_id === id) DEMO_SESSION_CONFIGS.set(sid, { ...cfg, profile_id: null })
+    }
+    return new Response(null, { status: 204 })
+  }
+  const sessCfgMatch = /^\/api\/sessions\/([^/]+)\/config$/.exec(p)
+  if (sessCfgMatch && method === 'GET') {
+    return json(demoSessionConfigState(decodeURIComponent(sessCfgMatch[1]!)))
+  }
+  if (sessCfgMatch && method === 'PUT') {
+    const id = decodeURIComponent(sessCfgMatch[1]!)
+    DEMO_SESSION_CONFIGS.set(id, {
+      profile_id: typeof body.profile_id === 'string' ? body.profile_id : null,
+      overrides: (body.overrides as DemoSessionConfig) ?? {},
+    })
+    return json(demoSessionConfigState(id, RUNNING_SESSIONS.has(id) ? 'hot_reloaded' : 'saved'))
+  }
   if (p === '/api/peers') return json({ peers: [{ name: 'docs-writer', ref: 'docs-writer', session_id: 'demo-peer-1', pid: 4242, kind: 'interactive', status: 'idle', address: 'uds:/tmp/claude-demo/docs-writer.sock' }] })
   if (p === '/api/prompt-history') return json({ prompts: [] })
   if (/^\/api\/(files\/[^/]+\/list|folder-files)$/.test(p)) {
@@ -525,6 +804,24 @@ function route(method: string, url: URL, body: Json): Response {
     return json({ messages, start: 0, total: messages.length, cwd: past?.cwd ?? proj?.cwd ?? WORK_DIR, ssh_host: past?.sshHost, sshHost: past?.sshHost, title })
   }
   if (p.startsWith('/api/history/')) return json({ messages: [] })
+  if (p === '/api/ext/config') {
+    const scope = normalizeDemoScope(url.searchParams.get('scope') ?? body.scope)
+    if (method === 'GET') return json(demoConfigEnvelope(scope))
+    if (method === 'PUT') {
+      const entries: DemoConfigEntry[] = Array.isArray(body.entries)
+        ? (body.entries as DemoConfigEntry[])
+        : typeof body.key === 'string'
+          ? [{ key: body.key, value: body.value as DemoConfigValue | undefined, unset: body.unset === true }]
+          : []
+      const applied = applyDemoConfigBatch(scope, entries)
+      broadcastDemoConfigChanged()
+      return json({
+        ...demoConfigEnvelope(scope),
+        applied,
+        ...(applied[0] ? { value: applied[0].value } : {}),
+      })
+    }
+  }
   if (p.startsWith('/api/ext/')) return json(extAnswer(p.slice('/api/ext/'.length)))
   if (method !== 'GET') return json({ ok: true })
   console.info('[demo] no mock for', method, p)
@@ -559,7 +856,34 @@ function extAnswer(path: string): unknown {
     }
   if (path === 'plugins')
     return {
-      installed: [],
+      installed: [
+        {
+          id: 'blast-radius@Esonhugh-Marketplace',
+          name: 'blast-radius',
+          marketplace: 'Esonhugh-Marketplace',
+          version: '1.2.0',
+          description: 'Lists what rm -r would delete and asks before it runs',
+          on: true,
+          parts: { mods: 1 },
+          scope: 'user',
+          removable: true,
+          configurable: true,
+          errors: [],
+        },
+        {
+          id: 'token-meter@Esonhugh-Marketplace',
+          name: 'token-meter',
+          marketplace: 'Esonhugh-Marketplace',
+          version: '0.9.4',
+          description: 'Context and cost breakdown in the status line',
+          on: true,
+          parts: { mods: 1 },
+          scope: 'user',
+          removable: true,
+          configurable: true,
+          errors: [],
+        },
+      ],
       builtin: [
         { id: 'cc-plugin-plugin-authoring@builtin', name: 'cc-plugin-plugin-authoring', description: 'Plugin authoring helpers and typed function hook reference', on: true, parts: { skills: 2 }, configurable: false },
         { id: 'cc-plugin-agents-md@builtin', name: 'cc-plugin-agents-md', description: 'Loads AGENTS.md beside CLAUDE.md as project instructions', on: true, parts: { mods: 1 }, configurable: true },
@@ -649,9 +973,18 @@ class DemoSocket extends EventTarget {
     this.sessionId = decodeURIComponent(/\/sessions\/([^/]+)\/ws/.exec(this.url)?.[1] ?? 'demo')
     setTimeout(() => {
       this.readyState = 1
+      OPEN_SOCKETS.add(this)
       this.fire(new Event('open'))
       this.emit(this.init())
     }, 80)
+  }
+
+  private sessionModel = MODELS[provider].model
+  private sessionEffort = 'medium'
+  private autoCompactWindow: number | null = null
+
+  notifyConfigChanged() {
+    this.emit({ type: 'system', subtype: 'config_changed' })
   }
 
   private fire(event: Event) {
@@ -675,12 +1008,16 @@ class DemoSocket extends EventTarget {
       subtype: 'init',
       session_id: this.sessionId,
       cwd: WORK_DIR,
-      model: MODELS[provider].model,
+      model: this.sessionModel,
       permissionMode: 'default',
       claude_code_version: VERSION,
       apiKeySource: 'none',
       tools: ['Read', 'Edit', 'Write', 'Bash', 'Grep', 'Glob', 'Agent', 'Tmux', 'Monitor'],
-      mcp_servers: [{ name: 'github', status: 'connected' }],
+      mcp_servers: [
+        { name: 'github', status: 'connected' },
+        { name: 'postgres', status: 'connected' },
+        { name: 'playwright', status: 'connected' },
+      ],
       skills: ['release-notes'],
       plugins: [],
       slash_commands: ['compact', 'context', 'goal', 'model', 'usage'],
@@ -696,11 +1033,14 @@ class DemoSocket extends EventTarget {
       } catch {
         continue
       }
-      this.receive(msg)
+      queueMicrotask(() => {
+        if (this.readyState === 1) this.receive(msg)
+      })
     }
   }
 
   close() {
+    OPEN_SOCKETS.delete(this)
     this.timers.forEach(clearTimeout)
     this.readyState = 3
     this.fire(new CloseEvent('close', { code: 1000 }))
@@ -738,7 +1078,48 @@ class DemoSocket extends EventTarget {
           account: { email: 'demo@example.com', subscriptionType: provider === 'anthropic' ? 'max' : 'pro', apiProvider: provider === 'anthropic' ? 'firstParty' : 'openai' },
         })
       case 'get_settings':
-        return ok({ effective: {}, applied: { model: MODELS[provider].model, effort: 'medium', autoCompactWindow: null } })
+        return ok({ effective: {}, applied: { model: this.sessionModel, effort: this.sessionEffort, autoCompactWindow: this.autoCompactWindow } })
+      case 'set_model':
+        if (typeof request.model === 'string' && request.model.trim()) {
+          this.sessionModel = request.model === 'default' ? MODELS[provider].model : request.model
+        }
+        return ok({ model: this.sessionModel })
+      case 'apply_flag_settings': {
+        const settings = (request.settings ?? {}) as Json
+        if (typeof settings.effortLevel === 'string') this.sessionEffort = settings.effortLevel
+        else if (settings.effortLevel === null) this.sessionEffort = 'medium'
+        if ('autoCompactWindow' in settings) {
+          this.autoCompactWindow =
+            settings.autoCompactWindow === 'auto' || settings.autoCompactWindow === null
+              ? null
+              : Number.isFinite(Number(settings.autoCompactWindow))
+                ? Number(settings.autoCompactWindow)
+                : null
+        }
+        return ok({})
+      }
+      case 'list_config': {
+        const scope = normalizeDemoScope(request.scope)
+        return ok({ rows: listDemoConfigRows(scope), scope })
+      }
+      case 'set_config': {
+        const scope = normalizeDemoScope(request.scope)
+        const entries: DemoConfigEntry[] = Array.isArray(request.entries)
+          ? (request.entries as DemoConfigEntry[])
+          : typeof request.key === 'string'
+            ? [{ key: request.key, value: request.value as DemoConfigValue | undefined, unset: request.unset === true }]
+            : []
+        const applied = applyDemoConfigBatch(scope, entries)
+        broadcastDemoConfigChanged()
+        return ok({
+          rows: listDemoConfigRows(scope),
+          scope,
+          applied,
+          ...(applied[0] ? { value: applied[0].value } : {}),
+        })
+      }
+      case 'sync_config':
+        return ok({})
       case 'mcp_status':
         return ok({
           mcpServers: [
@@ -752,6 +1133,16 @@ class DemoSocket extends EventTarget {
                   _meta: { ui: { resourceUri: 'ui://github/pr-dashboard', visibility: ['model', 'app'] } },
                 },
               ],
+            },
+            {
+              name: 'postgres',
+              status: 'connected',
+              tools: [{ name: 'query', annotations: { readOnly: true } }],
+            },
+            {
+              name: 'playwright',
+              status: 'connected',
+              tools: [{ name: 'navigate', annotations: { readOnly: false } }],
             },
           ],
         })
@@ -770,11 +1161,11 @@ class DemoSocket extends EventTarget {
       case 'get_context_usage': {
         const msgTokens = 78_500 + this.turns * 16_400
         const fixedTokens = 21_400
-        const total = fixedTokens + msgTokens
-        const max = 200_000
-        const threshold = 167_000
+        const max = this.autoCompactWindow ?? (provider === 'anthropic' ? 400_000 : 272_000)
+        const total = Math.min(max - 10_000, fixedTokens + msgTokens)
+        const threshold = Math.max(20_000, max - 33_000)
         return ok({
-          model: MODELS[provider].model,
+          model: this.sessionModel,
           totalTokens: total,
           maxTokens: max,
           percentage: Math.round((total / max) * 100),
