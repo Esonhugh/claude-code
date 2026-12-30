@@ -242,7 +242,7 @@ export function ProjectDialog({
   }
   const submit = (e: FormEvent) => {
     e.preventDefault()
-    void save()
+    void save(false)
   }
   return (
     <Dialog t={t} title={project ? t('projectSettings') : t('newProject')} onClose={onClose}>

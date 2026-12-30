@@ -1,11 +1,15 @@
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { usageResetTimestamp } from '../../../src/services/api/usage-types'
-import type { Account, FeatureKey, Usage, UsageWindow, WebSettings } from '../api'
+import type { Account, Usage, UsageWindow, WebSettings } from '../api'
+import { type ConfigBatchEntry, type ConfigResponse, type ConfigRow, type ConfigScope, ext } from '../extApi'
 import { type Lang, LANGS } from '../i18n'
 import type { ModelOption } from '../protocol'
 import { keyName } from './Account'
+import type { Control } from './extShared'
 import { modelName } from './Message'
 import { compactHint, formatElapsed, isDesktop, type T } from './ui'
+
+export type SettingsTab = 'general' | 'usage' | 'config'
 
 export type Theme = 'system' | 'light' | 'dark'
 export type Palette = 'default' | 'clay' | 'mono'
@@ -15,15 +19,6 @@ const PALETTES: [Palette, 'paletteDefault' | 'paletteClay' | 'paletteMono', stri
   ['clay', 'paletteClay', '#b0573a', '#faf9f5'],
   ['default', 'paletteDefault', '#3a56c8', '#f3f4f7'],
   ['mono', 'paletteMono', '#111111', '#ffffff'],
-]
-
-// The prototype's feature rows, each backed by a real setting (see accountBackend.ts).
-const FEATURE_ROWS: [FeatureKey, Parameters<T>[0], Parameters<T>[0]][] = [
-  ['autoCompact', 'featAutoCompact', 'featAutoCompactHint'],
-  ['gitInstructions', 'featGit', 'featGitHint'],
-  ['memoryExtraction', 'featMemory', 'featMemoryHint'],
-  ['agentSummary', 'featAgentSummary', 'featAgentSummaryHint'],
-  ['promptSuggestions', 'featSuggestions', 'featSuggestionsHint'],
 ]
 
 export type ContextUsage = {
@@ -329,7 +324,805 @@ function UsageTab({
   )
 }
 
-/** Settings pane: General, Usage and Features tabs as the prototype lays them out. */
+type MsgKey = Parameters<T>[0]
+type ConfigCategory = 'all' | 'ai' | 'workflow' | 'ui' | 'mods'
+
+const CONFIG_AI_KEYS = new Set([
+  'autoCompact',
+  'idleCompaction',
+  'thinkingEnabled',
+  'fastMode',
+  'promptSuggestionEnabled',
+  'memoryExtraction',
+  'gitInstructions',
+  'agentSummary',
+  'outputStyle',
+  'language',
+  'model',
+  'recap',
+  'speculationEnabled',
+])
+
+const CONFIG_WORKFLOW_KEYS = new Set([
+  'defaultPermissionMode',
+  'useAutoModeDuringPlan',
+  'workflows',
+  'workflowKeywordTriggerEnabled',
+  'workflowSizeGuideline',
+  'fileCheckpointingEnabled',
+  'worktreeBaseRef',
+  'teammateMode',
+  'teammateDefaultModel',
+  'crossSessionInbound',
+  'remoteControlAtStartup',
+  'autoContinueAtUsageLimit',
+  'respectGitignore',
+  'apiKey',
+  'showExternalIncludesDialog',
+])
+
+const CONFIG_COPY: Record<string, [MsgKey, MsgKey]> = {
+  autoCompact: ['cfgKeyAutoCompact', 'cfgHintAutoCompact'],
+  idleCompaction: ['cfgKeyIdleCompaction', 'cfgHintIdleCompaction'],
+  autoContinueAtUsageLimit: ['cfgKeyAutoContinueAtUsageLimit', 'cfgHintAutoContinueAtUsageLimit'],
+  agentSummary: ['cfgKeyAgentSummary', 'cfgHintAgentSummary'],
+  tips: ['cfgKeyTips', 'cfgHintTips'],
+  prefersReducedMotion: ['cfgKeyPrefersReducedMotion', 'cfgHintPrefersReducedMotion'],
+  thinkingEnabled: ['cfgKeyThinkingEnabled', 'cfgHintThinkingEnabled'],
+  fastMode: ['cfgKeyFastMode', 'cfgHintFastMode'],
+  promptSuggestionEnabled: ['cfgKeyPromptSuggestionEnabled', 'cfgHintPromptSuggestionEnabled'],
+  memoryExtraction: ['cfgKeyMemoryExtraction', 'cfgHintMemoryExtraction'],
+  gitInstructions: ['cfgKeyGitInstructions', 'cfgHintGitInstructions'],
+  recap: ['cfgKeyRecap', 'cfgHintRecap'],
+  speculationEnabled: ['cfgKeySpeculationEnabled', 'cfgHintSpeculationEnabled'],
+  fileCheckpointingEnabled: ['cfgKeyFileCheckpointingEnabled', 'cfgHintFileCheckpointingEnabled'],
+  workflows: ['cfgKeyWorkflows', 'cfgHintWorkflows'],
+  workflowKeywordTriggerEnabled: ['cfgKeyWorkflowKeywordTriggerEnabled', 'cfgHintWorkflowKeywordTriggerEnabled'],
+  workflowSizeGuideline: ['cfgKeyWorkflowSizeGuideline', 'cfgHintWorkflowSizeGuideline'],
+  verbose: ['cfgKeyVerbose', 'cfgHintVerbose'],
+  terminalProgressBarEnabled: ['cfgKeyTerminalProgressBarEnabled', 'cfgHintTerminalProgressBarEnabled'],
+  showStatusInTerminalTab: ['cfgKeyShowStatusInTerminalTab', 'cfgHintShowStatusInTerminalTab'],
+  showTurnDuration: ['cfgKeyShowTurnDuration', 'cfgHintShowTurnDuration'],
+  timeFormat: ['cfgKeyTimeFormat', 'cfgHintTimeFormat'],
+  defaultPermissionMode: ['cfgKeyDefaultPermissionMode', 'cfgHintDefaultPermissionMode'],
+  worktreeBaseRef: ['cfgKeyWorktreeBaseRef', 'cfgHintWorktreeBaseRef'],
+  useAutoModeDuringPlan: ['cfgKeyUseAutoModeDuringPlan', 'cfgHintUseAutoModeDuringPlan'],
+  respectGitignore: ['cfgKeyRespectGitignore', 'cfgHintRespectGitignore'],
+  copyFullResponse: ['cfgKeyCopyFullResponse', 'cfgHintCopyFullResponse'],
+  copyOnSelect: ['cfgKeyCopyOnSelect', 'cfgHintCopyOnSelect'],
+  defaultToAgentsView: ['cfgKeyDefaultToAgentsView', 'cfgHintDefaultToAgentsView'],
+  leftArrowOpensAgents: ['cfgKeyLeftArrowOpensAgents', 'cfgHintLeftArrowOpensAgents'],
+  theme: ['cfgKeyTheme', 'cfgHintTheme'],
+  notifChannel: ['cfgKeyNotifChannel', 'cfgHintNotifChannel'],
+  taskCompleteNotifEnabled: ['cfgKeyTaskCompleteNotifEnabled', 'cfgHintTaskCompleteNotifEnabled'],
+  inputNeededNotifEnabled: ['cfgKeyInputNeededNotifEnabled', 'cfgHintInputNeededNotifEnabled'],
+  agentPushNotifEnabled: ['cfgKeyAgentPushNotifEnabled', 'cfgHintAgentPushNotifEnabled'],
+  outputStyle: ['cfgKeyOutputStyle', 'cfgHintOutputStyle'],
+  defaultView: ['cfgKeyDefaultView', 'cfgHintDefaultView'],
+  language: ['cfgKeyLanguage', 'cfgHintLanguage'],
+  editorMode: ['cfgKeyEditorMode', 'cfgHintEditorMode'],
+  externalEditorContext: ['cfgKeyExternalEditorContext', 'cfgHintExternalEditorContext'],
+  prStatusFooterEnabled: ['cfgKeyPrStatusFooterEnabled', 'cfgHintPrStatusFooterEnabled'],
+  model: ['cfgKeyModel', 'cfgHintModel'],
+  diffTool: ['cfgKeyDiffTool', 'cfgHintDiffTool'],
+  autoInstallIdeExtension: ['cfgKeyAutoInstallIdeExtension', 'cfgHintAutoInstallIdeExtension'],
+  autoConnectIde: ['cfgKeyAutoConnectIde', 'cfgHintAutoConnectIde'],
+  claudeInChromeDefaultEnabled: ['cfgKeyClaudeInChromeDefaultEnabled', 'cfgHintClaudeInChromeDefaultEnabled'],
+  teammateMode: ['cfgKeyTeammateMode', 'cfgHintTeammateMode'],
+  teammateDefaultModel: ['cfgKeyTeammateDefaultModel', 'cfgHintTeammateDefaultModel'],
+  remoteControlAtStartup: ['cfgKeyRemoteControlAtStartup', 'cfgHintRemoteControlAtStartup'],
+  crossSessionInbound: ['cfgKeyCrossSessionInbound', 'cfgHintCrossSessionInbound'],
+  showExternalIncludesDialog: ['cfgKeyShowExternalIncludesDialog', 'cfgHintShowExternalIncludesDialog'],
+  apiKey: ['cfgKeyApiKey', 'cfgHintApiKey'],
+}
+
+const ENGINE_CHOICE_OPTION_KEYS: Record<string, Record<string, MsgKey>> = {
+  agentSummary: { full: 'cfgOptFull', short: 'cfgOptShort', off: 'cfgOptOff' },
+  memoryExtraction: { off: 'cfgOptOff', sessionEnd: 'cfgOptSessionEnd', everyTurns: 'cfgOptEveryTurns' },
+  workflowSizeGuideline: {
+    unrestricted: 'cfgOptUnrestricted',
+    small: 'cfgOptSmall',
+    medium: 'cfgOptMedium',
+    large: 'cfgOptLarge',
+  },
+  timeFormat: {
+    auto: 'cfgOptTimeAuto',
+    '12-hour': 'cfgOpt12Hour',
+    '24-hour': 'cfgOpt24Hour',
+    '24-hour-utc': 'cfgOpt24HourUtc',
+  },
+  defaultPermissionMode: {
+    default: 'cfgOptPermDefault',
+    plan: 'cfgOptPermPlan',
+    acceptEdits: 'cfgOptPermAcceptEdits',
+    dontAsk: 'cfgOptPermDontAsk',
+    auto: 'cfgOptPermAuto',
+    bypassPermissions: 'cfgOptPermBypass',
+  },
+  worktreeBaseRef: { fresh: 'cfgOptWorktreeFresh', head: 'cfgOptWorktreeHead' },
+  theme: {
+    auto: 'cfgOptThemeAuto',
+    dark: 'cfgOptThemeDark',
+    light: 'cfgOptThemeLight',
+    'dark-daltonized': 'cfgOptThemeDarkDaltonized',
+    'light-daltonized': 'cfgOptThemeLightDaltonized',
+    'dark-ansi': 'cfgOptThemeDarkAnsi',
+    'light-ansi': 'cfgOptThemeLightAnsi',
+  },
+  notifChannel: {
+    auto: 'cfgOptAuto',
+    terminal_bell: 'cfgOptNotifBell',
+    iterm2_with_bell: 'cfgOptNotifIterm2Bell',
+    notifications_disabled: 'cfgOptNotifDisabled',
+  },
+  outputStyle: {
+    default: 'cfgOptDefault',
+    Proactive: 'cfgOptStyleProactive',
+    Concise: 'cfgOptStyleConcise',
+    Explanatory: 'cfgOptStyleExplanatory',
+    Learning: 'cfgOptStyleLearning',
+  },
+  defaultView: { default: 'cfgOptDefault', transcript: 'cfgOptViewTranscript', chat: 'cfgOptViewChat' },
+  editorMode: { normal: 'cfgOptEditorNormal', vim: 'cfgOptEditorVim' },
+  diffTool: { auto: 'cfgOptAuto', terminal: 'cfgOptDiffTerminal' },
+  teammateMode: { auto: 'cfgOptAuto', 'in-process': 'cfgOptTeammateInProcess' },
+  remoteControlAtStartup: { default: 'cfgOptDefault', true: 'cfgOptAlwaysEnabled', false: 'cfgOptDisabled' },
+  crossSessionInbound: {
+    default: 'cfgOptDefault',
+    accept: 'cfgOptInboundAccept',
+    hold: 'cfgOptInboundHold',
+    refuse: 'cfgOptInboundRefuse',
+  },
+}
+
+function formatEngineConfigTitle(t: T, row: ConfigRow, isMod: boolean): string {
+  if (isMod) return row.label
+  const copy = CONFIG_COPY[row.key]
+  if (!copy) return row.label
+  const base = t(copy[0])
+  if (row.key === 'apiKey') {
+    const colonIdx = row.label.indexOf(':')
+    if (colonIdx >= 0) return `${base}${row.label.slice(colonIdx)}`
+  }
+  if (row.key === 'teammateMode') {
+    const overrideIdx = row.label.indexOf(' [overridden:')
+    if (overrideIdx >= 0) return `${base}${row.label.slice(overrideIdx)}`
+  }
+  return base
+}
+
+export function formatEngineChoiceOption(t: T, key: string, opt: string): string {
+  if (key === 'theme' && opt.startsWith('custom:')) {
+    return t('cfgOptThemeCustomPrefix', { name: opt.slice('custom:'.length) })
+  }
+  const msgKey = ENGINE_CHOICE_OPTION_KEYS[key]?.[opt]
+  return msgKey ? t(msgKey) : opt
+}
+
+export function parseConfigArrayDraft(raw: string): string[] | { error: string } {
+  const trimmed = raw.trim()
+  if (trimmed.startsWith('[')) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed)
+      if (!Array.isArray(parsed) || !parsed.every(item => typeof item === 'string')) {
+        return { error: 'Expected a JSON array of strings' }
+      }
+      return parsed
+    } catch {
+      return { error: 'Invalid JSON array' }
+    }
+  }
+  return raw
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean)
+}
+
+export const LANGUAGE_PRESETS = ['English', '简体中文', '繁體中文', '日本語', '한국어', 'Français', 'Deutsch', 'Español'] as const
+export const CUSTOM_LANG_VALUE = '__custom__'
+
+export function resolveLanguageControlState(
+  committedText: string,
+  customOpen: boolean,
+): { isKnownPreset: boolean; showCustomInput: boolean; selectValue: string } {
+  const isKnownPreset = committedText === '' || (LANGUAGE_PRESETS as readonly string[]).includes(committedText)
+  const showCustomInput = customOpen || !isKnownPreset
+  return {
+    isKnownPreset,
+    showCustomInput,
+    selectValue: showCustomInput ? CUSTOM_LANG_VALUE : committedText,
+  }
+}
+
+function configCategory(row: ConfigRow): Exclude<ConfigCategory, 'all'> {
+  if (row.provider.plugin !== 'engine') return 'mods'
+  if (CONFIG_AI_KEYS.has(row.key)) return 'ai'
+  if (CONFIG_WORKFLOW_KEYS.has(row.key)) return 'workflow'
+  return 'ui'
+}
+
+function formatConfigDraft(value: ConfigRow['value']): string {
+  if (Array.isArray(value)) return value.join(', ')
+  return value === undefined || value === null ? '' : String(value)
+}
+
+type StagedConfigEdit =
+  | { kind: 'set'; value: ConfigRow['value'] }
+  | { kind: 'raw'; raw: string; rowKind: ConfigRow['kind']; isArray: boolean }
+  | { kind: 'unset' }
+
+type ScopeMeta = {
+  profile: 'web' | 'desktop'
+  hasProjectScope: boolean
+  scopePaths: { user: string; project: string | null; local: string | null }
+}
+
+const CONFIG_SCOPES: readonly ConfigScope[] = ['user', 'project', 'local']
+
+function ConfigTab({
+  t,
+  desktop,
+  control,
+  sessionId,
+  projectId,
+  configScope,
+  setConfigScope,
+  scopeMeta,
+  setScopeMeta,
+  rowsByScope,
+  setRowsByScope,
+  stagedByScope,
+  setStagedByScope,
+  sourceMode,
+  setSourceMode,
+  reloadTick,
+  configRevision = 0,
+  savingAll,
+}: {
+  t: T
+  desktop: boolean
+  control?: Control
+  sessionId?: string
+  projectId?: string
+  configScope: ConfigScope
+  setConfigScope: (scope: ConfigScope) => void
+  scopeMeta: ScopeMeta
+  setScopeMeta: (meta: ScopeMeta) => void
+  rowsByScope: Partial<Record<ConfigScope, ConfigRow[]>>
+  setRowsByScope: React.Dispatch<React.SetStateAction<Partial<Record<ConfigScope, ConfigRow[]>>>>
+  stagedByScope: Record<ConfigScope, Record<string, StagedConfigEdit>>
+  setStagedByScope: React.Dispatch<React.SetStateAction<Record<ConfigScope, Record<string, StagedConfigEdit>>>>
+  sourceMode: 'live' | 'workspace'
+  setSourceMode: (mode: 'live' | 'workspace') => void
+  reloadTick: number
+  configRevision?: number
+  savingAll: boolean
+}) {
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string>()
+  const [query, setQuery] = useState('')
+  const [category, setCategory] = useState<ConfigCategory>('all')
+  const [customLangOpen, setCustomLangOpen] = useState<Record<ConfigScope, boolean>>({
+    user: false,
+    project: false,
+    local: false,
+  })
+  const customLangInputRef = useRef<HTMLInputElement | null>(null)
+  const stagedByScopeRef = useRef(stagedByScope)
+  stagedByScopeRef.current = stagedByScope
+  const loadSeq = useRef(0)
+
+  const ctx = useMemo(
+    () => (sessionId || projectId ? { sessionId, projectId } : undefined),
+    [sessionId, projectId],
+  )
+  const rows = rowsByScope[configScope]
+  const activeDrafts = stagedByScope[configScope]
+  const isDesktopProfile = desktop || scopeMeta.profile === 'desktop'
+
+  const load = useCallback(
+    async (targetScope: ConfigScope = configScope) => {
+      const seq = ++loadSeq.current
+      setLoading(true)
+      setError(undefined)
+      try {
+        let meta: ConfigResponse | undefined
+        let activeScope = targetScope
+        try {
+          meta = await ext.config(ctx, activeScope)
+        } catch (err) {
+          if (activeScope !== 'user') {
+            activeScope = 'user'
+            meta = await ext.config(ctx, 'user')
+          } else if (!control) {
+            throw err
+          }
+        }
+        if (seq !== loadSeq.current) return
+        if (meta) {
+          setScopeMeta({
+            profile: meta.profile,
+            hasProjectScope: meta.hasProjectScope,
+            scopePaths: meta.scopePaths,
+          })
+          if (!meta.hasProjectScope && activeScope !== 'user') {
+            activeScope = 'user'
+          }
+          if (activeScope !== targetScope) {
+            setConfigScope(activeScope)
+          }
+        }
+        let nextRows = meta?.rows
+        let nextMode: 'live' | 'workspace' = 'workspace'
+        const canUseControl = Boolean(control && (activeScope === 'user' || meta?.hasProjectScope))
+        if (canUseControl && control) {
+          try {
+            const body = await control({ subtype: 'list_config', scope: activeScope })
+            if (seq !== loadSeq.current) return
+            if (
+              Array.isArray(body.rows) &&
+              (activeScope === 'user' || body.scope === activeScope)
+            ) {
+              nextRows = body.rows as ConfigRow[]
+              nextMode = 'live'
+            }
+          } catch {
+            // Older remote SSH binaries may not implement scoped list_config; fall back to server config API.
+          }
+        }
+        if (!nextRows) {
+          throw new Error('Failed to load config rows')
+        }
+        setRowsByScope(prev => ({ ...prev, [activeScope]: nextRows }))
+        setSourceMode(nextMode)
+        const langRow = nextRows.find(r => r.key === 'language')
+        const langStaged = stagedByScopeRef.current[activeScope]?.language
+        if (
+          !langStaged &&
+          langRow &&
+          resolveLanguageControlState(formatConfigDraft(langRow.value), false).isKnownPreset
+        ) {
+          setCustomLangOpen(prev => (prev[activeScope] ? { ...prev, [activeScope]: false } : prev))
+        }
+      } catch (err) {
+        if (seq !== loadSeq.current) return
+        setError(err instanceof Error ? err.message : String(err))
+      } finally {
+        if (seq === loadSeq.current) setLoading(false)
+      }
+    },
+    [configScope, control, ctx, setConfigScope, setRowsByScope, setScopeMeta, setSourceMode],
+  )
+
+  useEffect(() => {
+    void load(configScope)
+  }, [load, configScope, configRevision, reloadTick])
+
+  const clearStage = (key: string) => {
+    setStagedByScope(prev => {
+      const scopeDrafts = prev[configScope]
+      if (!(key in scopeDrafts)) return prev
+      const nextScope = { ...scopeDrafts }
+      delete nextScope[key]
+      return { ...prev, [configScope]: nextScope }
+    })
+  }
+
+  const stageSet = (row: ConfigRow, nextVal: ConfigRow['value']) => {
+    if (JSON.stringify(nextVal) === JSON.stringify(row.value)) {
+      clearStage(row.key)
+      return
+    }
+    setStagedByScope(prev => ({
+      ...prev,
+      [configScope]: {
+        ...prev[configScope],
+        [row.key]: { kind: 'set', value: nextVal },
+      },
+    }))
+  }
+
+  const stageRaw = (row: ConfigRow, raw: string) => {
+    if (raw === formatConfigDraft(row.value)) {
+      clearStage(row.key)
+      return
+    }
+    setStagedByScope(prev => ({
+      ...prev,
+      [configScope]: {
+        ...prev[configScope],
+        [row.key]: {
+          kind: 'raw',
+          raw,
+          rowKind: row.kind,
+          isArray: Array.isArray(row.value),
+        },
+      },
+    }))
+  }
+
+  const stageUnset = (key: string) => {
+    setStagedByScope(prev => ({
+      ...prev,
+      [configScope]: {
+        ...prev[configScope],
+        [key]: { kind: 'unset' },
+      },
+    }))
+  }
+
+  const counts = useMemo(() => {
+    const out: Record<ConfigCategory, number> = { all: 0, ai: 0, workflow: 0, ui: 0, mods: 0 }
+    for (const row of rows ?? []) {
+      out.all += 1
+      out[configCategory(row)] += 1
+    }
+    return out
+  }, [rows])
+
+  const visible = useMemo(() => {
+    const needle = query.trim().toLowerCase()
+    return (rows ?? []).filter(row => {
+      if (category !== 'all' && configCategory(row) !== category) return false
+      if (!needle) return true
+      const isMod = row.provider.plugin !== 'engine'
+      const title = formatEngineConfigTitle(t, row, isMod)
+      const copy = isMod ? undefined : CONFIG_COPY[row.key]
+      const hint = copy ? t(copy[1]) : (row.description ?? '')
+      const optionLabels =
+        !isMod && row.kind === 'choice' && row.options
+          ? row.options.map(opt => `${opt} ${formatEngineChoiceOption(t, row.key, opt)}`).join(' ')
+          : ''
+      const hay = `${row.key} ${row.label} ${title} ${hint} ${optionLabels} ${row.provider.plugin} ${formatConfigDraft(row.value)}`.toLowerCase()
+      return hay.includes(needle)
+    })
+  }, [rows, category, query, t])
+
+  const categories: [ConfigCategory, MsgKey][] = [
+    ['all', 'cfgCatAll'],
+    ['ai', 'cfgCatAi'],
+    ['workflow', 'cfgCatWorkflow'],
+    ['ui', 'cfgCatUi'],
+    ['mods', 'cfgCatMods'],
+  ]
+
+  const scopeLabel = (scope: ConfigScope): string => {
+    if (scope === 'user') return t(isDesktopProfile ? 'cfgScopeDesktopGlobal' : 'cfgScopeWebGlobal')
+    return t(scope === 'project' ? 'cfgScopeProject' : 'cfgScopeLocal')
+  }
+
+  const effectiveSourceBadge = (row: ConfigRow): { label: string; tone: 'completed' | 'idle' } | undefined => {
+    if (row.isLocked || row.effectiveSource === 'policy') return undefined
+    if (row.effectiveSource === 'local') return { label: t('cfgEffLocal'), tone: 'completed' }
+    if (row.effectiveSource === 'project') return { label: t('cfgEffProject'), tone: 'completed' }
+    if (row.effectiveSource === 'user') {
+      return { label: t(isDesktopProfile ? 'cfgEffDesktopGlobal' : 'cfgEffWebGlobal'), tone: 'idle' }
+    }
+    if (row.effectiveSource === 'default') return { label: t('cfgEffDefault'), tone: 'idle' }
+    return undefined
+  }
+
+  const activeScopePath = scopeMeta.scopePaths[configScope] ?? scopeMeta.scopePaths.user
+
+  return (
+    <div className="cfg-pane">
+      <div className="cfg-toolbar">
+        <input
+          type="search"
+          value={query}
+          placeholder={t('cfgSearchPh')}
+          aria-label={t('cfgSearchPh')}
+          onChange={e => setQuery(e.target.value)}
+        />
+        <span className={`badge ${sourceMode === 'live' ? 'completed' : 'idle'}`}>
+          {t(sourceMode === 'live' ? 'cfgScopeLive' : 'cfgScopeWorkspace')}
+        </span>
+        <button type="button" className="btn" disabled={loading || savingAll} onClick={() => void load(configScope)}>
+          {t('cfgRefresh')}
+        </button>
+      </div>
+      <div className="cfg-scope-bar">
+        <div className="cfg-scope-tabs" role="radiogroup" aria-label={t('configTab')}>
+          {CONFIG_SCOPES.map(scope => {
+            const count = Object.keys(stagedByScope[scope]).length
+            const disabled = scope !== 'user' && !scopeMeta.hasProjectScope
+            return (
+              <button
+                type="button"
+                role="radio"
+                key={scope}
+                data-config-scope={scope}
+                aria-checked={configScope === scope}
+                disabled={disabled || savingAll}
+                onClick={() => setConfigScope(scope)}
+              >
+                {scopeLabel(scope)}
+                {count > 0 && <span className="cfg-scope-count">{count}</span>}
+              </button>
+            )
+          })}
+        </div>
+        <div className="cfg-scope-path mono">
+          {activeScopePath}
+          {!scopeMeta.hasProjectScope && ` · ${t('cfgNoProjectScopeHint')}`}
+        </div>
+      </div>
+      <div className="cfg-cats" role="tablist" aria-label={t('configTab')}>
+        {categories.map(([id, label]) =>
+          id !== 'all' && counts[id] === 0 ? null : (
+            <button
+              type="button"
+              key={id}
+              aria-pressed={category === id}
+              onClick={() => setCategory(id)}
+            >
+              {t(label)} ({counts[id]})
+            </button>
+          ),
+        )}
+      </div>
+      {error && (
+        <div className="cfg-error" role="alert">
+          {error}
+        </div>
+      )}
+      {!rows && loading ? (
+        <p className="note">{t('loading')}</p>
+      ) : visible.length === 0 ? (
+        <p className="note">{t('cfgEmpty')}</p>
+      ) : (
+        <div className="cfg-list">
+          {visible.map(row => {
+            const isMod = row.provider.plugin !== 'engine'
+            const isSensitiveMod = isMod && !row.isLocked && !row.editable
+            const copy = isMod ? undefined : CONFIG_COPY[row.key]
+            const title = formatEngineConfigTitle(t, row, isMod)
+            const hint = row.isLocked
+              ? t('cfgLockedHint')
+              : isSensitiveMod
+                ? t('cfgSensitiveHint')
+                : row.key === 'model'
+                  ? t('cfgModelHint')
+                  : row.key === 'teammateDefaultModel'
+                    ? t('cfgTeammateModelHint')
+                    : copy
+                      ? t(copy[1])
+                      : (row.description ?? '')
+            const disabled = savingAll || row.isLocked || !row.editable
+            const staged = activeDrafts[row.key]
+            const committedText = formatConfigDraft(row.value)
+            const displayValue =
+              staged?.kind === 'set'
+                ? staged.value
+                : staged?.kind === 'raw'
+                  ? staged.raw
+                  : row.value
+            const draftText = staged?.kind === 'raw' ? staged.raw : formatConfigDraft(displayValue)
+            const effBadge = isSensitiveMod ? undefined : effectiveSourceBadge(row)
+            const showOverridden =
+              (configScope === 'project' || configScope === 'local') &&
+              Boolean(row.hasScopeOverride) &&
+              staged?.kind !== 'unset'
+            const canResetOverride =
+              !staged &&
+              (configScope === 'project' || configScope === 'local') &&
+              Boolean(row.hasScopeOverride) &&
+              row.editable &&
+              !row.isLocked
+            const readonlyText =
+              row.key === 'model' && committedText === 'Default (recommended)'
+                ? t('cfgModelDefault')
+                : row.key === 'teammateDefaultModel' && committedText.startsWith('Auto (')
+                  ? t('cfgTeammateAuto')
+                  : row.key === 'teammateDefaultModel' && committedText === "Inherit leader's model"
+                    ? t('cfgTeammateInherit')
+                    : committedText || (row.key === 'language' ? t('cfgLangDefault') : '—')
+            return (
+              <div
+                className={staged ? 'setrow cfg-row is-dirty' : 'setrow cfg-row'}
+                key={row.key}
+                data-config-key={row.key}
+              >
+                <div>
+                  <div className="cfg-meta">
+                    <b>{title}</b>
+                    {isMod && <span className="badge idle">{row.provider.plugin}</span>}
+                    {row.isLocked && <span className="badge idle">{t('cfgLocked')}</span>}
+                    {effBadge && <span className={`badge ${effBadge.tone}`}>{effBadge.label}</span>}
+                    {showOverridden && <span className="badge idle">{t('cfgOverriddenHere')}</span>}
+                    {staged && (
+                      <span className="badge cfg-badge-unsaved">
+                        {t(staged.kind === 'unset' ? 'cfgPendingUnsetBadge' : 'cfgUnsavedBadge')}
+                      </span>
+                    )}
+                    {isSensitiveMod ? (
+                      <span className="badge idle">{t('cfgSensitive')}</span>
+                    ) : (
+                      !row.isLocked && !row.editable && <span className="badge idle">{t('cfgReadonly')}</span>
+                    )}
+                  </div>
+                  <small>
+                    {hint}
+                    <code className="cfg-key">{row.key}</code>
+                  </small>
+                </div>
+                <div className="cfg-control">
+                  {row.kind === 'boolean' ? (
+                    <button
+                      className="switch"
+                      type="button"
+                      role="switch"
+                      aria-checked={Boolean(displayValue)}
+                      aria-label={title}
+                      disabled={disabled}
+                      onClick={() => stageSet(row, !Boolean(displayValue))}
+                    />
+                  ) : Array.isArray(row.value) && row.editable && !row.isLocked ? (
+                    <div className="cfg-inline-edit">
+                      <input
+                        type="text"
+                        aria-label={title}
+                        placeholder={t('cfgArrayPh')}
+                        value={draftText}
+                        disabled={savingAll}
+                        onChange={e => stageRaw(row, e.target.value)}
+                        onKeyDown={e => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault()
+                          } else if (e.key === 'Escape') {
+                            e.stopPropagation()
+                            clearStage(row.key)
+                          }
+                        }}
+                      />
+                    </div>
+                  ) : row.kind === 'choice' && row.editable && !row.isLocked ? (
+                    <select
+                      aria-label={title}
+                      value={String(displayValue)}
+                      disabled={disabled}
+                      onChange={e => stageSet(row, e.target.value)}
+                    >
+                      {(row.options ?? []).map(opt => (
+                        <option key={opt} value={opt}>
+                          {isMod ? opt : formatEngineChoiceOption(t, row.key, opt)}
+                        </option>
+                      ))}
+                    </select>
+                  ) : row.key === 'language' && row.editable && !row.isLocked ? (() => {
+                    const effectiveLangText =
+                      staged?.kind === 'set'
+                        ? String(staged.value)
+                        : staged?.kind === 'raw'
+                          ? staged.raw
+                          : committedText
+                    const langState = resolveLanguageControlState(
+                      staged?.kind === 'set' ? effectiveLangText : committedText,
+                      customLangOpen[configScope] || staged?.kind === 'raw',
+                    )
+                    const customValue =
+                      staged?.kind === 'raw'
+                        ? staged.raw
+                        : staged?.kind === 'set'
+                          ? String(staged.value)
+                          : langState.isKnownPreset
+                            ? ''
+                            : committedText
+                    return (
+                      <div className="cfg-inline-edit">
+                        <select
+                          aria-label={title}
+                          value={langState.selectValue}
+                          disabled={disabled}
+                          onChange={e => {
+                            const next = e.target.value
+                            if (next === CUSTOM_LANG_VALUE) {
+                              setCustomLangOpen(prev => ({ ...prev, [configScope]: true }))
+                              queueMicrotask(() => customLangInputRef.current?.focus())
+                              return
+                            }
+                            setCustomLangOpen(prev => ({ ...prev, [configScope]: false }))
+                            stageSet(row, next)
+                          }}
+                        >
+                          <option value="">{t('cfgLangDefault')}</option>
+                          {LANGUAGE_PRESETS.map(preset => (
+                            <option key={preset} value={preset}>
+                              {preset}
+                            </option>
+                          ))}
+                          <option value={CUSTOM_LANG_VALUE}>{t('cfgLangCustom')}</option>
+                        </select>
+                        {langState.showCustomInput && (
+                          <input
+                            ref={customLangInputRef}
+                            type="text"
+                            className="cfg-lang-custom"
+                            aria-label={`${title} (${t('cfgLangCustom')})`}
+                            placeholder={t('cfgLangPh')}
+                            value={customValue}
+                            disabled={savingAll}
+                            onChange={e => stageRaw(row, e.target.value)}
+                            onKeyDown={e => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault()
+                              } else if (e.key === 'Escape') {
+                                e.stopPropagation()
+                                clearStage(row.key)
+                                if (resolveLanguageControlState(committedText, false).isKnownPreset) {
+                                  setCustomLangOpen(prev => ({ ...prev, [configScope]: false }))
+                                }
+                              }
+                            }}
+                          />
+                        )}
+                      </div>
+                    )
+                  })() : (row.kind === 'text' || row.kind === 'number') && row.editable && !row.isLocked ? (
+                    <div className="cfg-inline-edit">
+                      <input
+                        type={row.kind === 'number' ? 'number' : 'text'}
+                        aria-label={title}
+                        value={draftText}
+                        disabled={savingAll}
+                        onChange={e => stageRaw(row, e.target.value)}
+                        onKeyDown={e => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault()
+                          } else if (e.key === 'Escape') {
+                            e.stopPropagation()
+                            clearStage(row.key)
+                          }
+                        }}
+                      />
+                    </div>
+                  ) : isSensitiveMod ? (
+                    <span className="badge idle cfg-readonly">{t('cfgConfigureInPlugins')}</span>
+                  ) : (
+                    <span className="mono badge idle cfg-readonly" title={readonlyText}>
+                      {readonlyText}
+                    </span>
+                  )}
+                  {staged && (
+                    <button
+                      type="button"
+                      className="btn cfg-mini-btn"
+                      disabled={savingAll}
+                      onClick={() => {
+                        clearStage(row.key)
+                        if (
+                          row.key === 'language' &&
+                          resolveLanguageControlState(committedText, false).isKnownPreset
+                        ) {
+                          setCustomLangOpen(prev => ({ ...prev, [configScope]: false }))
+                        }
+                      }}
+                    >
+                      {t('cfgUndo')}
+                    </button>
+                  )}
+                  {canResetOverride && (
+                    <button
+                      type="button"
+                      className="btn cfg-mini-btn"
+                      data-reset-override={row.key}
+                      disabled={savingAll}
+                      onClick={() => stageUnset(row.key)}
+                    >
+                      {t('cfgResetOverride')}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Settings pane: General, Usage, and interactive /config tabs. */
 export function SettingsBody({
   t,
   lang,
@@ -347,6 +1140,12 @@ export function SettingsBody({
   account,
   usage,
   models,
+  control,
+  sessionId,
+  projectId,
+  flash,
+  configRevision,
+  onConfigSynced,
 }: {
   t: T
   lang: Lang
@@ -357,35 +1156,176 @@ export function SettingsBody({
   setPalette: (palette: Palette) => void
   motion: Motion
   setMotion: (motion: Motion) => void
-  /** The tab to open on (`/usage` opens Usage). */
-  initialTab?: 'general' | 'usage' | 'features'
+  /** The tab to open on (`/usage` opens Usage, `/config` opens Config). */
+  initialTab?: SettingsTab
   workspace?: string
   settings?: WebSettings
-  onSettings: (patch: { uiName?: string; features?: Partial<Record<FeatureKey, boolean>> }) => void
+  onSettings: (patch: { uiName?: string }) => void | Promise<void>
   account?: Account
   usage: UsageSource
   models: ModelOption[]
+  control?: Control
+  sessionId?: string
+  projectId?: string
+  flash?: (text: string) => void
+  configRevision?: number
+  onConfigSynced?: (key?: string, value?: unknown) => void
 }) {
-  const [tab, setTab] = useState<'general' | 'usage' | 'features'>(initialTab ?? 'general')
-  const [uiName, setUiName] = useState(settings?.uiName ?? '')
-  const typing = useRef<ReturnType<typeof setTimeout>>(undefined)
-  const loadedName = settings?.uiName
+  const desktop = isDesktop()
+  const [tab, setTab] = useState<SettingsTab>(() => initialTab ?? 'general')
   useEffect(() => {
-    if (loadedName !== undefined && !typing.current) setUiName(loadedName)
-  }, [loadedName])
+    if (initialTab) setTab(initialTab)
+  }, [initialTab])
+
+  const [uiName, setUiName] = useState(settings?.uiName ?? '')
+  const [uiNameEdited, setUiNameEdited] = useState(false)
+  const loadedName = settings?.uiName
+  const committedUiName = (loadedName ?? '').trim()
+  useEffect(() => {
+    if (loadedName !== undefined && !uiNameEdited) setUiName(loadedName)
+  }, [loadedName, uiNameEdited])
+  const uiNameDirty = settings !== undefined && uiNameEdited && uiName.trim() !== committedUiName
   const changeName = (value: string) => {
     setUiName(value)
-    clearTimeout(typing.current)
-    typing.current = setTimeout(() => {
-      typing.current = undefined
-      onSettings({ uiName: value.trim() })
-    }, 400)
+    setUiNameEdited(value.trim() !== committedUiName)
   }
-  const desktop = isDesktop()
+
+  const [configScope, setConfigScope] = useState<ConfigScope>('user')
+  const [scopeMeta, setScopeMeta] = useState<ScopeMeta>(() => ({
+    profile: desktop ? 'desktop' : 'web',
+    hasProjectScope: false,
+    scopePaths: {
+      user: desktop ? '~/.claude/desktop/settings.json' : '~/.claude/web/settings.json',
+      project: null,
+      local: null,
+    },
+  }))
+  const [rowsByScope, setRowsByScope] = useState<Partial<Record<ConfigScope, ConfigRow[]>>>({})
+  const [stagedByScope, setStagedByScope] = useState<Record<ConfigScope, Record<string, StagedConfigEdit>>>({
+    user: {},
+    project: {},
+    local: {},
+  })
+  const [sourceMode, setSourceMode] = useState<'live' | 'workspace'>(control ? 'live' : 'workspace')
+  const [savingAll, setSavingAll] = useState(false)
+  const [saveError, setSaveError] = useState<string>()
+  const [reloadTick, setReloadTick] = useState(0)
+
+  const ctx = useMemo(
+    () => (sessionId || projectId ? { sessionId, projectId } : undefined),
+    [sessionId, projectId],
+  )
+  const prevCtxKeyRef = useRef(`${sessionId ?? ''}:${projectId ?? ''}`)
+  useEffect(() => {
+    const nextKey = `${sessionId ?? ''}:${projectId ?? ''}`
+    if (prevCtxKeyRef.current === nextKey) return
+    prevCtxKeyRef.current = nextKey
+    setConfigScope('user')
+    setRowsByScope({})
+    setStagedByScope({ user: {}, project: {}, local: {} })
+    setSaveError(undefined)
+  }, [sessionId, projectId])
+
+  useEffect(() => {
+    if (!scopeMeta.hasProjectScope && configScope !== 'user') {
+      setConfigScope('user')
+    }
+  }, [scopeMeta.hasProjectScope, configScope])
+
+  const stagedCount =
+    Object.keys(stagedByScope.user).length +
+    Object.keys(stagedByScope.project).length +
+    Object.keys(stagedByScope.local).length
+  const pendingCount = (uiNameDirty ? 1 : 0) + stagedCount
+
+  const discardAll = () => {
+    setUiName(settings?.uiName ?? '')
+    setUiNameEdited(false)
+    setStagedByScope({ user: {}, project: {}, local: {} })
+    setSaveError(undefined)
+    setReloadTick(v => v + 1)
+  }
+
+  const saveAll = async () => {
+    if (savingAll || pendingCount === 0) return
+    const batches: { scope: ConfigScope; entries: ConfigBatchEntry[] }[] = []
+    for (const scope of CONFIG_SCOPES) {
+      const scopeDrafts = stagedByScope[scope]
+      const entries: ConfigBatchEntry[] = []
+      for (const [key, edit] of Object.entries(scopeDrafts)) {
+        if (edit.kind === 'unset') {
+          entries.push({ key, unset: true })
+        } else if (edit.kind === 'set') {
+          entries.push({ key, value: edit.value })
+        } else if (edit.isArray) {
+          const parsed = parseConfigArrayDraft(edit.raw)
+          if (!Array.isArray(parsed)) {
+            setSaveError(`${parsed.error} for ${key}`)
+            return
+          }
+          entries.push({ key, value: parsed })
+        } else if (edit.rowKind === 'number') {
+          const parsed = Number(edit.raw.trim())
+          if (!edit.raw.trim() || !Number.isFinite(parsed)) {
+            setSaveError(`Invalid number for ${key}`)
+            return
+          }
+          entries.push({ key, value: parsed })
+        } else {
+          entries.push({ key, value: edit.raw.trim() })
+        }
+      }
+      if (entries.length > 0) batches.push({ scope, entries })
+    }
+
+    setSavingAll(true)
+    setSaveError(undefined)
+    try {
+      let savedCount = 0
+      let syncedSpecific = false
+      if (uiNameDirty) {
+        await onSettings({ uiName: uiName.trim() })
+        setUiNameEdited(false)
+        savedCount += 1
+      }
+      for (const { scope, entries } of batches) {
+        const result =
+          sourceMode === 'live' && control
+            ? ((await control({ subtype: 'set_config', scope, entries })) as {
+                rows?: ConfigRow[]
+              })
+            : await ext.batchSetConfig(entries, ctx, scope)
+        if (Array.isArray(result.rows)) {
+          setRowsByScope(prev => ({ ...prev, [scope]: result.rows }))
+        }
+        setStagedByScope(prev => ({ ...prev, [scope]: {} }))
+        savedCount += entries.length
+        for (const entry of entries) {
+          if (entry.key === 'theme' || entry.key === 'prefersReducedMotion') {
+            const updatedRow = Array.isArray(result.rows)
+              ? result.rows.find(r => r.key === entry.key)
+              : undefined
+            onConfigSynced?.(entry.key, updatedRow?.effectiveValue ?? entry.value)
+            syncedSpecific = true
+          }
+        }
+      }
+      if (batches.length > 0 && !syncedSpecific) {
+        onConfigSynced?.()
+      }
+      setReloadTick(v => v + 1)
+      flash?.(t('cfgSavedBatch', { n: String(savedCount) }))
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSavingAll(false)
+    }
+  }
+
   const tabs = [
     ['general', t('general')],
     ['usage', t('usageTab')],
-    ['features', t('featuresTab')],
+    ['config', t('configTab')],
   ] as const
   return (
     <>
@@ -405,9 +1345,16 @@ export function SettingsBody({
             </div>
             <Seg label="Language" value={lang} options={LANGS.map(l => ({ value: l.id, label: l.label }))} onChange={setLang} />
           </div>
-          <div className="setrow">
+          <div className={uiNameDirty ? 'setrow is-dirty' : 'setrow'}>
             <div>
-              <b>{t('uiName')}</b>
+              <div className="cfg-meta">
+                <b>{t('uiName')}</b>
+                {uiNameDirty && (
+                  <span className="badge cfg-badge-unsaved" style={{ marginLeft: 6 }}>
+                    {t('cfgUnsavedBadge')}
+                  </span>
+                )}
+              </div>
               <small>{t(desktop ? 'uiNameHintDesktop' : 'uiNameHint')}</small>
             </div>
             <input
@@ -417,7 +1364,7 @@ export function SettingsBody({
               value={uiName}
               placeholder="EsonClaw"
               aria-label="uiName"
-              disabled={!settings}
+              disabled={!settings || savingAll}
               onChange={e => changeName(e.target.value)}
             />
           </div>
@@ -515,25 +1462,65 @@ export function SettingsBody({
         </div>
       )}
       {tab === 'usage' && <UsageTab t={t} lang={lang} account={account} source={usage} models={models} />}
-      {tab === 'features' && (
-        <div>
-          {FEATURE_ROWS.map(([key, title, hint]) => (
-            <div className="setrow" key={key}>
-              <div>
-                <b>{t(title)}</b>
-                <small>{t(hint)}</small>
-              </div>
+      {tab === 'config' && (
+        <ConfigTab
+          t={t}
+          desktop={desktop}
+          control={control}
+          sessionId={sessionId}
+          projectId={projectId}
+          configScope={configScope}
+          setConfigScope={setConfigScope}
+          scopeMeta={scopeMeta}
+          setScopeMeta={setScopeMeta}
+          rowsByScope={rowsByScope}
+          setRowsByScope={setRowsByScope}
+          stagedByScope={stagedByScope}
+          setStagedByScope={setStagedByScope}
+          sourceMode={sourceMode}
+          setSourceMode={setSourceMode}
+          reloadTick={reloadTick}
+          configRevision={configRevision}
+          savingAll={savingAll}
+        />
+      )}
+      {(pendingCount > 0 || saveError) && (
+        <div
+          className="settings-savebar"
+          role="region"
+          aria-label={t('cfgSaveChanges', { n: String(pendingCount) })}
+        >
+          <div className="settings-savebar-info">
+            {saveError ? (
+              <span style={{ color: 'var(--bad)' }} role="alert">
+                {saveError}
+              </span>
+            ) : (
+              t('cfgPendingChanges', { n: String(pendingCount) })
+            )}
+          </div>
+          {pendingCount > 0 && (
+            <div className="settings-savebar-actions">
               <button
-                className="switch"
                 type="button"
-                role="switch"
-                aria-checked={settings?.features[key] ?? false}
-                aria-label={t(title)}
-                disabled={!settings}
-                onClick={() => settings && onSettings({ features: { [key]: !settings.features[key] } })}
-              />
+                className="btn"
+                data-settings-discard
+                disabled={savingAll}
+                onClick={discardAll}
+              >
+                {t('cfgDiscardChanges')}
+              </button>
+              <button
+                type="button"
+                className="btn primary"
+                data-settings-save
+                disabled={savingAll}
+                onClick={() => void saveAll()}
+              >
+                {savingAll ? t('cfgSaving') : t('cfgSaveChanges', { n: String(pendingCount) })}
+              </button>
             </div>
-          ))}
+          )}
         </div>
       )}
     </>

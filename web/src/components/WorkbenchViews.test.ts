@@ -136,3 +136,34 @@ describe('Sidebar flat Projects grouping (#1807)', () => {
     expect(html).toMatch(/class="proj-new"[^>]*aria-haspopup="menu"/)
   })
 })
+
+describe('Fix 3 UI/portal/overlay contracts', () => {
+  it('observes document.body childList in BuiltinBrowser so portaled dialogs hide native WebContentsView', async () => {
+    const { readFileSync } = await import('fs')
+    const { join } = await import('path')
+    const src = readFileSync(join(import.meta.dir, 'BuiltinBrowser.tsx'), 'utf8')
+    expect(src).toMatch(/observe\(document\.body,\s*\{[^}]*childList:\s*true/)
+  })
+
+  it('portals .flash toasts, .tl-card, and .quote-pop out of backdrop-filter containers and hides collapsed sidebar search from Tab order', async () => {
+    const { readFileSync } = await import('fs')
+    const { join } = await import('path')
+    for (const file of ['ScheduleView.tsx', 'CustomizationView.tsx', 'Dialogs.tsx']) {
+      expect(readFileSync(join(import.meta.dir, file), 'utf8')).toMatch(/createPortal\([\s\S]*className="flash"/)
+    }
+    expect(readFileSync(join(import.meta.dir, 'ProjectView.tsx'), 'utf8')).toMatch(/createPortal\([\s\S]*className="tl-card"/)
+    expect(readFileSync(join(import.meta.dir, 'ProjectView.tsx'), 'utf8')).toContain('onDoubleClick')
+    expect(readFileSync(join(import.meta.dir, 'Message.tsx'), 'utf8')).toMatch(/createPortal\([\s\S]*className="quote-pop"/)
+    expect(readFileSync(join(import.meta.dir, 'Sidebar.tsx'), 'utf8')).toContain('tabIndex={showSearchInput ? 0 : -1}')
+  })
+
+  it('hides Move to project for SSH sessions in Sidebar and warns/disables local overrides in SessionConfig', async () => {
+    const { readFileSync } = await import('fs')
+    const { join } = await import('path')
+    const sidebar = readFileSync(join(import.meta.dir, 'Sidebar.tsx'), 'utf8')
+    expect(sidebar).toMatch(/!entry\.sshHost\s*&&[\s\S]{0,320}moveToProject/)
+    const cfg = readFileSync(join(import.meta.dir, 'SessionConfig.tsx'), 'utf8')
+    expect(cfg).toContain('cfgSshNotice')
+    expect(cfg).toContain('sshHost')
+  })
+})

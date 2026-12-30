@@ -1,7 +1,8 @@
 import { randomUUID } from 'crypto'
-import { getOriginalCwd, getSessionId, isSessionPersistenceDisabled } from '../../bootstrap/state.js'
+import { getDirectConnectServerUrl, getOriginalCwd, getSessionId, isSessionPersistenceDisabled } from '../../bootstrap/state.js'
 import { spawnBackgroundSession } from '../../cli/bg.js'
 import { FORK_GLYPH } from '../../constants/figures.js'
+import { isManagedSSHRemoteRuntime } from '../../ssh/managedSSHPermissions.js'
 import { ENTER_WORKTREE_TOOL_NAME } from '../../tools/EnterWorktreeTool/constants.js'
 import type { LocalJSXCommandCall } from '../../types/command.js'
 import { isBareMode, isSafeMode } from '../../utils/envUtils.js'
@@ -16,6 +17,13 @@ const SESSION_WAITING = 'session waiting for a prompt'
 
 /** Why this session cannot be forked, in official 2.1.329 wording; undefined when it can. */
 export function forkRefusal(hasMessages: boolean): string | undefined {
+  const remoteTarget = getDirectConnectServerUrl()
+  if (isManagedSSHRemoteRuntime() || (remoteTarget && !/^https?:\/\//i.test(remoteTarget))) {
+    return "Can't fork inside a claude ssh remote session: background forks outlive the local SSH auth tunnel. Start another claude ssh session locally, or fork from the Web/Desktop sidebar."
+  }
+  if (remoteTarget) {
+    return "Can't fork from a Direct Connect client: background forks run on the local machine rather than the remote server."
+  }
   if (isSessionPersistenceDisabled()) {
     return "Can't fork: this session isn't being saved, so the new session would have nothing to start from. Run the task here, or fork from a session that saves its transcript."
   }

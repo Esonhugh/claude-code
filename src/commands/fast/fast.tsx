@@ -32,6 +32,7 @@ import {
 import { setMainLoopModelOverride } from '../../bootstrap/state.js'
 import { formatDuration } from '../../utils/format.js'
 import { formatModelPricing, getOpusCostTier } from '../../utils/modelCost.js'
+import { getMainLoopModel } from '../../utils/model/model.js'
 import { getAPIProvider } from '../../utils/model/providers.js'
 import { updateSettingsForSource } from '../../utils/settings/settings.js'
 
@@ -49,7 +50,9 @@ function applyFastMode(
   if (enable) {
     setAppState(prev => {
       // Only switch model if current model doesn't support fast mode
-      const needsModelSwitch = !isFastModeSupportedByModel(prev.mainLoopModel)
+      const needsModelSwitch = !isFastModeSupportedByModel(
+        sessionOnly ? getMainLoopModel() : prev.mainLoopModel,
+      )
       if (needsModelSwitch && sessionOnly) {
         setMainLoopModelOverride(getFastModeModel())
       }

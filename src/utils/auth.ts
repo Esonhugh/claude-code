@@ -141,9 +141,14 @@ export function isAnthropicAuthEnabled(): boolean {
     process.env.CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR
 
   // Check if API key is from an external source (not managed by /login)
-  const { source: apiKeySource } = getAnthropicApiKeyWithSource({
-    skipRetrievingKeyFromApiKeyHelper: true,
-  })
+  let apiKeySource: ApiKeySource = 'none'
+  try {
+    apiKeySource = getAnthropicApiKeyWithSource({
+      skipRetrievingKeyFromApiKeyHelper: true,
+    }).source
+  } catch {
+    // getAnthropicApiKeyWithSource throws under CI/test when no env credential is set.
+  }
   const hasExternalApiKey =
     apiKeySource === 'ANTHROPIC_API_KEY' || apiKeySource === 'apiKeyHelper'
 
@@ -276,7 +281,11 @@ export function getAnthropicApiKeyWithSource(
     }
   }
 
-  if (isEnvTruthy(process.env.CI) || process.env.NODE_ENV === 'test') {
+  if (
+    (isEnvTruthy(process.env.CI) &&
+      !isEnvTruthy(process.env.CLAUDE_CODE_WEB_MANAGED_AUTH)) ||
+    process.env.NODE_ENV === 'test'
+  ) {
     // Check for API key from file descriptor first
     const apiKeyFromFd = getApiKeyFromFileDescriptor()
     if (apiKeyFromFd) {

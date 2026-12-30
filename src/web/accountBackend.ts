@@ -28,7 +28,13 @@ import {
   removeApiKey,
   saveApiKey,
 } from '../utils/auth.js'
-import { type AccountInfo, getGlobalConfig, saveGlobalConfig } from '../utils/config.js'
+import {
+  type AccountInfo,
+  getGlobalConfig,
+  resetGlobalConfigCache,
+  saveGlobalConfig,
+} from '../utils/config.js'
+import { clearServedModelCatalogCache } from '../utils/model/servedModelCatalog.js'
 import { getAPIProvider } from '../utils/model/providers.js'
 import { getInitialSettings, updateSettingsForSource } from '../utils/settings/settings.js'
 import { getSecureStorage } from '../utils/secureStorage/index.js'
@@ -75,6 +81,23 @@ function clearAuthCaches(): void {
   getChatGPTOAuthInfo.cache.clear?.()
   getOpenAIApiKey.cache.clear?.()
   clearGeminiAuthCaches()
+  clearServedModelCatalogCache()
+}
+
+function dropGlobalConfigEnvKeys(names: readonly string[]): void {
+  try {
+    const globalEnv = getGlobalConfig().env
+    if (globalEnv && names.some(name => name in globalEnv)) {
+      saveGlobalConfig(current => {
+        if (!current.env) return current
+        const nextEnv = { ...current.env }
+        for (const name of names) delete nextEnv[name]
+        return { ...current, env: Object.keys(nextEnv).length ? nextEnv : undefined }
+      })
+    }
+  } catch {
+    // Best-effort cleanup of legacy global config env keys.
+  }
 }
 
 function setSettingsProviderFlags(
@@ -93,6 +116,13 @@ function setSettingsProviderFlags(
   } catch {
     // Best-effort: process.env already reflects the switched provider.
   }
+  const cleared = (Object.entries(patch) as [
+    'CLAUDE_CODE_USE_OPENAI' | 'CLAUDE_CODE_USE_GEMINI',
+    '1' | undefined,
+  ][])
+    .filter(([, value]) => value === undefined)
+    .map(([key]) => key)
+  if (cleared.length) dropGlobalConfigEnvKeys(cleared)
 }
 
 function useProvider(provider: AuthProvider): void {
@@ -133,19 +163,7 @@ function dropEnvCredentials(provider: AuthProvider): void {
   } catch {
     // Best-effort cleanup of persisted settings.env credentials.
   }
-  try {
-    const globalEnv = getGlobalConfig().env
-    if (globalEnv && names.some(name => name in globalEnv)) {
-      saveGlobalConfig(current => {
-        if (!current.env) return current
-        const nextEnv = { ...current.env }
-        for (const name of names) delete nextEnv[name]
-        return { ...current, env: Object.keys(nextEnv).length ? nextEnv : undefined }
-      })
-    }
-  } catch {
-    // Best-effort cleanup of legacy global config env credentials.
-  }
+  dropGlobalConfigEnvKeys(names)
 }
 
 /** The key `claude -p` would send: the env token/key first, then the `/login` one. */
@@ -158,8 +176,18 @@ function anthropicKey(): { key: string | null; source: string } | undefined {
   }
   try {
     const { key, source } = getAnthropicApiKeyWithSource({ skipRetrievingKeyFromApiKeyHelper: true })
-    return source === 'none' ? undefined : { key, source }
+    if (source === 'none') return undefined
+    const isStored = source === '/login managed key'
+    return { key, source: isStored && readParked().anthropicKeyFromWeb ? 'web' : source }
   } catch {
+    if (process.env.NODE_ENV !== 'test') {
+      try {
+        const saved = storedAnthropicKey()
+        if (saved) return { key: saved, source: readParked().anthropicKeyFromWeb ? 'web' : 'config' }
+      } catch {
+        // Config access not yet enabled.
+      }
+    }
     return undefined
   }
 }
@@ -213,6 +241,7 @@ function keyInfo(
 type Parked = {
   claude?: { oauth: OAuthTokens; account?: AccountInfo }
   anthropicKey?: string
+  anthropicKeyFromWeb?: boolean
   chatgpt?: OpenAIAuthDotJson
   openaiKey?: string
   geminiKey?: string
@@ -244,7 +273,7 @@ function storedAnthropicKey(): string | undefined {
   return getApiKeyFromConfigOrMacOSKeychain()?.key
 }
 
-async function readCodexAuth(): Promise<{ OPENAI_API_KEY?: string; auth_mode?: string } | undefined> {
+async function readCodexAuth(): Promise<{ OPENAI_API_KEY?: string; auth_mode?: string; tokens?: unknown } | undefined> {
   try {
     return JSON.parse(await readFile(getOpenAIAuthPath(), 'utf-8'))
   } catch {
@@ -351,7 +380,7 @@ async function useApiKey(provider: AuthProvider, key: string | undefined): Promi
   if (next && provider === 'anthropic') {
     parkClaude()
     await saveApiKey(next)
-    writeParked({ anthropicKey: undefined })
+    writeParked({ anthropicKey: undefined, ...(key ? { anthropicKeyFromWeb: true } : {}) })
   } else if (next && provider === 'openai') {
     if ((await readCodexAuth())?.auth_mode === 'chatgpt') await parkCodexAuth()
     await saveOpenAIApiKey(next)
@@ -368,14 +397,20 @@ async function useApiKey(provider: AuthProvider, key: string | undefined): Promi
 }
 
 async function removeStoredApiKey(provider: AuthProvider): Promise<void> {
-  writeParked({ [parkedKeyOf(provider)]: undefined })
+  writeParked({
+    [parkedKeyOf(provider)]: undefined,
+    ...(provider === 'anthropic' ? { anthropicKeyFromWeb: undefined } : {}),
+  })
   if (provider === 'anthropic') {
     await removeApiKey()
   } else if (provider === 'gemini') {
     await rm(getGeminiAuthPath(), { force: true })
-  } else if (getOpenAIAuthInfo()?.isChatGPT === false && !process.env.OPENAI_API_KEY && !process.env.OPENAI_AUTH_TOKEN) {
-    // auth.json holds only the key here; a ChatGPT login stays.
-    await rm(getOpenAIAuthPath(), { force: true })
+  } else {
+    const auth = await readCodexAuth()
+    if (auth && !auth.tokens && auth.OPENAI_API_KEY) {
+      // auth.json holds only the key here; a ChatGPT login stays.
+      await rm(getOpenAIAuthPath(), { force: true })
+    }
   }
   dropEnvCredentials(provider)
   clearAuthCaches()
@@ -393,6 +428,7 @@ async function setBaseUrl(provider: AuthProvider, url: string): Promise<void> {
     if (url) process.env[name] = url
     else delete process.env[name]
   }
+  dropGlobalConfigEnvKeys([name])
   if (provider === 'gemini') {
     const existing = await readGeminiAuth()
     if (existing?.GEMINI_API_KEY) {
@@ -401,8 +437,8 @@ async function setBaseUrl(provider: AuthProvider, url: string): Promise<void> {
         await saveGeminiAuth({ apiKey: existing.GEMINI_API_KEY, baseUrl: url || undefined })
       }
     }
-    clearGeminiAuthCaches()
   }
+  clearAuthCaches()
 }
 
 function startOAuth(provider: OAuthProvider): OAuthFlow {
@@ -496,6 +532,7 @@ async function logout(): Promise<void> {
   else {
     // Signing out drops the active sign-in only; the parked ones stay switchable.
     const parked = readParked()
+    delete parked.anthropicKeyFromWeb
     await performLogout({ clearOnboarding: false })
     writeParked(parked)
   }
@@ -505,37 +542,21 @@ async function logout(): Promise<void> {
 
 async function readSettings(): Promise<WebSettings> {
   resetSettingsCache()
+  resetGlobalConfigCache()
   const settings = getInitialSettings()
   return {
     uiName: settings.uiName ?? '',
-    features: {
-      autoCompact: getGlobalConfig().autoCompactEnabled !== false,
-      gitInstructions: settings.includeGitInstructions === true,
-      memoryExtraction: (settings.memory?.extraction ?? 'off') !== 'off',
-      agentSummary: (settings.agentSummary ?? 'full') !== 'off',
-      promptSuggestions: settings.promptSuggestionEnabled !== false,
-    },
     daybreak: settings.daybreak ?? 'off',
   }
 }
 
-const writeSettings: AccountBackend['writeSettings'] = async ({ uiName, features = {}, daybreak }) => {
+const writeSettings: AccountBackend['writeSettings'] = async ({ uiName, daybreak }) => {
   const patch: SettingsJson = {}
   if (daybreak !== undefined) patch.daybreak = daybreak
   if (uiName !== undefined) patch.uiName = uiName || undefined
-  if (features.gitInstructions !== undefined) patch.includeGitInstructions = features.gitInstructions
-  if (features.memoryExtraction !== undefined) {
-    patch.memory = { extraction: features.memoryExtraction ? 'sessionEnd' : 'off' }
-  }
-  if (features.agentSummary !== undefined) patch.agentSummary = features.agentSummary ? 'full' : 'off'
-  if (features.promptSuggestions !== undefined) patch.promptSuggestionEnabled = features.promptSuggestions
   if (Object.keys(patch).length) {
     const { error } = updateSettingsForSource('userSettings', patch)
     if (error) throw error
-  }
-  const autoCompact = features.autoCompact
-  if (autoCompact !== undefined) {
-    saveGlobalConfig(current => ({ ...current, autoCompactEnabled: autoCompact }))
   }
 }
 

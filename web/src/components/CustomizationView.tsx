@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { Lang } from '../i18n'
 import { ChannelsBody, McpBody, ModsBody, PluginsBody } from './ExtensionDialogs'
 import type { Control, ExtProps } from './extShared'
@@ -161,11 +162,14 @@ export function CustomizationView({
           </div>
         </div>
       </div>
-      {flashText && (
-        <div className="flash" role="status" aria-live="polite">
-          {flashText}
-        </div>
-      )}
+      {flashText &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div className="flash" role="status" aria-live="polite">
+            {flashText}
+          </div>,
+          document.body,
+        )}
     </section>
   )
 }

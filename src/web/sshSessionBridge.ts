@@ -66,7 +66,7 @@ export function spawnSSHSessionBridge(options: {
   permissionMode?: string
   model?: string
   effort?: string
-  autoCompactWindow?: number
+  autoCompactWindow?: number | 'auto'
   resume?: boolean
   channels?: string[]
   systemPrompt?: string

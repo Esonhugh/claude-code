@@ -179,4 +179,149 @@ describe('SettingsBody desktop mode', () => {
     expect(desktopEn).toContain('window title')
     expect(desktopEn).toContain('~/.claude/desktop/')
   })
+
+  it('exposes the interactive Config tab and completely removes Features', async () => {
+    const { SettingsBody } = await import('./Settings')
+    const { nativeCommand } = await import('../commands')
+    expect(nativeCommand('/config')).toEqual({ dialog: 'settings', tab: 'config' })
+
+    const html = renderToStaticMarkup(
+      React.createElement(SettingsBody, {
+        t: (key, vars) => translate('zh-Hans', key, vars),
+        lang: 'zh-Hans',
+        setLang: () => {},
+        theme: 'dark',
+        setTheme: () => {},
+        palette: 'clay',
+        setPalette: () => {},
+        motion: 'system',
+        setMotion: () => {},
+        initialTab: 'config',
+        onSettings: () => {},
+        usage: { usage: async () => ({}), tools: {}, subagents: { total: 0, running: 0 }, live: false },
+        models: [],
+      }),
+    )
+    expect(html).toContain('常规')
+    expect(html).toContain('用量')
+    expect(html).toContain('配置 (/config)')
+    expect(html).not.toContain('功能开关')
+    expect(html).toContain('class="cfg-pane"')
+    expect(html).toContain('工作区默认配置')
+    expect(html).toContain('type="search"')
+
+    const enHtml = renderToStaticMarkup(
+      React.createElement(SettingsBody, {
+        t: (key, vars) => translate('en', key, vars),
+        lang: 'en',
+        setLang: () => {},
+        theme: 'dark',
+        setTheme: () => {},
+        palette: 'clay',
+        setPalette: () => {},
+        motion: 'system',
+        setMotion: () => {},
+        initialTab: 'config',
+        onSettings: () => {},
+        usage: { usage: async () => ({}), tools: {}, subagents: { total: 0, running: 0 }, live: false },
+        models: [],
+      }),
+    )
+    expect(enHtml).not.toContain('>Features</button>')
+    expect(enHtml).toContain('class="cfg-pane"')
+    expect(enHtml).toContain('Config (/config)')
+  })
+
+  it('localizes engine choice options and parses comma or JSON array drafts', async () => {
+    const { formatEngineChoiceOption, parseConfigArrayDraft } = await import('./Settings')
+    const zh = (key: Parameters<typeof translate>[1], vars?: Record<string, string>) => translate('zh-Hans', key, vars)
+    expect(formatEngineChoiceOption(zh, 'memoryExtraction', 'everyTurns')).toBe('每轮对话后')
+    expect(formatEngineChoiceOption(zh, 'theme', 'dark-daltonized')).toBe('深色（色觉友好）')
+    expect(formatEngineChoiceOption(zh, 'theme', 'custom:solarized')).toBe('自定义：solarized')
+    expect(formatEngineChoiceOption(zh, 'defaultPermissionMode', 'acceptEdits')).toBe('自动接受编辑')
+    expect(formatEngineChoiceOption(zh, 'outputStyle', 'MyCustomStyle')).toBe('MyCustomStyle')
+
+    expect(parseConfigArrayDraft('alpha, beta, , gamma')).toEqual(['alpha', 'beta', 'gamma'])
+    expect(parseConfigArrayDraft('["a", "b,c"]')).toEqual(['a', 'b,c'])
+    expect(parseConfigArrayDraft('[bad json')).toEqual({ error: 'Invalid JSON array' })
+    expect(parseConfigArrayDraft('[1, 2]')).toEqual({ error: 'Expected a JSON array of strings' })
+  })
+
+  it('maps language config values to themed select presets or custom input without native datalist', async () => {
+    const { readFileSync } = await import('fs')
+    const { join } = await import('path')
+    const { CUSTOM_LANG_VALUE, resolveLanguageControlState } = await import('./Settings')
+
+    expect(resolveLanguageControlState('', false)).toEqual({
+      isKnownPreset: true,
+      showCustomInput: false,
+      selectValue: '',
+    })
+    expect(resolveLanguageControlState('简体中文', false)).toEqual({
+      isKnownPreset: true,
+      showCustomInput: false,
+      selectValue: '简体中文',
+    })
+    expect(resolveLanguageControlState('简体中文', true)).toEqual({
+      isKnownPreset: true,
+      showCustomInput: true,
+      selectValue: CUSTOM_LANG_VALUE,
+    })
+    expect(resolveLanguageControlState('粤语', false)).toEqual({
+      isKnownPreset: false,
+      showCustomInput: true,
+      selectValue: CUSTOM_LANG_VALUE,
+    })
+
+    const src = readFileSync(join(import.meta.dir, 'Settings.tsx'), 'utf8')
+    expect(src).not.toContain('<datalist')
+    expect(src).not.toContain('cfg-lang-presets')
+  })
+
+  it('renders 3-scope switcher with Web/Desktop labels and disables project/local without project scope', async () => {
+    const { SettingsBody } = await import('./Settings')
+    const renderConfig = (desktop: boolean, lang: Lang) => {
+      const original = Object.getOwnPropertyDescriptor(globalThis, 'window')
+      try {
+        Object.defineProperty(globalThis, 'window', {
+          configurable: true,
+          value: desktop ? { claudeDesktop: {} } : {},
+        })
+        return renderToStaticMarkup(
+          React.createElement(SettingsBody, {
+            t: (key, vars) => translate(lang, key, vars),
+            lang,
+            setLang: () => {},
+            theme: 'dark',
+            setTheme: () => {},
+            palette: 'clay',
+            setPalette: () => {},
+            motion: 'system',
+            setMotion: () => {},
+            initialTab: 'config',
+            onSettings: () => {},
+            usage: { usage: async () => ({}), tools: {}, subagents: { total: 0, running: 0 }, live: false },
+            models: [],
+          }),
+        )
+      } finally {
+        if (original) Object.defineProperty(globalThis, 'window', original)
+        else Reflect.deleteProperty(globalThis, 'window')
+      }
+    }
+
+    const webZh = renderConfig(false, 'zh-Hans')
+    expect(webZh).toContain('data-config-scope="user"')
+    expect(webZh).toContain('Web 全局')
+    expect(webZh).toContain('项目共享')
+    expect(webZh).toContain('项目本地')
+    expect(webZh).toContain('~/.claude/web/settings.json')
+    expect(webZh).toMatch(/data-config-scope="project"[^>]*disabled/)
+    expect(webZh).toMatch(/data-config-scope="local"[^>]*disabled/)
+    expect(webZh).not.toContain('settings-savebar')
+
+    const desktopEn = renderConfig(true, 'en')
+    expect(desktopEn).toContain('Desktop global')
+    expect(desktopEn).toContain('~/.claude/desktop/settings.json')
+  })
 })

@@ -73,7 +73,12 @@ export type SSHSession = {
   createManager: (callbacks: SSHSessionCallbacks) => SSHSessionManager
   getStderrTail: () => string
   reconnect?: (
-    options: { resumeSessionId?: string | null; cwd?: string },
+    options: {
+      resumeSessionId?: string | null
+      cwd?: string
+      model?: string
+      permissionMode?: string
+    },
     progress?: SSHSessionProgress,
   ) => Promise<SSHSession>
 }
@@ -163,6 +168,7 @@ const REMOTE_OPTIONS_WITH_REQUIRED_VALUES = new Set([
   '--agents',
   '--append-system-prompt',
   '--append-system-prompt-file',
+  '--autocompact',
   '--effort',
   '--fallback-model',
   '--max-budget-usd',
@@ -620,11 +626,26 @@ export async function createLocalSSHSession(
         sshRemoteToken,
         options.extraCliArgs?.includes('--no-session-persistence'),
         'unix',
-        ({ resumeSessionId, cwd: nextCwd }) =>
+        ({ resumeSessionId, cwd: nextCwd, model: nextModel, permissionMode: nextPermissionMode }) =>
           createLocalSSHSession(
             {
               ...options,
               cwd: nextCwd ?? cwd,
+              ...(nextModel !== undefined ? { model: nextModel } : {}),
+              ...(nextPermissionMode !== undefined
+                ? {
+                    permissionMode: nextPermissionMode,
+                    ...(nextPermissionMode !== 'bypassPermissions'
+                      ? {
+                          dangerouslySkipPermissions: false,
+                          allowDangerouslySkipPermissions: Boolean(
+                            options.dangerouslySkipPermissions ||
+                              options.allowDangerouslySkipPermissions,
+                          ),
+                        }
+                      : {}),
+                  }
+                : {}),
               extraCliArgs: buildReconnectExtraCliArgs(
                 options.extraCliArgs,
                 resumeSessionId,
@@ -1526,11 +1547,26 @@ export async function createSSHSession(
       sshRemoteToken,
       options.extraCliArgs?.includes('--no-session-persistence'),
       transport,
-      ({ resumeSessionId, cwd: nextCwd }, reconnectProgress) =>
+      ({ resumeSessionId, cwd: nextCwd, model: nextModel, permissionMode: nextPermissionMode }, reconnectProgress) =>
         createSSHSession(
           {
             ...options,
             cwd: nextCwd ?? probe.cwd,
+            ...(nextModel !== undefined ? { model: nextModel } : {}),
+            ...(nextPermissionMode !== undefined
+              ? {
+                  permissionMode: nextPermissionMode,
+                  ...(nextPermissionMode !== 'bypassPermissions'
+                    ? {
+                        dangerouslySkipPermissions: false,
+                        allowDangerouslySkipPermissions: Boolean(
+                          options.dangerouslySkipPermissions ||
+                            options.allowDangerouslySkipPermissions,
+                        ),
+                      }
+                    : {}),
+                }
+              : {}),
             extraCliArgs: buildReconnectExtraCliArgs(
               options.extraCliArgs,
               resumeSessionId,

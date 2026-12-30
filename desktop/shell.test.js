@@ -309,3 +309,17 @@ describe('computeInitialWindowBounds', () => {
     })
   })
 })
+
+describe('parseLoginShellEnv', () => {
+  it('parses NUL-delimited variables after the marker and preserves baseEnv unchanged when marker is absent', async () => {
+    const { parseLoginShellEnv } = await import('./shell.js')
+    const base = { PATH: '/usr/bin', KEEP: '1' }
+    const marker = '__CLAUDE_DESKTOP_ENV__'
+    expect(parseLoginShellEnv(`banner text\n${marker}PATH=/custom/bin\0FOO=bar=baz\0`, base, marker)).toEqual({
+      PATH: '/custom/bin',
+      KEEP: '1',
+      FOO: 'bar=baz',
+    })
+    expect(parseLoginShellEnv('noisy rc banner with no marker\0BROKEN=bad\0', base, marker)).toEqual(base)
+  })
+})

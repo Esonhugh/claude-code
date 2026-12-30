@@ -11,7 +11,11 @@
 
 import { randomUUID } from 'crypto'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { setCostStateForRestore } from '../bootstrap/state.js'
+import {
+  getFlagSettingsInline,
+  setCostStateForRestore,
+  setFlagSettingsInline,
+} from '../bootstrap/state.js'
 import { applyGoalStatusAttachment } from '../commands/goal/restore.js'
 import { resetCostState } from '../cost-tracker.js'
 import type { ToolUseConfirm } from '../components/permissions/PermissionRequest.js'
@@ -57,6 +61,7 @@ import type {
   PermissionModeChangeResult,
 } from '../types/permissions.js'
 import { logForDebugging } from '../utils/debug.js'
+import { parseEffortValue } from '../utils/effort.js'
 import {
   gracefulShutdown,
   isShuttingDown,
@@ -67,6 +72,8 @@ import {
   handleMessageFromStream,
   type StreamingToolUse,
 } from '../utils/messages.js'
+import { settingsChangeDetector } from '../utils/settings/changeDetector.js'
+import { resetSettingsCache } from '../utils/settings/settingsCache.js'
 import type { RemoteMessageContent } from '../utils/teleport/api.js'
 
 const SSH_RECONNECT_BACKOFF_MS = [1000, 3000, 6000] as const
@@ -253,6 +260,13 @@ export function useSSHSession({
   const clearResumeHintRef = useRef<(() => void) | null>(null)
   const permissionModeRevisionRef = useRef(0)
   const permissionModeRef = useRef<PermissionMode | undefined>(undefined)
+  const remoteModelRef = useRef<string | undefined>(undefined)
+  const remoteEffortRef = useRef<string | null | undefined>(undefined)
+  const remoteAutoCompactWindowRef = useRef<number | 'auto' | undefined>(
+    undefined,
+  )
+  const hadRemoteAutoCompactOverrideRef = useRef(false)
+  const pendingPostClearSessionSyncRef = useRef(false)
   const [permissionMode, setPermissionModeState] = useState<PermissionMode>()
   const [permissionModeRevision, setPermissionModeRevision] = useState(0)
   const [isReady, setIsReady] = useState(false)
@@ -381,6 +395,81 @@ export function useSSHSession({
     [setAppState],
   )
 
+  const applyLocalRemoteAutoCompactWindow = useCallback(
+    (window: number | 'auto') => {
+      const current = getFlagSettingsInline() ?? {}
+      setFlagSettingsInline({ ...current, autoCompactWindow: window })
+      hadRemoteAutoCompactOverrideRef.current = true
+      resetSettingsCache()
+      settingsChangeDetector.notifyChange('flagSettings')
+    },
+    [],
+  )
+
+  const clearRemoteAutoCompactOverride = useCallback(() => {
+    if (!hadRemoteAutoCompactOverrideRef.current) return
+    hadRemoteAutoCompactOverrideRef.current = false
+    const current = getFlagSettingsInline()
+    if (current && 'autoCompactWindow' in current) {
+      const next = { ...current }
+      delete next.autoCompactWindow
+      setFlagSettingsInline(Object.keys(next).length > 0 ? next : undefined)
+      resetSettingsCache()
+      settingsChangeDetector.notifyChange('flagSettings')
+    }
+  }, [])
+
+  const refreshRemoteSettingsFromManager = useCallback(
+    async (manager: SSHSessionManager) => {
+      try {
+        const res = await manager.sendControlRequest<{
+          applied?: {
+            model?: unknown
+            effort?: unknown
+            autoCompactWindow?: unknown
+          }
+        }>({ subtype: 'get_settings' })
+        const applied = res?.applied
+        if (!applied || typeof applied !== 'object') return
+        if (typeof applied.autoCompactWindow === 'number') {
+          applyLocalRemoteAutoCompactWindow(applied.autoCompactWindow)
+        } else if (applied.autoCompactWindow === null) {
+          applyLocalRemoteAutoCompactWindow('auto')
+        }
+        if (setAppState) {
+          setAppState(prev => {
+            const nextModel =
+              typeof applied.model === 'string' && applied.model
+                ? applied.model
+                : prev.mainLoopModelForSession
+            const nextEffort =
+              remoteEffortRef.current === null || applied.effort === null
+                ? undefined
+                : applied.effort !== undefined
+                  ? (parseEffortValue(applied.effort) ?? prev.effortValue)
+                  : prev.effortValue
+            if (
+              nextModel === prev.mainLoopModelForSession &&
+              nextEffort === prev.effortValue
+            ) {
+              return prev
+            }
+            return {
+              ...prev,
+              mainLoopModelForSession: nextModel,
+              effortValue: nextEffort,
+            }
+          })
+        }
+      } catch (error) {
+        logForDebugging(
+          `[useSSHSession] remote get_settings failed: ${error instanceof Error ? error.message : String(error)}`,
+        )
+      }
+    },
+    [applyLocalRemoteAutoCompactWindow, setAppState],
+  )
+
   const wireSessionRef = useRef<(targetSession: SSHSession) => void>(() => {})
 
   const attemptReconnect = useCallback(
@@ -429,6 +518,12 @@ export function useSSHSession({
             const nextSession = await targetSession.reconnect({
               resumeSessionId: remoteSessionIdRef.current ?? undefined,
               cwd: remoteCwdRef.current ?? undefined,
+              ...(remoteModelRef.current !== undefined
+                ? { model: remoteModelRef.current }
+                : {}),
+              ...(permissionModeRef.current !== undefined
+                ? { permissionMode: permissionModeRef.current }
+                : {}),
             })
             if (!activeRef.current || manualDisconnectRef.current) {
               nextSession.proxy.stop()
@@ -492,6 +587,9 @@ export function useSSHSession({
     setRemoteSessionId(null)
     permissionModeRevisionRef.current = 0
     permissionModeRef.current = undefined
+    remoteModelRef.current = undefined
+    remoteEffortRef.current = undefined
+    remoteAutoCompactWindowRef.current = undefined
     setPermissionModeState(undefined)
     setPermissionModeRevision(0)
     logForDebugging('[useSSHSession] wiring SSH session manager')
@@ -550,10 +648,62 @@ export function useSSHSession({
           setRemoteSessionId(bootstrap.sessionId)
           setIsReady(true)
           void refreshMcpStatusFromManager(manager)
+          const pendingEffort = remoteEffortRef.current
+          const pendingWindow = remoteAutoCompactWindowRef.current
+          if (pendingEffort !== undefined || pendingWindow !== undefined) {
+            void manager
+              .sendControlRequest({
+                subtype: 'apply_flag_settings',
+                settings: {
+                  ...(pendingEffort !== undefined
+                    ? { effortLevel: pendingEffort }
+                    : {}),
+                  ...(pendingWindow !== undefined
+                    ? { autoCompactWindow: pendingWindow }
+                    : {}),
+                },
+              })
+              .catch(() => {})
+              .finally(() => {
+                if (
+                  activeRef.current &&
+                  currentSessionRef.current === targetSession
+                ) {
+                  void refreshRemoteSettingsFromManager(manager)
+                }
+              })
+          } else {
+            void refreshRemoteSettingsFromManager(manager)
+          }
         },
         onMessage: sdkMessage => {
           if (!activeRef.current || currentSessionRef.current !== targetSession) {
             return
+          }
+          if ((sdkMessage as { type?: string }).type === 'conversation_reset') {
+            setMessages(() => [])
+            messageUuidCacheRef.current.clear()
+            remoteCwdRef.current = targetSession.remoteCwd
+            setAppState?.(prev =>
+              prev.goalStatus.active
+                ? { ...prev, goalStatus: { active: false } }
+                : prev,
+            )
+            resetCostState()
+            pendingPostClearSessionSyncRef.current = true
+            return
+          }
+          if (
+            pendingPostClearSessionSyncRef.current &&
+            'session_id' in sdkMessage &&
+            typeof sdkMessage.session_id === 'string' &&
+            sdkMessage.session_id &&
+            sdkMessage.session_id !== remoteSessionIdRef.current
+          ) {
+            pendingPostClearSessionSyncRef.current = false
+            remoteSessionIdRef.current = sdkMessage.session_id
+            setRemoteSessionId(sdkMessage.session_id)
+            registerResumeHint(targetSession, sdkMessage.session_id)
           }
           if (isSessionEndMessage(sdkMessage)) {
             setIsLoading(false)
@@ -916,6 +1066,7 @@ export function useSSHSession({
       currentSessionRef.current?.proxy.stop()
       clearPermissionRequests()
       clearRemoteRuntimeState()
+      clearRemoteAutoCompactOverride()
       managerRef.current = null
       isReadyRef.current = false
       resolveReadyWaiters(false)
@@ -938,10 +1089,12 @@ export function useSSHSession({
     clearToolRuntimeState,
     clearPermissionRequests,
     clearRemoteRuntimeState,
+    clearRemoteAutoCompactOverride,
     resolveReadyWaiters,
     updateRemoteTasks,
     registerResumeHint,
     refreshMcpStatusFromManager,
+    refreshRemoteSettingsFromManager,
     appendNotice,
     attemptReconnect,
   ])
@@ -986,11 +1139,16 @@ export function useSSHSession({
   )
 
   const setPermissionMode = useCallback(
-    (mode: PermissionMode): Promise<PermissionModeChangeResult> => {
-      return (
-        managerRef.current?.setPermissionMode(mode) ??
-        Promise.resolve({ success: false, error: 'SSH session is not connected' })
-      )
+    async (mode: PermissionMode): Promise<PermissionModeChangeResult> => {
+      const manager = managerRef.current
+      if (!manager) {
+        return { success: false, error: 'SSH session is not connected' }
+      }
+      const res = await manager.setPermissionMode(mode)
+      if (res.success) {
+        permissionModeRef.current = mode
+      }
+      return res
     },
     [],
   )
@@ -1026,15 +1184,20 @@ export function useSSHSession({
     managerRef.current = null
     isConnectedRef.current = false
     isReadyRef.current = false
+    remoteModelRef.current = undefined
+    remoteEffortRef.current = undefined
+    remoteAutoCompactWindowRef.current = undefined
     resolveReadyWaiters(false)
     setIsReady(false)
     setIsLoading(false)
     setRemoteSessionId(null)
     clearPermissionRequests()
     clearRemoteRuntimeState()
+    clearRemoteAutoCompactOverride()
   }, [
     clearPermissionRequests,
     clearRemoteRuntimeState,
+    clearRemoteAutoCompactOverride,
     resolveReadyWaiters,
     setIsLoading,
   ])
@@ -1120,13 +1283,41 @@ export function useSSHSession({
           subtype: 'set_model',
           model: model ?? 'default',
         })
+        remoteModelRef.current =
+          model === null || model === 'default'
+            ? 'default'
+            : (res.model ?? model)
         if (effort !== undefined) {
           await manager.sendControlRequest({
             subtype: 'apply_flag_settings',
             settings: { effortLevel: effort },
           })
+          remoteEffortRef.current = effort
         }
+        void refreshRemoteSettingsFromManager(manager)
         return res
+      },
+      async setEffort(effort) {
+        const manager = requireManager()
+        await manager.sendControlRequest({
+          subtype: 'apply_flag_settings',
+          settings: { effortLevel: effort },
+        })
+        remoteEffortRef.current = effort
+        setAppState?.(prev => ({
+          ...prev,
+          effortValue:
+            effort === null ? undefined : parseEffortValue(effort),
+        }))
+      },
+      async setAutoCompactWindow(window) {
+        const manager = requireManager()
+        await manager.sendControlRequest({
+          subtype: 'apply_flag_settings',
+          settings: { autoCompactWindow: window },
+        })
+        remoteAutoCompactWindowRef.current = window
+        applyLocalRemoteAutoCompactWindow(window)
       },
       async getMcpStatus() {
         return refreshMcpStatusFromManager(requireManager())
@@ -1206,6 +1397,12 @@ export function useSSHSession({
         if (!sent) throw new Error('SSH session is not ready')
         setMessages(() => [])
         messageUuidCacheRef.current.clear()
+        remoteCwdRef.current = currentSessionRef.current?.remoteCwd
+        setAppState?.(prev =>
+          prev.goalStatus.active
+            ? { ...prev, goalStatus: { active: false } }
+            : prev,
+        )
         resetCostState()
       },
       async reconnect() {
@@ -1218,7 +1415,16 @@ export function useSSHSession({
         return attemptReconnect(current, { maxAttempts: 1 })
       },
     }
-  }, [session, refreshMcpStatusFromManager, registerResumeHint, setMessages, attemptReconnect])
+  }, [
+    session,
+    applyLocalRemoteAutoCompactWindow,
+    refreshMcpStatusFromManager,
+    refreshRemoteSettingsFromManager,
+    registerResumeHint,
+    setAppState,
+    setMessages,
+    attemptReconnect,
+  ])
 
   return useMemo(
     () => ({

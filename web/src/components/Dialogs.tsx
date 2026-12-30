@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { Lang } from '../i18n'
 import { Dialog } from './Dialog'
 import { ChannelsBody, McpBody, ModsBody, PluginsBody } from './ExtensionDialogs'
@@ -150,14 +151,26 @@ export function AppDialog({
         {kind === 'hooks' && <HooksBody {...props} />}
         {kind === 'mods' && <ModsBody {...props} />}
         {kind === 'stats' && <StatsBody z={props.z} />}
-        {kind === 'settings' && <SettingsBody t={t} {...settings} />}
+        {kind === 'settings' && (
+          <SettingsBody
+            t={t}
+            {...settings}
+            control={control}
+            sessionId={sessionId}
+            projectId={projectId}
+            flash={props.flash}
+          />
+        )}
         {kind === 'keys' && <KeysBody t={t} />}
       </Dialog>
-      {flashText && (
-        <div className="flash" role="status" aria-live="polite">
-          {flashText}
-        </div>
-      )}
+      {flashText &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div className="flash" role="status" aria-live="polite">
+            {flashText}
+          </div>,
+          document.body,
+        )}
     </>
   )
 }

@@ -989,6 +989,20 @@ test('session plugin flags take their value and still find ssh', () => {
   }
 })
 
+test('forwards --autocompact before and after ssh', () => {
+  for (const argv of [
+    ['--autocompact', '150k', 'ssh', 'host.example'],
+    ['ssh', 'host.example', '--autocompact', '150k'],
+  ]) {
+    const parsed = parseRootSSHArgv(argv)
+    assert.equal(parsed.type, 'ssh', argv.join(' '))
+    if (parsed.type !== 'ssh') continue
+    assert.equal(parsed.pending.host, 'host.example')
+    assert.deepEqual(parsed.pending.extraCliArgs, ['--autocompact', '150k'])
+    assert.deepEqual(parsed.remainingArgs, ['--autocompact', '150k'])
+  }
+})
+
 test('rejects unsupported --init-only, --rewind-files, --from-pr, and bare --resume with claude ssh', () => {
   for (const argv of [
     ['ssh', 'host.example', '--init-only'],
@@ -1006,7 +1020,7 @@ test('rejects unsupported --init-only, --rewind-files, --from-pr, and bare --res
 test('routes local SSH commands locally and exposes requestPrompt in SSH mode', () => {
   assert.match(
     replSource,
-    /matched\?\.type === 'local-jsx' \|\|\s*\(sshRemote\.isRemoteMode && matched\?\.type === 'local'\)/,
+    /matched\?\.type === 'local-jsx' \|\|\s*\(\(sshRemote\.isRemoteMode \|\| directConnect\.isRemoteMode\) &&\s*matched\?\.type === 'local'\)/,
   )
   assert.match(
     replSource,

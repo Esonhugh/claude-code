@@ -9,13 +9,16 @@ let userSettings: ReturnType<typeof settings.getSettingsForSource> = {
   autoCompactWindow: 150_000,
 }
 let projectSettings: ReturnType<typeof settings.getSettingsForSource> = {}
+let flagSettings: ReturnType<typeof settings.getSettingsForSource> = {}
 const getSettings = spyOn(settings, 'getSettingsForSource').mockImplementation(
   source =>
     source === 'userSettings'
       ? userSettings
       : source === 'projectSettings'
         ? projectSettings
-        : {},
+        : source === 'flagSettings'
+          ? flagSettings
+          : {},
 )
 const api = await import('../api/claude.js')
 // This test isolates window selection from provider/model output limits.
@@ -29,8 +32,11 @@ const {
   getAutoCompactState,
   getConfiguredAutoCompactWindow,
   getLargerContextSummaryModel,
+  getSessionAutoCompactThreshold,
   resolveAutoCompactWindow,
+  resolveSessionAutoCompactWindow,
 } = await import('./autoCompact.js')
+const { resolvePostCompactAttachmentBudgets } = await import('./compact.js')
 
 const previousAutoCompactWindow =
   process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
@@ -38,6 +44,7 @@ const previousAutoCompactWindow =
 afterEach(() => {
   userSettings = { autoCompactWindow: 150_000 }
   projectSettings = {}
+  flagSettings = {}
   delete process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
 })
 
@@ -67,8 +74,9 @@ test('uses the configured auto compact window in the production threshold', () =
 // Exercise the production enforcement selector, including the reactive branch.
 test.each([
   ['custom-model', 'unknown-model', true, 200_000],
-  ['claude-opus-5-5', 'model-default', true, 1_000_000],
-  ['claude-sonnet-5-5', 'model-default', true, 1_000_000],
+  ['claude-opus-5-5', 'model-default', true, 400_000],
+  ['claude-sonnet-5-5', 'model-default', true, 400_000],
+  ['claude-haiku-5-5', 'model-default', true, 128_000],
   ['claude-haiku-4-5', 'auto', false, 200_000],
   ['claude-sonnet-4-6[1m]', 'auto', false, 1_000_000],
   ['custom-model[1m]', 'auto', false, 1_000_000],
@@ -197,4 +205,117 @@ test('counts compactions that came within 3 turns of the previous one (2.1.319)'
   expect(
     countRapidRefills({ compacted: true, turnId: 't', turnCounter: 3, consecutiveRapidRefills: 2 }),
   ).toBe(0)
+})
+
+test('flagSettings top-level autoCompactWindow "auto" overrides per-model userSettings', () => {
+  userSettings = {
+    modelSettings: { 'custom-model': { autoCompactWindow: 300_000 } },
+  }
+  flagSettings = { autoCompactWindow: 'auto', effortLevel: 'low' }
+  expect(getConfiguredAutoCompactWindow('custom-model')).toBeUndefined()
+  expect(flagSettings.effortLevel).toBe('low')
+})
+
+test('steps up model-default threshold when static prefix leaves under 80k headroom, without raising for pasted turn-1 user payloads or explicit settings', () => {
+  userSettings = {}
+  const userTurn = (text: string) => ({
+    type: 'user' as const,
+    uuid: 'u1',
+    timestamp: '',
+    message: { role: 'user', content: [{ type: 'text', text }] },
+  })
+  const assistantTurn = (inputTokens: number) => ({
+    type: 'assistant' as const,
+    uuid: 'a1',
+    timestamp: '',
+    message: {
+      id: 'm1',
+      model: 'claude-haiku-5-5',
+      role: 'assistant',
+      content: [{ type: 'text', text: 'ok' }],
+      usage: { input_tokens: inputTokens, output_tokens: 10 },
+    },
+  })
+  // Normal static overhead (20k): Haiku 5.5 stays on its 128k model-default (128k - 4096 - 13k = 110,904).
+  expect(
+    getSessionAutoCompactThreshold(
+      [userTurn('hi'), assistantTurn(20_010)] as never,
+      'claude-haiku-5-5',
+    ),
+  ).toBe(128_000 - 4096 - 13_000)
+
+  // Heavy static setup (~180k MCP + CLAUDE.md): 180k + 80k = 260k > 272k - 17,096 (254,904), so steps up to 320k tier.
+  expect(
+    getSessionAutoCompactThreshold(
+      [userTurn('hi'), assistantTurn(180_010)] as never,
+      'claude-haiku-5-5',
+    ),
+  ).toBe(320_000 - 4096 - 13_000)
+
+  // Large pasted user prompt (~170k tokens = ~680k chars) with 10k static overhead: must NOT step up.
+  expect(
+    getSessionAutoCompactThreshold(
+      [userTurn('x'.repeat(680_000)), assistantTurn(180_000)] as never,
+      'claude-haiku-5-5',
+    ),
+  ).toBe(128_000 - 4096 - 13_000)
+
+  // Explicit user setting is respected verbatim without automatic step-up.
+  userSettings = { modelSettings: { 'claude-haiku-5-5': { autoCompactWindow: 128_000 } } }
+  expect(
+    getSessionAutoCompactThreshold(
+      [userTurn('hi'), assistantTurn(180_010)] as never,
+      'claude-haiku-5-5',
+    ),
+  ).toBe(128_000 - 4096 - 13_000)
+})
+
+test('scales post-compact file and skill budgets down on 100k/128k windows while preserving full caps on large windows', () => {
+  expect(resolvePostCompactAttachmentBudgets(undefined)).toEqual({
+    fileTokenBudget: 50_000,
+    skillTokenBudget: 25_000,
+  })
+  expect(resolvePostCompactAttachmentBudgets(367_000)).toEqual({
+    fileTokenBudget: 50_000,
+    skillTokenBudget: 25_000,
+  })
+  // 100k window -> ~67k threshold
+  expect(resolvePostCompactAttachmentBudgets(67_000)).toEqual({
+    fileTokenBudget: Math.floor(67_000 * 0.22),
+    skillTokenBudget: Math.floor(67_000 * 0.12),
+  })
+  // 128k window -> ~95k threshold
+  expect(resolvePostCompactAttachmentBudgets(95_000)).toEqual({
+    fileTokenBudget: Math.floor(95_000 * 0.22),
+    skillTokenBudget: Math.floor(95_000 * 0.12),
+  })
+})
+
+test('resolveSessionAutoCompactWindow steps up both window and threshold together', () => {
+  userSettings = {}
+  const userTurn = {
+    type: 'user' as const,
+    uuid: 'u1',
+    timestamp: '',
+    message: { role: 'user', content: [{ type: 'text', text: 'hi' }] },
+  }
+  const assistantTurn = {
+    type: 'assistant' as const,
+    uuid: 'a1',
+    timestamp: '',
+    message: {
+      id: 'm1',
+      model: 'claude-haiku-5-5',
+      role: 'assistant',
+      content: [{ type: 'text', text: 'ok' }],
+      usage: { input_tokens: 180_010, output_tokens: 10 },
+    },
+  }
+  expect(
+    resolveSessionAutoCompactWindow([userTurn, assistantTurn] as never, 'claude-haiku-5-5'),
+  ).toEqual({
+    window: 320_000,
+    source: 'model-default',
+    threshold: 320_000 - 4096 - 13_000,
+  })
 })

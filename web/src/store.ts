@@ -282,6 +282,8 @@ export function appReducer(state: AppState, action: AppAction): AppState {
             ...(sshHost && { sshHost }),
             permissionMode: action.start.mode,
             model: action.start.model ?? action.runs,
+            ...(action.start.effort && { effort: action.start.effort }),
+            ...(action.start.contextWindow !== undefined && { contextWindow: action.start.contextWindow }),
             ...(action.coordinatorMode && { coordinatorMode: true }),
           },
         },

@@ -42,9 +42,9 @@ export type SchedulerLockOptions = {
   lockIdentity?: string
 }
 
-let unregisterCleanup: (() => void) | undefined
+const cleanupsByPath = new Map<string, () => void>()
 // Suppress repeat "held by X" log lines when polling a live owner.
-let lastBlockedBy: string | undefined
+const lastBlockedByPath = new Map<string, string>()
 
 function getLockPath(dir?: string): string {
   return join(dir ?? getProjectRoot(), LOCK_FILE_REL)
@@ -91,10 +91,14 @@ async function tryCreateExclusive(
 }
 
 function registerLockCleanup(opts?: SchedulerLockOptions): void {
-  unregisterCleanup?.()
-  unregisterCleanup = registerCleanup(async () => {
-    await releaseSchedulerLock(opts)
-  })
+  const path = getLockPath(opts?.dir)
+  cleanupsByPath.get(path)?.()
+  cleanupsByPath.set(
+    path,
+    registerCleanup(async () => {
+      await releaseSchedulerLock(opts)
+    }),
+  )
 }
 
 /**
@@ -112,6 +116,7 @@ export async function tryAcquireSchedulerLock(
   opts?: SchedulerLockOptions,
 ): Promise<boolean> {
   const dir = opts?.dir
+  const lockPath = getLockPath(dir)
   // "sessionId" in the lock file is really just a stable owner key. REPL
   // uses getSessionId(); daemon callers supply their own UUID. PID remains
   // the liveness signal regardless.
@@ -123,7 +128,7 @@ export async function tryAcquireSchedulerLock(
   }
 
   if (await tryCreateExclusive(lock, dir)) {
-    lastBlockedBy = undefined
+    lastBlockedByPath.delete(lockPath)
     registerLockCleanup(opts)
     logForDebugging(
       `[ScheduledTasks] acquired scheduler lock (PID ${process.pid})`,
@@ -138,7 +143,7 @@ export async function tryAcquireSchedulerLock(
   // see a live PID and don't steal it.
   if (existing?.sessionId === sessionId) {
     if (existing.pid !== process.pid) {
-      await writeFile(getLockPath(dir), jsonStringify(lock))
+      await writeFile(lockPath, jsonStringify(lock))
       registerLockCleanup(opts)
     }
     return true
@@ -147,8 +152,8 @@ export async function tryAcquireSchedulerLock(
   // Corrupt or unparseable — treat as stale.
   // Another live session — blocked.
   if (existing && isProcessRunning(existing.pid)) {
-    if (lastBlockedBy !== existing.sessionId) {
-      lastBlockedBy = existing.sessionId
+    if (lastBlockedByPath.get(lockPath) !== existing.sessionId) {
+      lastBlockedByPath.set(lockPath, existing.sessionId)
       logForDebugging(
         `[ScheduledTasks] scheduler lock held by session ${existing.sessionId} (PID ${existing.pid})`,
       )
@@ -162,9 +167,9 @@ export async function tryAcquireSchedulerLock(
       `[ScheduledTasks] recovering stale scheduler lock from PID ${existing.pid}`,
     )
   }
-  await unlink(getLockPath(dir)).catch(() => {})
+  await unlink(lockPath).catch(() => {})
   if (await tryCreateExclusive(lock, dir)) {
-    lastBlockedBy = undefined
+    lastBlockedByPath.delete(lockPath)
     registerLockCleanup(opts)
     return true
   }
@@ -178,16 +183,17 @@ export async function tryAcquireSchedulerLock(
 export async function releaseSchedulerLock(
   opts?: SchedulerLockOptions,
 ): Promise<void> {
-  unregisterCleanup?.()
-  unregisterCleanup = undefined
-  lastBlockedBy = undefined
-
   const dir = opts?.dir
+  const lockPath = getLockPath(dir)
+  cleanupsByPath.get(lockPath)?.()
+  cleanupsByPath.delete(lockPath)
+  lastBlockedByPath.delete(lockPath)
+
   const sessionId = opts?.lockIdentity ?? getSessionId()
   const existing = await readLock(dir)
   if (!existing || existing.sessionId !== sessionId) return
   try {
-    await unlink(getLockPath(dir))
+    await unlink(lockPath)
     logForDebugging('[ScheduledTasks] released scheduler lock')
   } catch {
     // Already gone.

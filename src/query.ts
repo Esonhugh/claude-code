@@ -837,7 +837,7 @@ async function* queryLoop(
   // Consume point polls settledAt (never blocks). `using` disposes on all
   // generator exit paths — see MemoryPrefetch for dispose/telemetry semantics.
   using pendingMemoryPrefetch = startRelevantMemoryPrefetch(
-    state.messages,
+    getMessagesAfterCompactBoundary(state.messages),
     state.toolUseContext,
   )
 

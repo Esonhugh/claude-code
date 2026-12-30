@@ -1521,10 +1521,9 @@ export const AgentTool = buildTool({
             toolUseContext,
             rootSetAppState,
             agentIdForCleanup: asyncAgentId,
-            enableSummarization:
-              isCoordinator ||
-              isForkAsyncDefault() ||
-              getSdkAgentProgressSummariesEnabled(),
+            enableSummarization: getIsNonInteractiveSession()
+              ? getSdkAgentProgressSummariesEnabled()
+              : isCoordinator || isForkAsyncDefault(),
             getWorktreeResult: cleanupWorktreeIfNeeded,
             onRunSettled: releaseSlot,
             resume: resumeOwner,

@@ -175,14 +175,6 @@ export async function getAnthropicClient({
     defaultHeaders['x-anthropic-additional-protection'] = 'true'
   }
 
-  logForDebugging('[API:auth] OAuth token check starting')
-  await checkAndRefreshOAuthTokenIfNeeded()
-  logForDebugging('[API:auth] OAuth token check complete')
-
-  if (!isClaudeAISubscriber()) {
-    await configureApiKeyHeaders(defaultHeaders, getIsNonInteractiveSession())
-  }
-
   const resolvedFetch = buildFetch(fetchOverride, source)
 
   const parsedApiTimeout = parseNumericEnvVar(process.env.API_TIMEOUT_MS)
@@ -253,6 +245,18 @@ export async function getAnthropicClient({
       fetchOverride: resolvedFetch as typeof fetch | undefined,
       sessionKey: getSessionId(),
     })
+  }
+
+  logForDebugging('[API:auth] OAuth token check starting')
+  await checkAndRefreshOAuthTokenIfNeeded()
+  logForDebugging('[API:auth] OAuth token check complete')
+
+  if (!isClaudeAISubscriber()) {
+    await configureApiKeyHeaders(
+      defaultHeaders,
+      getIsNonInteractiveSession(),
+      hasCustomAuthorization,
+    )
   }
   if (isEnvTruthy(process.env.CLAUDE_CODE_USE_BEDROCK)) {
     const { AnthropicBedrock } = await import('@anthropic-ai/bedrock-sdk')
@@ -405,8 +409,16 @@ export async function getAnthropicClient({
   }
 
   // Determine authentication method based on available tokens
+  const useAuthTokenWithoutExplicitKey =
+    !isClaudeAISubscriber() &&
+    !apiKey &&
+    Boolean(process.env.ANTHROPIC_AUTH_TOKEN) &&
+    !process.env.ANTHROPIC_API_KEY
   const clientConfig: ConstructorParameters<typeof Anthropic>[0] = {
-    apiKey: isClaudeAISubscriber() ? null : apiKey || getAnthropicApiKey(),
+    apiKey:
+      isClaudeAISubscriber() || useAuthTokenWithoutExplicitKey
+        ? null
+        : apiKey || getAnthropicApiKey(),
     authToken: isClaudeAISubscriber()
       ? getClaudeAIOAuthTokens()?.accessToken
       : undefined,
@@ -425,7 +437,11 @@ export async function getAnthropicClient({
 async function configureApiKeyHeaders(
   headers: Record<string, string>,
   isNonInteractiveSession: boolean,
+  hasCustomAuthorization = false,
 ): Promise<void> {
+  if (hasCustomAuthorization) {
+    return
+  }
   const token =
     process.env.ANTHROPIC_AUTH_TOKEN ||
     (await getApiKeyFromApiKeyHelper(isNonInteractiveSession))

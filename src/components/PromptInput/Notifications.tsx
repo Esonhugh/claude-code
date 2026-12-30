@@ -112,6 +112,8 @@ export function Notifications({
   // re-reads settings.json on every call, so another session's /model write
   // would leak into this session's display (anthropics/claude-code#37596).
   const mainLoopModel = useMainLoopModel()
+  const settings = useAppState(s => s.settings)
+  void settings
   const isShowingCompactMessage = calculateTokenWarningState(
     tokenUsage,
     mainLoopModel,

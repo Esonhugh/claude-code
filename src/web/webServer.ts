@@ -32,7 +32,12 @@ import {
 } from '../server/sessionManager.js'
 import { isCoordinatorMode } from '../coordinator/coordinatorMode.js'
 import { getFlagSettingsPath } from '../bootstrap/state.js'
-import { getGlobalConfig, isPathTrusted, savePathTrusted } from '../utils/config.js'
+import {
+  getGlobalConfig,
+  isPathTrusted,
+  resetGlobalConfigCache,
+  savePathTrusted,
+} from '../utils/config.js'
 import { getSharedGlobalClaudeFile } from '../utils/env.js'
 import { getClaudeConfigHomeDir, isEnvTruthy } from '../utils/envUtils.js'
 import { normalizePathForConfigKey } from '../utils/path.js'
@@ -76,6 +81,8 @@ import {
   type ScheduleTarget,
   updateSchedule,
 } from './schedules.js'
+import { createCronScheduler, type CronScheduler } from '../utils/cronScheduler.js'
+import { hasCronTasksSync } from '../utils/cronTasks.js'
 import {
   coordinatorSessionIds,
   createSessionProfile,
@@ -89,12 +96,14 @@ import {
   patchSessionSettings,
   type Project,
   ProjectStore,
+  readFolders,
   readSessionConfig,
   readSessionMeta,
   readSessionSettings,
   readSessionSSH,
   type SessionSettings,
   type StoredSessionConfig,
+  touchFolders,
   updateSessionProfile,
   writeSessionConfig,
   writeSessionSSH,
@@ -277,6 +286,8 @@ const createSessionBodySchema = lazySchema(() =>
     model: z.string().regex(MODEL).optional(),
     // An effort level, passed to `--effort` (a resumed session keeps the one the page showed).
     effort: z.string().regex(EFFORT).optional(),
+    // An auto-compact context window override (null resets to auto) applied on child stdin before turn 1.
+    context_window: z.number().int().min(100_000).max(1_000_000).nullable().optional(),
     // A new session's config (#796): a profile and its own entries over it. A resumed session keeps the stored one.
     profile_id: z.string().regex(PROFILE_ID).nullable().optional(),
     config: sessionConfigSchema().optional(),
@@ -314,7 +325,11 @@ const createProjectBodySchema = lazySchema(() =>
     })
     .strict(),
 )
-const patchProjectBodySchema = lazySchema(() => projectFieldsSchema().partial().strict())
+const patchProjectBodySchema = lazySchema(() =>
+  projectFieldsSchema()
+    .partial()
+    .strict(),
+)
 
 const SCHEDULE_ID = /^[A-Za-z0-9_-]{1,64}$/
 const createScheduleBodySchema = lazySchema(() =>
@@ -537,11 +552,42 @@ const patchProfileBodySchema = lazySchema(() =>
     .refine(body => Object.keys(body).length > 0),
 )
 const sessionConfigBodySchema = lazySchema(() =>
-  z.strictObject({ profile_id: z.string().regex(PROFILE_ID).nullable(), overrides: sessionConfigSchema() }),
+  z.strictObject({
+    profile_id: z.string().regex(PROFILE_ID).nullable(),
+    overrides: sessionConfigSchema(),
+  }),
 )
 const channelBodySchema = lazySchema(() => z.object({ plugin: z.string().max(300), on: z.boolean() }))
 const memoryToggleSchema = lazySchema(() => z.object({ key: z.enum(['autoMemory', 'sqlite']), on: z.boolean() }))
+const memoryCreateSchema = lazySchema(() => z.object({ kind: z.enum(['user', 'project']) }))
 const modSourceSchema = lazySchema(() => z.object({ source: z.string().max(512 * 1024) }))
+const configScopeSchema = lazySchema(() => z.enum(['user', 'project', 'local']))
+const configValueSchema = lazySchema(() =>
+  z.union([z.boolean(), z.string(), z.number(), z.array(z.string())]),
+)
+const configBodySchema = lazySchema(() =>
+  z.union([
+    z.object({
+      scope: configScopeSchema().optional(),
+      entries: z
+        .array(
+          z.object({
+            key: z.string().trim().min(1).max(200),
+            value: configValueSchema().optional(),
+            unset: z.boolean().optional(),
+          }),
+        )
+        .min(1)
+        .max(200),
+    }),
+    z.object({
+      scope: configScopeSchema().optional(),
+      key: z.string().trim().min(1).max(200),
+      value: configValueSchema().optional(),
+      unset: z.boolean().optional(),
+    }),
+  ]),
+)
 
 async function parseBody<T>(req: Request, schema: z.ZodType<T>): Promise<T> {
   const parsed = schema.safeParse(await readJson(req))
@@ -581,13 +627,19 @@ async function handleExtApi(
   {
     desktop,
     pluginsChanged,
+    skillsChanged,
+    configChanged,
     channelHolds = () => [],
     resolveContextCwd,
+    resolveExplicitWorkspace,
   }: {
     desktop: boolean
     pluginsChanged: () => void
+    skillsChanged?: () => void
+    configChanged?: () => void
     channelHolds?: () => ChannelHold[]
-    resolveContextCwd?: (url: URL) => Promise<string | undefined>
+    resolveContextCwd?: (url: URL) => Promise<string | null | undefined>
+    resolveExplicitWorkspace?: () => string | undefined
   },
 ): Promise<Response> {
   const match = EXT_PATH.exec(url.pathname)
@@ -595,6 +647,7 @@ async function handleExtApi(
   const [, area, rawArg, sub] = match
   // The dialogs read and edit settings files that sessions, the TUI or the user also change.
   resetSettingsCache()
+  resetGlobalConfigCache()
   const arg = rawArg === undefined ? undefined : decodeURIComponent(rawArg)
   const route = `${req.method} ${area}${arg === undefined ? '' : '/:arg'}${sub ? `/${sub}` : ''}`
   const ok = () => new Response(null, { status: 204 })
@@ -606,6 +659,8 @@ async function handleExtApi(
         return Response.json(await ext.skillContent(arg!))
       case 'PUT skills/:arg':
         await ext.setSkillEnabled(arg!, (await parseBody(req, onBodySchema())).on)
+        skillsChanged?.()
+        configChanged?.()
         return ok()
       case 'GET plugins':
         return Response.json({ ...(await ext.listPlugins()), localSources: desktop })
@@ -640,20 +695,25 @@ async function handleExtApi(
         return ok()
       }
       case 'GET memory':
-        return Response.json(await ext.listMemory(await resolveContextCwd?.(url)))
+        return Response.json(await ext.listMemory((await resolveContextCwd?.(url)) ?? undefined))
       case 'GET memory/:arg':
         if (arg !== 'search') break
         return Response.json(
           await ext.searchMemoryIndex(
             url.searchParams.get('q') ?? '',
             (['memory', 'session'] as const).find(s => s === url.searchParams.get('scope')) ?? 'all',
-            await resolveContextCwd?.(url),
+            (await resolveContextCwd?.(url)) ?? undefined,
           ),
         )
       case 'PUT memory': {
         const body = await parseBody(req, memoryToggleSchema())
         ext.setMemoryToggle(body.key, body.on)
+        configChanged?.()
         return ok()
+      }
+      case 'POST memory': {
+        const body = await parseBody(req, memoryCreateSchema())
+        return Response.json(await ext.createMemoryFile(body.kind, (await resolveContextCwd?.(url)) ?? undefined))
       }
       case 'GET hooks':
         return Response.json(await ext.listHooks())
@@ -668,9 +728,51 @@ async function handleExtApi(
         return Response.json(await ext.modSource(arg!))
       case 'PUT mods/:arg/source':
         await ext.saveModSource(arg!, (await parseBody(req, modSourceSchema())).source)
+        pluginsChanged()
         return ok()
       case 'GET stats':
         return Response.json(await ext.loadStats())
+      case 'GET config': {
+        const resolvedCtx = await resolveContextCwd?.(url)
+        const configCwd = resolvedCtx === null ? undefined : (resolvedCtx ?? resolveExplicitWorkspace?.())
+        const rawScope = url.searchParams.get('scope')
+        if (rawScope && rawScope !== 'user' && rawScope !== 'project' && rawScope !== 'local') {
+          return errorResponse(400, 'Invalid scope')
+        }
+        const scope = (rawScope as 'user' | 'project' | 'local' | null) ?? 'user'
+        if ((scope === 'project' || scope === 'local') && !configCwd) {
+          return errorResponse(400, 'No active project or workspace directory for project/local scope')
+        }
+        const rows = await ext.listConfig(configCwd, scope)
+        return Response.json({
+          rows,
+          scope,
+          ...ext.describeConfigScopes(configCwd, desktop),
+        })
+      }
+      case 'PUT config': {
+        const resolvedCtx = await resolveContextCwd?.(url)
+        const configCwd = resolvedCtx === null ? undefined : (resolvedCtx ?? resolveExplicitWorkspace?.())
+        const body = await parseBody(req, configBodySchema())
+        const rawScope = url.searchParams.get('scope') ?? body.scope
+        if (rawScope && rawScope !== 'user' && rawScope !== 'project' && rawScope !== 'local') {
+          return errorResponse(400, 'Invalid scope')
+        }
+        const scope = (rawScope as 'user' | 'project' | 'local' | undefined) ?? 'user'
+        if ((scope === 'project' || scope === 'local') && !configCwd) {
+          return errorResponse(400, 'No active project or workspace directory for project/local scope')
+        }
+        const result =
+          'entries' in body
+            ? await ext.batchSetConfig(body.entries, configCwd, scope)
+            : await ext.setConfig(body.key, body.value, configCwd, scope, body.unset)
+        configChanged?.()
+        return Response.json({
+          ...result,
+          scope,
+          ...ext.describeConfigScopes(configCwd, desktop),
+        })
+      }
     }
   } catch (err) {
     if (err instanceof ext.ExtError) return errorResponse(err.status, err.message)
@@ -852,11 +954,12 @@ export function startWebServer(
       config.account ?? (await import('./accountBackend.js')).localAccountBackend(),
       {
         allowLocalNetwork: config.allowLocalNetwork === true,
-        ...(discoverModels && {
-          onAuthChanged: () => {
-            void fetchBootstrapData()
-          },
-        }),
+        onAuthChanged: () => {
+          hotReloadAuthEverywhere()
+        },
+        onSettingsChanged: () => {
+          syncConfigEverywhere()
+        },
       },
     )
     return accountApi(req, url)
@@ -1605,6 +1708,131 @@ export function startWebServer(
     }
   }
 
+  const reloadSkillsEverywhere = () => {
+    for (const session of sessionManager.list()) {
+      if (session.status === 'stopping' || sessionSSH(session.id)) continue
+      sessionManager.write(
+        session.id,
+        JSON.stringify({
+          type: 'control_request',
+          request_id: `web-ext-skills-${++reloadRequests}`,
+          request: { subtype: 'reload_skills' },
+        }),
+      )
+    }
+  }
+
+  const AUTH_SYNC_ENV_KEYS = [
+    'CLAUDE_CODE_USE_OPENAI',
+    'CLAUDE_CODE_USE_GEMINI',
+    'ANTHROPIC_BASE_URL',
+    'OPENAI_BASE_URL',
+    'GEMINI_BASE_URL',
+    'ANTHROPIC_API_KEY',
+    'ANTHROPIC_AUTH_TOKEN',
+    'OPENAI_API_KEY',
+    'OPENAI_AUTH_TOKEN',
+    'GEMINI_API_KEY',
+  ] as const
+
+  const hotReloadAuthEverywhere = () => {
+    resetSettingsCache()
+    resetGlobalConfigCache()
+    const nextProvider = getAPIProvider()
+    const envPatch: Record<string, string | null> = Object.fromEntries(
+      AUTH_SYNC_ENV_KEYS.map(key => [key, process.env[key] ?? null]),
+    )
+    for (const session of sessionManager.list()) {
+      if (session.status === 'stopping' || sessionSSH(session.id)) continue
+      const prevProvider = sessionProviders.get(session.id)
+      const crossProvider = prevProvider !== undefined && prevProvider !== nextProvider
+      sessionProviders.set(session.id, nextProvider)
+      if (crossProvider) {
+        const row = readSessionSettings(db(), session.id)
+        patchSessionSettings(db(), session.id, nextProvider, {
+          ...(row?.permission_mode && { permission_mode: row.permission_mode }),
+        })
+        const projectId = coordinators.get(session.id)
+        if (projectId) {
+          projects().update(projectId, {
+            coordinator_model: null,
+            coordinator_effort: null,
+            coordinator_context_window: null,
+          })
+        }
+      }
+      sessionManager.write(
+        session.id,
+        JSON.stringify({
+          type: 'control_request',
+          request_id: `web-ext-auth-${++reloadRequests}`,
+          request: {
+            subtype: 'reload_auth',
+            env: envPatch,
+            reset_model: crossProvider,
+          },
+        }),
+      )
+    }
+    sessionManager.broadcast({ type: 'system', subtype: 'config_changed' })
+    if (discoverModels) {
+      void fetchBootstrapData().then(
+        () => sessionManager.broadcast({ type: 'system', subtype: 'config_changed' }),
+        () => {},
+      )
+    }
+  }
+
+  const hotReloadSessionConfig = (
+    sessionId: string,
+    cfg?: { channels: string[]; settings?: string },
+    coordinator?: {
+      append_system_prompt: string | null
+      subagent_model: string | null
+      subagent_effort: string | null
+    },
+  ) => {
+    if (cfg) sessionManager.setChannelHolds(sessionId, cfg.channels)
+    sessionManager.write(
+      sessionId,
+      JSON.stringify({
+        type: 'control_request',
+        request_id: `web-ext-session-cfg-${++reloadRequests}`,
+        request: {
+          subtype: 'apply_session_config',
+          ...(cfg && {
+            settings_json: cfg.settings ?? null,
+            base_settings_path: getFlagSettingsPath() ?? null,
+            channels: cfg.channels,
+          }),
+          ...(coordinator && { coordinator }),
+        },
+      }),
+    )
+    sessionManager.broadcast({ type: 'system', subtype: 'config_changed' }, sid => sid === sessionId)
+  }
+
+  let configSyncSeq = 0
+  const syncConfigEverywhere = (exceptSessionId?: string, notifyExceptSocket = true) => {
+    resetSettingsCache()
+    resetGlobalConfigCache()
+    for (const session of sessionManager.list()) {
+      if (session.status === 'stopping' || sessionSSH(session.id) || session.id === exceptSessionId) continue
+      sessionManager.write(
+        session.id,
+        JSON.stringify({
+          type: 'control_request',
+          request_id: `ws-config-sync-${++configSyncSeq}`,
+          request: { subtype: 'sync_config' },
+        }),
+      )
+    }
+    sessionManager.broadcast(
+      { type: 'system', subtype: 'config_changed' },
+      !notifyExceptSocket && exceptSessionId ? id => id !== exceptSessionId : undefined,
+    )
+  }
+
   // Coordinator session id → its project, for the lines the session manager relays.
   const coordinators = new Map<string, string>()
   // The coordinator's own set_model / effort requests in flight, kept once it accepts them.
@@ -1650,9 +1878,11 @@ export function startWebServer(
   // Each session's model, effort, context window and permission mode, kept once the session accepts them,
   // for a page that opens it again after its process is gone. Keyed by `<session id>:<request id>`.
   const sessionSettingRequests = new Map<string, Partial<Omit<SessionSettings, 'provider'>>>()
-  // Sessions that just ran `/effort ...` or `/model ...` so the next `get_settings` syncs applied values to SQLite.
-  const pendingCommandSync = new Map<string, { effort: boolean; model: boolean }>()
-  const getSettingsSyncRequests = new Map<string, { effort: boolean; model: boolean }>()
+  // Sessions that just ran `/effort ...`, `/model ...`, `/autocompact ...`, or `/context-window ...` so the next `get_settings` syncs applied values to SQLite.
+  const pendingCommandSync = new Map<string, { effort: boolean; model: boolean; contextWindow: boolean }>()
+  const getSettingsSyncRequests = new Map<string, { effort: boolean; model: boolean; contextWindow: boolean }>()
+  const pendingSetConfigRequests = new Set<string>()
+  const pendingConfigCommandSessions = new Set<string>()
   // The provider each session's process started under (an account switch since does not change it).
   const sessionProviders = new Map<string, string>()
   const saveSessionSettings = (sessionId: string, patch: Partial<Omit<SessionSettings, 'provider'>>) =>
@@ -1666,25 +1896,63 @@ export function startWebServer(
       .join('\n')
   }
   const watchSessionSettings = (sessionId: string, line: string, from: 'child' | 'client') => {
-    if (from === 'client' && line.includes('"type":"user"') && (line.includes('/effort') || line.includes('/model'))) {
+    if (
+      from === 'client' &&
+      line.includes('"type":"user"') &&
+      (line.includes('/effort') || line.includes('/model') || line.includes('/autocompact') || line.includes('/context-window') || line.includes('/config'))
+    ) {
       const text = extractUserText(parseLine(line)).trim()
+      const cur = pendingCommandSync.get(sessionId)
       if (/^\/effort(?:\s+\S|$)/.test(text)) {
-        const cur = pendingCommandSync.get(sessionId)
-        pendingCommandSync.set(sessionId, { effort: true, model: cur?.model ?? false })
+        pendingCommandSync.set(sessionId, { effort: true, model: cur?.model ?? false, contextWindow: cur?.contextWindow ?? false })
       } else if (/^\/model\s+\S/.test(text)) {
-        pendingCommandSync.set(sessionId, { effort: true, model: true })
+        pendingCommandSync.set(sessionId, { effort: true, model: true, contextWindow: true })
+      } else if (/^\/(?:autocompact|context-window)(?:\s+\S|$)/.test(text)) {
+        pendingCommandSync.set(sessionId, { effort: cur?.effort ?? false, model: cur?.model ?? false, contextWindow: true })
+      } else if (!sessionSSH(sessionId) && /^\/config\s+\S*=/.test(text)) {
+        pendingConfigCommandSessions.add(sessionId)
+      }
+      return
+    }
+    if (from === 'child' && pendingConfigCommandSessions.has(sessionId) && line.includes('"type":"result"')) {
+      pendingConfigCommandSessions.delete(sessionId)
+      syncConfigEverywhere(sessionId)
+      return
+    }
+    if (from === 'child' && line.includes('"subtype":"status"') && line.includes('"permissionMode"')) {
+      const msg = parseLine(line)
+      if (
+        msg?.type === 'system' &&
+        msg.subtype === 'status' &&
+        (PERMISSION_MODES as readonly unknown[]).includes(msg.permissionMode)
+      ) {
+        const mode = msg.permissionMode as string
+        saveSessionSettings(sessionId, { permission_mode: mode })
+        const projectId = coordinators.get(sessionId)
+        if (projectId) {
+          projects().update(projectId, { permission_mode: mode as Project['permission_mode'] })
+        }
       }
       return
     }
     if (!line.includes('"control_')) return
     if (from === 'child') {
-      if ((!sessionSettingRequests.size && !getSettingsSyncRequests.size) || !line.includes('"type":"control_response"')) return
+      if (
+        (!sessionSettingRequests.size &&
+          !getSettingsSyncRequests.size &&
+          !pendingSetConfigRequests.size) ||
+        !line.includes('"type":"control_response"')
+      ) return
       const response = parseLine(line)?.response as {
         request_id?: unknown
         subtype?: unknown
-        response?: { applied?: { model?: unknown; effort?: unknown } }
+        response?: { applied?: { model?: unknown; effort?: unknown; autoCompactWindow?: unknown } }
       } | undefined
       const key = `${sessionId}:${String(response?.request_id)}`
+      if (pendingSetConfigRequests.delete(key)) {
+        if (response?.subtype === 'success') syncConfigEverywhere(sessionId, false)
+        return
+      }
       const patch = sessionSettingRequests.get(key)
       if (patch) {
         sessionSettingRequests.delete(key)
@@ -1707,7 +1975,13 @@ export function startWebServer(
           sync.model && typeof applied.model === 'string' && MODEL.test(applied.model)
             ? { model: applied.model }
             : {}
-        const combined = { ...modelPatch, ...effortPatch }
+        const contextPatch =
+          sync.contextWindow && applied.autoCompactWindow === null
+            ? { context_window: null }
+            : sync.contextWindow && typeof applied.autoCompactWindow === 'number' && Number.isFinite(applied.autoCompactWindow)
+              ? { context_window: applied.autoCompactWindow }
+              : {}
+        const combined = { ...modelPatch, ...effortPatch, ...contextPatch }
         if (Object.keys(combined).length) {
           saveSessionSettings(sessionId, combined)
           const projectId = coordinators.get(sessionId)
@@ -1715,6 +1989,7 @@ export function startWebServer(
             projects().update(projectId, {
               ...('model' in modelPatch && { coordinator_model: modelPatch.model }),
               ...('effort' in effortPatch && { coordinator_effort: effortPatch.effort }),
+              ...('context_window' in contextPatch && { coordinator_context_window: contextPatch.context_window }),
             })
           }
         }
@@ -1725,6 +2000,10 @@ export function startWebServer(
     const msg = parseLine(line)
     const request = (msg?.request ?? {}) as Record<string, unknown>
     if (typeof msg?.request_id !== 'string') return
+    if (request.subtype === 'set_config' && !sessionSSH(sessionId)) {
+      pendingSetConfigRequests.add(`${sessionId}:${msg.request_id}`)
+      return
+    }
     if (request.subtype === 'get_settings') {
       const sync = pendingCommandSync.get(sessionId)
       if (sync) {
@@ -1752,6 +2031,9 @@ export function startWebServer(
   }
   sessionManager.observe({
     line(sessionId, line, from) {
+      if (from === 'child' && line.includes('"request_id":"ws-config-sync-')) {
+        return true
+      }
       if (sessionSSH(sessionId)) {
         let seen = sshSeenUserUuids.get(sessionId)
         if (!seen) {
@@ -1804,6 +2086,10 @@ export function startWebServer(
       }
       watchAgentSend(sessionId, line, from)
       watchSessionSettings(sessionId, line, from)
+      if (from === 'child' && line.includes('"subtype":"scheduled_task_fire"')) {
+        const live = sessionManager.list().find(s => s.id === sessionId)
+        if (!live?.attached) patchSessionMeta(db(), sessionId, { unread: true })
+      }
       const projectId = coordinators.get(sessionId)
       if (!projectId) return
       if (from === 'child') {
@@ -2040,6 +2326,11 @@ export function startWebServer(
       if (!treeRootTrusted(cwd)) continue
       push({ cwd, label: cwd.split(/[\\/]/).filter(Boolean).at(-1) ?? cwd })
     }
+    for (const rawCwd of readFolders(db()).keys()) {
+      const cwd = realOr(rawCwd)
+      if (!treeRootTrusted(cwd)) continue
+      push({ cwd, label: cwd.split(/[\\/]/).filter(Boolean).at(-1) ?? cwd })
+    }
     return out
   }
 
@@ -2047,6 +2338,101 @@ export function startWebServer(
     const match = scheduleTargets().find(t => t.cwd === cwd)
     return match ?? { cwd, label: cwd.split(/[\\/]/).filter(Boolean).at(-1) ?? cwd }
   }
+
+  const serverCronId = randomUUID()
+  const cronSchedulers = new Map<string, CronScheduler>()
+  let serverStopped = false
+
+  async function deliverScheduledTask(cwd: string, prompt: string): Promise<void> {
+    if (serverStopped || !isDirectory(cwd) || !treeRootTrusted(cwd)) return
+    const userLine = JSON.stringify({
+      type: 'user',
+      session_id: '',
+      parent_tool_use_id: null,
+      uuid: randomUUID(),
+      message: { role: 'user', content: [{ type: 'text', text: prompt }] },
+    })
+    try {
+      const project = projects().list(false).find(p => realOr(p.cwd) === cwd)
+      if (project) {
+        const { session } = await ensureCoordinatorSession(project)
+        sessionManager.write(session.id, userLine)
+        if (!sessionManager.list().find(s => s.id === session.id)?.attached) {
+          patchSessionMeta(db(), session.id, { unread: true })
+        }
+        return
+      }
+      const existing = sessionManager
+        .list()
+        .find(
+          s =>
+            !s.sshHost &&
+            !coordinators.has(s.id) &&
+            s.status !== 'stopping' &&
+            s.workDir &&
+            realOr(s.workDir) === cwd,
+        )
+      const session =
+        existing ??
+        sessionManager.create({
+          cwd,
+          ...spawnConfig({}),
+          onCreated: created => {
+            const root = treeRootTrusted(cwd) ? identifyTreeRoot(cwd) : undefined
+            if (root) sessionTreeRoots.set(created, { root })
+          },
+        })
+      if (!existing) sessionProviders.set(session.id, getAPIProvider())
+      touchFolders(db(), new Map([[cwd, Date.now()]]))
+      sessionManager.write(session.id, userLine)
+      if (!sessionManager.list().find(s => s.id === session.id)?.attached) {
+        patchSessionMeta(db(), session.id, { unread: true })
+      }
+    } catch (err) {
+      logger.warn(`scheduled task delivery failed in ${cwd}: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+
+  function syncWebCronSchedulers(): void {
+    if (serverStopped) return
+    const activeTargets = new Set<string>()
+    for (const target of scheduleTargets()) {
+      if (!treeRootTrusted(target.cwd) || !hasCronTasksSync(target.cwd)) continue
+      activeTargets.add(target.cwd)
+      if (cronSchedulers.has(target.cwd)) continue
+      const scheduler = createCronScheduler({
+        dir: target.cwd,
+        lockIdentity: `${serverCronId}:${target.cwd}`,
+        isLoading: () => false,
+        onFire: () => {},
+        onFireTask: task => {
+          void deliverScheduledTask(target.cwd, task.prompt)
+        },
+        onMissed: () => {},
+      })
+      cronSchedulers.set(target.cwd, scheduler)
+      scheduler.start()
+    }
+    for (const [cwd, scheduler] of cronSchedulers) {
+      if (!activeTargets.has(cwd)) {
+        scheduler.stop()
+        cronSchedulers.delete(cwd)
+      }
+    }
+  }
+
+  const stopWebCronSchedulers = (): void => {
+    serverStopped = true
+    clearTimeout(cronInitTimer)
+    clearInterval(cronSyncTimer)
+    for (const scheduler of cronSchedulers.values()) scheduler.stop()
+    cronSchedulers.clear()
+  }
+
+  const cronInitTimer = setTimeout(syncWebCronSchedulers, 50)
+  cronInitTimer.unref?.()
+  const cronSyncTimer = setInterval(syncWebCronSchedulers, 15_000)
+  cronSyncTimer.unref?.()
 
   /**
    *   GET    /api/schedules           → { schedules, targets } aggregated across workspace & projects
@@ -2071,11 +2457,13 @@ export function startWebServer(
         if (!cwd) return errorResponse(400, 'Not a directory')
         const refused = checkTrust(cwd, body.trust)
         if (refused) return refused
+        touchFolders(db(), new Map([[cwd, Date.now()]]))
         const created = await createSchedule(scheduleTargetForCwd(cwd), {
           cron: body.cron,
           prompt: body.prompt,
           recurring: body.recurring,
         })
+        syncWebCronSchedulers()
         return Response.json(created, { status: 201 })
       }
       const idMatch = /^\/api\/schedules\/([^/]+)$/.exec(pathname)
@@ -2090,11 +2478,13 @@ export function startWebServer(
         if (!cwd) return errorResponse(400, 'Not a directory')
         const refused = checkTrust(cwd, body.trust)
         if (refused) return refused
+        touchFolders(db(), new Map([[cwd, Date.now()]]))
         const updated = await updateSchedule(scheduleTargetForCwd(cwd), id, {
           cron: body.cron,
           prompt: body.prompt,
           recurring: body.recurring,
         })
+        syncWebCronSchedulers()
         return Response.json(updated)
       }
       if (req.method === 'DELETE') {
@@ -2104,6 +2494,7 @@ export function startWebServer(
         const refused = checkTrust(cwd, false)
         if (refused) return refused
         await deleteSchedule(cwd, id)
+        syncWebCronSchedulers()
         return new Response(null, { status: 204 })
       }
       return errorResponse(405, 'Method not allowed')
@@ -2176,22 +2567,23 @@ export function startWebServer(
       if (!parsed.success) return errorResponse(400, 'Invalid request')
       if (unknownProfile(parsed.data.coordinator_profile_id)) return errorResponse(400, 'Unknown profile')
       const updated = projects().update(id, parsed.data)!
-      const changed =
+      const coordPromptChanged =
         updated.instructions !== project.instructions ||
         updated.worker_model !== project.worker_model ||
-        updated.worker_effort !== project.worker_effort ||
-        updated.coordinator_profile_id !== project.coordinator_profile_id
-      // A running coordinator picks up new instructions, task model or profile by restarting with --resume,
-      // with the model, effort and context window it had.
-      if (changed && updated.coordinator_session_id) {
-        sessionManager.restart(updated.coordinator_session_id, {
-          permissionMode: updated.permission_mode,
-          ...(updated.coordinator_model && { model: updated.coordinator_model }),
-          ...(updated.coordinator_effort && { effort: updated.coordinator_effort }),
-          ...(updated.coordinator_context_window && { autoCompactWindow: updated.coordinator_context_window }),
-          coordinator: coordinatorSpawn(updated),
-          config: coordinatorConfig(updated),
-        })
+        updated.worker_effort !== project.worker_effort
+      const profileChanged = updated.coordinator_profile_id !== project.coordinator_profile_id
+      if ((coordPromptChanged || profileChanged) && updated.coordinator_session_id && sessionManager.get(updated.coordinator_session_id)) {
+        hotReloadSessionConfig(
+          updated.coordinator_session_id,
+          profileChanged ? coordinatorConfig(updated) : undefined,
+          coordPromptChanged
+            ? {
+                append_system_prompt: updated.instructions.trim() || null,
+                subagent_model: updated.worker_model ?? null,
+                subagent_effort: updated.worker_effort ?? null,
+              }
+            : undefined,
+        )
       }
       return Response.json(projectJson(updated))
     }
@@ -2246,35 +2638,41 @@ export function startWebServer(
    * A coordinator that never ran a turn has no transcript: the new one keeps its id, so a page
    * attached to it reconnects, and a second open at the same time gets the same process.
    */
-  async function openCoordinator(project: Project): Promise<Response> {
-    if (!isDirectory(project.cwd)) return errorResponse(400, 'Not a directory')
+  async function ensureCoordinatorSession(project: Project): Promise<{ session: SessionInfo; fresh: boolean }> {
     const previous = project.coordinator_session_id
     const resume =
       previous && (sessionManager.get(previous) || (await resolveSessionFilePath(previous))) ? previous : undefined
+    const root = treeRootTrusted(project.cwd)
+      ? !resume
+        ? identifyTreeRoot(project.cwd)
+        : await confirmedTranscriptTreeRoot(resume, project.cwd)
+      : undefined
+    let fresh = false
+    const session = sessionManager.create({
+      cwd: project.cwd,
+      permissionMode: project.permission_mode,
+      ...(project.coordinator_model && { model: project.coordinator_model }),
+      ...(project.coordinator_effort && { effort: project.coordinator_effort }),
+      ...(project.coordinator_context_window && { autoCompactWindow: project.coordinator_context_window }),
+      resume,
+      ...(!resume && previous && { sessionId: previous }),
+      ...coordinatorConfig(project),
+      coordinator: coordinatorSpawn(project),
+      onCreated: created => {
+        fresh = !resume
+        sessionProviders.set(created.id, getAPIProvider())
+        if (root) sessionTreeRoots.set(created, { root, projectId: project.id })
+      },
+    })
+    coordinators.set(session.id, project.id)
+    if (session.id !== previous) projects().update(project.id, { coordinator_session_id: session.id })
+    return { session, fresh }
+  }
+
+  async function openCoordinator(project: Project): Promise<Response> {
+    if (!isDirectory(project.cwd)) return errorResponse(400, 'Not a directory')
     try {
-      const root = treeRootTrusted(project.cwd)
-        ? !resume
-          ? identifyTreeRoot(project.cwd)
-          : await confirmedTranscriptTreeRoot(resume, project.cwd)
-        : undefined
-      let fresh = false
-      const session = sessionManager.create({
-        cwd: project.cwd,
-        permissionMode: project.permission_mode,
-        ...(project.coordinator_model && { model: project.coordinator_model }),
-        ...(project.coordinator_effort && { effort: project.coordinator_effort }),
-        ...(project.coordinator_context_window && { autoCompactWindow: project.coordinator_context_window }),
-        resume,
-        ...(!resume && previous && { sessionId: previous }),
-        ...coordinatorConfig(project),
-        coordinator: coordinatorSpawn(project),
-        onCreated: session => {
-          fresh = !resume
-          if (root) sessionTreeRoots.set(session, { root, projectId: project.id })
-        },
-      })
-      coordinators.set(session.id, project.id)
-      if (session.id !== previous) projects().update(project.id, { coordinator_session_id: session.id })
+      const { session, fresh } = await ensureCoordinatorSession(project)
       // `fresh`: a new coordinator, with no transcript to load yet.
       return Response.json({ session_id: session.id, work_dir: session.workDir, ...(fresh ? { fresh: true } : {}) })
     } catch (err) {
@@ -2301,14 +2699,54 @@ export function startWebServer(
       return Response.json(createSessionProfile(db(), parsed.data.name, parsed.data.config), { status: 201 })
     }
     if (!PROFILE_ID.test(id)) return errorResponse(400, 'Invalid profile id')
+    const snapshotAffected = () => {
+      const affected: Array<
+        { kind: 'coordinator'; sessionId: string; projectId: string } | { kind: 'session'; sessionId: string }
+      > = []
+      for (const s of sessionManager.list()) {
+        if (s.status === 'stopping' || sessionSSH(s.id)) continue
+        const pid = coordinators.get(s.id)
+        if (pid) {
+          if (projects().get(pid)?.coordinator_profile_id === id) {
+            affected.push({ kind: 'coordinator', sessionId: s.id, projectId: pid })
+          }
+        } else if (readSessionConfig(db(), s.id)?.profile_id === id) {
+          affected.push({ kind: 'session', sessionId: s.id })
+        }
+      }
+      return affected
+    }
+    const reloadAffected = (
+      affected: Array<
+        { kind: 'coordinator'; sessionId: string; projectId: string } | { kind: 'session'; sessionId: string }
+      >,
+    ) => {
+      for (const target of affected) {
+        if (target.kind === 'coordinator') {
+          const proj = projects().get(target.projectId)
+          if (proj) hotReloadSessionConfig(target.sessionId, coordinatorConfig(proj))
+        } else {
+          hotReloadSessionConfig(
+            target.sessionId,
+            spawnConfig(effectiveSessionConfig(db(), readSessionConfig(db(), target.sessionId))),
+          )
+        }
+      }
+    }
     if (req.method === 'PATCH') {
       const parsed = patchProfileBodySchema().safeParse(await readJson(req))
       if (!parsed.success) return errorResponse(400, 'Invalid request')
+      const affected = parsed.data.config !== undefined ? snapshotAffected() : []
       const profile = updateSessionProfile(db(), id, parsed.data)
-      return profile ? Response.json(profile) : errorResponse(404, 'Profile not found')
+      if (!profile) return errorResponse(404, 'Profile not found')
+      reloadAffected(affected)
+      return Response.json(profile)
     }
     if (req.method === 'DELETE') {
-      return deleteSessionProfile(db(), id) ? new Response(null, { status: 204 }) : errorResponse(404, 'Profile not found')
+      const affected = snapshotAffected()
+      if (!deleteSessionProfile(db(), id)) return errorResponse(404, 'Profile not found')
+      reloadAffected(affected)
+      return new Response(null, { status: 204 })
     }
     return errorResponse(405, 'Method not allowed')
   }
@@ -2481,8 +2919,8 @@ export function startWebServer(
 
   /**
    *   GET /api/sessions/:id/config → { profile_id, overrides, effective }
-   *   PUT /api/sessions/:id/config { profile_id, overrides } → saved; a running session restarts with
-   *       --resume and the new config, keeping its model, effort, context window and permission mode
+   *   PUT /api/sessions/:id/config { profile_id, overrides } → saved; a running local session hot-reloads
+   *       in-process; a running SSH session restarts with --resume so remote flags take effect
    *
    * A coordinator's config is its project's coordinator profile, so it has none of its own.
    */
@@ -2505,18 +2943,33 @@ export function startWebServer(
     if (unknownProfile(parsed.data.profile_id)) return errorResponse(400, 'Unknown profile')
     const stored: StoredSessionConfig = { profile_id: parsed.data.profile_id ?? null, overrides: parsed.data.overrides }
     writeSessionConfig(db(), id, stored)
-    if (!sessionManager.get(id)) return json(stored, { restart: null })
-    // The model, effort, context window and permission mode the session runs with, as the page shows them.
-    const { provider, ...settings } = readSessionSettings(db(), id) ?? {}
-    const kept: Partial<Omit<SessionSettings, 'provider'>> = provider === (sessionProviders.get(id) ?? getAPIProvider()) ? settings : {}
+    if (!sessionManager.get(id)) return json(stored, { applied: 'saved', restart: null })
+    if (!sessionSSH(id)) {
+      hotReloadSessionConfig(id, spawnConfig(effectiveSessionConfig(db(), stored)))
+      return json(stored, { applied: 'hot_reloaded', restart: null })
+    }
+    // Remote SSH sessions still restart so remote `--channels` flags are applied.
+    const nextProvider = getAPIProvider()
+    const prevProvider = sessionProviders.get(id) ?? nextProvider
+    const sameProvider = prevProvider === nextProvider
+    sessionProviders.set(id, nextProvider)
+    const row = readSessionSettings(db(), id)
+    const kept: Partial<Omit<SessionSettings, 'provider'>> =
+      sameProvider && row?.provider === nextProvider ? row : {}
+    const permissionMode = row?.permission_mode ?? undefined
+    if (!sameProvider && row) {
+      patchSessionSettings(db(), id, nextProvider, {
+        ...(permissionMode && { permission_mode: permissionMode }),
+      })
+    }
     const restart = sessionManager.restart(id, {
-      ...(kept.permission_mode && { permissionMode: kept.permission_mode }),
+      ...(permissionMode && { permissionMode }),
       ...(kept.model && { model: kept.model }),
       ...(kept.effort && { effort: kept.effort }),
       ...(kept.context_window && { autoCompactWindow: kept.context_window }),
       config: spawnConfig(effectiveSessionConfig(db(), stored)),
     })
-    return json(stored, { restart: restart ?? null })
+    return json(stored, { applied: 'saved', restart: restart ?? null })
   }
 
   async function createSession(req: Request, local: boolean): Promise<Response> {
@@ -2538,6 +2991,7 @@ export function startWebServer(
       permission_mode: permissionMode,
       model,
       effort,
+      context_window: contextWindow,
       trust,
       profile_id: profileId,
       config: overrides,
@@ -2582,6 +3036,7 @@ export function startWebServer(
           writeSessionSSH(db(), readyId, effectiveSSHHost, info.remoteCwd || remoteCwd || null)
           settleSSHReadyWaiter(readyId, Boolean(info.sshRemoteToken))
         }
+        const effectiveSSHModel = model || (!resume ? getMainLoopModel() : undefined)
         const session = sessionManager.create({
           cwd: remoteCwd,
           sshHost: effectiveSSHHost,
@@ -2594,8 +3049,9 @@ export function startWebServer(
             applySSHReady(sshBox.sessionId, info)
           },
           permissionMode,
-          model,
+          model: effectiveSSHModel,
           effort,
+          ...(contextWindow !== undefined && { autoCompactWindow: contextWindow ?? 'auto' }),
           resume,
           ...spawnConfig(effectiveSessionConfig(db(), stored)),
         })
@@ -2615,12 +3071,16 @@ export function startWebServer(
           }
           sessionProviders.set(session.id, getAPIProvider())
           if (!resume && stored) writeSessionConfig(db(), session.id, stored)
-          if (model || effort || permissionMode) {
-            saveSessionSettings(session.id, {
-              ...(model && { model }),
-              ...(effort && { effort }),
-              ...(permissionMode && { permission_mode: permissionMode }),
-            })
+          if (effectiveSSHModel || effort || contextWindow !== undefined || permissionMode) {
+            const persistedSSHModel = effectiveSSHModel && effectiveSSHModel !== 'default' ? effectiveSSHModel : undefined
+            if (persistedSSHModel || effort || contextWindow !== undefined || permissionMode) {
+              saveSessionSettings(session.id, {
+                ...(persistedSSHModel && { model: persistedSSHModel }),
+                ...(effort && { effort }),
+                ...(contextWindow !== undefined && { context_window: contextWindow }),
+                ...(permissionMode && { permission_mode: permissionMode }),
+              })
+            }
           }
         }
         return Response.json({
@@ -2678,6 +3138,7 @@ export function startWebServer(
         permissionMode,
         model,
         effort,
+        ...(contextWindow !== undefined && { autoCompactWindow: contextWindow ?? 'auto' }),
         resume,
         ...spawnConfig(effectiveSessionConfig(db(), stored)),
         onCreated: session => {
@@ -2687,12 +3148,16 @@ export function startWebServer(
       if (spawned) {
         sessionProviders.set(session.id, getAPIProvider())
         if (!resume && stored) writeSessionConfig(db(), session.id, stored)
-        if (model || effort || permissionMode) {
-          saveSessionSettings(session.id, {
-            ...(model && { model }),
-            ...(effort && { effort }),
-            ...(permissionMode && { permission_mode: permissionMode }),
-          })
+        if (model || effort || contextWindow !== undefined || permissionMode) {
+          const persistedModel = model && model !== 'default' ? model : undefined
+          if (persistedModel || effort || contextWindow !== undefined || permissionMode) {
+            saveSessionSettings(session.id, {
+              ...(persistedModel && { model: persistedModel }),
+              ...(effort && { effort }),
+              ...(contextWindow !== undefined && { context_window: contextWindow }),
+              ...(permissionMode && { permission_mode: permissionMode }),
+            })
+          }
         }
       }
       return Response.json({
@@ -2725,8 +3190,9 @@ export function startWebServer(
         // The browser runs on this machine, so it may open files there.
         local,
         workspace_tree: treeAvailable(local),
-        // Read each time: `/theme` in a session may have changed it.
+        // Read each time: `/theme` or `/config` in a session may have changed them.
         theme: cliWebTheme(getGlobalConfig().theme),
+        prefers_reduced_motion: (resetSettingsCache(), getInitialSettings().prefersReducedMotion === true),
         ...((isCoordinatorMode() || isEnvTruthy(process.env.CLAUDE_CODE_COORDINATOR_MODE)) && {
           coordinator_mode: true,
         }),
@@ -2836,6 +3302,7 @@ export function startWebServer(
       const parsed = sessionMetaBodySchema().safeParse(await readJson(req))
       if (!parsed.success) return errorResponse(400, 'Invalid request')
       const projectId = parsed.data.project_id
+      if (projectId && sessionSSH(id)) return errorResponse(400, 'SSH sessions cannot be moved into a local project')
       if (projectId && projects().get(projectId)?.archived_at !== null) return errorResponse(400, 'Unknown project')
       return Response.json(patchSessionMeta(db(), id, parsed.data))
     }
@@ -3044,13 +3511,34 @@ export function startWebServer(
         const model = (sameProvider ? parentSettings?.model : undefined) ?? undefined
         const effort = (sameProvider ? parentSettings?.effort : undefined) ?? undefined
         const autoCompactWindow = (sameProvider ? parentSettings?.context_window : undefined) ?? undefined
+        const attachForkSSHReady = (targetId: string, fallbackCwd?: string | null) => {
+          const box: { sessionId?: string; pendingReady?: SSHReadyInfo } = { sessionId: targetId }
+          const apply = (readyId: string, info: SSHReadyInfo) => {
+            if (info.sshRemoteToken) sshSessionTokens.set(readyId, info.sshRemoteToken)
+            writeSessionSSH(db(), readyId, ssh.sshHost, info.remoteCwd || fallbackCwd || null)
+            settleSSHReadyWaiter(readyId, Boolean(info.sshRemoteToken))
+          }
+          return {
+            box,
+            apply,
+            onSSHReady: (info: SSHReadyInfo) => {
+              if (!box.sessionId) {
+                box.pendingReady = info
+                return
+              }
+              apply(box.sessionId, info)
+            },
+          }
+        }
         let spawnedTemp = false
         if (!sessionManager.get(id)) {
           try {
+            const tempReady = attachForkSSHReady(id, ssh.remoteCwd)
             sessionManager.create({
               cwd: ssh.remoteCwd ?? '',
               sshHost: ssh.sshHost,
               ...(config.sshConfigPath && { sshConfigPath: config.sshConfigPath }),
+              onSSHReady: tempReady.onSSHReady,
               resume: id,
               ...(permissionMode && { permissionMode }),
               ...(model && { model }),
@@ -3058,6 +3546,12 @@ export function startWebServer(
               ...(typeof autoCompactWindow === 'number' && { autoCompactWindow }),
               ...spawnConfig(effectiveSessionConfig(db(), parentConfig)),
             })
+            if (tempReady.box.pendingReady) {
+              tempReady.apply(id, tempReady.box.pendingReady)
+              tempReady.box.pendingReady = undefined
+            } else if (!hasLiveSSHControl(id)) {
+              ensureSSHReadyWaiter(id)
+            }
             spawnedTemp = true
           } catch (err) {
             if (err instanceof SessionManagerError) return errorResponse(err.status, err.message)
@@ -3106,12 +3600,17 @@ export function startWebServer(
             patchSessionSettings(db(), forkedId, provider, rest)
           }
           if (parentConfig) writeSessionConfig(db(), forkedId, parentConfig)
+          if (parentMeta?.projectId && projects().get(parentMeta.projectId)?.archived_at === null) {
+            patchSessionMeta(db(), forkedId, { project_id: parentMeta.projectId })
+          }
           if (background) {
             try {
+              const childReady = attachForkSSHReady(forkedId, forkedCwd)
               sessionManager.create({
                 cwd: forkedCwd ?? '',
                 sshHost: ssh.sshHost,
                 ...(config.sshConfigPath && { sshConfigPath: config.sshConfigPath }),
+                onSSHReady: childReady.onSSHReady,
                 resume: forkedId,
                 ...(permissionMode && { permissionMode }),
                 ...(model && { model }),
@@ -3119,6 +3618,12 @@ export function startWebServer(
                 ...(typeof autoCompactWindow === 'number' && { autoCompactWindow }),
                 ...spawnConfig(effectiveSessionConfig(db(), parentConfig)),
               })
+              if (childReady.box.pendingReady) {
+                childReady.apply(forkedId, childReady.box.pendingReady)
+                childReady.box.pendingReady = undefined
+              } else if (!hasLiveSSHControl(forkedId)) {
+                ensureSSHReadyWaiter(forkedId)
+              }
             } catch (err) {
               if (err instanceof SessionManagerError) return errorResponse(err.status, err.message)
               throw err
@@ -3260,6 +3765,8 @@ export function startWebServer(
       return handleExtApi(req, url, config.configDir ?? getClaudeConfigHomeDir(), {
         desktop: !!config.stdio,
         pluginsChanged: reloadPluginsEverywhere,
+        skillsChanged: reloadSkillsEverywhere,
+        configChanged: () => syncConfigEverywhere(),
         channelHolds: () => sessionManager.channelHolds(),
         resolveContextCwd: async reqUrl => {
           const projectId = reqUrl.searchParams.get('project')
@@ -3269,6 +3776,7 @@ export function startWebServer(
           }
           const sessionId = reqUrl.searchParams.get('session')
           if (sessionId && SESSION_ID.test(sessionId)) {
+            if (sessionSSH(sessionId)) return null
             const active = sessionManager.get(sessionId)
             const root = active && sessionTreeRoots.get(active)?.root.path
             if (root && treeRootTrusted(root)) return root
@@ -3277,6 +3785,10 @@ export function startWebServer(
           }
           return undefined
         },
+        resolveExplicitWorkspace: () =>
+          !config.usesDefaultWorkspace && isDirectory(config.workspace)
+            ? realOr(config.workspace)
+            : undefined,
       })
     }
     if (
@@ -3449,6 +3961,7 @@ export function startWebServer(
     return {
       port: 0,
       stop: () => {
+        stopWebCronSchedulers()
         taskStore?.stopLive('restart')
         ptyManager?.closeAll()
         void cleanupConvertedPdfs()
@@ -3479,6 +3992,7 @@ export function startWebServer(
   return {
     port,
     stop: force => {
+      stopWebCronSchedulers()
       // Before the coordinators go: their workers stop because the server does.
       taskStore?.stopLive('restart')
       ptyManager?.closeAll()

@@ -249,6 +249,14 @@
 "Built-in skill, cannot be edited."
 ],
 [
+"没有匹配的 MCP 服务器。",
+"No matching MCP servers."
+],
+[
+"没有匹配的 channel。",
+"No matching channels."
+],
+[
 "最近 25 周每天的使用量",
 "Daily usage over the last 25 weeks"
 ],
@@ -313,6 +321,14 @@
 "This file is empty."
 ],
 [
+"已创建 CLAUDE.md",
+"Created CLAUDE.md"
+],
+[
+"创建 CLAUDE.md",
+"Create CLAUDE.md"
+],
+[
 "第一次搜索时建立索引",
 "Built on the first search"
 ],
@@ -333,12 +349,24 @@
 "Output tokens"
 ],
 [
+"新会话不再默认启用 ",
+"No longer enabled by default for new sessions: "
+],
+[
 "新会话不再默认启用",
 "New sessions no longer enable it by default"
 ],
 [
 "输出 tokens",
 "output tokens"
+],
+[
+"搜索 channel",
+"Search channels"
+],
+[
+"搜索 MCP 服务器",
+"Search MCP servers"
 ],
 [
 "搜索 skill",
@@ -355,6 +383,10 @@
 [
 "已保存并重新加载",
 "Saved and reloaded"
+],
+[
+"新会话会默认启用 ",
+"Enabled by default for new sessions: "
 ],
 [
 "新会话会默认启用",
@@ -383,6 +415,10 @@
 [
 "新会话默认启用",
 "Enabled by default for new sessions"
+],
+[
+"已在本会话启用 ",
+"Enabled for this session: "
 ],
 [
 "已在本会话启用",
@@ -825,6 +861,10 @@
 "Reconnect"
 ],
 [
+"刷新中…",
+"Refreshing…"
+],
+[
 "刷新",
 "Refresh"
 ],
@@ -855,6 +895,10 @@
 [
 "连接",
 "Connect"
+],
+[
+"事件：",
+"Events: "
 ],
 [
 "事件",
@@ -994,6 +1038,14 @@
 ]
 ],
 "hant": [
+[
+"已创建 CLAUDE.md",
+"已建立 CLAUDE.md"
+],
+[
+"创建 CLAUDE.md",
+"建立 CLAUDE.md"
+],
 [
 "此操作不可撤销",
 "此操作無法復原"

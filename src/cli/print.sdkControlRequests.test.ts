@@ -407,4 +407,365 @@ if (process.env[childFlag] !== '1') {
       error_code: 'unsupported_request',
     })
   })
+
+  test('list_config, set_config, and sync_config manage interactive core, dialog, supplementary, and policy-locked settings', async () => {
+    const { getSettingsForSource } = await import('../utils/settings/settings.js')
+    const { getGlobalConfig } = await import('../utils/config.js')
+    const { resetSettingsCache } = await import('../utils/settings/settingsCache.js')
+    const { getManagedFilePath, getManagedSettingsDropInDir } = await import('../utils/settings/managedPath.js')
+    const prevManaged = getManagedFilePath.cache
+    const prevDropIn = getManagedSettingsDropInDir.cache
+    const managedDir = mkdtempSync(join(process.env.CLAUDE_CONFIG_DIR!, 'managed-cfg-'))
+    getManagedFilePath.cache = new Map([[undefined, managedDir]])
+    getManagedSettingsDropInDir.cache = new Map()
+    const policyFile = join(managedDir, 'managed-settings.json')
+    try {
+      const [listed, setMem, setPrompt, setLang, setStyle, setBadStyle, setModel, setTeammateModel, setAutoUpdates, synced] = await run([
+        { subtype: 'list_config' },
+        { subtype: 'set_config', key: 'memoryExtraction', value: 'everyTurns' },
+        { subtype: 'set_config', key: 'promptSuggestionEnabled', value: false },
+        { subtype: 'set_config', key: 'language', value: '简体中文' },
+        { subtype: 'set_config', key: 'outputStyle', value: 'Explanatory' },
+        { subtype: 'set_config', key: 'outputStyle', value: 'NoSuchStyle' },
+        { subtype: 'set_config', key: 'model', value: 'sonnet' },
+        { subtype: 'set_config', key: 'teammateDefaultModel', value: 'inherit' },
+        { subtype: 'set_config', key: 'autoUpdatesChannel', value: 'stable' },
+        { subtype: 'sync_config' },
+      ])
+      expect(listed.subtype).toBe('success')
+      const rows = listed.response.rows as { key: string; kind: string; editable: boolean; options?: string[]; value?: unknown }[]
+      expect(rows.find(r => r.key === 'autoUpdatesChannel')).toBeUndefined()
+      const agentIdx = rows.findIndex(r => r.key === 'agentSummary')
+      expect(agentIdx).toBeGreaterThanOrEqual(0)
+      expect(rows.slice(agentIdx + 1, agentIdx + 3).map(r => r.key)).toEqual(['memoryExtraction', 'gitInstructions'])
+      expect(rows.find(r => r.key === 'outputStyle')).toMatchObject({ kind: 'choice', editable: true })
+      expect(rows.find(r => r.key === 'outputStyle')?.options).toContain('Explanatory')
+      expect(rows.find(r => r.key === 'language')).toMatchObject({ kind: 'text', editable: true })
+      expect(rows.find(r => r.key === 'memoryExtraction')).toMatchObject({
+        kind: 'choice',
+        options: ['off', 'sessionEnd', 'everyTurns'],
+        editable: true,
+      })
+      expect(rows.find(r => r.key === 'promptSuggestionEnabled')).toMatchObject({ kind: 'boolean', editable: true })
+      expect(rows.find(r => r.key === 'gitInstructions')).toMatchObject({ kind: 'boolean', editable: true })
+      expect(rows.find(r => r.key === 'model')).toMatchObject({ kind: 'text', editable: false })
+      const teammateModelRow = rows.find(r => r.key === 'teammateDefaultModel')
+      if (teammateModelRow) {
+        expect(teammateModelRow).toMatchObject({ kind: 'text', editable: false })
+      }
+
+      expect(setMem.subtype).toBe('success')
+      expect(setMem.response.value).toBe('everyTurns')
+      expect(getSettingsForSource('userSettings')?.memory?.extraction).toBe('everyTurns')
+      expect(setPrompt.subtype).toBe('success')
+      expect(getSettingsForSource('userSettings')?.promptSuggestionEnabled).toBe(false)
+      expect(setLang.subtype).toBe('success')
+      expect(setLang.response.value).toBe('简体中文')
+      expect(getSettingsForSource('userSettings')?.language).toBe('简体中文')
+      expect(setStyle.subtype).toBe('success')
+      expect(getSettingsForSource('localSettings')?.outputStyle).toBe('Explanatory')
+      expect(setBadStyle.subtype).toBe('error')
+      expect(setBadStyle.error).toContain('Unknown output style')
+      expect(setModel.subtype).toBe('error')
+      expect(setModel.error).toContain('Change models via /model or the model selector')
+      expect(setTeammateModel.subtype).toBe('error')
+      expect(setTeammateModel.error).toContain('Change models via /model or the model selector')
+      expect(setAutoUpdates.subtype).toBe('error')
+      expect(setAutoUpdates.error).toContain('Unknown config key: autoUpdatesChannel')
+      expect(synced.subtype).toBe('success')
+      expect(typeof getGlobalConfig().autoCompactEnabled).toBe('boolean')
+
+      writeFileSync(policyFile, JSON.stringify({ alwaysThinkingEnabled: false }))
+      resetSettingsCache()
+      const [lockedListed, lockedSet] = await run([
+        { subtype: 'list_config' },
+        { subtype: 'set_config', key: 'thinkingEnabled', value: true },
+      ])
+      const thinkingRow = (lockedListed.response.rows as { key: string; isLocked: boolean; editable: boolean }[]).find(
+        r => r.key === 'thinkingEnabled',
+      )
+      expect(thinkingRow).toMatchObject({ isLocked: true, editable: false })
+      expect(lockedSet.subtype).toBe('error')
+      expect(lockedSet.error).toContain('locked')
+
+      rmSync(policyFile, { force: true })
+      resetSettingsCache()
+      const { listOfflineInteractiveConfig, setOfflineInteractiveConfig } = await import('./configControl.js')
+      const pluginLoader = await import('../utils/plugins/pluginLoader.js')
+      const loadPluginsSpy = spyOn(pluginLoader, 'loadAllPluginsCacheOnly').mockResolvedValue({
+        enabled: [{
+          name: 'demo-plugin',
+          source: 'demo-plugin@test',
+          enabled: true,
+          path: managedDir,
+          manifest: {
+            name: 'demo-plugin',
+            userConfig: {
+              token: { type: 'string', title: 'API Token', sensitive: true },
+              tags: { type: 'string', title: 'Tags', multiple: true, options: ['alpha', 'beta'] },
+            },
+          },
+        }],
+        disabled: [],
+        errors: [],
+      } as unknown as Awaited<ReturnType<typeof pluginLoader.loadAllPluginsCacheOnly>>)
+      try {
+        const offlineRows = await listOfflineInteractiveConfig()
+        expect(offlineRows.find(r => r.key === 'autoUpdatesChannel')).toBeUndefined()
+        expect(offlineRows.find(r => r.key === 'demo-plugin.token')).toMatchObject({
+          kind: 'text',
+          editable: false,
+          value: '',
+        })
+        const tagsRow = offlineRows.find(r => r.key === 'demo-plugin.tags')
+        expect(tagsRow).toMatchObject({
+          kind: 'text',
+          editable: true,
+          value: [],
+        })
+        expect(tagsRow?.options).toBeUndefined()
+      } finally {
+        loadPluginsSpy.mockRestore()
+      }
+      const offRes = await setOfflineInteractiveConfig('memoryExtraction', 'sessionEnd')
+      expect(offRes.ok).toBe(true)
+      if (offRes.ok) expect(offRes.value).toBe('sessionEnd')
+    } finally {
+      rmSync(policyFile, { force: true })
+      rmSync(managedDir, { recursive: true, force: true })
+      getManagedFilePath.cache = prevManaged
+      getManagedSettingsDropInDir.cache = prevDropIn
+      resetSettingsCache()
+    }
+  })
+
+  test('scoped list_config and set_config route writes to user/project/local, support batch entries and unset, and report effectiveSource', async () => {
+    const { getSettingsForSource, updateSettingsForSource } = await import('../utils/settings/settings.js')
+    const { resetSettingsCache } = await import('../utils/settings/settingsCache.js')
+    // Clear inherited overrides from earlier tests in this file.
+    updateSettingsForSource('userSettings', {
+      spinnerTipsEnabled: undefined,
+      prefersReducedMotion: undefined,
+      memory: { extraction: undefined },
+      useAutoModeDuringPlan: undefined,
+    })
+    updateSettingsForSource('projectSettings', {
+      spinnerTipsEnabled: undefined,
+      prefersReducedMotion: undefined,
+      memory: { extraction: undefined },
+    })
+    updateSettingsForSource('localSettings', {
+      spinnerTipsEnabled: undefined,
+      prefersReducedMotion: undefined,
+      memory: { extraction: undefined },
+      useAutoModeDuringPlan: undefined,
+    })
+    resetSettingsCache()
+
+    const [setUserBatch, listProject] = await run([
+      {
+        subtype: 'set_config',
+        scope: 'user',
+        entries: [
+          { key: 'tips', value: false },
+          { key: 'prefersReducedMotion', value: true },
+          { key: 'memoryExtraction', value: 'sessionEnd' },
+        ],
+      },
+      { subtype: 'list_config', scope: 'project' },
+    ])
+
+    expect(setUserBatch.subtype).toBe('success')
+    expect(getSettingsForSource('userSettings')?.spinnerTipsEnabled).toBe(false)
+    expect(getSettingsForSource('userSettings')?.prefersReducedMotion).toBe(true)
+    expect(getSettingsForSource('localSettings')?.spinnerTipsEnabled).toBeUndefined()
+    expect(getSettingsForSource('localSettings')?.prefersReducedMotion).toBeUndefined()
+
+    expect(listProject.subtype).toBe('success')
+    const projRows = listProject.response.rows as {
+      key: string
+      value: unknown
+      effectiveSource?: string
+      hasScopeOverride?: boolean
+    }[]
+    expect(projRows.find(r => r.key === 'useAutoModeDuringPlan')).toBeUndefined()
+    expect(projRows.find(r => r.key === 'autoCompact')).toBeUndefined()
+    expect(projRows.find(r => r.key === 'tips')).toMatchObject({
+      value: false,
+      effectiveSource: 'user',
+      hasScopeOverride: false,
+    })
+
+    const [setProjectBatch, listProjectUnsupported] = await run([
+      {
+        subtype: 'set_config',
+        scope: 'project',
+        entries: [
+          { key: 'tips', value: true },
+          { key: 'memoryExtraction', value: 'everyTurns' },
+        ],
+      },
+      { subtype: 'set_config', scope: 'project', key: 'useAutoModeDuringPlan', value: false },
+    ])
+
+    expect(setProjectBatch.subtype).toBe('success')
+    expect(getSettingsForSource('projectSettings')?.spinnerTipsEnabled).toBe(true)
+    expect(getSettingsForSource('projectSettings')?.memory?.extraction).toBe('everyTurns')
+    expect(getSettingsForSource('userSettings')?.spinnerTipsEnabled).toBe(false)
+
+    const [setLocalTips, listLocal] = await run([
+      { subtype: 'set_config', scope: 'local', key: 'tips', value: false },
+      { subtype: 'list_config', scope: 'local' },
+    ])
+
+    expect(setLocalTips.subtype).toBe('success')
+    expect(getSettingsForSource('localSettings')?.spinnerTipsEnabled).toBe(false)
+
+    expect(listLocal.subtype).toBe('success')
+    const localRows = listLocal.response.rows as {
+      key: string
+      value: unknown
+      effectiveValue?: unknown
+      effectiveSource?: string
+      hasScopeOverride?: boolean
+    }[]
+    expect(localRows.find(r => r.key === 'tips')).toMatchObject({
+      value: false,
+      effectiveValue: false,
+      effectiveSource: 'local',
+      hasScopeOverride: true,
+    })
+    expect(localRows.find(r => r.key === 'memoryExtraction')).toMatchObject({
+      value: 'everyTurns',
+      effectiveSource: 'project',
+      hasScopeOverride: false,
+    })
+
+    const [unsetLocalTips, listLocalAfterUnset] = await run([
+      { subtype: 'set_config', scope: 'local', key: 'tips', unset: true },
+      { subtype: 'list_config', scope: 'local' },
+    ])
+
+    expect(unsetLocalTips.subtype).toBe('success')
+    expect(getSettingsForSource('localSettings')?.spinnerTipsEnabled).toBeUndefined()
+    expect(listLocalAfterUnset.subtype).toBe('success')
+    const afterRows = listLocalAfterUnset.response.rows as {
+      key: string
+      value: unknown
+      effectiveSource?: string
+      hasScopeOverride?: boolean
+    }[]
+    expect(afterRows.find(r => r.key === 'tips')).toMatchObject({
+      value: true,
+      effectiveSource: 'project',
+      hasScopeOverride: false,
+    })
+
+    expect(listProjectUnsupported.subtype).toBe('error')
+    expect(listProjectUnsupported.error).toContain('not supported in project scope')
+  })
+
+  test('reload_auth updates host auth env and resets model/effort on cross-provider switch', async () => {
+    const { getSettingsForSource } = await import('../utils/settings/settings.js')
+    const {
+      getAllowedChannels,
+      getFlagSettingsInline,
+      getFlagSettingsPath,
+      setAllowedChannels,
+      setFlagSettingsInline,
+      setFlagSettingsPath,
+    } = await import('../bootstrap/state.js')
+    const prevEnv = {
+      ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL,
+      OPENAI_BASE_URL: process.env.OPENAI_BASE_URL,
+      CLAUDE_CODE_USE_OPENAI: process.env.CLAUDE_CODE_USE_OPENAI,
+      CLAUDE_CODE_SUBAGENT_MODEL: process.env.CLAUDE_CODE_SUBAGENT_MODEL,
+      CLAUDE_CODE_SUBAGENT_EFFORT: process.env.CLAUDE_CODE_SUBAGENT_EFFORT,
+    }
+    const prevChannels = getAllowedChannels()
+    const prevFlagPath = getFlagSettingsPath()
+    const prevFlagInline = getFlagSettingsInline()
+    try {
+      setFlagSettingsInline({ model: 'opus', effortLevel: 'high' })
+      process.env.CLAUDE_CODE_SUBAGENT_MODEL = 'sonnet'
+      process.env.CLAUDE_CODE_SUBAGENT_EFFORT = 'low'
+
+      const [sameRes] = await run([
+        {
+          subtype: 'reload_auth',
+          env: { ANTHROPIC_BASE_URL: 'https://proxy.example/v1' },
+          reset_model: false,
+        },
+      ])
+      expect(sameRes.subtype).toBe('success')
+      expect(process.env.ANTHROPIC_BASE_URL).toBe('https://proxy.example/v1')
+      expect(Array.isArray(sameRes.response.models)).toBe(true)
+
+      const [crossRes] = await run([
+        {
+          subtype: 'reload_auth',
+          env: {
+            ANTHROPIC_BASE_URL: null,
+            CLAUDE_CODE_USE_OPENAI: '1',
+            OPENAI_BASE_URL: 'https://oai.example/v1',
+          },
+          reset_model: true,
+        },
+      ])
+      expect(crossRes.subtype).toBe('success')
+      expect(crossRes.response.provider).toBe('openai')
+      expect(process.env.ANTHROPIC_BASE_URL).toBeUndefined()
+      expect(process.env.OPENAI_BASE_URL).toBe('https://oai.example/v1')
+      expect(process.env.CLAUDE_CODE_SUBAGENT_MODEL).toBeUndefined()
+      expect(process.env.CLAUDE_CODE_SUBAGENT_EFFORT).toBeUndefined()
+      expect(getFlagSettingsInline()?.model).toBeUndefined()
+      expect(getFlagSettingsInline()?.effortLevel).toBeUndefined()
+
+      // apply_session_config updates coordinator fields, channels, and flagSettingsPath in-process.
+      const [coordOnly] = await run([
+        {
+          subtype: 'apply_session_config',
+          coordinator: {
+            append_system_prompt: 'Updated instructions',
+            subagent_model: 'haiku',
+            subagent_effort: 'medium',
+          },
+        },
+      ])
+      expect(coordOnly.subtype).toBe('success')
+      expect(process.env.CLAUDE_CODE_SUBAGENT_MODEL).toBe('haiku')
+      expect(process.env.CLAUDE_CODE_SUBAGENT_EFFORT).toBe('medium')
+
+      const [cfgRes] = await run([
+        {
+          subtype: 'apply_session_config',
+          settings_json: JSON.stringify({ disableAllHooks: true }),
+          base_settings_path: null,
+          channels: ['plugin:fakechat@claude-plugins-official'],
+        },
+      ])
+      expect(cfgRes.subtype).toBe('success')
+      expect(getAllowedChannels()).toEqual([
+        { kind: 'plugin', name: 'fakechat', marketplace: 'claude-plugins-official' },
+      ])
+      expect(getSettingsForSource('flagSettings')?.disableAllHooks).toBe(true)
+
+      const [badCh] = await run([
+        {
+          subtype: 'apply_session_config',
+          channels: ['not-tagged'],
+        },
+      ])
+      expect(badCh.subtype).toBe('error')
+      expect(String(badCh.error)).toContain('Invalid channel entries')
+    } finally {
+      for (const [k, v] of Object.entries(prevEnv)) {
+        if (v === undefined) delete process.env[k]
+        else process.env[k] = v
+      }
+      setAllowedChannels(prevChannels)
+      setFlagSettingsPath(prevFlagPath)
+      setFlagSettingsInline(prevFlagInline)
+    }
+  })
 }

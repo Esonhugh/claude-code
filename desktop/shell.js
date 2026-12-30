@@ -262,3 +262,19 @@ export function computeInitialWindowBounds(workArea, { minWidth = 760, minHeight
   const height = waH < minHeight ? waH : Math.max(minHeight, Math.min(targetH, waH))
   return { width, height, minWidth, minHeight }
 }
+
+/**
+ * Parses `printf '<marker>'; env -0` output from a login shell. If the shell
+ * exited without emitting the marker (e.g. broken rc script), returns a copy
+ * of `baseEnv` rather than slicing from index 0.
+ */
+export function parseLoginShellEnv(stdout, baseEnv = process.env, marker = '__CLAUDE_DESKTOP_ENV__') {
+  const idx = typeof stdout === 'string' ? stdout.indexOf(marker) : -1
+  if (idx === -1) return { ...baseEnv }
+  const env = {}
+  for (const entry of stdout.slice(idx + marker.length).split('\0')) {
+    const eq = entry.indexOf('=')
+    if (eq > 0) env[entry.slice(0, eq)] = entry.slice(eq + 1)
+  }
+  return { ...baseEnv, ...env }
+}

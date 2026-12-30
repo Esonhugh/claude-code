@@ -252,13 +252,21 @@ export function TaskLink({
         {state === 'running' ? <span className="spin" aria-hidden="true" /> : <span className={`dot ${state === 'done' ? '' : state}`} />}
         <span className="tt">{starting ? '' : '@'}{task.title}</span>
       </button>
-      <span ref={cardRef} id={previewId} className="tl-card" role="group" aria-label={t('preview')} hidden={!previewOpen}>
-        <span className="tl-row">
-          <span className={`pjbadge ${state}`}>{t(`taskState_${state}`)}</span>
-          {meta && <span className="mono">{meta}</span>}
-        </span>
-        {activity && <span className="tl-act" tabIndex={0} role="region" aria-label={task.title}>{activity}</span>}
-      </span>
+      {(() => {
+        const cardBody = (
+          <>
+            <span className="tl-row">
+              <span className={`pjbadge ${state}`}>{t(`taskState_${state}`)}</span>
+              {meta && <span className="mono">{meta}</span>}
+            </span>
+            {activity && <span className="tl-act" tabIndex={0} role="region" aria-label={task.title}>{activity}</span>}
+          </>
+        )
+        const cardAttrs = { ref: cardRef, id: previewId, className: 'tl-card', role: 'group' as const, 'aria-label': t('preview'), hidden: !previewOpen }
+        return typeof document !== 'undefined'
+          ? createPortal(<span {...cardAttrs} className="tl-card">{cardBody}</span>, document.body)
+          : <span {...cardAttrs}>{cardBody}</span>
+      })()}
     </span>
   )
 }
@@ -557,6 +565,7 @@ export function ProjectView({
   models,
   menuButton,
   signedOut,
+  gate,
   draft,
   setDraft,
   files,
@@ -606,6 +615,7 @@ export function ProjectView({
   models: ModelOption[]
   menuButton: ReactNode
   signedOut?: boolean
+  gate?: ReactNode
   draft: string
   setDraft: (v: string) => void
   files: File[]
@@ -850,6 +860,8 @@ export function ProjectView({
   // Until the coordinator's first turn reports them, the model and effort it was started with.
   const chatModel = chat.model ?? project.coordinator_model ?? undefined
   const chatEffort = chat.effort ?? project.coordinator_effort ?? undefined
+  const chatContextWindow =
+    chat.contextWindow !== undefined ? chat.contextWindow : (project.coordinator_context_window ?? undefined)
   const coordinatorModel =
     !chatModel || chatModel === 'default' ? (models.find(m => m.value === 'default')?.resolvedModel ?? chatModel) : chatModel
   const modelOf = (task: ProjectTask) =>
@@ -1391,6 +1403,7 @@ export function ProjectView({
               onAnswer={(choice, extra) => onAnswer(approval, choice, extra)}
             />
           )}
+          {signedOut && gate}
           <ChatComposer
             t={t}
             busy={chat.busy}
@@ -1421,7 +1434,7 @@ export function ProjectView({
                 onModel,
                 onEffort,
                 daybreak,
-                contextWindow: { value: chat.contextWindow, onChange: onContextWindow },
+                contextWindow: { value: chatContextWindow, onChange: onContextWindow },
               },
             }}
           />
@@ -1437,6 +1450,10 @@ export function ProjectView({
           aria-valuenow={width}
           onPointerDown={drag}
           onKeyDown={dragKey}
+          onDoubleClick={() => {
+            setWidth(undefined)
+            writeStored(WIDTH_KEY, undefined)
+          }}
         />
       )}
       <aside className="pv-side" aria-label={t('panel')}>

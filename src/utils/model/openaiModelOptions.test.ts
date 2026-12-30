@@ -259,15 +259,26 @@ try {
     accessToken: 'cached-api-token',
     isChatGPT: false,
   })
+  const apiDataModels = openAIModelOptions.parseOpenAIModelOptions(
+    {
+      data: [
+        { id: 'gpt-online', display_name: 'GPT Online', description: 'From API' },
+        { id: 'deepseek-r2', context_length: 262_144 },
+        { id: 'gpt-gateway', context_window: 320_000, max_context_window: 922_000 },
+      ],
+    },
+    { includeUnknownModels: true },
+  )
   saveGlobalConfig(current => ({
     ...current,
-    additionalModelOptionsCache: [
-      { value: 'gpt-online', label: 'GPT Online', description: 'From API' },
-    ],
+    additionalModelOptionsCache: apiDataModels,
     additionalModelOptionsCacheKey: cachedDiscoveryKey,
   }))
   // API-key and gateway lists carry no priority, so the static default stays.
   assert.equal(getDefaultMainLoopModelSetting(), 'gpt-5.6-sol')
+  assert.equal(getContextWindowForModel('deepseek-r2'), 262_144)
+  assert.equal(getContextWindowForModel('gpt-gateway'), 320_000)
+  assert.equal(getContextWindowForModel('gpt-gateway[1m]'), 922_000)
 
   const requests: Array<{
     url: string
@@ -680,6 +691,74 @@ try {
     throw new Error('network unavailable')
   }) as typeof axios.get
   assert.equal(await openAIModelOptions.fetchModelOptions(), null)
+
+  // Custom OpenAI-compatible gateways return data.data with context lengths.
+  const customModels = openAIModelOptions.parseOpenAIModelOptions(
+    {
+      data: [
+        { id: 'neo/deepseek-flash', max_input_tokens: 1_000_000 },
+        { id: 'neo/grok-4.7', context_window: 500_000 },
+        { id: 'abliteration/abliterated-model', context_length: 262_144 },
+        { id: 'priority/valid', max_input_tokens: 300_000, context_window: 500_000 },
+        { id: 'priority/zero', max_input_tokens: 0, context_window: 256_000 },
+        { id: 'priority/empty', max_input_tokens: '', context_window: 192_000 },
+      ],
+    },
+    { includeUnknownModels: true },
+  )
+  assert.deepEqual(
+    customModels.map(m => ({ value: m.value, contextWindow: m.contextWindow })),
+    [
+      { value: 'neo/deepseek-flash', contextWindow: 1_000_000 },
+      { value: 'neo/grok-4.7', contextWindow: 500_000 },
+      { value: 'abliteration/abliterated-model', contextWindow: 262_144 },
+      { value: 'priority/valid', contextWindow: 300_000 },
+      { value: 'priority/zero', contextWindow: 256_000 },
+      { value: 'priority/empty', contextWindow: 192_000 },
+    ],
+  )
+  authModule.getOpenAIAuthInfo.cache.set(undefined, {
+    accessToken: 'custom-api-key',
+    isChatGPT: false,
+  })
+  const customKey = openAIModelOptions.getModelDiscoveryCacheKey() ?? undefined
+  saveGlobalConfig(current => ({
+    ...current,
+    additionalModelOptionsCache: customModels,
+    additionalModelOptionsCacheKey: customKey,
+  }))
+  assert.equal(getContextWindowForModel('neo/deepseek-flash'), 1_000_000)
+  assert.equal(getContextWindowForModel('neo/grok-4.7'), 500_000)
+  assert.equal(getContextWindowForModel('abliteration/abliterated-model'), 262_144)
+
+  // Gateway discovery must not permanently latch an empty map if queried before credentials/cache exist.
+  delete process.env.CLAUDE_CODE_USE_OPENAI
+  process.env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY = '1'
+  process.env.ANTHROPIC_BASE_URL = 'https://gw-late.example.com'
+  delete process.env.ANTHROPIC_API_KEY
+  delete process.env.ANTHROPIC_AUTH_TOKEN
+  assert.equal(openAIModelOptions.getGatewayModelContextWindow('late/model'), undefined)
+  process.env.ANTHROPIC_API_KEY = 'late-gw-key'
+  axios.get = (async () => ({
+    status: 200,
+    data: { data: [{ id: 'late/model', max_input_tokens: 400_000 }] },
+  })) as typeof axios.get
+  await openAIModelOptions.fetchGatewayModels()
+  assert.equal(openAIModelOptions.getGatewayModelContextWindow('late/model'), 400_000)
+
+  // Stale in-flight gateway response must not overwrite cache after baseUrl/key changed.
+  process.env.ANTHROPIC_BASE_URL = 'https://gw-slow.example.com'
+  process.env.ANTHROPIC_API_KEY = 'slow-gw-key'
+  axios.get = (async () => {
+    process.env.ANTHROPIC_BASE_URL = 'https://gw-fast.example.com'
+    process.env.ANTHROPIC_API_KEY = 'fast-gw-key'
+    return {
+      status: 200,
+      data: { data: [{ id: 'stale/model', max_input_tokens: 999_000 }] },
+    }
+  }) as typeof axios.get
+  await openAIModelOptions.fetchGatewayModels()
+  assert.equal(openAIModelOptions.getGatewayModelContextWindow('stale/model'), undefined)
 } finally {
   axios.get = originalAxiosGet
   const authModule = await import('../auth.js')

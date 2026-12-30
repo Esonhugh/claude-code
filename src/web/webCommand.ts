@@ -120,6 +120,9 @@ export async function runWebCommand(opts: WebCommandOptions): Promise<void> {
       'claude web requires the Bun runtime; run it from the packaged claude binary.',
     )
   }
+  // `claude web` and Desktop (`--stdio`) manage credentials in the UI/store and
+  // clear env vars on switch, so a host CI=true env must not disable stored keys.
+  process.env.CLAUDE_CODE_WEB_MANAGED_AUTH = '1'
   const allowLocalNetwork = opts.dangerouslyAllowLocalNetwork === true
   const bind = resolveBindHost(opts.host, allowLocalNetwork)
   if ('error' in bind) fail(bind.error)
@@ -260,7 +263,7 @@ export async function runWebCommand(opts: WebCommandOptions): Promise<void> {
     )
   if (opts.stdio) {
     const server = start(0, { input: process.stdin, output: process.stdout })
-    void fetchBootstrapData()
+    void fetchBootstrapData().catch(() => {})
     void checkAndInstallOfficialMarketplace().catch(() => {})
     registerCleanup(async () => {
       server.stop(true)
@@ -291,7 +294,7 @@ export async function runWebCommand(opts: WebCommandOptions): Promise<void> {
 
   // Sessions snapshot their model list when they start; warming the gateway /
   // bootstrap model caches here gives the first session the discovered models.
-  void fetchBootstrapData()
+  void fetchBootstrapData().catch(() => {})
   // The REPL's first-run marketplace install, so Plugins › Discover is not empty for web-only users.
   void checkAndInstallOfficialMarketplace().catch(() => {})
 

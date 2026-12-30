@@ -253,4 +253,42 @@ describe('DirectConnectSessionManager control protocol', () => {
       )
     },
   )
+
+  it('forwards interrupt: true on aborted permission denials', () => {
+    const { manager, socket } = createManager()
+    socket.emit(
+      'message',
+      JSON.stringify({
+        type: 'control_request',
+        request_id: 'req-abort',
+        request: {
+          subtype: 'can_use_tool',
+          tool_name: 'Bash',
+          input: { command: 'rm -rf tmp' },
+          tool_use_id: 'tool-abort',
+        },
+      }),
+    )
+
+    manager.respondToPermissionRequest('req-abort', {
+      behavior: 'deny',
+      message: 'User aborted',
+      interrupt: true,
+    })
+
+    expect(socket.sent.map(m => JSON.parse(m))).toEqual([
+      {
+        type: 'control_response',
+        response: {
+          subtype: 'success',
+          request_id: 'req-abort',
+          response: {
+            behavior: 'deny',
+            message: 'User aborted',
+            interrupt: true,
+          },
+        },
+      },
+    ])
+  })
 })

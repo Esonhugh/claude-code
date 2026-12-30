@@ -1,4 +1,5 @@
 import { createContext, Fragment, memo, type ReactNode, type RefObject, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import {
   type AgentTask,
   type Team,
@@ -1806,8 +1807,8 @@ export function QuoteOnSelect({ t, feed, onQuote }: { t: T; feed: RefObject<HTML
       window.removeEventListener('resize', place)
     }
   }, [feed])
-  if (!at) return null
-  return (
+  if (!at || typeof document === 'undefined') return null
+  return createPortal(
     <button
       type="button"
       className="quote-pop"
@@ -1821,6 +1822,7 @@ export function QuoteOnSelect({ t, feed, onQuote }: { t: T; feed: RefObject<HTML
       }}
     >
       {t('reply')}
-    </button>
+    </button>,
+    document.body,
   )
 }

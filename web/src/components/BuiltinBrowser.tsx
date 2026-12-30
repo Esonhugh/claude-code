@@ -321,11 +321,18 @@ export function BuiltinBrowser({
     const mo = typeof MutationObserver !== 'undefined' ? new MutationObserver(syncBounds) : undefined
     // Watch layout shell class/style changes (sidebar/panel collapse or column drag) without subtree:true on .feed.
     mo?.observe(appShell, { attributes: true, attributeFilter: ['class', 'style'] })
+    const bodyMo =
+      typeof MutationObserver !== 'undefined' && appShell !== document.body
+        ? new MutationObserver(syncBounds)
+        : undefined
+    // Portaled .dialog/.pop/.ctxpop mount directly on document.body outside .app.
+    bodyMo?.observe(document.body, { childList: true, attributes: true, attributeFilter: ['class'] })
     window.addEventListener('resize', syncBounds)
     window.addEventListener('scroll', syncBounds, true)
     return () => {
       ro?.disconnect()
       mo?.disconnect()
+      bodyMo?.disconnect()
       window.removeEventListener('resize', syncBounds)
       window.removeEventListener('scroll', syncBounds, true)
       for (const tab of tabsRef.current) desktop.setBounds(viewId(tab.key), null)

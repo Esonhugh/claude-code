@@ -375,12 +375,12 @@ export const SettingsSchema = lazySchema(() =>
         .optional()
         .describe('Admission policy for local peer messages. By default, matching permission classes are accepted; mismatches are held.'),
       autoCompactWindow: z
-        .number()
-        .int()
-        .min(100_000)
-        .max(1_000_000)
+        .union([
+          z.literal('auto'),
+          z.number().int().min(100_000).max(1_000_000),
+        ])
         .optional()
-        .describe('Context token window at which automatic compaction begins'),
+        .describe('Context token window at which automatic compaction begins, or "auto" for the window tuned for the model'),
       modelSettings: z
         .record(
           z.string(),

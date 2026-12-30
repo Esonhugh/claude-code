@@ -18,7 +18,7 @@ export type SpawnSessionOptions = {
   /** `--effort` (low, medium, high, xhigh, max). */
   effort?: string
   /** The context window it starts with; it can still change it (`apply_flag_settings`). */
-  autoCompactWindow?: number
+  autoCompactWindow?: number | 'auto'
   /** Continue this existing transcript (its id becomes the session id). */
   resume?: boolean
   /** `plugin:<name>@<marketplace>` entries passed as `--channels`. */

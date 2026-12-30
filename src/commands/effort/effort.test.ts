@@ -1,7 +1,11 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict'
 
-import { executeEffort, showCurrentEffort } from './effort.js'
+import {
+  applyRemoteEffortArg,
+  executeEffort,
+  showCurrentEffort,
+} from './effort.js'
 import { getEffortValueDescription, isEffortLevel } from '../../utils/effort.js'
 
 assert.equal(isEffortLevel('xhigh'), true)
@@ -62,5 +66,22 @@ assert.equal(
 )
 if (originalUseOpenAI === undefined) delete process.env.CLAUDE_CODE_USE_OPENAI
 else process.env.CLAUDE_CODE_USE_OPENAI = originalUseOpenAI
+
+const remoteSent: (string | null)[] = []
+const remoteLow = await applyRemoteEffortArg('low', async e => {
+  remoteSent.push(e)
+})
+assert.equal(remoteLow.valid, true)
+assert.equal(remoteLow.value, 'low')
+const remoteAuto = await applyRemoteEffortArg('auto', async e => {
+  remoteSent.push(e)
+})
+assert.equal(remoteAuto.valid, true)
+assert.equal(remoteAuto.value, undefined)
+const remoteBad = await applyRemoteEffortArg('invalid', async e => {
+  remoteSent.push(e)
+})
+assert.equal(remoteBad.valid, false)
+assert.deepEqual(remoteSent, ['low', null])
 
 console.log('effort.test.ts passed')

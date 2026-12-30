@@ -34,7 +34,7 @@ const canonicalOutput = path.join(fs.realpathSync(evidenceDir), 'canonical-outpu
 assert.equal(buildModule.prepareBuildDirectory(canonicalOutput), canonicalOutput);
 // Check legacy repository acceptance without creating repository fixtures.
 const buildSource = fs.readFileSync(new URL('./build.mjs', import.meta.url), 'utf8');
-const prepareSource = buildSource.slice(buildSource.indexOf('export function prepareBuildDirectory'), buildSource.indexOf('export async function buildCli')).replace('export ', '');
+const prepareSource = buildSource.slice(buildSource.indexOf('export function prepareBuildDirectory'), buildSource.indexOf('export async function buildCli')).replace(/^export /gm, '');
 const repositoryOutput = path.join(projectDir, 'new-build-fixture');
 let created;
 runInNewContext(`${prepareSource}; prepareBuildDirectory(value)`, {
@@ -85,6 +85,7 @@ await runInNewContext(`(async () => { ${packageBody.replaceAll('import.meta.url'
   process: { env: { CLAUDE_CODE_BUILD_DIR: outputDir }, platform: 'darwin', arch: 'arm64' },
   console: { log() {} },
   prepareBuildDirectory(value) { assert.equal(value, outputDir); return value; },
+  assertSupportedBunVersion: buildModule.assertSupportedBunVersion,
   SEARCH_TOOLS_VERSION,
   searchToolsDir,
   async buildCli(options) { assert.equal(options.outputDir, outputDir); assert.equal(options.embedSharpNative, true); },
@@ -103,7 +104,7 @@ await runInNewContext(`(async () => { ${packageBody.replaceAll('import.meta.url'
       async chmod(file) { assert.ok(file.startsWith(outputDir + path.sep)); },
     },
   },
-  spawnSync(command, args, options) { subprocesses.push({ command, args, options }); return { status: 0 }; },
+  spawnSync(command, args, options) { subprocesses.push({ command, args, options }); return { status: 0, stdout: '1.4.2\n' }; },
 });
 assert.equal(writes.length, 2);
 for (const { file } of writes) assert.ok(file.startsWith(outputDir + path.sep), file);

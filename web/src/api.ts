@@ -54,6 +54,7 @@ export async function createSession(body: {
   permission_mode?: string
   model?: string
   effort?: string
+  context_window?: number | null
   temporary?: boolean
   /** The user accepted the trust confirmation for `cwd`. */
   trust?: boolean
@@ -223,6 +224,7 @@ export const getInfo = () =>
     workspace_tree?: boolean
     // The CLI's theme as the page's, for a page whose own theme was never picked.
     theme?: 'system' | 'light' | 'dark'
+    prefers_reduced_motion?: boolean
     coordinator_mode?: boolean
   }>('/api/info')
 
@@ -409,11 +411,9 @@ export const cancelOAuth = () => sendJson('/api/account/oauth', 'DELETE')
 
 export const logout = () => sendJson('/api/account/logout', 'POST', {}) as Promise<Account>
 
-export type FeatureKey = 'autoCompact' | 'gitInstructions' | 'memoryExtraction' | 'agentSummary' | 'promptSuggestions'
 export type Daybreak = 'off' | 'blue' | 'red'
 export type WebSettings = {
   uiName: string
-  features: Record<FeatureKey, boolean>
   /** The OpenAI Daybreak access program (`/daybreak`), shown under a ChatGPT sign-in. */
   daybreak?: Daybreak
   allow_local_network: boolean
@@ -421,7 +421,7 @@ export type WebSettings = {
 
 export const getSettings = () => getJson<WebSettings>('/api/settings')
 
-export const patchSettings = (patch: { uiName?: string; features?: Partial<Record<FeatureKey, boolean>>; daybreak?: Daybreak }) =>
+export const patchSettings = (patch: { uiName?: string; daybreak?: Daybreak }) =>
   sendJson('/api/settings', 'PATCH', patch) as Promise<WebSettings>
 
 export type UsageWindow = { utilization: number | null; resets_at?: string | null }
@@ -478,6 +478,7 @@ export type Project = {
   coordinator_session_id: string | null
   coordinator_model?: string | null
   coordinator_effort?: string | null
+  coordinator_context_window?: number | null
   coordinator_profile_id?: string | null
   created_at: number
   updated_at: number
@@ -593,7 +594,9 @@ export type SessionConfigState = {
   profile_id: string | null
   overrides: SessionConfig
   effective: SessionConfig
-  /** After a save: the running process restarted (or will once its turn ends); null when none runs. */
+  /** After a save: whether changes hot-reloaded in-process or were saved for next start. */
+  applied?: 'hot_reloaded' | 'saved'
+  /** After a save on a remote SSH session that restarted; null for hot-reloaded/stopped sessions. */
   restart?: 'restarted' | 'pending' | null
 }
 
@@ -615,8 +618,10 @@ export const updateProfile = (id: string, patch: { name?: string; config?: Sessi
 export const deleteProfile = (id: string) =>
   sendJsonResult<void>(`/api/session-profiles/${encodeURIComponent(id)}`, 'DELETE')
 export const getSessionConfig = (id: string) => getJson<SessionConfigState>(`/api/sessions/${encodeURIComponent(id)}/config`)
-export const saveSessionConfig = (id: string, body: { profile_id: string | null; overrides: SessionConfig }) =>
-  sendJsonResult<SessionConfigState>(`/api/sessions/${encodeURIComponent(id)}/config`, 'PUT', body)
+export const saveSessionConfig = (
+  id: string,
+  body: { profile_id: string | null; overrides: SessionConfig },
+) => sendJsonResult<SessionConfigState>(`/api/sessions/${encodeURIComponent(id)}/config`, 'PUT', body)
 
 export type WebTerminalSnapshot = {
   id: string

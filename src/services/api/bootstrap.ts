@@ -90,7 +90,12 @@ async function fetchBootstrapAPI(): Promise<BootstrapResult | null> {
 
   // OAuth preferred (requires user:profile scope — service-key OAuth tokens
   // lack it and would 403). Fall back to API key auth for console users.
-  const apiKey = getAnthropicApiKey()
+  let apiKey: string | null = null
+  try {
+    apiKey = getAnthropicApiKey()
+  } catch {
+    // getAnthropicApiKey throws under CI/test when no env credential is set.
+  }
   const hasUsableOAuth =
     getClaudeAIOAuthTokens()?.accessToken && hasProfileScope()
   if (!hasUsableOAuth && !apiKey) {
@@ -232,7 +237,7 @@ export async function ensureWebModelDiscovery(options: {
     (!isEssentialTrafficOnly() ||
       isEnvTruthy(process.env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY))
   ) {
-    void fetchBootstrapData()
+    void fetchBootstrapData().catch(() => {})
   }
   const pending = bootstrapFetchPromise
   if (!pending) return

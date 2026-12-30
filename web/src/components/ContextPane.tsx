@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { isFinished } from '../agents'
 import { tilde } from '../files'
 import {
@@ -437,14 +437,21 @@ function ContextDashboardBody({
 }) {
   const [hovered, setHovered] = useState<EntityKey>()
   const [filter, setFilter] = useState('')
+  const requestedDetailRef = useRef<unknown>(Symbol())
   const context = chat.context
   const detail = chat.contextDetail
 
   useEffect(() => {
-    if (chat.mode === 'live' && !detail && chat.items.length > 0) {
+    if (
+      chat.mode === 'live' &&
+      detail?.hasDetails !== true &&
+      (chat.items.length > 0 || context !== undefined) &&
+      requestedDetailRef.current !== detail
+    ) {
+      requestedDetailRef.current = detail
       onRefresh?.()
     }
-  }, [chat.mode, detail, chat.items.length, onRefresh])
+  }, [chat.mode, detail, context, chat.items.length, onRefresh])
 
   const stats = useMemo(() => summarizeChat(chat), [chat.items, chat.tasks])
   const { slices, freeTokens, bufferTokens, deferredCount, injectionCount, groups, topTools } = useMemo(

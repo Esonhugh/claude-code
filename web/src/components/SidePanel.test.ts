@@ -9,6 +9,8 @@ describe('accountText', () => {
   it('names the key source in words instead of the raw env var', () => {
     expect(accountText(t, { apiKeySource: 'ANTHROPIC_API_KEY' })).toBe('keyFromEnv')
     expect(accountText(t, { account: { apiKeySource: '/login managed key' } })).toBe('keyFromLogin')
+    expect(accountText(t, { account: { apiKeySource: '/login managed key' } }, 'web')).toBe('keyFromWeb')
+    expect(accountText(t, { account: { apiKeySource: 'web' } })).toBe('keyFromWeb')
     expect(accountText(t, { account: { apiKeySource: 'apiKeyHelper' } })).toBe('API key · apiKeyHelper')
   })
 

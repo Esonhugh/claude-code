@@ -265,17 +265,20 @@ export function getLogoDisplayData(): {
   const authoritativePlanName = isOpenAIProvider
     ? formatOpenAIPlanName(getAuthoritativeChatGPTPlanType())
     : null
-  const billingType = openAIAuth
-    ? openAIAuth.isChatGPT && authoritativePlanName
-      ? `ChatGPT ${authoritativePlanName}`
-      : openAIAuth.isChatGPT && openAIAuth.planDisplayName
-        ? `ChatGPT ${openAIAuth.planDisplayName}`
-        : 'API Usage Billing'
-    : apiProvider === 'gemini'
-      ? 'Google Gemini'
-      : isClaudeAISubscriber()
-        ? getSubscriptionName()
-        : 'API Usage Billing'
+  const isDirectConnect = Boolean(serverUrl && /^https?:\/\//i.test(serverUrl))
+  const billingType = isDirectConnect
+    ? 'Remote Server'
+    : openAIAuth
+      ? openAIAuth.isChatGPT && authoritativePlanName
+        ? `ChatGPT ${authoritativePlanName}`
+        : openAIAuth.isChatGPT && openAIAuth.planDisplayName
+          ? `ChatGPT ${openAIAuth.planDisplayName}`
+          : 'API Usage Billing'
+      : apiProvider === 'gemini'
+        ? 'Google Gemini'
+        : isClaudeAISubscriber()
+          ? getSubscriptionName()
+          : 'API Usage Billing'
   const agentName = getInitialSettings().agent
 
   return {

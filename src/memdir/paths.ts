@@ -91,8 +91,9 @@ export type SqliteMemoryScope = 'user' | 'project' | 'session'
  *
  * Local builds follow isAutoMemoryEnabled() instead of the remote
  * tengu_passport_quail gate, so CLAUDE_CODE_DISABLE_AUTO_MEMORY and the
- * autoMemoryEnabled setting turn extraction off. Non-interactive sessions
- * still need tengu_slate_thimble to avoid draining an extraction before exit.
+ * autoMemoryEnabled setting turn extraction off. Non-interactive (-p) sessions
+ * stay off unless memory.extraction is explicitly configured to a mode other
+ * than 'off', or tengu_slate_thimble is enabled.
  *
  * Callers must also gate on feature('EXTRACT_MEMORIES') — that check cannot
  * live inside this helper because feature() only tree-shakes when used
@@ -102,10 +103,14 @@ export function isExtractModeActive(): boolean {
   if (!isAutoMemoryEnabled()) {
     return false
   }
-  return (
-    !getIsNonInteractiveSession() ||
-    getFeatureValue_CACHED_MAY_BE_STALE('tengu_slate_thimble', false)
-  )
+  if (!getIsNonInteractiveSession()) {
+    return true
+  }
+  const configured = getInitialSettings().memory?.extraction
+  if (configured !== undefined && configured !== 'off') {
+    return true
+  }
+  return getFeatureValue_CACHED_MAY_BE_STALE('tengu_slate_thimble', false)
 }
 
 /**

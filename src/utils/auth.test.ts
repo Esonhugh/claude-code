@@ -12,6 +12,7 @@ import {
   getAnthropicApiKeyWithSource,
   getConfiguredSettingsAuthHelper,
   getSubscriptionType,
+  isAnthropicAuthEnabled,
 } from './auth.js'
 import { resetSettingsCache } from './settings/settingsCache.js'
 
@@ -129,5 +130,38 @@ describe('CI api key guard', () => {
       () => getAnthropicApiKeyWithSource(),
       /ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, or CLAUDE_CODE_OAUTH_TOKEN/,
     )
+  })
+
+  test('isAnthropicAuthEnabled and getSubscriptionType do not throw under CI=true without credentials', () => {
+    assert.equal(isAnthropicAuthEnabled(), true)
+    assert.equal(getSubscriptionType(), null)
+    assert.throws(
+      () => getAnthropicApiKeyWithSource(),
+      /ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, or CLAUDE_CODE_OAUTH_TOKEN/,
+    )
+  })
+
+  test('CLAUDE_CODE_WEB_MANAGED_AUTH skips the CI=true throw when NODE_ENV is not test', async () => {
+    const previousNodeEnv = process.env.NODE_ENV
+    const previousManaged = process.env.CLAUDE_CODE_WEB_MANAGED_AUTH
+    const { enableConfigs } = await import('./config.js')
+    enableConfigs()
+    process.env.NODE_ENV = 'production'
+    process.env.CLAUDE_CODE_WEB_MANAGED_AUTH = '1'
+    try {
+      assert.doesNotThrow(() =>
+        getAnthropicApiKeyWithSource({
+          skipRetrievingKeyFromApiKeyHelper: true,
+        }),
+      )
+    } finally {
+      if (previousNodeEnv === undefined) delete process.env.NODE_ENV
+      else process.env.NODE_ENV = previousNodeEnv
+      if (previousManaged === undefined) {
+        delete process.env.CLAUDE_CODE_WEB_MANAGED_AUTH
+      } else {
+        process.env.CLAUDE_CODE_WEB_MANAGED_AUTH = previousManaged
+      }
+    }
   })
 })
