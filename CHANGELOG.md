@@ -9,6 +9,47 @@
 - `变更内容` 按 `#### 新功能` / `#### 变更与对齐` / `#### 修复` / `#### 文档与工具` 分组，每条 release note 独立成行并以 `- ` 开头。
 - `## 2.1.88 base` 固定放在文件末尾作为基线；`bun run check:changelog` 为格式与版本一致性的可执行门禁。
 
+## 2026-12-30 - Web/桌面端多卡片悬浮工作台、SSH 全链路与 MCP App 右侧栏、十子系统跨状态审计修复及前端交互式 /config 双向同步（#1798–#1814）
+
+### 版本状态
+
+- 开发分支（`dev`）：汇总 `v2.1.301` 之后已合入 `dev` 的多卡片悬浮工作台、SSH 两级代理与远端完整对等、右侧栏 `MCP App` / `Mods` 同级页签、视频 `206` 拖动与分块上传、代码库瘦身，以及十子系统跨状态审计修复、鉴权热重启与前端交互式 `/config` 双向同步（PR #1799、#1801、#1803、#1804、#1806、#1808、#1809、#1811、#1812 与伴随 PR #1814，Issue #1798、#1800、#1802、#1805、#1807、#1810、#1813）；`package.json` 保持 `0.0.0-dev`。
+
+### 关联提交
+
+- 核心 PR / Issue（`v2.1.301..dev` 及伴随修复 PR #1814）：#1798/#1799 StartPage 单行防折行与 SSH Stdio Auth Proxy 二级回退；#1800/#1801 桌面/网页视频 `206` 拖动与协调者 `@task` 精准路由；#1802/#1803 代码库精简与重复模块去重；#1804 Desktop/Web over SSH 远端文件访问、stdio 上传 `Content-Length` 与跨环境路径修复；#1805/#1806/#1812 SSH 安全隔离加固、富文本远端权限弹窗、3 次退避自动重连与 `/reconnect`、远端 RPC/fork/transcript 镜像及 macOS 目标；#1807/#1808/#1809 多卡片悬浮工作台、`#schedule` Cron CRUD 与 `#customize` 七分栏工作区及官网基准图表修复；#1810/#1811 右侧栏 `MCP App` 与 `Mods` 同级页签；#1813/#1814 十子系统跨状态审计修复、多 Provider 平滑热重启与 `managedEnv` 回滚、四端 `autocompact` 对齐、`WebSettings.features` 三项开关打通、服务端 Cron 守护进程及前端交互式 `/config` 双向实时同步。
+
+### 变更内容
+
+#### 新功能
+
+- **Web/桌面端多卡片悬浮工作台与全画布管理视图（#1807、#1808）**：沉降导航轨整合新对话、`#schedule` 定时任务控制台（直接读写 `.claude/scheduled_tasks.json` 与 `/api/schedules` CRUD）、`#customize` 七分栏扩展中心（Plugins / MCP / Skills / Hooks / Mods / Channels / Memory），`Projects` 直接按本地目录与 SSH 主机分组并以四方块图标区分协调者专项；支持桌面端侧栏折叠、自适应多分辨率窗口边界与缺失 `CLAUDE.md` 一键创建（`POST /api/ext/memory`，#1813/#1814）。
+- **右侧栏 `MCP App` 与统一 `Mods` 同级页签（#1810、#1811）**：`claude web` 与 Electron 桌面端在右侧可编辑标签栏中将检测到的 `ui://` MCP Apps 与 `Mods` 提升为与 `Status` / `Tmux` / `终端` 同级的一级页签，并保留内联工具卡片与沙箱隔离。
+- **前端交互式 `/config` 配置中心与多会话双向实时同步（#1813、#1814）**：新增共享无头配置桥 `src/cli/configControl.ts` 与 `resetGlobalConfigCache()`，在 `print.ts` 与 `QueryEngine.ts` 双宿主绑定 `getPrintConfigRows()` 并实现 `list_config` / `set_config` / `sync_config` SDK 控制请求；服务端新增 `SessionManager.broadcast()`、`GET/PUT /api/ext/config` 与 `syncConfigEverywhere()` / `watchSessionSettings()`；前端 `Settings` 升级为 4 个标签页（新增 `高级配置 (/config)`，支持裸 `/config` 唤起、`功能开关` 快捷入口、搜索、5 分类筛选、`当前实时会话` / `工作区默认配置` 作用域徽标、开关/下拉/行内编辑、三语 1,027 键零重复及打开弹窗自动刷新），实现 UI、聊天 `/config key=value` 与多会话间无刷新实时同步。
+- **Web/桌面端鉴权与 Provider 实时热重启及服务端 Cron 守护进程（#1813、#1814）**：`webServer.ts` 新增 `restartLocalSessionsOnAuthChange()` 挂载至 `onAuthChanged`，同 Provider 轮换 Key/URL 原地 `--resume` 保留会话选项，跨 Provider 切换更新 `sessionProviders`/`session_settings` 并清理旧 Provider 专属选项；新增按路径锁与 `cronSchedulers` 服务端后台守护进程，常驻期间自动触发过期与周期性定时任务（复用 `spawnConfig` 并标未读），持久化非工作区已注册目录。
+- **SSH 全链路对等、两级认证代理与 macOS 目标（#1798、#1799、#1804–#1806、#1812）**：认证代理采用 `ControlMaster -R` Unix Socket → `CLAUDE_CODE_SSH_STDIO_PROXY=1` 透明 Stdio Tunnel 两级回退；支持富文本远端权限弹窗、3 次退避自动重连（`1s/3s/6s`）与手动 `/reconnect`、远端 `model`/`mcp`/`context`/`rewind`/`diff`/`cd`/`effort`/`autocompact`/`clear` RPC 委派、SSH 会话镜像（`~/.claude/web/ssh-transcripts/`）与后台分叉及 macOS 远端目标；补齐 Web/Desktop over SSH 远端文件树、预览、分块上传与宿主默认模型透传。
+
+#### 变更与对齐
+
+- **`autocompact` 四端窗口口径对齐与 `'auto'` 语义放开（#1813、#1814）**：`SettingsSchema().autoCompactWindow` 放开 `z.literal('auto')` 避免 `flagSettingsInline` 整块失效；解除内联 `flagSettings` 对 `/autocompact` 的锁死并对齐 `StatusLine`、`Notifications`、`TokenWarning`、`ExitPlanModePermissionRequest`、Mods `sessionUsage`、`analyzeContext`、`ContextPane` 与 `claude ssh` `--autocompact` 口径；`resumeOnce` 保留显式 `contextWindow: null`；新增递归 `mergeFlagSettingsInline` 与 `clearStartupEffort()`。
+- **`WebSettings.features` 三项开关端到端打通与后台记忆权限收紧（#1813、#1814）**：打通 `promptSuggestions`（实时气泡与动态暂停）、`agentSummary`（仅在 `getSdkAgentProgressSummariesEnabled()` 开启时摘要）与 `memoryExtraction`（显式非 `'off'` 时放行非交互提取、非 TTY 纯净 NDJSON 停机、`35s` `destroy()` 宽限与 `respawn()` 清理延迟提取）；恢复 `/compact` 后自动 SQLite 记忆召回，后台异步子代理收紧为仅开放 `Recall`，`RecallTool` 兼容归一化单数 `scope` 与字符串 `scopes`（保持严格 `additionalProperties: false`）。
+- **代码库瘦身与安全边界加固（#1802、#1803、#1805、#1806、#1813、#1814）**：移除失效内部特性与重复模块；加固 SSH 参数防注入、远端凭据隔离与 `ProxyCommand` 防护；第三方 `ANTHROPIC_BASE_URL` 网关跳过一方 Advisor tool-changes / `role: "system"` 通知；自定义 OpenAI 网关 `getSmallFastModel()` 合理回退；`managedEnv.ts` 移除键后自动回滚至 `launchEnv`；`CI=true` 下 `CLAUDE_CODE_WEB_MANAGED_AUTH=1` 仅限定 GUI 入口；区分 UI 保存密钥与 CLI `/login`。
+
+#### 修复
+
+- **无头/远端 `/clear` 历史残留与 `cc://` 控制桥修复（#1813、#1814）**：修复 `src/QueryEngine.ts` `setMessages` 未原地修改 `mutableMessages`（改为 `splice(...)`）导致 `claude ssh`、`cc://`、Web、Desktop 与 SDK `ask()` 在 `/clear` 后仍把旧历史发回模型的问题；`useSSHSession.ts` 处理 `conversation_reset` 同步清空消息/费用/cwd 并更新新 `session_id`，重连降级清除 `dangerouslySkipPermissions: false`；`useDirectConnect.ts` 补齐完整 `remoteSessionControl`（含 `getMcpStatus()`）与服务端连接/模型横幅；终端远端 `/fork` 显式回显引导提示。
+- **视频 `206` 拖动、协调者 `@task` 路由、SSH 分叉与模型缓存竞态修复（#1800、#1801、#1804、#1813、#1814）**：修复桌面端/Web stdio 视频 Seek 截断与无 `Content-Length` 上传 `411` 错误；修复协调者 `@task` 误转发与 SSH 分叉缺失 `onSSHReady`/`projectId`；`watchSessionSettings` 持久化引擎驱动 `system/status` `permissionMode`；按 Provider 隔离前端模型列表缓存，修复 `openaiModelOptions` 慢响应覆盖新缓存、`servedModelCatalog` 作用域校验、`removeStoredApiKey('openai')`、`set_cwd` 缓存刷新与 `deliverScheduledTask` 复用 `spawnConfig`。
+- **桌面端 Shell 环境解析、BrowserView Portal 遮挡与国际化修复（#1813、#1814）**：修复登录 Shell 环境 marker 解析缺失与 `BuiltinBrowser` 对 `document.body` Portal 弹窗的遮挡联动；修复 `zhText.json` 最长前缀匹配与弹窗/Toast 层级；修复 `REPL.submit.test.ts` 与 `build-isolated.test.mjs` 基线回归及 `extensions.test.ts`/`account.test.ts` 同进程 `mock.module` 泄漏。
+
+#### 文档与工具
+
+- **Wiki、设计文档、README 与官网同步**：汇总更新 `CHANGELOG.md`、`README.md`、`desktop/README.md`、`docs/features/`（`README.md`、`web-ui.md`、`desktop-app.md`、`compaction.md`、`memory.md`、`ssh-remote.md`、`direct-connect.md`、`scheduled-tasks.md`、`advisor.md`、`model-discovery.md`、`mcp.md`）以及 `docs/design/claude-web.md`、`docs/design/web-desktop-workbench-ui.md`，同步修复 `site/` 基准图表布局（#1809）。
+
+### 测试覆盖
+
+- 伴随代码 PR #1814 实测：`[Fix-13]` 9 文件 `bun test`（**286 pass / 0 fail**）、TS 标注收口复跑（**81 pass / 0 fail**）、`[Fix-8]` 9 文件（**295 pass / 0 fail**）、`[Fix-7]` 9 文件（**235 pass / 0 fail**）、`[Fix-4]`/UX 12 文件（**231 pass / 0 fail**）、`make desktop-test`（**23/23**）、`web.binary.test.ts` + `web.mcpApps.binary.test.ts`（**41/41**）、`desktop/e2e.mjs`（**19/19**）、`ssh.tui.binary.test.ts`（真实 `sshd`，**1/1**），以及真实网关 CLI / `tmux` / `bwrap` / `cc://` / Electron `--stdio` / Web Playwright 双标签页 `/config` 实时推送 E2E 与 `make release-check`（`build:web` `4.10 MiB / 6.00 MiB`、`tsc --noEmit`、`check-mods-control-types`、`lint`、`audit:missing`、`git diff --check`）全部通过。
+- 文档验证：`bun run check:changelog 2.1.301`、`bun run test:changelog`、`scripts/check-readme-test-paths.mjs`、`scripts/build-wiki.mjs`、`site/build.ts` 与 `git diff --check` 全部通过。
+
 ## 2026-12-22 - v2.1.301 - 官方 2.1.333–2.1.352 全面对齐（权限/沙箱/Hooks/插件/MCP/网关/Mods 150 事件）、Web/桌面端 Context Inspector 与 SSH/Auto Mode 升级
 
 ### 版本状态
