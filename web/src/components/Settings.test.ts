@@ -226,4 +226,35 @@ describe('SettingsBody desktop mode', () => {
     )
     expect(featHtml).toContain('Open full /config editor')
   })
+
+  it('maps language config values to themed select presets or custom input without native datalist', async () => {
+    const { readFileSync } = await import('fs')
+    const { join } = await import('path')
+    const { CUSTOM_LANG_VALUE, resolveLanguageControlState } = await import('./Settings')
+
+    expect(resolveLanguageControlState('', false)).toEqual({
+      isKnownPreset: true,
+      showCustomInput: false,
+      selectValue: '',
+    })
+    expect(resolveLanguageControlState('简体中文', false)).toEqual({
+      isKnownPreset: true,
+      showCustomInput: false,
+      selectValue: '简体中文',
+    })
+    expect(resolveLanguageControlState('简体中文', true)).toEqual({
+      isKnownPreset: true,
+      showCustomInput: true,
+      selectValue: CUSTOM_LANG_VALUE,
+    })
+    expect(resolveLanguageControlState('粤语', false)).toEqual({
+      isKnownPreset: false,
+      showCustomInput: true,
+      selectValue: CUSTOM_LANG_VALUE,
+    })
+
+    const src = readFileSync(join(import.meta.dir, 'Settings.tsx'), 'utf8')
+    expect(src).not.toContain('<datalist')
+    expect(src).not.toContain('cfg-lang-presets')
+  })
 })

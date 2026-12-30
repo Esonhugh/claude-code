@@ -2992,6 +2992,7 @@ body.proj.art .app.wb-floating.has-mod-backdrop > .artview {
 .cfg-control { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap }
 .cfg-inline-edit { display: flex; align-items: center; gap: 6px }
 .cfg-inline-edit input { width: min(240px, 42vw); border: 1px solid var(--line); border-radius: 8px; padding: 5px 9px; background: var(--bg); color: var(--fg); font: inherit; font-size: 12.5px }
+.cfg-inline-edit input.cfg-lang-custom { width: min(168px, 34vw) }
 .cfg-inline-edit .btn { padding: 4px 9px; font-size: 12px; border-radius: 7px }
 .cfg-control select { max-width: min(240px, 45vw); font-size: 12.5px }
 .cfg-error { color: var(--bad); background: color-mix(in srgb, var(--bad) 10%, transparent); border: 1px solid color-mix(in srgb, var(--bad) 30%, transparent); border-radius: 8px; padding: 8px 10px; font-size: 12.5px }
@@ -3000,5 +3001,6 @@ body.proj.art .app.wb-floating.has-mod-backdrop > .artview {
 @media (max-width: 640px) {
   .cfg-row { grid-template-columns: minmax(0, 1fr); align-items: stretch }
   .cfg-control { justify-content: flex-start }
-  .cfg-inline-edit input { width: 100% }
+  .cfg-inline-edit { flex-wrap: wrap }
+  .cfg-inline-edit input, .cfg-inline-edit input.cfg-lang-custom { width: 100% }
 }

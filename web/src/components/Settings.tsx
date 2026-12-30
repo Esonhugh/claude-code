@@ -412,7 +412,21 @@ const CONFIG_COPY: Record<string, [MsgKey, MsgKey]> = {
   crossSessionInbound: ['cfgKeyCrossSessionInbound', 'cfgHintCrossSessionInbound'],
 }
 
-const LANGUAGE_PRESETS = ['English', '简体中文', '繁體中文', '日本語', '한국어', 'Français', 'Deutsch', 'Español']
+export const LANGUAGE_PRESETS = ['English', '简体中文', '繁體中文', '日本語', '한국어', 'Français', 'Deutsch', 'Español'] as const
+export const CUSTOM_LANG_VALUE = '__custom__'
+
+export function resolveLanguageControlState(
+  committedText: string,
+  customOpen: boolean,
+): { isKnownPreset: boolean; showCustomInput: boolean; selectValue: string } {
+  const isKnownPreset = committedText === '' || (LANGUAGE_PRESETS as readonly string[]).includes(committedText)
+  const showCustomInput = customOpen || !isKnownPreset
+  return {
+    isKnownPreset,
+    showCustomInput,
+    selectValue: showCustomInput ? CUSTOM_LANG_VALUE : committedText,
+  }
+}
 
 function configCategory(row: ConfigRow): Exclude<ConfigCategory, 'all'> {
   if (row.provider.plugin !== 'engine') return 'mods'
@@ -451,6 +465,8 @@ function ConfigTab({
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState<ConfigCategory>('all')
   const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const [customLangOpen, setCustomLangOpen] = useState(false)
+  const customLangInputRef = useRef<HTMLInputElement | null>(null)
   const focusedKeyRef = useRef<string | undefined>(undefined)
   const loadSeq = useRef(0)
 
@@ -471,6 +487,12 @@ function ConfigTab({
           const next = Array.isArray(body.rows) ? (body.rows as ConfigRow[]) : []
           setRows(next)
           setSourceMode('live')
+          if (focusedKeyRef.current !== 'language') {
+            const langRow = next.find(r => r.key === 'language')
+            if (langRow && resolveLanguageControlState(formatConfigDraft(langRow.value), false).isKnownPreset) {
+              setCustomLangOpen(false)
+            }
+          }
           setDrafts(prev => {
             const focused = focusedKeyRef.current
             if (!focused || !(focused in prev)) return {}
@@ -485,6 +507,12 @@ function ConfigTab({
       if (seq !== loadSeq.current) return
       setRows(body.rows)
       setSourceMode('workspace')
+      if (focusedKeyRef.current !== 'language') {
+        const langRow = body.rows.find(r => r.key === 'language')
+        if (langRow && resolveLanguageControlState(formatConfigDraft(langRow.value), false).isKnownPreset) {
+          setCustomLangOpen(false)
+        }
+      }
       setDrafts(prev => {
         const focused = focusedKeyRef.current
         if (!focused || !(focused in prev)) return {}
@@ -515,6 +543,12 @@ function ConfigTab({
           : await ext.setConfig(row.key, value, ctx)
       if (Array.isArray(result.rows)) setRows(result.rows)
       else await load()
+      if (
+        row.key === 'language' &&
+        (value === '' || (typeof value === 'string' && (LANGUAGE_PRESETS as readonly string[]).includes(value)))
+      ) {
+        setCustomLangOpen(false)
+      }
       setDrafts(prev => {
         if (!(row.key in prev)) return prev
         const next = { ...prev }
@@ -678,13 +712,118 @@ function ConfigTab({
                         </option>
                       ))}
                     </select>
-                  ) : (row.kind === 'text' || row.kind === 'number') && row.editable && !row.isLocked ? (
+                  ) : row.key === 'language' && row.editable && !row.isLocked ? (() => {
+                    const langState = resolveLanguageControlState(committedText, customLangOpen)
+                    const customValue =
+                      currentDraft !== undefined
+                        ? currentDraft
+                        : langState.isKnownPreset
+                          ? ''
+                          : committedText
+                    const trimmedCustom = customValue.trim()
+                    const showSaveCustom =
+                      langState.showCustomInput &&
+                      trimmedCustom.length > 0 &&
+                      trimmedCustom !== committedText
+                    return (
+                      <div className="cfg-inline-edit">
+                        <select
+                          aria-label={title}
+                          value={langState.selectValue}
+                          disabled={disabled}
+                          onChange={e => {
+                            const next = e.target.value
+                            if (next === CUSTOM_LANG_VALUE) {
+                              setCustomLangOpen(true)
+                              setDrafts(prev => ({
+                                ...prev,
+                                [row.key]: langState.isKnownPreset ? '' : committedText,
+                              }))
+                              queueMicrotask(() => customLangInputRef.current?.focus())
+                              return
+                            }
+                            setCustomLangOpen(false)
+                            setDrafts(prev => {
+                              if (!(row.key in prev)) return prev
+                              const copyDrafts = { ...prev }
+                              delete copyDrafts[row.key]
+                              return copyDrafts
+                            })
+                            if (next !== committedText) void save(row, next)
+                          }}
+                        >
+                          <option value="">{t('cfgLangDefault')}</option>
+                          {LANGUAGE_PRESETS.map(preset => (
+                            <option key={preset} value={preset}>
+                              {preset}
+                            </option>
+                          ))}
+                          <option value={CUSTOM_LANG_VALUE}>{t('cfgLangCustom')}</option>
+                        </select>
+                        {langState.showCustomInput && (
+                          <>
+                            <input
+                              ref={customLangInputRef}
+                              type="text"
+                              className="cfg-lang-custom"
+                              aria-label={`${title} (${t('cfgLangCustom')})`}
+                              placeholder={t('cfgLangPh')}
+                              value={customValue}
+                              disabled={busyKey === row.key}
+                              onFocus={() => {
+                                focusedKeyRef.current = row.key
+                              }}
+                              onBlur={() => {
+                                if (focusedKeyRef.current === row.key) focusedKeyRef.current = undefined
+                              }}
+                              onChange={e => {
+                                const v = e.target.value
+                                setDrafts(prev => ({ ...prev, [row.key]: v }))
+                              }}
+                              onKeyDown={e => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault()
+                                  if (!trimmedCustom) {
+                                    setCustomLangOpen(false)
+                                    setDrafts(prev => {
+                                      const next = { ...prev }
+                                      delete next[row.key]
+                                      return next
+                                    })
+                                    if (!langState.isKnownPreset) void save(row, '')
+                                  } else if (trimmedCustom !== committedText) {
+                                    void save(row, trimmedCustom)
+                                  }
+                                } else if (e.key === 'Escape') {
+                                  e.stopPropagation()
+                                  setDrafts(prev => {
+                                    const next = { ...prev }
+                                    delete next[row.key]
+                                    return next
+                                  })
+                                  if (langState.isKnownPreset) setCustomLangOpen(false)
+                                }
+                              }}
+                            />
+                            {showSaveCustom && (
+                              <button
+                                type="button"
+                                className="btn"
+                                disabled={busyKey === row.key}
+                                onClick={() => void save(row, trimmedCustom)}
+                              >
+                                {t('save')}
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    )
+                  })() : (row.kind === 'text' || row.kind === 'number') && row.editable && !row.isLocked ? (
                     <div className="cfg-inline-edit">
                       <input
                         type={row.kind === 'number' ? 'number' : 'text'}
-                        list={row.key === 'language' ? 'cfg-lang-presets' : undefined}
                         aria-label={title}
-                        placeholder={row.key === 'language' ? t('cfgLangPh') : undefined}
                         value={draftValue}
                         disabled={busyKey === row.key}
                         onFocus={() => {
@@ -721,20 +860,10 @@ function ConfigTab({
                           {t('save')}
                         </button>
                       )}
-                      {row.key === 'language' && (String(row.value) !== '' || isDirty) && (
-                        <button
-                          type="button"
-                          className="btn"
-                          disabled={busyKey === row.key}
-                          onClick={() => void save(row, '')}
-                        >
-                          {t('cfgResetDefault')}
-                        </button>
-                      )}
                     </div>
                   ) : (
                     <span className="mono badge idle cfg-readonly" title={committedText}>
-                      {committedText || (row.key === 'language' ? 'Default (English)' : '—')}
+                      {committedText || (row.key === 'language' ? t('cfgLangDefault') : '—')}
                     </span>
                   )}
                 </div>
@@ -743,11 +872,6 @@ function ConfigTab({
           })}
         </div>
       )}
-      <datalist id="cfg-lang-presets">
-        {LANGUAGE_PRESETS.map(preset => (
-          <option key={preset} value={preset} />
-        ))}
-      </datalist>
     </div>
   )
 }
