@@ -141,9 +141,11 @@ describe('CI api key guard', () => {
     )
   })
 
-  test('CLAUDE_CODE_WEB_MANAGED_AUTH skips the CI=true throw when NODE_ENV is not test', () => {
+  test('CLAUDE_CODE_WEB_MANAGED_AUTH skips the CI=true throw when NODE_ENV is not test', async () => {
     const previousNodeEnv = process.env.NODE_ENV
     const previousManaged = process.env.CLAUDE_CODE_WEB_MANAGED_AUTH
+    const { enableConfigs } = await import('./config.js')
+    enableConfigs()
     process.env.NODE_ENV = 'production'
     process.env.CLAUDE_CODE_WEB_MANAGED_AUTH = '1'
     try {

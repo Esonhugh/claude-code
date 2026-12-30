@@ -2414,9 +2414,9 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       expect(await taskInput.inputValue()).toBe('WORKER_QUICK answer quickly')
       await page.keyboard.type(' QUICK_MORE')
       // Message: an ended task resumes on the model picked for it.
-      await side.getByRole('button', { name: 'Model' }).click()
+      await side.getByRole('button', { name: 'Model', exact: true }).click()
       await page.getByRole('menuitemradio', { name: /^Sonnet/ }).click()
-      expect(await side.getByRole('button', { name: 'Model' }).textContent()).toMatch(/^Sonnet/)
+      expect(await side.getByRole('button', { name: 'Model', exact: true }).textContent()).toMatch(/^Sonnet/)
       await taskInput.press('Enter')
       await showing(side.locator('.msg.user', { hasText: 'QUICK_MORE' }).waitFor({ timeout: 15_000 }), side)
       await side.getByText('QUICK_AGAIN').waitFor({ timeout: 60_000 })
@@ -2488,7 +2488,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       expect(Math.abs((await chatWidth()) - dragged)).toBeLessThan(2)
 
       // The coordinator's model is kept in the project.
-      const chatModel = page.locator('.pv-chat').getByRole('button', { name: 'Model' })
+      const chatModel = page.locator('.pv-chat').getByRole('button', { name: 'Model', exact: true })
       await chatModel.click()
       await page.getByRole('menuitemradio', { name: /^Haiku/ }).click()
       await page.waitForFunction(
@@ -2827,7 +2827,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
         await input.fill('@slo')
         await palette.getByRole('option', { name: /slow\.txt/ }).waitFor({ timeout: 10_000 })
         await input.fill('')
-        await scope.getByRole('button', { name: 'Model' }).waitFor({ timeout: 5_000 })
+        await scope.getByRole('button', { name: 'Model', exact: true }).waitFor({ timeout: 5_000 })
         // Shift+Tab cycles the permission mode, back to where it started. A live session shows
         // the new mode once it confirms it, so each press waits for that before the next one.
         const mode = () => scope.locator('.perm').getAttribute('data-mode')

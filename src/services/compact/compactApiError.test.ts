@@ -672,15 +672,21 @@ describe('compaction canceled with Esc', () => {
 describe('manual compactConversation small-window attachment scaling', () => {
   test('caps restored file attachments using the 100k auto-compact threshold', async () => {
     const prevWindow = process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
-    const dir = mkdtempSync(join(tmpdir(), 'compact-budget-'))
+    const originalCwd = getOriginalCwd()
+    const cwd = getCwdState()
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'compact-budget-')))
     const configModule = await import('../../utils/config.js')
+    const tokenEst = await import('../tokenEstimation.js')
     const prevConfig = configModule.getGlobalConfig()
     const { spyOn } = await import('bun:test')
     const globalConfigSpy = spyOn(configModule, 'getGlobalConfig').mockReturnValue({
       ...prevConfig,
       autoCompactEnabled: true,
     })
+    const tokenSpy = spyOn(tokenEst, 'countTokensWithAPI').mockResolvedValue(null)
     process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = '100000'
+    setOriginalCwd(dir)
+    setCwdState(dir)
     try {
       const files = Array.from({ length: 5 }, (_, i) => {
         const path = join(dir, `file-${i}.txt`)
@@ -721,7 +727,10 @@ describe('manual compactConversation small-window attachment scaling', () => {
       expect(restoredFiles.length).toBeGreaterThan(0)
       expect(restoredFiles.length).toBeLessThan(5)
     } finally {
+      tokenSpy.mockRestore()
       globalConfigSpy.mockRestore()
+      setOriginalCwd(originalCwd)
+      setCwdState(cwd)
       if (prevWindow === undefined) {
         delete process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
       } else {

@@ -252,17 +252,21 @@ export function TaskLink({
         {state === 'running' ? <span className="spin" aria-hidden="true" /> : <span className={`dot ${state === 'done' ? '' : state}`} />}
         <span className="tt">{starting ? '' : '@'}{task.title}</span>
       </button>
-      {typeof document !== 'undefined' &&
-        createPortal(
-          <span ref={cardRef} id={previewId} className="tl-card" role="group" aria-label={t('preview')} hidden={!previewOpen}>
+      {(() => {
+        const cardBody = (
+          <>
             <span className="tl-row">
               <span className={`pjbadge ${state}`}>{t(`taskState_${state}`)}</span>
               {meta && <span className="mono">{meta}</span>}
             </span>
             {activity && <span className="tl-act" tabIndex={0} role="region" aria-label={task.title}>{activity}</span>}
-          </span>,
-          document.body,
-        )}
+          </>
+        )
+        const cardAttrs = { ref: cardRef, id: previewId, className: 'tl-card', role: 'group' as const, 'aria-label': t('preview'), hidden: !previewOpen }
+        return typeof document !== 'undefined'
+          ? createPortal(<span {...cardAttrs} className="tl-card">{cardBody}</span>, document.body)
+          : <span {...cardAttrs}>{cardBody}</span>
+      })()}
     </span>
   )
 }

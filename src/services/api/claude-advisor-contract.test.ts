@@ -26,6 +26,7 @@ if (process.env.CLAUDE_ADVISOR_CONTRACT_CHILD !== import.meta.path) {
           CLAUDE_ADVISOR_CONTRACT_CHILD: import.meta.path,
           ANTHROPIC_API_KEY: 'test-only',
           ANTHROPIC_BASE_URL: 'https://provider.invalid',
+          _CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL: '1',
           NODE_ENV: 'test',
           CI: '1',
           DISABLE_TELEMETRY: '1',

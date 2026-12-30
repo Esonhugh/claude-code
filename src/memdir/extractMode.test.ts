@@ -1,5 +1,7 @@
-import { afterEach, expect, test } from 'bun:test'
+import { afterEach, beforeEach, expect, test } from 'bun:test'
 import {
+  getAllowedSettingSources,
+  setAllowedSettingSources,
   setFlagSettingsInline,
   setIsInteractive,
 } from '../bootstrap/state.js'
@@ -8,11 +10,19 @@ import { isExtractModeActive } from './paths.js'
 
 const envKey = 'CLAUDE_CODE_DISABLE_AUTO_MEMORY'
 const savedEnv = process.env[envKey]
+const savedSettingSources = getAllowedSettingSources()
+
+beforeEach(() => {
+  setAllowedSettingSources(['flagSettings'])
+  setFlagSettingsInline({})
+  resetSettingsCache()
+})
 
 afterEach(() => {
   if (savedEnv === undefined) delete process.env[envKey]
   else process.env[envKey] = savedEnv
   setFlagSettingsInline(null)
+  setAllowedSettingSources(savedSettingSources)
   resetSettingsCache()
   setIsInteractive(true)
 })
