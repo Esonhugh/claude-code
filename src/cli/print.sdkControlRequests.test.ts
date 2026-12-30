@@ -420,7 +420,7 @@ if (process.env[childFlag] !== '1') {
     getManagedSettingsDropInDir.cache = new Map()
     const policyFile = join(managedDir, 'managed-settings.json')
     try {
-      const [listed, setMem, setPrompt, setLang, setStyle, setBadStyle, setModel, synced] = await run([
+      const [listed, setMem, setPrompt, setLang, setStyle, setBadStyle, setModel, setTeammateModel, setAutoUpdates, synced] = await run([
         { subtype: 'list_config' },
         { subtype: 'set_config', key: 'memoryExtraction', value: 'everyTurns' },
         { subtype: 'set_config', key: 'promptSuggestionEnabled', value: false },
@@ -428,10 +428,16 @@ if (process.env[childFlag] !== '1') {
         { subtype: 'set_config', key: 'outputStyle', value: 'Explanatory' },
         { subtype: 'set_config', key: 'outputStyle', value: 'NoSuchStyle' },
         { subtype: 'set_config', key: 'model', value: 'sonnet' },
+        { subtype: 'set_config', key: 'teammateDefaultModel', value: 'inherit' },
+        { subtype: 'set_config', key: 'autoUpdatesChannel', value: 'stable' },
         { subtype: 'sync_config' },
       ])
       expect(listed.subtype).toBe('success')
-      const rows = listed.response.rows as { key: string; kind: string; editable: boolean; options?: string[] }[]
+      const rows = listed.response.rows as { key: string; kind: string; editable: boolean; options?: string[]; value?: unknown }[]
+      expect(rows.find(r => r.key === 'autoUpdatesChannel')).toBeUndefined()
+      const agentIdx = rows.findIndex(r => r.key === 'agentSummary')
+      expect(agentIdx).toBeGreaterThanOrEqual(0)
+      expect(rows.slice(agentIdx + 1, agentIdx + 3).map(r => r.key)).toEqual(['memoryExtraction', 'gitInstructions'])
       expect(rows.find(r => r.key === 'outputStyle')).toMatchObject({ kind: 'choice', editable: true })
       expect(rows.find(r => r.key === 'outputStyle')?.options).toContain('Explanatory')
       expect(rows.find(r => r.key === 'language')).toMatchObject({ kind: 'text', editable: true })
@@ -442,7 +448,11 @@ if (process.env[childFlag] !== '1') {
       })
       expect(rows.find(r => r.key === 'promptSuggestionEnabled')).toMatchObject({ kind: 'boolean', editable: true })
       expect(rows.find(r => r.key === 'gitInstructions')).toMatchObject({ kind: 'boolean', editable: true })
-      expect(rows.find(r => r.key === 'model')?.editable).toBe(false)
+      expect(rows.find(r => r.key === 'model')).toMatchObject({ kind: 'text', editable: false })
+      const teammateModelRow = rows.find(r => r.key === 'teammateDefaultModel')
+      if (teammateModelRow) {
+        expect(teammateModelRow).toMatchObject({ kind: 'text', editable: false })
+      }
 
       expect(setMem.subtype).toBe('success')
       expect(setMem.response.value).toBe('everyTurns')
@@ -457,7 +467,11 @@ if (process.env[childFlag] !== '1') {
       expect(setBadStyle.subtype).toBe('error')
       expect(setBadStyle.error).toContain('Unknown output style')
       expect(setModel.subtype).toBe('error')
-      expect(setModel.error).toContain('only be changed in its dialog')
+      expect(setModel.error).toContain('Change models via /model or the model selector')
+      expect(setTeammateModel.subtype).toBe('error')
+      expect(setTeammateModel.error).toContain('Change models via /model or the model selector')
+      expect(setAutoUpdates.subtype).toBe('error')
+      expect(setAutoUpdates.error).toContain('Unknown config key: autoUpdatesChannel')
       expect(synced.subtype).toBe('success')
       expect(typeof getGlobalConfig().autoCompactEnabled).toBe('boolean')
 
@@ -476,7 +490,43 @@ if (process.env[childFlag] !== '1') {
 
       rmSync(policyFile, { force: true })
       resetSettingsCache()
-      const { setOfflineInteractiveConfig } = await import('./configControl.js')
+      const { listOfflineInteractiveConfig, setOfflineInteractiveConfig } = await import('./configControl.js')
+      const pluginLoader = await import('../utils/plugins/pluginLoader.js')
+      const loadPluginsSpy = spyOn(pluginLoader, 'loadAllPluginsCacheOnly').mockResolvedValue({
+        enabled: [{
+          name: 'demo-plugin',
+          source: 'demo-plugin@test',
+          enabled: true,
+          path: managedDir,
+          manifest: {
+            name: 'demo-plugin',
+            userConfig: {
+              token: { type: 'string', title: 'API Token', sensitive: true },
+              tags: { type: 'string', title: 'Tags', multiple: true, options: ['alpha', 'beta'] },
+            },
+          },
+        }],
+        disabled: [],
+        errors: [],
+      } as unknown as Awaited<ReturnType<typeof pluginLoader.loadAllPluginsCacheOnly>>)
+      try {
+        const offlineRows = await listOfflineInteractiveConfig()
+        expect(offlineRows.find(r => r.key === 'autoUpdatesChannel')).toBeUndefined()
+        expect(offlineRows.find(r => r.key === 'demo-plugin.token')).toMatchObject({
+          kind: 'text',
+          editable: false,
+          value: '',
+        })
+        const tagsRow = offlineRows.find(r => r.key === 'demo-plugin.tags')
+        expect(tagsRow).toMatchObject({
+          kind: 'text',
+          editable: true,
+          value: [],
+        })
+        expect(tagsRow?.options).toBeUndefined()
+      } finally {
+        loadPluginsSpy.mockRestore()
+      }
       const offRes = await setOfflineInteractiveConfig('memoryExtraction', 'sessionEnd')
       expect(offRes.ok).toBe(true)
       if (offRes.ok) expect(offRes.value).toBe('sessionEnd')

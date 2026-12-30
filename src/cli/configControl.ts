@@ -25,7 +25,6 @@ import {
   shouldAllowManagedHooksOnly,
   shouldDisableAllHooksIncludingManaged,
 } from '../utils/hooks/hooksConfigSnapshot.js'
-import { getModelOptions } from '../utils/model/modelOptions.js'
 import { transitionPlanAutoMode } from '../utils/permissions/permissionSetup.js'
 import {
   validateUserConfig,
@@ -132,38 +131,6 @@ export function getPrintConfigRows(
   const policy = getSettingsForSource('policySettings')
   const extra: ModConfigRowProvider[] = []
 
-  if (!keys.has('promptSuggestionEnabled')) {
-    const locked = policy?.promptSuggestionEnabled
-    extra.push({
-      key: 'promptSuggestionEnabled',
-      label: 'Prompt suggestions',
-      kind: 'boolean',
-      value: locked ?? (settings.promptSuggestionEnabled !== false),
-      provider: { plugin: 'engine', tier: 'core' },
-      isLocked: locked !== undefined,
-      validate(value) {
-        return typeof value === 'boolean'
-          ? undefined
-          : 'Invalid value for promptSuggestionEnabled (boolean)'
-      },
-      set(value) {
-        if (getSettingsForSource('policySettings')?.promptSuggestionEnabled !== undefined) {
-          throw new Error('Config setting is locked by policySettings: promptSuggestionEnabled')
-        }
-        if (typeof value !== 'boolean') {
-          throw new TypeError('Invalid value for promptSuggestionEnabled (boolean)')
-        }
-        writeUserSettingsAndSync(context, {
-          promptSuggestionEnabled: value ? undefined : false,
-        })
-        context.setAppState(current => ({
-          ...current,
-          promptSuggestionEnabled: value,
-        }))
-      },
-    })
-  }
-
   if (!keys.has('memoryExtraction')) {
     const locked = policy?.memory?.extraction
     extra.push({
@@ -227,6 +194,46 @@ export function getPrintConfigRows(
     })
   }
 
+  if (!keys.has('promptSuggestionEnabled')) {
+    const locked = policy?.promptSuggestionEnabled
+    extra.push({
+      key: 'promptSuggestionEnabled',
+      label: 'Prompt suggestions',
+      kind: 'boolean',
+      value: locked ?? (settings.promptSuggestionEnabled !== false),
+      provider: { plugin: 'engine', tier: 'core' },
+      isLocked: locked !== undefined,
+      validate(value) {
+        return typeof value === 'boolean'
+          ? undefined
+          : 'Invalid value for promptSuggestionEnabled (boolean)'
+      },
+      set(value) {
+        if (getSettingsForSource('policySettings')?.promptSuggestionEnabled !== undefined) {
+          throw new Error('Config setting is locked by policySettings: promptSuggestionEnabled')
+        }
+        if (typeof value !== 'boolean') {
+          throw new TypeError('Invalid value for promptSuggestionEnabled (boolean)')
+        }
+        writeUserSettingsAndSync(context, {
+          promptSuggestionEnabled: value ? undefined : false,
+        })
+        context.setAppState(current => ({
+          ...current,
+          promptSuggestionEnabled: value,
+        }))
+      },
+    })
+  }
+
+  const insertAfter = base.findIndex(row => row.key === 'agentSummary')
+  if (insertAfter >= 0) {
+    return [
+      ...base.slice(0, insertAfter + 1),
+      ...extra,
+      ...base.slice(insertAfter + 1),
+    ]
+  }
   return [...base, ...extra]
 }
 
@@ -249,12 +256,21 @@ export async function listInteractiveConfig({
   const rawByKey = new Map<string, ModConfigRowProvider>(
     rawRows.map(row => [row.key, row]),
   )
+  const visibleRows = listed.filter(row => row.key !== 'autoUpdatesChannel')
+  if (
+    visibleRows.some(
+      row => row.provider.plugin !== 'engine' && !rawByKey.has(row.key),
+    )
+  ) {
+    for (const pluginRow of await offlinePluginConfigRows()) {
+      if (!rawByKey.has(pluginRow.key)) rawByKey.set(pluginRow.key, pluginRow)
+    }
+  }
   const styleKeys = Object.keys(allStyles)
   const settings = getInitialSettings()
   const policy = getSettingsForSource('policySettings')
-  const global = getGlobalConfig()
 
-  return listed.map((row): ConfigItemDto => {
+  return visibleRows.map((row): ConfigItemDto => {
     if (row.key === 'outputStyle') {
       const current = String(row.value || DEFAULT_OUTPUT_STYLE_NAME)
       const options = Array.from(new Set([...styleKeys, current]))
@@ -274,38 +290,25 @@ export async function listInteractiveConfig({
         editable: !row.isLocked,
       }
     }
-    if (row.key === 'teammateDefaultModel') {
-      const rawModel = global.teammateDefaultModel
-      const normVal =
-        rawModel === undefined
-          ? 'auto'
-          : rawModel === null
-            ? 'inherit'
-            : rawModel
-      const modelOptions = Array.from(
-        new Set([
-          'auto',
-          'inherit',
-          ...getModelOptions()
-            .map(option => option.value)
-            .filter((v): v is string => typeof v === 'string' && v.length > 0),
-          ...(typeof rawModel === 'string' && rawModel.length > 0
-            ? [rawModel]
-            : []),
-        ]),
-      )
+    if (row.key === 'model' || row.key === 'teammateDefaultModel') {
       return {
         ...row,
-        kind: 'choice',
-        value: normVal,
-        options: modelOptions,
-        editable: !row.isLocked,
+        kind: 'text',
+        editable: false,
       }
     }
     const raw = rawByKey.get(row.key)
     const editable =
       !row.isLocked &&
-      (row.provider.plugin !== 'engine' ? true : Boolean(raw?.set))
+      (raw ? Boolean(raw.set) : row.provider.plugin !== 'engine')
+    if (Array.isArray(row.value)) {
+      const { options: _options, ...rest } = row
+      return {
+        ...rest,
+        kind: 'text',
+        editable,
+      }
+    }
     return {
       ...row,
       editable,
@@ -335,6 +338,16 @@ export async function setInteractiveConfig({
   | { ok: true; value: ModConfigValue; rows: ConfigItemDto[] }
   | { ok: false; error: string }
 > {
+  if (key === 'autoUpdatesChannel') {
+    return { ok: false, error: 'Unknown config key: autoUpdatesChannel' }
+  }
+  if (key === 'model' || key === 'teammateDefaultModel') {
+    return {
+      ok: false,
+      error: 'Change models via /model or the model selector',
+    }
+  }
+
   let dialogWriter: ModConfigRowProvider['set'] | undefined
   let nextValue: ModConfigValue = value
 
@@ -480,7 +493,7 @@ async function offlinePluginConfigRows(): Promise<ModConfigRowProvider[]> {
                 ? 'boolean'
                 : field.type === 'number'
                   ? 'number'
-                  : field.options
+                  : !field.multiple && field.options
                     ? 'choice'
                     : 'text',
             value: field.sensitive
@@ -489,7 +502,9 @@ async function offlinePluginConfigRows(): Promise<ModConfigRowProvider[]> {
                   (values[key] === undefined || values[key] === '')
                 ? []
                 : (values[key] ?? ''),
-            ...(field.options === undefined ? {} : { options: field.options }),
+            ...(field.multiple || field.options === undefined
+              ? {}
+              : { options: field.options }),
             provider: getModPluginOrigin(plugin, settings),
             isLocked: Object.hasOwn(
               settings.policySettings?.pluginConfigs?.[configId]?.options ?? {},

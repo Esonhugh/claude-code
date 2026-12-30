@@ -1197,8 +1197,8 @@ export function App() {
     if (key === 'prefersReducedMotion' && typeof value === 'boolean') {
       setMotion(value ? 'reduce' : 'system')
     }
-    if (key === 'theme' && (value === 'auto' || value === 'light' || value === 'dark')) {
-      setTheme(value === 'auto' ? 'system' : value)
+    if (key === 'theme' && typeof value === 'string') {
+      setTheme(value.startsWith('light') ? 'light' : value.startsWith('dark') ? 'dark' : 'system')
     }
   }
   const syncFrontendAfterConfigChangeRef = useRef(syncFrontendAfterConfigChange)

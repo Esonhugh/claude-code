@@ -180,7 +180,7 @@ describe('SettingsBody desktop mode', () => {
     expect(desktopEn).toContain('~/.claude/desktop/')
   })
 
-  it('exposes the interactive Config tab and routes /config to it', async () => {
+  it('exposes the interactive Config tab, removes Features, and routes /config and legacy features to it', async () => {
     const { SettingsBody } = await import('./Settings')
     const { nativeCommand } = await import('../commands')
     expect(nativeCommand('/config')).toEqual({ dialog: 'settings', tab: 'config' })
@@ -202,7 +202,10 @@ describe('SettingsBody desktop mode', () => {
         models: [],
       }),
     )
-    expect(html).toContain('高级配置 (/config)')
+    expect(html).toContain('常规')
+    expect(html).toContain('用量')
+    expect(html).toContain('配置 (/config)')
+    expect(html).not.toContain('功能开关')
     expect(html).toContain('class="cfg-pane"')
     expect(html).toContain('工作区默认配置')
     expect(html).toContain('type="search"')
@@ -224,7 +227,24 @@ describe('SettingsBody desktop mode', () => {
         models: [],
       }),
     )
-    expect(featHtml).toContain('Open full /config editor')
+    expect(featHtml).not.toContain('>Features</button>')
+    expect(featHtml).toContain('class="cfg-pane"')
+    expect(featHtml).toContain('Config (/config)')
+  })
+
+  it('localizes engine choice options and parses comma or JSON array drafts', async () => {
+    const { formatEngineChoiceOption, parseConfigArrayDraft } = await import('./Settings')
+    const zh = (key: Parameters<typeof translate>[1], vars?: Record<string, string>) => translate('zh-Hans', key, vars)
+    expect(formatEngineChoiceOption(zh, 'memoryExtraction', 'everyTurns')).toBe('每轮对话后')
+    expect(formatEngineChoiceOption(zh, 'theme', 'dark-daltonized')).toBe('深色（色觉友好）')
+    expect(formatEngineChoiceOption(zh, 'theme', 'custom:solarized')).toBe('自定义：solarized')
+    expect(formatEngineChoiceOption(zh, 'defaultPermissionMode', 'acceptEdits')).toBe('自动接受编辑')
+    expect(formatEngineChoiceOption(zh, 'outputStyle', 'MyCustomStyle')).toBe('MyCustomStyle')
+
+    expect(parseConfigArrayDraft('alpha, beta, , gamma')).toEqual(['alpha', 'beta', 'gamma'])
+    expect(parseConfigArrayDraft('["a", "b,c"]')).toEqual(['a', 'b,c'])
+    expect(parseConfigArrayDraft('[bad json')).toEqual({ error: 'Invalid JSON array' })
+    expect(parseConfigArrayDraft('[1, 2]')).toEqual({ error: 'Expected a JSON array of strings' })
   })
 
   it('maps language config values to themed select presets or custom input without native datalist', async () => {

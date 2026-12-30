@@ -21,14 +21,10 @@ const PALETTES: [Palette, 'paletteDefault' | 'paletteClay' | 'paletteMono', stri
   ['mono', 'paletteMono', '#111111', '#ffffff'],
 ]
 
-// The prototype's feature rows, each backed by a real setting (see accountBackend.ts).
-const FEATURE_ROWS: [FeatureKey, Parameters<T>[0], Parameters<T>[0]][] = [
-  ['autoCompact', 'featAutoCompact', 'featAutoCompactHint'],
-  ['gitInstructions', 'featGit', 'featGitHint'],
-  ['memoryExtraction', 'featMemory', 'featMemoryHint'],
-  ['agentSummary', 'featAgentSummary', 'featAgentSummaryHint'],
-  ['promptSuggestions', 'featSuggestions', 'featSuggestionsHint'],
-]
+function normalizeSettingsTab(tab?: SettingsTab): Exclude<SettingsTab, 'features'> {
+  if (!tab) return 'general'
+  return tab === 'features' ? 'config' : tab
+}
 
 export type ContextUsage = {
   totalTokens?: number
@@ -383,12 +379,14 @@ const CONFIG_COPY: Record<string, [MsgKey, MsgKey]> = {
   memoryExtraction: ['cfgKeyMemoryExtraction', 'cfgHintMemoryExtraction'],
   gitInstructions: ['cfgKeyGitInstructions', 'cfgHintGitInstructions'],
   recap: ['cfgKeyRecap', 'cfgHintRecap'],
+  speculationEnabled: ['cfgKeySpeculationEnabled', 'cfgHintSpeculationEnabled'],
   fileCheckpointingEnabled: ['cfgKeyFileCheckpointingEnabled', 'cfgHintFileCheckpointingEnabled'],
   workflows: ['cfgKeyWorkflows', 'cfgHintWorkflows'],
   workflowKeywordTriggerEnabled: ['cfgKeyWorkflowKeywordTriggerEnabled', 'cfgHintWorkflowKeywordTriggerEnabled'],
   workflowSizeGuideline: ['cfgKeyWorkflowSizeGuideline', 'cfgHintWorkflowSizeGuideline'],
   verbose: ['cfgKeyVerbose', 'cfgHintVerbose'],
   terminalProgressBarEnabled: ['cfgKeyTerminalProgressBarEnabled', 'cfgHintTerminalProgressBarEnabled'],
+  showStatusInTerminalTab: ['cfgKeyShowStatusInTerminalTab', 'cfgHintShowStatusInTerminalTab'],
   showTurnDuration: ['cfgKeyShowTurnDuration', 'cfgHintShowTurnDuration'],
   timeFormat: ['cfgKeyTimeFormat', 'cfgHintTimeFormat'],
   defaultPermissionMode: ['cfgKeyDefaultPermissionMode', 'cfgHintDefaultPermissionMode'],
@@ -396,20 +394,133 @@ const CONFIG_COPY: Record<string, [MsgKey, MsgKey]> = {
   useAutoModeDuringPlan: ['cfgKeyUseAutoModeDuringPlan', 'cfgHintUseAutoModeDuringPlan'],
   respectGitignore: ['cfgKeyRespectGitignore', 'cfgHintRespectGitignore'],
   copyFullResponse: ['cfgKeyCopyFullResponse', 'cfgHintCopyFullResponse'],
-  autoUpdatesChannel: ['cfgKeyAutoUpdatesChannel', 'cfgHintAutoUpdatesChannel'],
+  copyOnSelect: ['cfgKeyCopyOnSelect', 'cfgHintCopyOnSelect'],
+  defaultToAgentsView: ['cfgKeyDefaultToAgentsView', 'cfgHintDefaultToAgentsView'],
+  leftArrowOpensAgents: ['cfgKeyLeftArrowOpensAgents', 'cfgHintLeftArrowOpensAgents'],
   theme: ['cfgKeyTheme', 'cfgHintTheme'],
   notifChannel: ['cfgKeyNotifChannel', 'cfgHintNotifChannel'],
+  taskCompleteNotifEnabled: ['cfgKeyTaskCompleteNotifEnabled', 'cfgHintTaskCompleteNotifEnabled'],
+  inputNeededNotifEnabled: ['cfgKeyInputNeededNotifEnabled', 'cfgHintInputNeededNotifEnabled'],
+  agentPushNotifEnabled: ['cfgKeyAgentPushNotifEnabled', 'cfgHintAgentPushNotifEnabled'],
   outputStyle: ['cfgKeyOutputStyle', 'cfgHintOutputStyle'],
+  defaultView: ['cfgKeyDefaultView', 'cfgHintDefaultView'],
   language: ['cfgKeyLanguage', 'cfgHintLanguage'],
   editorMode: ['cfgKeyEditorMode', 'cfgHintEditorMode'],
   externalEditorContext: ['cfgKeyExternalEditorContext', 'cfgHintExternalEditorContext'],
   prStatusFooterEnabled: ['cfgKeyPrStatusFooterEnabled', 'cfgHintPrStatusFooterEnabled'],
   model: ['cfgKeyModel', 'cfgHintModel'],
+  diffTool: ['cfgKeyDiffTool', 'cfgHintDiffTool'],
+  autoInstallIdeExtension: ['cfgKeyAutoInstallIdeExtension', 'cfgHintAutoInstallIdeExtension'],
+  autoConnectIde: ['cfgKeyAutoConnectIde', 'cfgHintAutoConnectIde'],
   claudeInChromeDefaultEnabled: ['cfgKeyClaudeInChromeDefaultEnabled', 'cfgHintClaudeInChromeDefaultEnabled'],
   teammateMode: ['cfgKeyTeammateMode', 'cfgHintTeammateMode'],
   teammateDefaultModel: ['cfgKeyTeammateDefaultModel', 'cfgHintTeammateDefaultModel'],
   remoteControlAtStartup: ['cfgKeyRemoteControlAtStartup', 'cfgHintRemoteControlAtStartup'],
   crossSessionInbound: ['cfgKeyCrossSessionInbound', 'cfgHintCrossSessionInbound'],
+  showExternalIncludesDialog: ['cfgKeyShowExternalIncludesDialog', 'cfgHintShowExternalIncludesDialog'],
+  apiKey: ['cfgKeyApiKey', 'cfgHintApiKey'],
+}
+
+const ENGINE_CHOICE_OPTION_KEYS: Record<string, Record<string, MsgKey>> = {
+  agentSummary: { full: 'cfgOptFull', short: 'cfgOptShort', off: 'cfgOptOff' },
+  memoryExtraction: { off: 'cfgOptOff', sessionEnd: 'cfgOptSessionEnd', everyTurns: 'cfgOptEveryTurns' },
+  workflowSizeGuideline: {
+    unrestricted: 'cfgOptUnrestricted',
+    small: 'cfgOptSmall',
+    medium: 'cfgOptMedium',
+    large: 'cfgOptLarge',
+  },
+  timeFormat: {
+    auto: 'cfgOptTimeAuto',
+    '12-hour': 'cfgOpt12Hour',
+    '24-hour': 'cfgOpt24Hour',
+    '24-hour-utc': 'cfgOpt24HourUtc',
+  },
+  defaultPermissionMode: {
+    default: 'cfgOptPermDefault',
+    plan: 'cfgOptPermPlan',
+    acceptEdits: 'cfgOptPermAcceptEdits',
+    dontAsk: 'cfgOptPermDontAsk',
+    auto: 'cfgOptPermAuto',
+    bypassPermissions: 'cfgOptPermBypass',
+  },
+  worktreeBaseRef: { fresh: 'cfgOptWorktreeFresh', head: 'cfgOptWorktreeHead' },
+  theme: {
+    auto: 'cfgOptThemeAuto',
+    dark: 'cfgOptThemeDark',
+    light: 'cfgOptThemeLight',
+    'dark-daltonized': 'cfgOptThemeDarkDaltonized',
+    'light-daltonized': 'cfgOptThemeLightDaltonized',
+    'dark-ansi': 'cfgOptThemeDarkAnsi',
+    'light-ansi': 'cfgOptThemeLightAnsi',
+  },
+  notifChannel: {
+    auto: 'cfgOptAuto',
+    terminal_bell: 'cfgOptNotifBell',
+    iterm2_with_bell: 'cfgOptNotifIterm2Bell',
+    notifications_disabled: 'cfgOptNotifDisabled',
+  },
+  outputStyle: {
+    default: 'cfgOptDefault',
+    Proactive: 'cfgOptStyleProactive',
+    Concise: 'cfgOptStyleConcise',
+    Explanatory: 'cfgOptStyleExplanatory',
+    Learning: 'cfgOptStyleLearning',
+  },
+  defaultView: { default: 'cfgOptDefault', transcript: 'cfgOptViewTranscript', chat: 'cfgOptViewChat' },
+  editorMode: { normal: 'cfgOptEditorNormal', vim: 'cfgOptEditorVim' },
+  diffTool: { auto: 'cfgOptAuto', terminal: 'cfgOptDiffTerminal' },
+  teammateMode: { auto: 'cfgOptAuto', 'in-process': 'cfgOptTeammateInProcess' },
+  remoteControlAtStartup: { default: 'cfgOptDefault', true: 'cfgOptAlwaysEnabled', false: 'cfgOptDisabled' },
+  crossSessionInbound: {
+    default: 'cfgOptDefault',
+    accept: 'cfgOptInboundAccept',
+    hold: 'cfgOptInboundHold',
+    refuse: 'cfgOptInboundRefuse',
+  },
+}
+
+function formatEngineConfigTitle(t: T, row: ConfigRow, isMod: boolean): string {
+  if (isMod) return row.label
+  const copy = CONFIG_COPY[row.key]
+  if (!copy) return row.label
+  const base = t(copy[0])
+  if (row.key === 'apiKey') {
+    const colonIdx = row.label.indexOf(':')
+    if (colonIdx >= 0) return `${base}${row.label.slice(colonIdx)}`
+  }
+  if (row.key === 'teammateMode') {
+    const overrideIdx = row.label.indexOf(' [overridden:')
+    if (overrideIdx >= 0) return `${base}${row.label.slice(overrideIdx)}`
+  }
+  return base
+}
+
+export function formatEngineChoiceOption(t: T, key: string, opt: string): string {
+  if (key === 'theme' && opt.startsWith('custom:')) {
+    return t('cfgOptThemeCustomPrefix', { name: opt.slice('custom:'.length) })
+  }
+  const msgKey = ENGINE_CHOICE_OPTION_KEYS[key]?.[opt]
+  return msgKey ? t(msgKey) : opt
+}
+
+export function parseConfigArrayDraft(raw: string): string[] | { error: string } {
+  const trimmed = raw.trim()
+  if (trimmed.startsWith('[')) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed)
+      if (!Array.isArray(parsed) || !parsed.every(item => typeof item === 'string')) {
+        return { error: 'Expected a JSON array of strings' }
+      }
+      return parsed
+    } catch {
+      return { error: 'Invalid JSON array' }
+    }
+  }
+  return raw
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean)
 }
 
 export const LANGUAGE_PRESETS = ['English', '简体中文', '繁體中文', '日本語', '한국어', 'Français', 'Deutsch', 'Español'] as const
@@ -578,10 +689,15 @@ function ConfigTab({
     return (rows ?? []).filter(row => {
       if (category !== 'all' && configCategory(row) !== category) return false
       if (!needle) return true
-      const copy = CONFIG_COPY[row.key]
-      const title = copy ? t(copy[0]) : row.label
+      const isMod = row.provider.plugin !== 'engine'
+      const title = formatEngineConfigTitle(t, row, isMod)
+      const copy = isMod ? undefined : CONFIG_COPY[row.key]
       const hint = copy ? t(copy[1]) : (row.description ?? '')
-      const hay = `${row.key} ${row.label} ${title} ${hint} ${row.provider.plugin} ${formatConfigDraft(row.value)}`.toLowerCase()
+      const optionLabels =
+        !isMod && row.kind === 'choice' && row.options
+          ? row.options.map(opt => `${opt} ${formatEngineChoiceOption(t, row.key, opt)}`).join(' ')
+          : ''
+      const hay = `${row.key} ${row.label} ${title} ${hint} ${optionLabels} ${row.provider.plugin} ${formatConfigDraft(row.value)}`.toLowerCase()
       return hay.includes(needle)
     })
   }, [rows, category, query, t])
@@ -596,6 +712,15 @@ function ConfigTab({
 
   const commitInline = (row: ConfigRow) => {
     const raw = drafts[row.key] ?? formatConfigDraft(row.value)
+    if (Array.isArray(row.value)) {
+      const parsed = parseConfigArrayDraft(raw)
+      if (!Array.isArray(parsed)) {
+        setError(`${parsed.error} for ${row.key}`)
+        return
+      }
+      void save(row, parsed)
+      return
+    }
     if (row.kind === 'number') {
       const parsed = Number(raw.trim())
       if (!raw.trim() || !Number.isFinite(parsed)) {
@@ -603,14 +728,6 @@ function ConfigTab({
         return
       }
       void save(row, parsed)
-      return
-    }
-    if (Array.isArray(row.value)) {
-      const items = raw
-        .split(',')
-        .map(s => s.trim())
-        .filter(Boolean)
-      void save(row, items)
       return
     }
     void save(row, raw.trim())
@@ -659,21 +776,34 @@ function ConfigTab({
       ) : (
         <div className="cfg-list">
           {visible.map(row => {
-            const copy = CONFIG_COPY[row.key]
-            const title = copy ? t(copy[0]) : row.label
+            const isMod = row.provider.plugin !== 'engine'
+            const isSensitiveMod = isMod && !row.isLocked && !row.editable
+            const copy = isMod ? undefined : CONFIG_COPY[row.key]
+            const title = formatEngineConfigTitle(t, row, isMod)
             const hint = row.isLocked
               ? t('cfgLockedHint')
-              : row.key === 'model'
-                ? t('cfgModelHint')
-                : copy
-                  ? t(copy[1])
-                  : (row.description ?? '')
+              : isSensitiveMod
+                ? t('cfgSensitiveHint')
+                : row.key === 'model'
+                  ? t('cfgModelHint')
+                  : row.key === 'teammateDefaultModel'
+                    ? t('cfgTeammateModelHint')
+                    : copy
+                      ? t(copy[1])
+                      : (row.description ?? '')
             const disabled = busyKey === row.key || row.isLocked || !row.editable
             const currentDraft = drafts[row.key]
             const committedText = formatConfigDraft(row.value)
             const draftValue = currentDraft ?? committedText
             const isDirty = currentDraft !== undefined && currentDraft !== committedText
-            const isMod = row.provider.plugin !== 'engine'
+            const readonlyText =
+              row.key === 'model' && committedText === 'Default (recommended)'
+                ? t('cfgModelDefault')
+                : row.key === 'teammateDefaultModel' && committedText.startsWith('Auto (')
+                  ? t('cfgTeammateAuto')
+                  : row.key === 'teammateDefaultModel' && committedText === "Inherit leader's model"
+                    ? t('cfgTeammateInherit')
+                    : committedText || (row.key === 'language' ? t('cfgLangDefault') : '—')
             return (
               <div className="setrow cfg-row" key={row.key} data-config-key={row.key}>
                 <div>
@@ -681,7 +811,11 @@ function ConfigTab({
                     <b>{title}</b>
                     {isMod && <span className="badge idle">{row.provider.plugin}</span>}
                     {row.isLocked && <span className="badge idle">{t('cfgLocked')}</span>}
-                    {!row.isLocked && !row.editable && <span className="badge idle">{t('cfgReadonly')}</span>}
+                    {isSensitiveMod ? (
+                      <span className="badge idle">{t('cfgSensitive')}</span>
+                    ) : (
+                      !row.isLocked && !row.editable && <span className="badge idle">{t('cfgReadonly')}</span>
+                    )}
                   </div>
                   <small>
                     {hint}
@@ -699,6 +833,47 @@ function ConfigTab({
                       disabled={disabled}
                       onClick={() => void save(row, !row.value)}
                     />
+                  ) : Array.isArray(row.value) && row.editable && !row.isLocked ? (
+                    <div className="cfg-inline-edit">
+                      <input
+                        type="text"
+                        aria-label={title}
+                        placeholder={t('cfgArrayPh')}
+                        value={draftValue}
+                        disabled={busyKey === row.key}
+                        onFocus={() => {
+                          focusedKeyRef.current = row.key
+                        }}
+                        onBlur={() => {
+                          if (focusedKeyRef.current === row.key) focusedKeyRef.current = undefined
+                        }}
+                        onChange={e => {
+                          const v = e.target.value
+                          setDrafts(prev => ({ ...prev, [row.key]: v }))
+                        }}
+                        onKeyDown={e => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault()
+                            if (isDirty) commitInline(row)
+                          } else if (e.key === 'Escape') {
+                            e.stopPropagation()
+                            setDrafts(prev => {
+                              const next = { ...prev }
+                              delete next[row.key]
+                              return next
+                            })
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className={isDirty ? 'btn dirty' : 'btn'}
+                        disabled={busyKey === row.key || !isDirty}
+                        onClick={() => commitInline(row)}
+                      >
+                        {t('save')}
+                      </button>
+                    </div>
                   ) : row.kind === 'choice' && row.editable && !row.isLocked ? (
                     <select
                       aria-label={title}
@@ -708,7 +883,7 @@ function ConfigTab({
                     >
                       {(row.options ?? []).map(opt => (
                         <option key={opt} value={opt}>
-                          {opt}
+                          {isMod ? opt : formatEngineChoiceOption(t, row.key, opt)}
                         </option>
                       ))}
                     </select>
@@ -805,16 +980,14 @@ function ConfigTab({
                                 }
                               }}
                             />
-                            {showSaveCustom && (
-                              <button
-                                type="button"
-                                className="btn"
-                                disabled={busyKey === row.key}
-                                onClick={() => void save(row, trimmedCustom)}
-                              >
-                                {t('save')}
-                              </button>
-                            )}
+                            <button
+                              type="button"
+                              className={showSaveCustom ? 'btn dirty' : 'btn'}
+                              disabled={busyKey === row.key || !showSaveCustom}
+                              onClick={() => void save(row, trimmedCustom)}
+                            >
+                              {t('save')}
+                            </button>
                           </>
                         )}
                       </div>
@@ -839,7 +1012,7 @@ function ConfigTab({
                         onKeyDown={e => {
                           if (e.key === 'Enter') {
                             e.preventDefault()
-                            commitInline(row)
+                            if (isDirty) commitInline(row)
                           } else if (e.key === 'Escape') {
                             e.stopPropagation()
                             setDrafts(prev => {
@@ -850,20 +1023,20 @@ function ConfigTab({
                           }
                         }}
                       />
-                      {isDirty && (
-                        <button
-                          type="button"
-                          className="btn"
-                          disabled={busyKey === row.key}
-                          onClick={() => commitInline(row)}
-                        >
-                          {t('save')}
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        className={isDirty ? 'btn dirty' : 'btn'}
+                        disabled={busyKey === row.key || !isDirty}
+                        onClick={() => commitInline(row)}
+                      >
+                        {t('save')}
+                      </button>
                     </div>
+                  ) : isSensitiveMod ? (
+                    <span className="badge idle cfg-readonly">{t('cfgConfigureInPlugins')}</span>
                   ) : (
-                    <span className="mono badge idle cfg-readonly" title={committedText}>
-                      {committedText || (row.key === 'language' ? t('cfgLangDefault') : '—')}
+                    <span className="mono badge idle cfg-readonly" title={readonlyText}>
+                      {readonlyText}
                     </span>
                   )}
                 </div>
@@ -876,7 +1049,7 @@ function ConfigTab({
   )
 }
 
-/** Settings pane: General, Usage, Features, and interactive /config tabs. */
+/** Settings pane: General, Usage, and interactive /config tabs. */
 export function SettingsBody({
   t,
   lang,
@@ -925,9 +1098,9 @@ export function SettingsBody({
   configRevision?: number
   onConfigSynced?: (key?: string, value?: unknown) => void
 }) {
-  const [tab, setTab] = useState<SettingsTab>(initialTab ?? 'general')
+  const [tab, setTab] = useState<Exclude<SettingsTab, 'features'>>(() => normalizeSettingsTab(initialTab))
   useEffect(() => {
-    if (initialTab) setTab(initialTab)
+    if (initialTab) setTab(normalizeSettingsTab(initialTab))
   }, [initialTab])
   const [uiName, setUiName] = useState(settings?.uiName ?? '')
   const typing = useRef<ReturnType<typeof setTimeout>>(undefined)
@@ -947,7 +1120,6 @@ export function SettingsBody({
   const tabs = [
     ['general', t('general')],
     ['usage', t('usageTab')],
-    ['features', t('featuresTab')],
     ['config', t('configTab')],
   ] as const
   return (
@@ -1078,32 +1250,6 @@ export function SettingsBody({
         </div>
       )}
       {tab === 'usage' && <UsageTab t={t} lang={lang} account={account} source={usage} models={models} />}
-      {tab === 'features' && (
-        <div>
-          {FEATURE_ROWS.map(([key, title, hint]) => (
-            <div className="setrow" key={key}>
-              <div>
-                <b>{t(title)}</b>
-                <small>{t(hint)}</small>
-              </div>
-              <button
-                className="switch"
-                type="button"
-                role="switch"
-                aria-checked={settings?.features[key] ?? false}
-                aria-label={t(title)}
-                disabled={!settings}
-                onClick={() => settings && onSettings({ features: { [key]: !settings.features[key] } })}
-              />
-            </div>
-          ))}
-          <div className="cfg-foot-link">
-            <button type="button" className="linkbtn" onClick={() => setTab('config')}>
-              {t('openFullConfig')}
-            </button>
-          </div>
-        </div>
-      )}
       {tab === 'config' && (
         <ConfigTab
           t={t}
