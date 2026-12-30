@@ -9,7 +9,6 @@ import {
   getKairosActive,
   getMainThreadAgentType,
   getOriginalCwd,
-  getSdkBetas,
   getSessionId,
 } from '../bootstrap/state.js'
 import { DEFAULT_OUTPUT_STYLE_NAME } from '../constants/outputStyles.js'
@@ -27,14 +26,12 @@ import { useMainLoopModel } from '../hooks/useMainLoopModel.js'
 import { type ReadonlySettings, useSettings } from '../hooks/useSettings.js'
 import { Ansi, Box, Text } from '../ink.js'
 import { getRawUtilization } from '../services/claudeAiLimits.js'
+import { resolveAutoCompactWindow } from '../services/compact/autoCompact.js'
 import type { Message } from '../types/message.js'
 import type { StatusLineCommandInput } from '../types/statusLine.js'
 import type { VimMode } from '../types/textInputTypes.js'
 import { checkHasTrustDialogAccepted } from '../utils/config.js'
-import {
-  calculateContextPercentages,
-  getContextWindowForModel,
-} from '../utils/context.js'
+import { calculateContextPercentages } from '../utils/context.js'
 import { getCwd } from '../utils/cwd.js'
 import { logForDebugging } from '../utils/debug.js'
 import { isFullscreenEnvEnabled } from '../utils/fullscreen.js'
@@ -85,10 +82,7 @@ export function buildStatusLineCommandInput(
   const outputStyleName = settings?.outputStyle || DEFAULT_OUTPUT_STYLE_NAME
 
   const currentUsage = getCurrentUsage(messages)
-  const contextWindowSize = getContextWindowForModel(
-    runtimeModel,
-    getSdkBetas(),
-  )
+  const contextWindowSize = resolveAutoCompactWindow(runtimeModel).window
   const contextPercentages = calculateContextPercentages(
     currentUsage,
     contextWindowSize,
@@ -207,6 +201,7 @@ function StatusLineInner({
   // re-reads settings.json on every call, so another session's /model write
   // would leak into this session's statusline (anthropics/claude-code#37596).
   const mainLoopModel = useMainLoopModel()
+  const contextWindowSize = resolveAutoCompactWindow(mainLoopModel).window
 
   // Keep latest values in refs for stable callback access
   const settingsRef = useRef(settings)
@@ -229,6 +224,7 @@ function StatusLineInner({
     permissionMode: PermissionMode
     vimMode: VimMode | undefined
     mainLoopModel: ModelName
+    contextWindowSize: number
     goalActive: boolean
   }>({
     messageId: null,
@@ -236,6 +232,7 @@ function StatusLineInner({
     permissionMode,
     vimMode,
     mainLoopModel,
+    contextWindowSize,
     goalActive,
   })
 
@@ -317,13 +314,14 @@ function StatusLineInner({
     )
   }, [doUpdate])
 
-  // Only trigger update when assistant message, permission mode, vim mode, or model actually changes
+  // Only trigger update when assistant message, permission mode, vim mode, model, context window, or goal changes
   useEffect(() => {
     if (
       lastAssistantMessageId !== previousStateRef.current.messageId ||
       permissionMode !== previousStateRef.current.permissionMode ||
       vimMode !== previousStateRef.current.vimMode ||
       mainLoopModel !== previousStateRef.current.mainLoopModel ||
+      contextWindowSize !== previousStateRef.current.contextWindowSize ||
       goalActive !== previousStateRef.current.goalActive
     ) {
       // Don't update messageId here — let doUpdate handle it so
@@ -331,6 +329,7 @@ function StatusLineInner({
       previousStateRef.current.permissionMode = permissionMode
       previousStateRef.current.vimMode = vimMode
       previousStateRef.current.mainLoopModel = mainLoopModel
+      previousStateRef.current.contextWindowSize = contextWindowSize
       previousStateRef.current.goalActive = goalActive
       scheduleUpdate()
     }
@@ -339,6 +338,7 @@ function StatusLineInner({
     permissionMode,
     vimMode,
     mainLoopModel,
+    contextWindowSize,
     goalActive,
     scheduleUpdate,
   ])

@@ -20,7 +20,6 @@ import {
   useSetAppState,
 } from 'src/state/AppState.js'
 import {
-  getSdkBetas,
   getSessionId,
   isSessionPersistenceDisabled,
   setHasExitedPlanMode,
@@ -31,14 +30,12 @@ import { generateSessionName } from '../../../commands/rename/generateSessionNam
 import { launchUltraplan } from '../../../commands/ultraplan.js'
 import type { KeyboardEvent } from '../../../ink/events/keyboard-event.js'
 import { Box, Text } from '../../../ink.js'
+import { resolveAutoCompactWindow } from '../../../services/compact/autoCompact.js'
 import type { AppState } from '../../../state/AppStateStore.js'
 import { AGENT_TOOL_NAME } from '../../../tools/AgentTool/constants.js'
 import { EXIT_PLAN_MODE_V2_TOOL_NAME } from '../../../tools/ExitPlanModeTool/constants.js'
 import type { AllowedPrompt } from '../../../tools/ExitPlanModeTool/ExitPlanModeV2Tool.js'
-import {
-  calculateContextPercentages,
-  getContextWindowForModel,
-} from '../../../utils/context.js'
+import { calculateContextPercentages } from '../../../utils/context.js'
 import { getExternalEditor } from '../../../utils/editor.js'
 import { getDisplayPath } from '../../../utils/file.js'
 import { toIDEDisplayName } from '../../../utils/ide.js'
@@ -1041,10 +1038,7 @@ function getContextUsedPercent(
     mainLoopModel: getMainLoopModel(),
     exceeds200kTokens: false,
   })
-  const contextWindowSize = getContextWindowForModel(
-    runtimeModel,
-    getSdkBetas(),
-  )
+  const contextWindowSize = resolveAutoCompactWindow(runtimeModel).window
   const { used } = calculateContextPercentages(
     {
       input_tokens: usage.input_tokens,

@@ -217,16 +217,22 @@ export async function clearConversation({
         // sessionId — it stays in sessionHooks under the old key but is never
         // looked up again.
         goalStatus: { active: false },
-        // Reset MCP state to default to trigger re-initialization.
+        // Reset MCP state to default to trigger re-initialization in the REPL.
+        // Headless print.ts has no useManageMCPConnections hook, so clearing it
+        // there would permanently drop startup/plugin MCP clients and tools.
         // Preserve pluginReconnectKey so /clear doesn't cause a no-op
         // (it's only bumped by /reload-plugins).
-        mcp: {
-          clients: [],
-          tools: [],
-          commands: [],
-          resources: {},
-          pluginReconnectKey: prev.mcp.pluginReconnectKey,
-        },
+        ...(getIsNonInteractiveSession()
+          ? {}
+          : {
+              mcp: {
+                clients: [],
+                tools: [],
+                commands: [],
+                resources: {},
+                pluginReconnectKey: prev.mcp.pluginReconnectKey,
+              },
+            }),
       }
     })
   }

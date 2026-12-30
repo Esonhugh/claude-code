@@ -9,13 +9,16 @@ let userSettings: ReturnType<typeof settings.getSettingsForSource> = {
   autoCompactWindow: 150_000,
 }
 let projectSettings: ReturnType<typeof settings.getSettingsForSource> = {}
+let flagSettings: ReturnType<typeof settings.getSettingsForSource> = {}
 const getSettings = spyOn(settings, 'getSettingsForSource').mockImplementation(
   source =>
     source === 'userSettings'
       ? userSettings
       : source === 'projectSettings'
         ? projectSettings
-        : {},
+        : source === 'flagSettings'
+          ? flagSettings
+          : {},
 )
 const api = await import('../api/claude.js')
 // This test isolates window selection from provider/model output limits.
@@ -38,6 +41,7 @@ const previousAutoCompactWindow =
 afterEach(() => {
   userSettings = { autoCompactWindow: 150_000 }
   projectSettings = {}
+  flagSettings = {}
   delete process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
 })
 
@@ -197,4 +201,13 @@ test('counts compactions that came within 3 turns of the previous one (2.1.319)'
   expect(
     countRapidRefills({ compacted: true, turnId: 't', turnCounter: 3, consecutiveRapidRefills: 2 }),
   ).toBe(0)
+})
+
+test('flagSettings top-level autoCompactWindow "auto" overrides per-model userSettings', () => {
+  userSettings = {
+    modelSettings: { 'custom-model': { autoCompactWindow: 300_000 } },
+  }
+  flagSettings = { autoCompactWindow: 'auto', effortLevel: 'low' }
+  expect(getConfiguredAutoCompactWindow('custom-model')).toBeUndefined()
+  expect(flagSettings.effortLevel).toBe('low')
 })

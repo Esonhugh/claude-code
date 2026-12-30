@@ -156,3 +156,56 @@ test('result ttft_ms is left off a result that ends on an API error', () => {
   expect(engine.resultTtft(1250, 1000, true)).toEqual({})
   expect(engine.resultTtft(undefined, 1000, false)).toEqual({})
 })
+
+test('ask() setMessages mutates the caller mutableMessages array in place across turns', async () => {
+  const { isSessionPersistenceDisabled, setSessionPersistenceDisabled } = await import('./bootstrap/state.js')
+  const { getDefaultAppState } = await import('./state/AppStateStore.js')
+  const { createFileStateCacheWithSizeLimit } = await import('./utils/fileStateCache.js')
+  const prevDisabled = isSessionPersistenceDisabled()
+  setSessionPersistenceDisabled(true)
+  try {
+    const mutableMessages = [
+      createUserMessage({ content: 'PRE_CLEAR_SECRET' }),
+      createAssistantMessage({ content: 'ACK' }),
+    ]
+    let state = getDefaultAppState()
+    const wipeCmd = {
+      type: 'local' as const,
+      name: 'wipe',
+      description: 'wipe',
+      userFacingName: () => 'wipe',
+      isEnabled: () => true,
+      isHidden: false,
+      supportsNonInteractive: true,
+      load: async () => ({
+        call: async (_args: string, ctx: { setMessages: (fn: (prev: typeof mutableMessages) => typeof mutableMessages) => void }) => {
+          ctx.setMessages(() => [])
+          return { type: 'text' as const, value: '' }
+        },
+      }),
+    }
+    for await (const _msg of engine.ask({
+      cwd: process.cwd(),
+      tools: [],
+      commands: [wipeCmd as never],
+      mcpClients: [],
+      agents: [],
+      prompt: '/wipe',
+      mutableMessages,
+      canUseTool: async () => ({ behavior: 'allow', updatedInput: {} }),
+      getAppState: () => state,
+      setAppState: fn => {
+        state = fn(state)
+      },
+      getReadFileCache: () => createFileStateCacheWithSizeLimit(10),
+      setReadFileCache: () => {},
+      userSpecifiedModel: 'claude-sonnet-4-6',
+      thinkingConfig: { type: 'disabled' },
+    })) {
+      // drain
+    }
+    expect(JSON.stringify(mutableMessages)).not.toContain('PRE_CLEAR_SECRET')
+  } finally {
+    setSessionPersistenceDisabled(prevDisabled)
+  }
+})

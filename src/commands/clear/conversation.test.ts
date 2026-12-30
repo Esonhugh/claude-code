@@ -96,3 +96,29 @@ test('/clear drops the stop notices the next turn would take, and keeps the rest
   expect(getCommandQueueSnapshot().map(cmd => cmd.value)).toEqual(['done', 'sub'])
   resetCommandQueue()
 })
+
+test('headless /clear preserves appState.mcp while interactive /clear resets it', async () => {
+  const mcpState = {
+    clients: [{ name: 'srv', type: 'connected' }],
+    tools: [{ name: 'mcp__srv__ping' }],
+    commands: [{ name: 'srv-cmd' }],
+    resources: { srv: [] },
+    pluginReconnectKey: 3,
+  } as unknown as AppState['mcp']
+
+  setIsInteractive(false)
+  state = { ...getDefaultAppState(), mcp: mcpState }
+  await clearConversation(context())
+  expect(state.mcp).toBe(mcpState)
+
+  setIsInteractive(true)
+  state = { ...getDefaultAppState(), mcp: mcpState }
+  await clearConversation(context())
+  expect(state.mcp).toEqual({
+    clients: [],
+    tools: [],
+    commands: [],
+    resources: {},
+    pluginReconnectKey: 3,
+  })
+})

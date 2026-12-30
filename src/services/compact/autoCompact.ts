@@ -74,7 +74,7 @@ export function getConfiguredAutoCompactWindow(
   const cli = getCliAutoCompactWindow()
   if (cli !== undefined) return cli === 'auto' ? undefined : cli
   const key = getAutoCompactWindowModelKey(model)
-  let topLevel: number | undefined
+  let topLevel: number | 'auto' | undefined
   let perModel: number | 'auto' | undefined
   for (const source of getEnabledSettingSources()) {
     const settings = getSettingsForSource(source)

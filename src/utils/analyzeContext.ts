@@ -11,7 +11,7 @@ import { getFeatureValue_CACHED_MAY_BE_STALE } from '../services/analytics/growt
 import type { MCPServerConnection } from '../services/mcp/types.js'
 import {
   AUTOCOMPACT_BUFFER_TOKENS,
-  getEffectiveContextWindowSize,
+  getAutoCompactThreshold,
   isAutoCompactEnabled,
   MANUAL_COMPACT_BUFFER_TOKENS,
   resolveAutoCompactWindow,
@@ -1651,7 +1651,7 @@ export async function analyzeContextUsage(
     ),
     skipReservedBuffer,
     autoCompactThreshold: isAutoCompact
-      ? getEffectiveContextWindowSize(runtimeModel) - AUTOCOMPACT_BUFFER_TOKENS
+      ? getAutoCompactThreshold(runtimeModel)
       : undefined,
     includeDetails: analysisOptions.includeDetails,
   })

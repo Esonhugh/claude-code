@@ -8,7 +8,10 @@ import {
   logEvent,
 } from '../../services/analytics/index.js'
 import { useAppState, useSetAppState } from '../../state/AppState.js'
-import type { LocalJSXCommandOnDone } from '../../types/command.js'
+import type {
+  LocalJSXCommandContext,
+  LocalJSXCommandOnDone,
+} from '../../types/command.js'
 import type { Theme } from '../../utils/theme.js'
 import {
   EFFORT_LEVELS,
@@ -152,6 +155,33 @@ export function executeEffort(args: string): EffortCommandResult {
   return setEffortValue(normalized)
 }
 
+export async function applyRemoteEffortArg(
+  args: string,
+  setRemoteEffort: (effort: string | null) => Promise<void>,
+): Promise<{
+  message: string
+  value?: EffortValue | undefined
+  valid: boolean
+}> {
+  const normalized = args.trim().toLowerCase()
+  if (normalized === 'auto' || normalized === 'unset') {
+    await setRemoteEffort(null)
+    return { message: 'Effort level set to auto', value: undefined, valid: true }
+  }
+  if (!isEffortLevel(normalized)) {
+    return {
+      message: `Invalid argument: ${args}. Valid options are: ${EFFORT_LEVELS.join(', ')}, auto`,
+      valid: false,
+    }
+  }
+  await setRemoteEffort(normalized)
+  return {
+    message: `Set effort level to ${normalized}: ${getEffortValueDescription(normalized)}`,
+    value: normalized,
+    valid: true,
+  }
+}
+
 function ShowCurrentEffort({
   onDone,
 }: {
@@ -177,8 +207,10 @@ const LEVEL_COLORS: Partial<Record<string, keyof Theme>> = {
 // Official 2.1.311 opens this slider for a bare /effort.
 function EffortPicker({
   onDone,
+  remoteSetEffort,
 }: {
   onDone: (result: string) => void
+  remoteSetEffort?: (effort: string | null) => Promise<void>
 }): React.ReactNode {
   const effortValue = useAppState(s => s.effortValue)
   const model = useMainLoopModel()
@@ -209,10 +241,26 @@ function EffortPicker({
   const [ultracode, setUltracode] = React.useState(effortValue === 'ultracode')
 
   const finish = (sessionOnly: boolean) => {
-    const result = setEffortValue(
-      ultracode ? 'ultracode' : (levels[index] as EffortValue),
-      sessionOnly,
-    )
+    const picked: EffortValue = ultracode
+      ? 'ultracode'
+      : (levels[index] as EffortValue)
+    if (remoteSetEffort) {
+      const value = String(picked)
+      void applyRemoteEffortArg(value, remoteSetEffort).then(
+        res => {
+          if (res.valid) {
+            setAppState(prev => ({ ...prev, effortValue: res.value }))
+          }
+          onDone(res.message)
+        },
+        err =>
+          onDone(
+            `Failed to set remote effort level: ${err instanceof Error ? err.message : String(err)}`,
+          ),
+      )
+      return
+    }
+    const result = setEffortValue(picked, sessionOnly)
     if (result.effortUpdate) {
       const { value } = result.effortUpdate
       setAppState(prev => ({ ...prev, effortValue: value }))
@@ -333,12 +381,43 @@ function ApplyEffortAndClose({
   return null
 }
 
+function ApplyRemoteEffortAndClose({
+  args,
+  remoteSetEffort,
+  onDone,
+}: {
+  args: string
+  remoteSetEffort: (effort: string | null) => Promise<void>
+  onDone: (result: string) => void
+}): React.ReactNode {
+  const setAppState = useSetAppState()
+  const started = React.useRef(false)
+  React.useEffect(() => {
+    if (started.current) return
+    started.current = true
+    void applyRemoteEffortArg(args, remoteSetEffort).then(
+      res => {
+        if (res.valid) {
+          setAppState(prev => ({ ...prev, effortValue: res.value }))
+        }
+        onDone(res.message)
+      },
+      err =>
+        onDone(
+          `Failed to set remote effort level: ${err instanceof Error ? err.message : String(err)}`,
+        ),
+    )
+  }, [args, remoteSetEffort, setAppState, onDone])
+  return null
+}
+
 export async function call(
   onDone: LocalJSXCommandOnDone,
-  _context: unknown,
+  context: LocalJSXCommandContext,
   args?: string,
 ): Promise<React.ReactNode> {
   args = args?.trim() || ''
+  const remoteSetEffort = context?.remoteSessionControl?.setEffort
 
   if (COMMON_HELP_ARGS.includes(args)) {
     onDone(EFFORT_HELP)
@@ -346,11 +425,23 @@ export async function call(
   }
 
   if (!args) {
-    return <EffortPicker onDone={onDone} />
+    return (
+      <EffortPicker onDone={onDone} remoteSetEffort={remoteSetEffort} />
+    )
   }
 
   if (args === 'current' || args === 'status') {
     return <ShowCurrentEffort onDone={onDone} />
+  }
+
+  if (remoteSetEffort) {
+    return (
+      <ApplyRemoteEffortAndClose
+        args={args}
+        remoteSetEffort={remoteSetEffort}
+        onDone={onDone}
+      />
+    )
   }
 
   const result = executeEffort(args)

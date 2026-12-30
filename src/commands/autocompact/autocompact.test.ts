@@ -150,3 +150,52 @@ test('slider stops keep a saved window that is not a tier', () => {
   expect(contextWindowChoices(tiers, 150_000)).toEqual({ choices: [0, 150_000, 200_000, 272_000], index: 1 })
   expect(contextWindowChoices(tiers, 1_000_000)).toEqual({ choices: [0, 200_000, 272_000], index: 2 })
 })
+
+test('clears inline flagSettings autoCompactWindow override and notifies userSettings', async () => {
+  const { getFlagSettingsInline, setFlagSettingsInline } = await import(
+    '../../bootstrap/state.js'
+  )
+  const { settingsChangeDetector } = await import(
+    '../../utils/settings/changeDetector.js'
+  )
+  const notifySpy = spyOn(settingsChangeDetector, 'notifyChange')
+  setFlagSettingsInline({
+    autoCompactWindow: 'auto',
+    effortLevel: 'high',
+    modelSettings: { 'claude-haiku-4-5': { autoCompactWindow: 200_000 } },
+  })
+  resetSettingsCache()
+  try {
+    expect(applyAutoCompactWindow('150k', 'claude-haiku-4-5-20251001')).toBe(
+      'Auto-compact window for Haiku 4.5 set to 150k tokens',
+    )
+    expect(getFlagSettingsInline()).toEqual({ effortLevel: 'high' })
+    expect(notifySpy).toHaveBeenCalledWith('userSettings')
+  } finally {
+    notifySpy.mockRestore()
+    setFlagSettingsInline(undefined)
+  }
+})
+
+test('remote /autocompact forwards to remoteSessionControl without writing local settings.json', async () => {
+  const { existsSync } = await import('node:fs')
+  const { call: interactiveCall } = await import('./autocompact.js')
+  const sent: (number | 'auto')[] = []
+  const messages: (string | undefined)[] = []
+  const context = {
+    options: { mainLoopModel: 'claude-haiku-4-5-20251001' },
+    remoteSessionControl: {
+      setAutoCompactWindow: async (window: number | 'auto') => {
+        sent.push(window)
+      },
+    },
+  } as unknown as Parameters<typeof interactiveCall>[1]
+  await interactiveCall(msg => messages.push(msg), context, '150k')
+  await interactiveCall(msg => messages.push(msg), context, 'auto')
+  expect(sent).toEqual([150_000, 'auto'])
+  expect(messages).toEqual([
+    'Auto-compact window for Haiku 4.5 set to 150k tokens',
+    'Auto-compact window for Haiku 4.5 set to auto',
+  ])
+  expect(existsSync(join(root, 'config', 'settings.json'))).toBe(false)
+})
