@@ -93,6 +93,8 @@ function Tri({
   )
 }
 
+export type SectionTabId = 'plugins' | 'mcp' | 'channels' | 'hooks'
+
 /**
  * The plugins, MCP servers, channels and hooks of a profile or of one session's own entries.
  * `base` is what an entry left at Inherit gets (a session's profile); without it, the global settings.
@@ -104,6 +106,7 @@ export function ConfigEditor({
   base = {},
   mcpServers,
   sshHost,
+  initialSection,
 }: {
   t: T
   config: SessionConfig
@@ -113,22 +116,32 @@ export function ConfigEditor({
   mcpServers?: { name: string }[]
   /** When set, only channels are forwarded to the SSH remote host. */
   sshHost?: string
+  /** Optional starting tab (useful for deterministic SSR/unit tests). */
+  initialSection?: SectionTabId
 }) {
   const sources = useSources()
   const [mcpName, setMcpName] = useState('')
   const [query, setQuery] = useState('')
   const [onlyOverridden, setOnlyOverridden] = useState(false)
-  const [sectionTab, setSectionTab] = useState<'all' | 'plugins' | 'mcp' | 'channels' | 'hooks'>('all')
-  const [collapsed, setCollapsed] = useState<{ plugins?: boolean; mcp?: boolean; channels?: boolean }>({})
+  const [sectionTab, setSectionTab] = useState<SectionTabId>(
+    () => initialSection ?? (sshHost ? 'channels' : 'plugins'),
+  )
+  const [userPickedTab, setUserPickedTab] = useState(false)
   const set = (patch: Partial<SessionConfig>) => onChange(cleanConfig({ ...config, ...patch }))
   const entries = channelEntries(sources.channels ?? [])
   const inheritedChannels = base.channels
   const mcpList = mcpChoices(mcpServers, { mcp: { ...base.mcp, ...config.mcp } })
+  useEffect(() => {
+    if (initialSection || sshHost || userPickedTab || sources.plugins === undefined) return
+    if (sources.plugins.length === 0) {
+      if (mcpList.length > 0) setSectionTab('mcp')
+      else if (entries.length > 0) setSectionTab('channels')
+    }
+  }, [initialSection, sshHost, userPickedTab, sources.plugins, mcpList.length, entries.length])
   const addMcp = () => {
     const name = mcpName.trim()
     if (!name) return
     set({ mcp: withEntry(config.mcp, name, false) })
-    setCollapsed(prev => ({ ...prev, mcp: false }))
     setMcpName('')
   }
   if (sources.error) return <p className="note">{sources.error}</p>
@@ -139,9 +152,6 @@ export function ConfigEditor({
     Object.keys(config.plugins ?? {}).filter(id => !allPlugins.some(p => p.id === id)).length
   const mcpOverrideCount = Object.keys(config.mcp ?? {}).length
   const channelCustomCount = config.channels ? config.channels.length : 0
-  const totalCustomized =
-    pluginOverrideCount + mcpOverrideCount + (config.channels ? 1 : 0) + (config.hooks !== undefined ? 1 : 0)
-  const totalItems = allPlugins.length + mcpList.length + (config.channels ? entries.length : 0)
   const q = query.trim().toLowerCase()
   const visiblePlugins = allPlugins.filter(
     p =>
@@ -158,24 +168,52 @@ export function ConfigEditor({
   )
   const allVisibleChannelsSelected =
     visibleChannels.length > 0 && visibleChannels.every(e => Boolean(config.channels?.includes(e.entry)))
-  const toggleSection = (key: 'plugins' | 'mcp' | 'channels') =>
-    setCollapsed(prev => ({ ...prev, [key]: !prev[key] }))
-  const showToolbar = totalItems >= 4 || q !== '' || onlyOverridden
-  const scrollClass = `cfg-sec-list cfg-scroll${sectionTab !== 'all' ? ' cfg-scroll-full' : ''}`
-  const sectionTabs: { id: 'all' | 'plugins' | 'mcp' | 'channels' | 'hooks'; label: string }[] = [
-    { id: 'all', label: t('cfgCatAll') },
-    ...(allPlugins.length > 0 ? [{ id: 'plugins' as const, label: `${t('cfgPlugins')} (${allPlugins.length})` }] : []),
-    ...(mcpList.length > 0 || sectionTab === 'mcp' ? [{ id: 'mcp' as const, label: `${t('cfgMcp')} (${mcpList.length})` }] : []),
-    ...(entries.length > 0 || Boolean(config.channels) || sectionTab === 'channels'
-      ? [{ id: 'channels' as const, label: entries.length > 0 ? `${t('cfgChannels')} (${entries.length})` : t('cfgChannels') }]
-      : []),
-    { id: 'hooks', label: t('cfgHooks') },
+  const activeTotal =
+    sectionTab === 'plugins'
+      ? allPlugins.length
+      : sectionTab === 'mcp'
+        ? mcpList.length
+        : sectionTab === 'channels'
+          ? config.channels
+            ? entries.length
+            : 0
+          : 0
+  const activeCustomized =
+    sectionTab === 'plugins'
+      ? pluginOverrideCount
+      : sectionTab === 'mcp'
+        ? mcpOverrideCount
+        : sectionTab === 'channels'
+          ? channelCustomCount
+          : 0
+  const showFilterBar = sectionTab !== 'hooks' && (activeTotal >= 4 || q !== '' || onlyOverridden)
+  const sectionTabs: { id: SectionTabId; label: string; dirty: boolean }[] = [
+    {
+      id: 'plugins',
+      label: allPlugins.length > 0 ? `${t('cfgPlugins')} (${allPlugins.length})` : t('cfgPlugins'),
+      dirty: pluginOverrideCount > 0,
+    },
+    {
+      id: 'mcp',
+      label: mcpList.length > 0 ? `${t('cfgMcp')} (${mcpList.length})` : t('cfgMcp'),
+      dirty: mcpOverrideCount > 0,
+    },
+    {
+      id: 'channels',
+      label: entries.length > 0 ? `${t('cfgChannels')} (${entries.length})` : t('cfgChannels'),
+      dirty: Boolean(config.channels),
+    },
+    {
+      id: 'hooks',
+      label: t('cfgHooks'),
+      dirty: config.hooks !== undefined,
+    },
   ]
-  const pickSection = (id: 'all' | 'plugins' | 'mcp' | 'channels' | 'hooks') => {
+  const pickSection = (id: SectionTabId) => {
+    setUserPickedTab(true)
     setSectionTab(id)
-    if (id === 'plugins' || id === 'mcp' || id === 'channels') {
-      setCollapsed(prev => ({ ...prev, [id]: false }))
-    }
+    setQuery('')
+    setOnlyOverridden(false)
   }
   return (
     <div className="cfg-editor">
@@ -184,64 +222,48 @@ export function ConfigEditor({
           {t('cfgSshNotice', { host: sshHost })}
         </div>
       )}
-      {showToolbar && (
-        <>
-          <div className="cfg-toolbar cfg-editor-toolbar">
-            <input
-              type="search"
-              data-cfg-filter
-              value={query}
-              placeholder={t('cfgFilterPh')}
-              aria-label={t('cfgFilterPh')}
-              onChange={e => setQuery(e.target.value)}
-            />
-            <button
-              type="button"
-              className="cfg-filter-pill"
-              data-cfg-only-overridden
-              aria-pressed={onlyOverridden}
-              onClick={() => setOnlyOverridden(v => !v)}
-            >
-              {t('cfgOnlyOverridden', { n: String(totalCustomized) })}
-            </button>
-          </div>
-          <div className="cfg-cats" role="tablist" data-cfg-sec-tabs>
-            {sectionTabs.map(tab => (
-              <button
-                type="button"
-                key={tab.id}
-                role="tab"
-                aria-selected={sectionTab === tab.id}
-                aria-pressed={sectionTab === tab.id}
-                onClick={() => pickSection(tab.id)}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-        </>
+      <div className="cfg-cats" role="tablist" data-cfg-sec-tabs>
+        {sectionTabs.map(tab => (
+          <button
+            type="button"
+            key={tab.id}
+            role="tab"
+            aria-selected={sectionTab === tab.id}
+            onClick={() => pickSection(tab.id)}
+          >
+            {tab.label}
+            {tab.dirty && <span className="cfg-tab-dot" aria-hidden="true" />}
+          </button>
+        ))}
+      </div>
+      {showFilterBar && (
+        <div className="cfg-toolbar cfg-editor-toolbar">
+          <input
+            type="search"
+            data-cfg-filter
+            value={query}
+            placeholder={t('cfgFilterPh')}
+            aria-label={t('cfgFilterPh')}
+            onChange={e => setQuery(e.target.value)}
+          />
+          <button
+            type="button"
+            className="cfg-filter-pill"
+            data-cfg-only-overridden
+            aria-pressed={onlyOverridden}
+            onClick={() => setOnlyOverridden(v => !v)}
+          >
+            {t('cfgOnlyOverridden', { n: String(activeCustomized) })}
+          </button>
+        </div>
       )}
-      {(sectionTab === 'all' || sectionTab === 'plugins' || sectionTab === 'mcp') && (
+      {(sectionTab === 'plugins' || sectionTab === 'mcp') && (
         <fieldset className="cfg-fieldset" disabled={localDisabled}>
-          {(sectionTab === 'all' || sectionTab === 'plugins') && (
+          {sectionTab === 'plugins' && (
             <section className="cfg-sec">
               <div className="cfg-sec-head">
                 <div className="cfg-sec-title-wrap">
-                  {allPlugins.length > 0 ? (
-                    <button
-                      type="button"
-                      className="cfg-collapse-btn"
-                      aria-expanded={!collapsed.plugins}
-                      onClick={() => toggleSection('plugins')}
-                    >
-                      <span className="cfg-chev" aria-hidden="true">
-                        {collapsed.plugins ? '▸' : '▾'}
-                      </span>
-                      <b>{t('cfgPlugins')}</b>
-                    </button>
-                  ) : (
-                    <b>{t('cfgPlugins')}</b>
-                  )}
+                  <b>{t('cfgPlugins')}</b>
                   {allPlugins.length > 0 && (
                     <span className={`cfg-count-pill${pluginOverrideCount > 0 ? ' active' : ''}`}>
                       {pluginOverrideCount > 0
@@ -265,8 +287,8 @@ export function ConfigEditor({
                   </button>
                 ) : null}
               </div>
-              {allPlugins.length > 0 && !collapsed.plugins && (
-                <div className={scrollClass}>
+              {allPlugins.length > 0 && (
+                <div className="cfg-sec-list cfg-scroll">
                   {visiblePlugins.length > 0 ? (
                     visiblePlugins.map(p => (
                       <div
@@ -302,26 +324,12 @@ export function ConfigEditor({
             </section>
           )}
 
-          {(sectionTab === 'all' || sectionTab === 'mcp') && (
+          {sectionTab === 'mcp' && (
             <section className="cfg-sec">
               <div className="cfg-sec-split">
                 <div>
                   <div className="cfg-sec-title-wrap">
-                    {mcpList.length > 0 ? (
-                      <button
-                        type="button"
-                        className="cfg-collapse-btn"
-                        aria-expanded={!collapsed.mcp}
-                        onClick={() => toggleSection('mcp')}
-                      >
-                        <span className="cfg-chev" aria-hidden="true">
-                          {collapsed.mcp ? '▸' : '▾'}
-                        </span>
-                        <b>{t('cfgMcp')}</b>
-                      </button>
-                    ) : (
-                      <b>{t('cfgMcp')}</b>
-                    )}
+                    <b>{t('cfgMcp')}</b>
                     {mcpList.length > 0 && (
                       <span className={`cfg-count-pill${mcpOverrideCount > 0 ? ' active' : ''}`}>
                         {mcpOverrideCount > 0
@@ -362,8 +370,8 @@ export function ConfigEditor({
                   </button>
                 </div>
               </div>
-              {mcpList.length > 0 && !collapsed.mcp && (
-                <div className={scrollClass}>
+              {mcpList.length > 0 && (
+                <div className="cfg-sec-list cfg-scroll">
                   {visibleMcp.length > 0 ? (
                     visibleMcp.map(name => (
                       <div
@@ -397,26 +405,12 @@ export function ConfigEditor({
         </fieldset>
       )}
 
-      {(sectionTab === 'all' || sectionTab === 'channels') && (
+      {sectionTab === 'channels' && (
         <section className="cfg-sec">
           <div className="cfg-sec-split">
             <div>
               <div className="cfg-sec-title-wrap">
-                {config.channels && entries.length > 0 ? (
-                  <button
-                    type="button"
-                    className="cfg-collapse-btn"
-                    aria-expanded={!collapsed.channels}
-                    onClick={() => toggleSection('channels')}
-                  >
-                    <span className="cfg-chev" aria-hidden="true">
-                      {collapsed.channels ? '▸' : '▾'}
-                    </span>
-                    <b>{t('cfgChannels')}</b>
-                  </button>
-                ) : (
-                  <b>{t('cfgChannels')}</b>
-                )}
+                <b>{t('cfgChannels')}</b>
                 {config.channels && entries.length > 0 && (
                   <span className="cfg-count-pill active">
                     {t('cfgSelectedCount', { k: String(channelCustomCount), total: String(entries.length) })}
@@ -460,17 +454,14 @@ export function ConfigEditor({
                   type="button"
                   role="radio"
                   aria-checked={!!config.channels}
-                  onClick={() => {
-                    setCollapsed(prev => ({ ...prev, channels: false }))
-                    set({ channels: config.channels ?? inheritedChannels ?? [] })
-                  }}
+                  onClick={() => set({ channels: config.channels ?? inheritedChannels ?? [] })}
                 >
                   {t('cfgChannelsPick')}
                 </button>
               </div>
             </div>
           </div>
-          {config.channels && !collapsed.channels && (
+          {config.channels && (
             !entries.length ? (
               <div className="cfg-sec-list">
                 <p className="cfg-empty-note">{t('cfgNoChannels')}</p>
@@ -480,7 +471,7 @@ export function ConfigEditor({
                 <p className="cfg-empty-note">{t('cfgFilterEmpty')}</p>
               </div>
             ) : (
-              <div className={`${scrollClass} cfg-channel-grid`}>
+              <div className="cfg-sec-list cfg-scroll cfg-channel-grid">
                 {visibleChannels.map(e => {
                   const checked = config.channels!.includes(e.entry)
                   return (
@@ -517,7 +508,7 @@ export function ConfigEditor({
         </section>
       )}
 
-      {(sectionTab === 'all' || sectionTab === 'hooks') && (
+      {sectionTab === 'hooks' && (
         <fieldset className="cfg-fieldset" disabled={localDisabled}>
           <section className="cfg-sec">
             <div className="cfg-sec-split">

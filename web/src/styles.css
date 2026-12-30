@@ -1396,17 +1396,15 @@ body.proj.art .artview { position: fixed; z-index: 24; inset: 0 0 0 var(--left-w
 .cfg-sec-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 24px }
 .cfg-sec-head b, .cfg-sec-split b { font-size: 13px; font-weight: 500; color: var(--fg) }
 .cfg-sec-title-wrap { display: inline-flex; align-items: center; gap: 7px; flex-wrap: wrap; min-width: 0 }
-.cfg-collapse-btn { border: 0; background: none; padding: 0; margin: 0; display: inline-flex; align-items: center; gap: 5px; font: inherit; color: var(--fg); cursor: pointer }
-.cfg-collapse-btn:hover b { color: var(--accent) }
-.cfg-chev { font-size: 11px; color: var(--muted); width: 10px; text-align: center }
+.cfg-tab-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-left: 6px; vertical-align: middle }
+[data-cfg-sec-tabs] button[aria-selected="true"] .cfg-tab-dot { background: currentColor }
 .cfg-count-pill { font-size: 11px; line-height: 1.2; padding: 1px 7px; border-radius: 999px; background: var(--sunken); border: 1px solid var(--line); color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap }
 .cfg-count-pill.active { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 40%, transparent); color: var(--accent); font-weight: 500 }
 .cfg-sec-split { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center }
 .cfg-sec-split small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; line-height: 1.4 }
 .cfg-sec-split .acts { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap }
 .cfg-sec-list { border-top: 1px solid var(--line); padding-top: 4px; display: flex; flex-direction: column }
-.cfg-scroll { max-height: 118px; overflow-y: auto; overscroll-behavior: contain; padding-right: 4px }
-.cfg-scroll.cfg-scroll-full { max-height: min(420px, 50dvh) }
+.cfg-scroll { max-height: min(380px, 46dvh); overflow-y: auto; overscroll-behavior: contain; padding-right: 4px }
 .cfg-sec-list .xrow { padding: 6px 6px; border-radius: 7px }
 .cfg-sec-list .xrow.is-overridden { background: color-mix(in srgb, var(--accent) 7%, transparent) }
 .cfg-sec-list .xrow .tag { margin-left: 6px; flex: none }
@@ -3052,7 +3050,8 @@ body.proj.art .app.wb-floating.has-mod-backdrop > .artview {
 .cfg-toolbar .btn { flex: none; padding: 5px 10px; font-size: 12.5px; border-radius: 8px }
 .cfg-cats { display: flex; gap: 4px; align-items: center; flex-wrap: wrap }
 .cfg-cats button { border: 1px solid var(--line); background: var(--surface); color: var(--muted); border-radius: 999px; padding: 2px 10px; font-size: 12px; cursor: pointer }
-.cfg-cats button[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent) }
+.cfg-cats button[aria-pressed="true"],
+.cfg-cats button[aria-selected="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent) }
 .cfg-list { display: flex; flex-direction: column; gap: 10px }
 .cfg-row { gap: 14px }
 .cfg-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap }
