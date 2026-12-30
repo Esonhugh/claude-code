@@ -249,6 +249,14 @@
 "Built-in skill, cannot be edited."
 ],
 [
+"没有匹配的 MCP 服务器。",
+"No matching MCP servers."
+],
+[
+"没有匹配的 channel。",
+"No matching channels."
+],
+[
 "最近 25 周每天的使用量",
 "Daily usage over the last 25 weeks"
 ],
@@ -351,6 +359,14 @@
 [
 "输出 tokens",
 "output tokens"
+],
+[
+"搜索 channel",
+"Search channels"
+],
+[
+"搜索 MCP 服务器",
+"Search MCP servers"
 ],
 [
 "搜索 skill",

@@ -1119,5 +1119,12 @@
   "cfgSaveChanges": "Save changes ({n})",
   "cfgSavedBatch": "Saved {n} change(s)",
   "cfgSaving": "Saving…",
-  "cfgHotReloaded": "Saved and applied immediately (hot-reloaded)."
+  "cfgHotReloaded": "Saved and applied immediately (hot-reloaded).",
+  "cfgFilterPh": "Filter plugins, MCP servers, or channels…",
+  "cfgOnlyOverridden": "Customized ({n})",
+  "cfgFilterEmpty": "No matching items.",
+  "cfgCountChanged": "{k} / {total} changed",
+  "cfgSelectedCount": "{k} / {total} selected",
+  "cfgSelectAll": "Select all",
+  "cfgClearAll": "Clear"
 }

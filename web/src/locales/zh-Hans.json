@@ -1119,5 +1119,12 @@
   "cfgSaveChanges": "保存更改 ({n})",
   "cfgSavedBatch": "已保存 {n} 项更改",
   "cfgSaving": "保存中…",
-  "cfgHotReloaded": "已保存并热重载生效。"
+  "cfgHotReloaded": "已保存并热重载生效。",
+  "cfgFilterPh": "按名称过滤插件、MCP 或 Channel…",
+  "cfgOnlyOverridden": "仅看已自定义 ({n})",
+  "cfgFilterEmpty": "没有匹配项。",
+  "cfgCountChanged": "已改 {k} / {total}",
+  "cfgSelectedCount": "已选 {k} / {total}",
+  "cfgSelectAll": "全选",
+  "cfgClearAll": "清空"
 }
