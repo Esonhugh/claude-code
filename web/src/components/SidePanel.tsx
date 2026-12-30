@@ -265,7 +265,7 @@ const PROVIDER_NAMES: Record<string, string> = {
 }
 
 /** The account line: plan and email for a sign-in, else where the key comes from in words. */
-export function accountText(t: T, env: SessionChat['env']): string | undefined {
+export function accountText(t: T, env: SessionChat['env'], webAccountSource?: string): string | undefined {
   const account = env.account
   if (account?.email) return [account.subscriptionType, account.email].filter(Boolean).join(' · ')
   const provider = account?.apiProvider && PROVIDER_NAMES[account.apiProvider]
@@ -273,6 +273,7 @@ export function accountText(t: T, env: SessionChat['env']): string | undefined {
   const source = account?.apiKeySource ?? env.apiKeySource
   if (!source || source === 'none') return undefined
   if (source === 'ANTHROPIC_API_KEY') return t('keyFromEnv')
+  if (source === 'web' || (source === '/login managed key' && webAccountSource === 'web')) return t('keyFromWeb')
   if (source === '/login managed key') return t('keyFromLogin')
   return `API key · ${source}`
 }
@@ -300,6 +301,7 @@ function StatusPane({
   sessionId,
   models,
   statusText,
+  webAccountSource,
   todos,
   request,
   groups,
@@ -312,6 +314,7 @@ function StatusPane({
   sessionId: string
   models: ModelOption[]
   statusText: string
+  webAccountSource?: string
   todos: Todo[]
   request?: (body: Json) => Promise<Json>
   groups: Groups
@@ -340,7 +343,7 @@ function StatusPane({
   const running = runningCount(agents) + runningCount(terminals) + runningCount(monitors) + runningCount(background)
   const pct = chat.contextPercent === undefined ? undefined : Math.round(chat.contextPercent)
   const suggestCompact = !!onCompact && pct !== undefined && pct >= SUGGEST_COMPACT_PERCENT
-  const account = accountText(t, env)
+  const account = accountText(t, env, webAccountSource)
   const mcp = env.mcpServers
   const roundsText = `${t('roundsValue', { n: String(rounds) })}${compactions ? t('compactedTimes', { n: String(compactions) }) : ''}`
   const todosText = todos.length
@@ -693,6 +696,7 @@ export function SidePanel({
   title,
   models,
   statusText,
+  webAccountSource,
   currentFile,
   agentsView,
   setAgentsView,
@@ -736,6 +740,7 @@ export function SidePanel({
   title: string
   models: ModelOption[]
   statusText: string
+  webAccountSource?: string
   currentFile?: string
   agentsView: AgentsView
   setAgentsView: (view: AgentsView) => void
@@ -969,6 +974,7 @@ export function SidePanel({
             sessionId={sessionId}
             models={models}
             statusText={statusText}
+            webAccountSource={webAccountSource}
             todos={todos}
             request={onStatusRequest}
             groups={bg.groups}

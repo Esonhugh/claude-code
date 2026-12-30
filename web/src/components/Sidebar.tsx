@@ -876,17 +876,19 @@ export function Sidebar({
         {menuItem('rename', '✎', t('renameLabel'), 'R')}
         {menuItem('config', '⚙', t('sessionConfig'), 'C')}
         {onBranch && menuItem('branch', '⑂', t('branchSession'), 'B')}
-        <button
-          type="button"
-          className="mi"
-          role="menuitem"
-          disabled={!projects.length}
-          onClick={() => menuAction('move')}
-        >
-          <span className="ico">⌗</span>
-          {t('moveToProject')}
-          <span className="chev">›</span>
-        </button>
+        {!entry.sshHost && (
+          <button
+            type="button"
+            className="mi"
+            role="menuitem"
+            disabled={!projects.length}
+            onClick={() => menuAction('move')}
+          >
+            <span className="ico">⌗</span>
+            {t('moveToProject')}
+            <span className="chev">›</span>
+          </button>
+        )}
         <hr />
         {running[entry.id] && menuItem('exit', '⏻', t('exitSession'), 'E')}
         {entry.archived ? menuItem('unarchive', '▣', t('unarchive'), 'A') : menuItem('archive', '▣', t('archive'), 'A')}
@@ -958,10 +960,11 @@ export function Sidebar({
         </div>
       </div>
 
-      <div className={`sb-search-wrap${showSearchInput ? ' open' : ''}`}>
+      <div className={`sb-search-wrap${showSearchInput ? ' open' : ''}`} aria-hidden={!showSearchInput}>
         <input
           ref={searchRef}
           className="search"
+          tabIndex={showSearchInput ? 0 : -1}
           placeholder={t('searchSessionsPh')}
           aria-label={t('searchSessions')}
           autoComplete="off"

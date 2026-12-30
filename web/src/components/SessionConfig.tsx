@@ -103,6 +103,7 @@ export function ConfigEditor({
   onChange,
   base = {},
   mcpServers,
+  sshHost,
 }: {
   t: T
   config: SessionConfig
@@ -110,6 +111,8 @@ export function ConfigEditor({
   base?: SessionConfig
   /** MCP servers a session reported, offered by name. */
   mcpServers?: { name: string }[]
+  /** When set, only channels are forwarded to the SSH remote host. */
+  sshHost?: string
 }) {
   const sources = useSources()
   const [mcpName, setMcpName] = useState('')
@@ -123,70 +126,78 @@ export function ConfigEditor({
     setMcpName('')
   }
   if (sources.error) return <p className="note">{sources.error}</p>
+  const localDisabled = Boolean(sshHost)
   return (
     <div className="cfg-editor">
-      <div className="grp-h">{t('cfgPlugins')}</div>
-      {!sources.plugins ? (
-        <p className="note">…</p>
-      ) : !sources.plugins.length ? (
-        <p className="note">{t('cfgNoPlugins')}</p>
-      ) : (
-        sources.plugins.map(p => (
-          <div className="xrow" key={p.id} data-cfg-plugin={p.id}>
+      {sshHost && (
+        <div className="notice" role="status" data-cfg-ssh-notice>
+          {t('cfgSshNotice', { host: sshHost })}
+        </div>
+      )}
+      <fieldset disabled={localDisabled} style={{ border: 0, padding: 0, margin: 0, opacity: localDisabled ? 0.55 : undefined }}>
+        <div className="grp-h">{t('cfgPlugins')}</div>
+        {!sources.plugins ? (
+          <p className="note">…</p>
+        ) : !sources.plugins.length ? (
+          <p className="note">{t('cfgNoPlugins')}</p>
+        ) : (
+          sources.plugins.map(p => (
+            <div className="xrow" key={p.id} data-cfg-plugin={p.id}>
+              <div>
+                <b>{p.name}</b> <span className="note mono">@{p.marketplace}</span>
+                {p.parts.mods ? <span className="note"> · mod</span> : null}
+              </div>
+              <div className="acts">
+                <Tri
+                  t={t}
+                  label={p.id}
+                  value={config.plugins?.[p.id]}
+                  inherited={base.plugins?.[p.id] ?? p.on}
+                  onChange={v => set({ plugins: withEntry(config.plugins, p.id, v) })}
+                />
+              </div>
+            </div>
+          ))
+        )}
+
+        <div className="grp-h">{t('cfgMcp')}</div>
+        {mcpChoices(mcpServers, { mcp: { ...base.mcp, ...config.mcp } }).map(name => (
+          <div className="xrow" key={name} data-cfg-mcp={name}>
             <div>
-              <b>{p.name}</b> <span className="note mono">@{p.marketplace}</span>
-              {p.parts.mods ? <span className="note"> · mod</span> : null}
+              <b className="mono">{name}</b>
             </div>
             <div className="acts">
               <Tri
                 t={t}
-                label={p.id}
-                value={config.plugins?.[p.id]}
-                inherited={base.plugins?.[p.id] ?? p.on}
-                onChange={v => set({ plugins: withEntry(config.plugins, p.id, v) })}
+                label={name}
+                value={config.mcp?.[name]}
+                inherited={base.mcp?.[name]}
+                onChange={v => set({ mcp: withEntry(config.mcp, name, v) })}
               />
             </div>
           </div>
-        ))
-      )}
-
-      <div className="grp-h">{t('cfgMcp')}</div>
-      {mcpChoices(mcpServers, { mcp: { ...base.mcp, ...config.mcp } }).map(name => (
-        <div className="xrow" key={name} data-cfg-mcp={name}>
-          <div>
-            <b className="mono">{name}</b>
-          </div>
-          <div className="acts">
-            <Tri
-              t={t}
-              label={name}
-              value={config.mcp?.[name]}
-              inherited={base.mcp?.[name]}
-              onChange={v => set({ mcp: withEntry(config.mcp, name, v) })}
-            />
-          </div>
+        ))}
+        {!mcpChoices(mcpServers, { mcp: { ...base.mcp, ...config.mcp } }).length && <p className="note">{t('cfgMcpNone')}</p>}
+        <div className="cfg-add">
+          <input
+            className="mono"
+            value={mcpName}
+            placeholder={t('cfgMcpAdd')}
+            aria-label={t('cfgMcpAdd')}
+            maxLength={200}
+            onChange={e => setMcpName(e.target.value)}
+            onKeyDown={e => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                addMcp()
+              }
+            }}
+          />
+          <button className="btn" type="button" disabled={!mcpName.trim() || localDisabled} onClick={addMcp}>
+            {t('cfgAdd')}
+          </button>
         </div>
-      ))}
-      {!mcpChoices(mcpServers, { mcp: { ...base.mcp, ...config.mcp } }).length && <p className="note">{t('cfgMcpNone')}</p>}
-      <div className="cfg-add">
-        <input
-          className="mono"
-          value={mcpName}
-          placeholder={t('cfgMcpAdd')}
-          aria-label={t('cfgMcpAdd')}
-          maxLength={200}
-          onChange={e => setMcpName(e.target.value)}
-          onKeyDown={e => {
-            if (e.key === 'Enter') {
-              e.preventDefault()
-              addMcp()
-            }
-          }}
-        />
-        <button className="btn" type="button" disabled={!mcpName.trim()} onClick={addMcp}>
-          {t('cfgAdd')}
-        </button>
-      </div>
+      </fieldset>
 
       <div className="grp-h">{t('cfgChannels')}</div>
       <div className="xrow">
@@ -237,21 +248,23 @@ export function ConfigEditor({
           <p className="note">{t('cfgNoChannels')}</p>
         ))}
 
-      <div className="grp-h">{t('cfgHooks')}</div>
-      <div className="xrow">
-        <div>
-          <small>{t('cfgHooksHint')}</small>
+      <fieldset disabled={localDisabled} style={{ border: 0, padding: 0, margin: 0, opacity: localDisabled ? 0.55 : undefined }}>
+        <div className="grp-h">{t('cfgHooks')}</div>
+        <div className="xrow">
+          <div>
+            <small>{t('cfgHooksHint')}</small>
+          </div>
+          <div className="acts">
+            <Tri
+              t={t}
+              label={t('cfgHooks')}
+              value={config.hooks}
+              inherited={base.hooks ?? true}
+              onChange={v => set({ hooks: v })}
+            />
+          </div>
         </div>
-        <div className="acts">
-          <Tri
-            t={t}
-            label={t('cfgHooks')}
-            value={config.hooks}
-            inherited={base.hooks ?? true}
-            onChange={v => set({ hooks: v })}
-          />
-        </div>
-      </div>
+      </fieldset>
     </div>
   )
 }
@@ -382,6 +395,7 @@ export function SessionConfigDialog({
   sessionId,
   title,
   running,
+  sshHost,
   mcpServers,
   onClose,
 }: {
@@ -389,6 +403,7 @@ export function SessionConfigDialog({
   sessionId: string
   title: string
   running: boolean
+  sshHost?: string
   mcpServers?: { name: string }[]
   onClose: () => void
 }) {
@@ -462,7 +477,7 @@ export function SessionConfigDialog({
                 {t('cfgOwnHint')}
               </small>
             </div>
-            <ConfigEditor t={t} config={overrides} base={profile?.config} mcpServers={mcpServers} onChange={setOverrides} />
+            <ConfigEditor t={t} config={overrides} base={profile?.config} mcpServers={mcpServers} sshHost={sshHost} onChange={setOverrides} />
             <p className="note" data-cfg-effective>
               {t('cfgEffective', { summary: configSummary(t, overlayConfig(profile?.config, overrides)) })}
             </p>
