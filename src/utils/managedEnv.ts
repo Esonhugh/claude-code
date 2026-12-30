@@ -216,6 +216,19 @@ const TRUSTED_SETTING_SOURCES = [
  * from the SAFE_ENV_VARS allowlist are applied. These are applied after trust is
  * fully established via applyConfigEnvironmentVariables().
  */
+const appliedSettingsEnv = new Map<string, string>()
+
+function setSettingsEnvVar(key: string, value: string): void {
+  process.env[key] = value
+  appliedSettingsEnv.set(key, value)
+}
+
+function applySettingsEnvRecord(env: Record<string, string>): void {
+  for (const [key, value] of Object.entries(env)) {
+    setSettingsEnvVar(key, value)
+  }
+}
+
 export function applySafeConfigEnvironmentVariables(): void {
   launchEnv ??= { ...process.env }
   // Capture CCD spawn-env keys before any settings.env is applied (once).
@@ -229,7 +242,7 @@ export function applySafeConfigEnvironmentVariables(): void {
   // Global config (~/.claude.json) is user-controlled. In CCD mode,
   // filterSettingsEnv strips keys that were in the spawn env snapshot so
   // the desktop host's operational vars (OTEL, etc.) are not overridden.
-  Object.assign(process.env, filterSettingsEnv(getGlobalConfig().env))
+  applySettingsEnvRecord(filterSettingsEnv(getGlobalConfig().env))
 
   // Apply ALL env vars from trusted setting sources, policySettings last.
   // Gate on isSettingSourceEnabled so SDK settingSources: [] (isolation mode)
@@ -238,8 +251,7 @@ export function applySafeConfigEnvironmentVariables(): void {
   for (const source of TRUSTED_SETTING_SOURCES) {
     if (source === 'policySettings') continue
     if (!isSettingSourceEnabled(source)) continue
-    Object.assign(
-      process.env,
+    applySettingsEnvRecord(
       filterSettingsEnv(getSettingsForSource(source)?.env),
     )
   }
@@ -252,8 +264,7 @@ export function applySafeConfigEnvironmentVariables(): void {
   // dependency visible: non-policy env → eligibility → policy env.
   isRemoteManagedSettingsEligible()
 
-  Object.assign(
-    process.env,
+  applySettingsEnvRecord(
     filterSettingsEnv(getSettingsForSource('policySettings')?.env),
   )
 
@@ -268,7 +279,7 @@ export function applySafeConfigEnvironmentVariables(): void {
   const settingsEnv = filterSettingsEnv(getMergedSettingsEnv())
   for (const [key, value] of Object.entries(settingsEnv)) {
     if (SAFE_ENV_VARS.has(key.toUpperCase())) {
-      process.env[key] = value
+      setSettingsEnvVar(key, value)
     }
   }
 }
@@ -279,12 +290,33 @@ export function applySafeConfigEnvironmentVariables(): void {
  * CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST is set — see filterSettingsEnv) and
  * should only be called after trust is established. This applies potentially
  * dangerous environment variables such as LD_PRELOAD, PATH, etc.
+ *
+ * Keys previously applied from settings that are no longer present are restored
+ * to their launch value (or deleted) only if process.env still holds the value
+ * settings applied, so provider switches cleanly roll back removed flags.
  */
 export function applyConfigEnvironmentVariables(): void {
   launchEnv ??= { ...process.env }
-  Object.assign(process.env, filterSettingsEnv(getGlobalConfig().env))
+  const nextEnv: Record<string, string> = {
+    ...filterSettingsEnv(getGlobalConfig().env),
+    ...filterSettingsEnv(getMergedSettingsEnv()),
+  }
 
-  Object.assign(process.env, filterSettingsEnv(getMergedSettingsEnv()))
+  for (const [key, appliedVal] of [...appliedSettingsEnv.entries()]) {
+    if (!(key in nextEnv)) {
+      if (process.env[key] === appliedVal) {
+        const original = launchEnv[key]
+        if (original !== undefined) {
+          process.env[key] = original
+        } else {
+          delete process.env[key]
+        }
+      }
+      appliedSettingsEnv.delete(key)
+    }
+  }
+
+  applySettingsEnvRecord(nextEnv)
 
   // Clear caches so agents are rebuilt with the new env vars
   clearCACertsCache()

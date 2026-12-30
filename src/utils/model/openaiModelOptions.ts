@@ -65,6 +65,7 @@ type OpenAIModel = {
   supported_in_api?: unknown
   max_input_tokens?: unknown
   context_window?: unknown
+  max_context_window?: unknown
   context_length?: unknown
 }
 
@@ -204,7 +205,7 @@ export function getOpenAICatalogEffort(model: string): Pick<ModelOption, 'effort
  * max_context_window.
  */
 export function getOpenAICatalogContextWindow(model: string): number | undefined {
-  if (!getOpenAIAuthInfo()?.isChatGPT) return undefined
+  if (getAPIProvider() !== 'openai' || !getOpenAIAuthInfo()) return undefined
   const config = getGlobalConfig()
   if (config.additionalModelOptionsCacheKey !== getModelDiscoveryCacheKey()) return undefined
   const optIn = /\[1m\]$/i.test(model)
@@ -380,17 +381,35 @@ export function hasCurrentGatewayModelCache(): boolean {
   }
 }
 
-// Read once per process (context sizing runs on every turn); a new fetch resets it.
+// Cached per matching gateway cacheKey (context sizing runs on every turn); a new fetch resets it.
 let gatewayWindows: Map<string, number> | undefined
+let gatewayWindowsCacheKey: string | undefined
 
 /** The input window a discovered gateway model reports, if the gateway listed one. */
 export function getGatewayModelContextWindow(model: string): number | undefined {
-  gatewayWindows ??= new Map(
-    readCurrentGatewayModels()
-      .filter(entry => entry.max_input_tokens)
-      .map(entry => [entry.id.toLowerCase(), entry.max_input_tokens!]),
-  )
-  return gatewayWindows.get(model.toLowerCase())
+  if (!isGatewayModelDiscoveryEnabled()) return undefined
+  try {
+    const credential = getGatewayCredential()
+    if (!credential) return undefined
+    const cacheKey = getGatewayModelCacheKey(credential)
+    if (!cacheKey) return undefined
+    if (!gatewayWindows || gatewayWindowsCacheKey !== cacheKey) {
+      const cache = readGatewayModelCache()
+      if (!cache || cache.cacheKey !== cacheKey) return undefined
+      gatewayWindows = new Map(
+        cache.models
+          .filter(entry => entry.max_input_tokens)
+          .map(entry => [entry.id.toLowerCase(), entry.max_input_tokens!]),
+      )
+      gatewayWindowsCacheKey = cacheKey
+    }
+    return gatewayWindows.get(model.toLowerCase())
+  } catch (error) {
+    logForDebugging(
+      `[Gateway discovery] Cache not checked: ${error instanceof Error ? error.name : 'unknown'}`,
+    )
+    return undefined
+  }
 }
 
 export function getGatewayModelOptions(): ModelOption[] {
@@ -532,6 +551,11 @@ export async function fetchGatewayModels(): Promise<void> {
           ...(isTokenCount(window) ? { max_input_tokens: window } : {}),
         }
       })
+    const currentCredential = getGatewayCredential()
+    if (!currentCredential || getGatewayModelCacheKey(currentCredential) !== cacheKey) {
+      logForDebugging('[Gateway discovery] Discarding stale response after auth/baseUrl change')
+      return
+    }
     writeGatewayModelCache({ cacheKey, fetchedAt: Date.now(), models })
     logForDebugging(`[Gateway discovery] Cached ${models.length} models`)
   } catch (error) {
@@ -543,6 +567,7 @@ export async function fetchGatewayModels(): Promise<void> {
 
 function writeGatewayModelCache(cache: GatewayModelCache): void {
   gatewayWindows = undefined
+  gatewayWindowsCacheKey = undefined
   const path = CACHE_PATHS.gatewayModels()
   try {
     mkdirSync(dirname(path), { recursive: true })
@@ -708,12 +733,24 @@ export function parseOpenAIModelOptions(
         ? (model.description as string)
         : 'OpenAI model'
       const isHidden = model.visibility === 'hide'
+      const contextWindow = isTokenCount(model.context_window)
+        ? model.context_window
+        : isTokenCount(model.max_input_tokens)
+          ? model.max_input_tokens
+          : isTokenCount(model.context_length)
+            ? model.context_length
+            : undefined
+      const maxContextWindow = isTokenCount(model.max_context_window)
+        ? model.max_context_window
+        : undefined
       return {
         value: model.id as string,
         label: isHidden ? `${label} (Hidden)` : label,
         description: isHidden
           ? `Hidden by OpenAI; API support is enabled.${hasDescription ? ` ${description}` : ''}`
           : description,
+        ...(contextWindow !== undefined ? { contextWindow } : {}),
+        ...(maxContextWindow !== undefined ? { maxContextWindow } : {}),
       }
     })
 }

@@ -63,3 +63,20 @@ export function isFirstPartyAnthropicBaseUrl(): boolean {
 export function isFirstPartyAnthropicSession(): boolean {
   return getAPIProvider() === 'firstParty' && isFirstPartyAnthropicBaseUrl()
 }
+
+/**
+ * Returns true when OPENAI_BASE_URL is unset or points at OpenAI/ChatGPT's
+ * own endpoints, and false for custom third-party OpenAI-compatible gateways.
+ */
+export function isFirstPartyOpenAIBaseUrl(): boolean {
+  const baseUrl = process.env.OPENAI_BASE_URL?.trim()
+  if (!baseUrl) {
+    return true
+  }
+  try {
+    const hostname = new URL(baseUrl).hostname.toLowerCase()
+    return hostname === 'api.openai.com' || hostname === 'chatgpt.com'
+  } catch {
+    return false
+  }
+}

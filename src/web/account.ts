@@ -161,7 +161,12 @@ export function createAccountApi(
   {
     allowLocalNetwork,
     onAuthChanged,
-  }: { allowLocalNetwork: boolean; onAuthChanged?: () => void },
+    onSettingsChanged,
+  }: {
+    allowLocalNetwork: boolean
+    onAuthChanged?: () => void
+    onSettingsChanged?: () => void
+  },
 ): (req: Request, url: URL) => Promise<Response | undefined> {
   let pending:
     | { provider: OAuthProvider; url: string; manualUrl: string; flow: OAuthFlow }
@@ -304,6 +309,7 @@ export function createAccountApi(
       } catch (err) {
         return errorResponse(500, messageOf(err))
       }
+      onSettingsChanged?.()
       return Response.json({
         ...(await backend.readSettings()),
         allow_local_network: allowLocalNetwork,

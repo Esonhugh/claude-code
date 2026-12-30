@@ -8,11 +8,22 @@ let settings: { model?: string; openaiModel?: string; availableModels?: string[]
 let modelOverrides: Record<string, string> = {}
 let servedDefault: { model: string; orgConfigured: boolean } | undefined
 
+let openAIAuthInfo: { isChatGPT: boolean; accessToken: string } | null = null
+let discoveryCacheKey: string | null = null
+let globalConfigMock: {
+  additionalModelOptionsCacheKey?: string
+  additionalModelOptionsCache?: Array<{ value: string; label?: string }>
+} = {}
+
 mock.module('./servedModelCatalog.js', () => ({
   getServedDefaultModel: () => servedDefault,
 }))
 mock.module('./openaiModelOptions.js', () => ({
   getOpenAIServedDefaultModel: () => undefined,
+  getModelDiscoveryCacheKey: () => discoveryCacheKey,
+}))
+mock.module('../config.js', () => ({
+  getGlobalConfig: () => globalConfigMock,
 }))
 
 mock.module('../../bootstrap/state.js', () => ({
@@ -24,6 +35,7 @@ mock.module('../settings/settings.js', () => ({
 let apiKey: { key: string | null; source: string } = { key: null, source: 'none' }
 mock.module('../auth.js', () => ({
   getAnthropicApiKeyWithSource: () => apiKey,
+  getOpenAIAuthInfo: () => openAIAuthInfo,
   getSubscriptionType: () => null,
   isClaudeAISubscriber: () => false,
   isMaxSubscriber: () => false,
@@ -76,7 +88,7 @@ const envKeys = [
   'ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL',
   'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_FABLE_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL',
   'ANTHROPIC_SMALL_FAST_MODEL', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_USE_OPENAI',
-  'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY',
+  'OPENAI_BASE_URL', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY',
 ] as const
 const originalEnv = Object.fromEntries(envKeys.map(key => [key, process.env[key]]))
 
@@ -85,6 +97,9 @@ beforeEach(() => {
   settings = {}
   modelOverrides = {}
   servedDefault = undefined
+  openAIAuthInfo = null
+  discoveryCacheKey = null
+  globalConfigMock = {}
   apiKey = { key: null, source: 'none' }
   for (const key of envKeys) delete process.env[key]
 })
@@ -331,5 +346,28 @@ describe('provider defaults and explicit model selection', () => {
     expect(getMarketingNameForModel('claude-haiku-5-5')).toBe('Haiku 5.5')
     expect(getMarketingNameForModel('claude-mythos-5')).toBe('Mythos 5')
     expect(renderDefaultModelSetting('opusplan')).toBe('Opus 5.5 in plan mode, else Sonnet 5.5')
+  })
+
+  test('getSmallFastModel falls back on custom OpenAI gateways instead of gpt-5.6-luna', () => {
+    process.env.CLAUDE_CODE_USE_OPENAI = '1'
+    process.env.OPENAI_BASE_URL = 'https://api.openai.com/v1'
+    expect(getSmallFastModel()).toBe('gpt-5.6-luna')
+
+    process.env.OPENAI_BASE_URL = 'https://gateway.example/v1'
+    discoveryCacheKey = 'openai:gw:key'
+    globalConfigMock = {
+      additionalModelOptionsCacheKey: 'openai:gw:key',
+      additionalModelOptionsCache: [
+        { value: 'hidden-model', label: 'Hidden (Hidden)' },
+        { value: 'neo/deepseek-flash', label: 'DeepSeek Flash' },
+      ],
+    }
+    expect(getSmallFastModel()).toBe('neo/deepseek-flash')
+
+    process.env.ANTHROPIC_MODEL = 'neo/custom-main'
+    expect(getSmallFastModel()).toBe('neo/custom-main')
+
+    openAIAuthInfo = { isChatGPT: true, accessToken: 'tok' }
+    expect(getSmallFastModel()).toBe('gpt-5.6-luna')
   })
 })

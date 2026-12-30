@@ -65,6 +65,7 @@ const keyOf = (account: Account | undefined, provider: AuthProvider) => account?
 /** The account the page shows, kept fresh while an OAuth login is pending. */
 export function useAccount(t: T) {
   const [account, setAccount] = useState<Account>()
+  const [revision, setRevision] = useState(0)
   const [flash, setFlash] = useState<string>()
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const show = useCallback((text: string) => {
@@ -83,6 +84,7 @@ export function useAccount(t: T) {
       getAccount().then(next => {
         setAccount(next)
         if (next.pending) return
+        setRevision(r => r + 1)
         if (next.error) show(next.error)
         else if (next.kind) show(t(pending === 'openai' ? 'signedInChatgpt' : 'signedInClaude'))
       }, () => {})
@@ -97,10 +99,12 @@ export function useAccount(t: T) {
     } catch (err) {
       show(err instanceof Error ? err.message : String(err))
     }
+    setRevision(r => r + 1)
     await refresh()
   }
   return {
     account,
+    revision,
     flash,
     /**
      * A saved sign-in is switched to directly; otherwise the tab opens synchronously
@@ -137,10 +141,12 @@ export function useAccount(t: T) {
     logout: () => run(() => logout(), t('signedOutFlash')),
     saveKey: async (provider: AuthProvider, key: string, baseUrl: string) => {
       setAccount(await saveApiKey(provider, key, baseUrl))
+      setRevision(r => r + 1)
       show(t('savedAndUsing', { name: keyName(provider) }))
     },
     removeKey: async (provider: AuthProvider) => {
       setAccount(await removeApiKey(provider))
+      setRevision(r => r + 1)
       show(t('keyRemoved', { name: keyName(provider) }))
     },
     copied: () => show(t('linkCopied')),
