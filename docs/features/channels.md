@@ -114,6 +114,11 @@ claude --channels plugin:telegram@claude-plugins-official
 | `claude --dangerously-load-development-channels server:<名字>` | 用 `.mcp.json` 里自己写的频道；只能交互模式，启动时确认 |
 | `claude --dangerously-load-development-channels plugin:<名字>@<市场>` | 调试不在批准名单里的插件 |
 
+## 在 Claude Web 与桌面端里管理频道
+
+- **全局默认与接收方查看（`#customize` → `Channels`）**：设置新会话默认启用的频道，并在条目超过 4 项时自动显示按名称搜索框；弹窗实时标出同一频道当前由哪个会话接收消息。
+- **按会话覆盖与零重启热重载（右键会话 → `会话配置`）**：切换到单分区 `Channels (N)` 标签，在 **2 列紧凑卡片网格**中勾选频道（支持 `全选` / `清空`、`仅看已自定义` 与名称过滤）；点击 **保存** 后，运行中的本地会话通过 `apply_session_config` 在进程内立即热重载生效（远端 SSH 会话在空闲时重启同步），详见 [Claude Web 会话配置](web-session-config.md)。
+
 ## 谁能放行哪些频道
 
 - **批准名单**：`--channels` 只接受名单里的插件，并核对插件确实来自声明的 marketplace。拿不到远程名单时，默认批准 `claude-plugins-official` 的 `telegram`、`discord`、`imessage`、`fakechat`。
