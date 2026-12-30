@@ -11,10 +11,10 @@ import { getFeatureValue_CACHED_MAY_BE_STALE } from '../services/analytics/growt
 import type { MCPServerConnection } from '../services/mcp/types.js'
 import {
   AUTOCOMPACT_BUFFER_TOKENS,
-  getAutoCompactThreshold,
   isAutoCompactEnabled,
   MANUAL_COMPACT_BUFFER_TOKENS,
   resolveAutoCompactWindow,
+  resolveSessionAutoCompactWindow,
 } from '../services/compact/autoCompact.js'
 import {
   countMessagesTokensWithAPI,
@@ -1509,8 +1509,22 @@ export async function analyzeContextUsage(
     permissionMode: (await getToolPermissionContext()).mode,
     mainLoopModel: model,
   })
-  const { window: contextWindow, source: autocompactSource } =
-    resolveAutoCompactWindow(runtimeModel)
+  const usageMessages = originalMessages ?? messages
+  const isAutoCompact = isAutoCompactEnabled()
+  let contextWindow: number
+  let autocompactSource: ReturnType<typeof resolveAutoCompactWindow>['source']
+  let sessionThreshold: number | undefined
+  if (isAutoCompact) {
+    const resolved = resolveSessionAutoCompactWindow(usageMessages, runtimeModel)
+    contextWindow = resolved.window
+    autocompactSource = resolved.source
+    sessionThreshold = resolved.threshold
+  } else {
+    const resolved = resolveAutoCompactWindow(runtimeModel)
+    contextWindow = resolved.window
+    autocompactSource = resolved.source
+    sessionThreshold = undefined
+  }
   const detail = analysisOptions.detail ?? 'full'
 
   const defaultSystemPrompt = await getSystemPrompt(tools, runtimeModel)
@@ -1590,7 +1604,6 @@ export async function analyzeContextUsage(
     (sum, skill) => sum + skill.tokens,
     0,
   )
-  const isAutoCompact = isAutoCompactEnabled()
   let skipReservedBuffer = false
   if (feature('REACTIVE_COMPACT')) {
     if (getFeatureValue_CACHED_MAY_BE_STALE('tengu_cobalt_raccoon', false)) {
@@ -1607,7 +1620,6 @@ export async function analyzeContextUsage(
     }
   }
 
-  const usageMessages = originalMessages ?? messages
   const extractedApiUsage = getCurrentUsage(usageMessages)
   const apiUsage =
     extractedApiUsage &&
@@ -1650,9 +1662,7 @@ export async function analyzeContextUsage(
       bytesPerTokenForModel(runtimeModel),
     ),
     skipReservedBuffer,
-    autoCompactThreshold: isAutoCompact
-      ? getAutoCompactThreshold(runtimeModel)
-      : undefined,
+    autoCompactThreshold: sessionThreshold,
     includeDetails: analysisOptions.includeDetails,
   })
 }

@@ -699,6 +699,9 @@ try {
         { id: 'neo/deepseek-flash', max_input_tokens: 1_000_000 },
         { id: 'neo/grok-4.7', context_window: 500_000 },
         { id: 'abliteration/abliterated-model', context_length: 262_144 },
+        { id: 'priority/valid', max_input_tokens: 300_000, context_window: 500_000 },
+        { id: 'priority/zero', max_input_tokens: 0, context_window: 256_000 },
+        { id: 'priority/empty', max_input_tokens: '', context_window: 192_000 },
       ],
     },
     { includeUnknownModels: true },
@@ -709,6 +712,9 @@ try {
       { value: 'neo/deepseek-flash', contextWindow: 1_000_000 },
       { value: 'neo/grok-4.7', contextWindow: 500_000 },
       { value: 'abliteration/abliterated-model', contextWindow: 262_144 },
+      { value: 'priority/valid', contextWindow: 300_000 },
+      { value: 'priority/zero', contextWindow: 256_000 },
+      { value: 'priority/empty', contextWindow: 192_000 },
     ],
   )
   authModule.getOpenAIAuthInfo.cache.set(undefined, {

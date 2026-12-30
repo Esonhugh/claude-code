@@ -381,6 +381,7 @@ describe('reduce', () => {
       uiName: 'Claw',
       hooks: [{ event: 'Stop', matcher: '', command: 'say hi' }],
       planMode: false,
+      promptSuggestions: true,
     })
   })
 

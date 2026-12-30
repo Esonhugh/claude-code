@@ -12,6 +12,7 @@ import type { ToolUseContext } from '../../Tool.js'
 import type { Message } from '../../types/message.js'
 import { getGlobalConfig } from '../../utils/config.js'
 import {
+  type ContextWindowSource,
   getContextWindowForModel,
   getContextWindowTiers,
   resolveContextWindow,
@@ -238,25 +239,23 @@ const MIN_CONVERSATION_HEADROOM_TOKENS = 80_000
  * budget before conversation starts. Step up to the smallest model tier that
  * leaves at least MIN_CONVERSATION_HEADROOM_TOKENS above static overhead.
  */
-export function getSessionAutoCompactThreshold(
+export function resolveSessionAutoCompactWindow(
   messages: Message[],
   model: string,
   autoCompactWindowCeiling?: number,
-): number {
+): { window: number; source: ContextWindowSource; threshold: number } {
+  const resolved = resolveAutoCompactWindow(model, autoCompactWindowCeiling)
   const baseThreshold = getAutoCompactThreshold(model, autoCompactWindowCeiling)
   if (
     autoCompactWindowCeiling !== undefined ||
-    Boolean(process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE)
+    Boolean(process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE) ||
+    resolved.source !== 'model-default'
   ) {
-    return baseThreshold
-  }
-  const resolved = resolveAutoCompactWindow(model)
-  if (resolved.source !== 'model-default') {
-    return baseThreshold
+    return { ...resolved, threshold: baseThreshold }
   }
   const physicalMax = getContextWindowForModel(model, getSdkBetas())
   if (physicalMax <= resolved.window) {
-    return baseThreshold
+    return { ...resolved, threshold: baseThreshold }
   }
 
   const active = getMessagesAfterCompactBoundary(messages)
@@ -264,11 +263,11 @@ export function getSessionAutoCompactThreshold(
     m => m.type === 'assistant' && !m.isApiErrorMessage && Boolean(getTokenUsage(m)),
   )
   if (firstAssistantIndex <= 0) {
-    return baseThreshold
+    return { ...resolved, threshold: baseThreshold }
   }
   const usage = getTokenUsage(active[firstAssistantIndex]!)
   if (!usage) {
-    return baseThreshold
+    return { ...resolved, threshold: baseThreshold }
   }
   const firstInputTokens =
     usage.input_tokens +
@@ -285,7 +284,7 @@ export function getSessionAutoCompactThreshold(
   const staticOverhead = Math.max(0, firstInputTokens - firstTurnPayload)
   const requiredThreshold = staticOverhead + MIN_CONVERSATION_HEADROOM_TOKENS
   if (requiredThreshold <= baseThreshold) {
-    return baseThreshold
+    return { ...resolved, threshold: baseThreshold }
   }
 
   const reservedOutput = Math.min(
@@ -303,10 +302,30 @@ export function getSessionAutoCompactThreshold(
       candidateWindow - reservedOutput,
     )
     if (candidateThreshold >= requiredThreshold) {
-      return candidateThreshold
+      return {
+        window: candidateWindow,
+        source: resolved.source,
+        threshold: candidateThreshold,
+      }
     }
   }
-  return thresholdForWindow(physicalMax - reservedOutput)
+  return {
+    window: physicalMax,
+    source: resolved.source,
+    threshold: thresholdForWindow(physicalMax - reservedOutput),
+  }
+}
+
+export function getSessionAutoCompactThreshold(
+  messages: Message[],
+  model: string,
+  autoCompactWindowCeiling?: number,
+): number {
+  return resolveSessionAutoCompactWindow(
+    messages,
+    model,
+    autoCompactWindowCeiling,
+  ).threshold
 }
 
 /** Official remote-stream projection; the threshold shares the engine calculation. */
@@ -661,6 +680,7 @@ export async function autoCompactIfNeeded(
               instructions,
               true,
               getCodexCompactOptions(),
+              recompactionInfo,
             )
           : compactConversation(
               compactMessages,

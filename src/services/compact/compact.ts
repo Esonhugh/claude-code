@@ -123,6 +123,10 @@ import {
   roughTokenCountEstimation,
   roughTokenCountEstimationForMessages,
 } from '../tokenEstimation.js'
+import {
+  getAutoCompactThreshold,
+  isAutoCompactEnabled,
+} from './autoCompact.js'
 import { groupMessagesByApiRound } from './grouping.js'
 import {
   getCompactPrompt,
@@ -989,8 +993,13 @@ async function collectPostCompactAttachments(
   const preCompactReadFileState = cacheToObject(context.readFileState)
   context.readFileState.clear()
   context.loadedNestedMemoryPaths?.clear()
+  const effectiveThreshold =
+    autoCompactThreshold ??
+    (isAutoCompactEnabled() && context.options?.mainLoopModel
+      ? getAutoCompactThreshold(context.options.mainLoopModel)
+      : undefined)
   const { fileTokenBudget, skillTokenBudget } =
-    resolvePostCompactAttachmentBudgets(autoCompactThreshold)
+    resolvePostCompactAttachmentBudgets(effectiveThreshold)
 
   const [fileAttachments, asyncAgentAttachments] = await Promise.all([
     createPostCompactFileAttachments(

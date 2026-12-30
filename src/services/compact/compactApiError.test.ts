@@ -668,3 +668,66 @@ describe('compaction canceled with Esc', () => {
     )
   })
 })
+
+describe('manual compactConversation small-window attachment scaling', () => {
+  test('caps restored file attachments using the 100k auto-compact threshold', async () => {
+    const prevWindow = process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
+    const dir = mkdtempSync(join(tmpdir(), 'compact-budget-'))
+    const configModule = await import('../../utils/config.js')
+    const prevConfig = configModule.getGlobalConfig()
+    const { spyOn } = await import('bun:test')
+    const globalConfigSpy = spyOn(configModule, 'getGlobalConfig').mockReturnValue({
+      ...prevConfig,
+      autoCompactEnabled: true,
+    })
+    process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = '100000'
+    try {
+      const files = Array.from({ length: 5 }, (_, i) => {
+        const path = join(dir, `file-${i}.txt`)
+        // ~18k chars (~4.5k+ tokens) per file; 5 files exceed the 100k scaled
+        // file budget (~18,238 tokens) while fitting the default 50k budget.
+        writeFileSync(path, `F${i}:` + 'a'.repeat(18_000))
+        return path
+      })
+      streamAssistantMessages = [
+        assistantTextMessage(
+          '00000000-0000-4000-8000-000000000051',
+          'msg_manual_budget',
+          '<summary>manual summary</summary>',
+        ),
+      ]
+      const messages = [
+        userTextMessage('00000000-0000-4000-8000-000000000052', 'manual compact'),
+      ]
+      const context = createCompactTestContext()
+      files.forEach((path, i) => {
+        context.readFileState.set(path, {
+          content: `F${i}:` + 'a'.repeat(18_000),
+          timestamp: i + 1,
+        } as never)
+      })
+
+      const result = await compactConversation(
+        messages,
+        context,
+        createCacheSafeParams(context, messages),
+        false,
+        undefined,
+        false,
+      )
+      const restoredFiles = result.attachments.filter(
+        a => a.attachment.type === 'file',
+      )
+      expect(restoredFiles.length).toBeGreaterThan(0)
+      expect(restoredFiles.length).toBeLessThan(5)
+    } finally {
+      globalConfigSpy.mockRestore()
+      if (prevWindow === undefined) {
+        delete process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
+      } else {
+        process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = prevWindow
+      }
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})

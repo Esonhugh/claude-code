@@ -15,6 +15,7 @@ import { extractDiscoveredToolNames } from '../../utils/toolSearch.js'
 import { roughTokenCountEstimation } from '../tokenEstimation.js'
 import type {
   CompactionResult,
+  RecompactionInfo,
   RemoteCompactionResult,
 } from './compact.js'
 import { compactConversation } from './compact.js'
@@ -230,6 +231,7 @@ export async function compactConversationCodexStyle(
   customInstructions: string | undefined,
   isAutoCompact: boolean,
   options: CodexCompactOptions,
+  recompactionInfo?: RecompactionInfo,
 ): Promise<CompactionResult> {
   const previousOpenAICompaction = messages.findLast(
     (message): message is SystemCompactBoundaryMessage =>
@@ -312,7 +314,7 @@ export async function compactConversationCodexStyle(
     suppressFollowUpQuestions,
     customInstructions,
     isAutoCompact,
-    undefined,
+    recompactionInfo,
     remoteCompact,
   )
 

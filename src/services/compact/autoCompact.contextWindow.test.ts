@@ -34,6 +34,7 @@ const {
   getLargerContextSummaryModel,
   getSessionAutoCompactThreshold,
   resolveAutoCompactWindow,
+  resolveSessionAutoCompactWindow,
 } = await import('./autoCompact.js')
 const { resolvePostCompactAttachmentBudgets } = await import('./compact.js')
 
@@ -287,5 +288,34 @@ test('scales post-compact file and skill budgets down on 100k/128k windows while
   expect(resolvePostCompactAttachmentBudgets(95_000)).toEqual({
     fileTokenBudget: Math.floor(95_000 * 0.22),
     skillTokenBudget: Math.floor(95_000 * 0.12),
+  })
+})
+
+test('resolveSessionAutoCompactWindow steps up both window and threshold together', () => {
+  userSettings = {}
+  const userTurn = {
+    type: 'user' as const,
+    uuid: 'u1',
+    timestamp: '',
+    message: { role: 'user', content: [{ type: 'text', text: 'hi' }] },
+  }
+  const assistantTurn = {
+    type: 'assistant' as const,
+    uuid: 'a1',
+    timestamp: '',
+    message: {
+      id: 'm1',
+      model: 'claude-haiku-5-5',
+      role: 'assistant',
+      content: [{ type: 'text', text: 'ok' }],
+      usage: { input_tokens: 180_010, output_tokens: 10 },
+    },
+  }
+  expect(
+    resolveSessionAutoCompactWindow([userTurn, assistantTurn] as never, 'claude-haiku-5-5'),
+  ).toEqual({
+    window: 320_000,
+    source: 'model-default',
+    threshold: 320_000 - 4096 - 13_000,
   })
 })

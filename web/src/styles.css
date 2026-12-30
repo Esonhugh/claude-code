@@ -1417,6 +1417,7 @@ body.proj.art .artview { position: fixed; z-index: 24; inset: 0 0 0 var(--left-w
 .cfg-channel-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 7px 9px !important; border: 1px solid var(--line) !important; border-radius: 8px; background: var(--surface); cursor: pointer; min-width: 0 }
 .cfg-channel-card:hover { border-color: var(--muted) !important }
 .cfg-channel-card.is-checked { background: var(--accent-soft); border-color: var(--accent) !important }
+.cfg-channel-card input[type="checkbox"] { accent-color: var(--accent) }
 .cfg-channel-meta { display: flex; flex-direction: column; min-width: 0; overflow: hidden }
 .cfg-channel-meta b { font-size: 12.5px; font-weight: 500 }
 .cfg-channel-meta small { margin-top: 1px; font-size: 11px; color: var(--muted) }
