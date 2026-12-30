@@ -53,8 +53,8 @@
 | 变更 | 模块 / 接口 | 设计要点 |
 | --- | --- | --- |
 | `#1811` 右侧同级页签 | `MCP App` / `Mods`（`web/src/components/`） | 将 SEP-1865 MCP Apps 与 Mod 状态/面板入口升级为与 `Status`、`Tmux`、`终端` 同级的可编辑页签，保留首次挂载的检测数量 |
-| `#1814` 设置第四页签 `/config` | `Settings.tsx` `ConfigTab`、`GET/PUT /api/ext/config`、`src/cli/configControl.ts` | 提供实时搜索、5 分类筛选、作用域徽标（`当前实时会话` / `工作区默认配置`）、行内编辑与重置；与 CLI `/config` 共用 `list_config` / `set_config` / `sync_config` 控制契约 |
-| `#1814` 双向实时同步 | `system/config_changed`、`system/session_respawned`、`web/src/App.tsx` | UI、功能开关、聊天框 `/config key=value` 或其他标签页改配置后立即刷新服务端缓存并广播至所有运行中的本地会话与打开的设置弹窗；轮换同 Provider API Key / Base URL 时自动平滑 `--resume` 热重启 |
+| `#1814` 设置收敛三页签 `/config` | `Settings.tsx` `ConfigTab`、`GET/PUT /api/ext/config`、`src/cli/configControl.ts` | 设置收敛为 `常规` / `用量` / `配置 (/config)`（原功能开关 5 项置顶合并入 `/config`）；提供实时搜索、5 分类筛选、作用域徽标（`当前实时会话` / `工作区默认配置`）、引擎内置项全量译文与可读下拉选项（插件 manifest 保留英文原文、`string[]` 编辑与 `sensitive` 字段引导）、`model`/`teammateDefaultModel` 只读引导至 `/model`、移除 Web/Desktop 无用 `autoUpdatesChannel`、固定槽位保存按钮零横跳；与 CLI `/config` 共用 `list_config` / `set_config` / `sync_config` 控制契约 |
+| `#1814` 双向实时同步 | `system/config_changed`、`system/session_respawned`、`web/src/App.tsx` | UI、聊天框 `/config key=value` 或其他标签页改配置后立即刷新服务端缓存并广播至所有运行中的本地会话与打开的设置弹窗；`light-*` / `dark-*` 主题变体实时同步前端外观；轮换同 Provider API Key / Base URL 时自动平滑 `--resume` 热重启 |
 | `#1814` 服务端 Cron 守护进程 | `src/web/webServer.ts`（`cronSchedulers`）、`src/utils/cronTasksLock.ts` | 持久化非工作区目标目录，按路径加锁读写 `.claude/scheduled_tasks.json`，服务常驻期间到期自动拉起会话（复用 `spawnConfig` 并标记未读），退出时统一回收 |
 | `#1814` 一键创建记忆与弹窗遮挡 | `POST /api/ext/memory`、Desktop `BrowserView` 遮挡联动 | `#customize/memory` 在 `CLAUDE.md` 不存在时提供一键创建；Electron 桌面端弹窗打开时自动隐藏原生 `BrowserView` 避免层级穿透 |
 

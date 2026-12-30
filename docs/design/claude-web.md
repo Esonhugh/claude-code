@@ -395,7 +395,7 @@ claude web [--port <n>] [--host <ip>] [--workspace <dir>] [--no-open]
 | #1808 | Web / Desktop 多卡片悬浮工作台重构（Issue #1807）：`#schedule` 全画布 Cron CRUD（`src/web/schedules.ts`）、七分栏 `#customize` 扩展中心、可折叠 `Projects` 区分四方块协调者项目与目录/SSH/云分组、`Recent Conversation` 与桌面端侧栏折叠，设计见 [`web-desktop-workbench-ui.md`](web-desktop-workbench-ui.md) |
 | #1811 | 右侧栏新增独立同级 `MCP App` 页签（SEP-1865）并统一同级 `Mods` 页签（Issue #1810） |
 | #1812 | SSH 远端全链路补齐（Issue #1805）：TUI 富权限对话框、3 次退避自动重连（`[1s, 3s, 6s]`）与 `/reconnect` 回放、RPC 委托、transcript 镜像、`fork` 及 macOS 目标探测 |
-| #1814 | 十子系统跨状态审计修复与前端交互式 `/config` 双向同步（Issue #1813）：认证头隔离与 Provider 热重启/`managedEnv` 回滚、四端 `/autocompact` 对齐与 `resumeOnce` 显式 `null`、记忆 `/compact` 后自动召回与后台子代理只读边界、常驻服务端 `cronSchedulers` 守护进程与持久化目标目录、一键创建 `CLAUDE.md`（`POST /api/ext/memory`）、设置第四页签 `高级配置 (/config)` 及 `GET/PUT /api/ext/config` + `list_config`/`set_config`/`sync_config` + `system/config_changed` 实时广播 |
+| #1814 | 十子系统跨状态审计修复与前端交互式 `/config` 双向同步（Issue #1813）：认证头隔离与 Provider 热重启/`managedEnv` 回滚、四端 `/autocompact` 对齐与 `resumeOnce` 显式 `null`、记忆 `/compact` 后自动召回与后台子代理只读边界、常驻服务端 `cronSchedulers` 守护进程与持久化目标目录、一键创建 `CLAUDE.md`（`POST /api/ext/memory`）、设置收敛为三页签（`常规` / `用量` / `配置 (/config)`，原功能开关置顶合并入 `/config`，`model`/`teammateDefaultModel` 只读引导至 `/model`，移除无用 `autoUpdatesChannel`，引擎选项可读本地化与 `light-*`/`dark-*` 主题变体实时同步，插件原文保留、`string[]` 编辑与 `sensitive` 字段引导，固定槽位保存按钮零横跳）及 `GET/PUT /api/ext/config` + `list_config`/`set_config`/`sync_config` + `system/config_changed` 实时广播 |
 
 和设计不同的地方：
 

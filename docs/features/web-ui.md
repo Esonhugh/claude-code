@@ -6,7 +6,7 @@
 
 ## 这是什么
 
-`claude web` 在本机起一个网页服务并打开浏览器，提供类 Claude Desktop / Codex Desktop 风格的**悬浮多画布工作台**体验：左侧是可折叠的悬浮导航栏（`新对话`、`定时任务`、`自定义`、整体可折叠且直接按本地目录/SSH 主机位置分组并通过四方块/对话框图标区分 Coordinator 专项与普通对话的 `项目` 区、无项目的 `最近对话` 以及底部账号与设置）；中间是主画布（带径向点阵与双层悬浮输入卡的起始页、对话流与底部渐隐悬浮输入坞，或全画布的 `定时任务` / `自定义` 7 分栏工作区）；活跃对话时右侧展开可编辑、可左右滑动的详情标签栏（`Status`、`上下文` 可视化仪表盘、`会话文件`、`工作区文件`、`Agent`、交互式 PTY `终端`、`Tmux`、`内置浏览器`、`监视器`、工作流、`MCP App` 与 `Mods` 同级页签；项目或协调者模式下首标签固定为不可关闭的 `Worker`）；设置弹窗升级为四页签并内置与 TUI `/config` 等价、支持多会话双向实时同步的 **`高级配置 (/config)`** 编辑器，切换 API Key 或 Provider 时运行中的本地会话自动平滑热重启。页面背后跑的还是本机的 claude：每个会话是一个 `claude -p` 子进程，工具、权限、MCP、skills、插件、hooks 和终端里一样，凭据只留在本机，浏览器拿不到。
+`claude web` 在本机起一个网页服务并打开浏览器，提供类 Claude Desktop / Codex Desktop 风格的**悬浮多画布工作台**体验：左侧是可折叠的悬浮导航栏（`新对话`、`定时任务`、`自定义`、整体可折叠且直接按本地目录/SSH 主机位置分组并通过四方块/对话框图标区分 Coordinator 专项与普通对话的 `项目` 区、无项目的 `最近对话` 以及底部账号与设置）；中间是主画布（带径向点阵与双层悬浮输入卡的起始页、对话流与底部渐隐悬浮输入坞，或全画布的 `定时任务` / `自定义` 7 分栏工作区）；活跃对话时右侧展开可编辑、可左右滑动的详情标签栏（`Status`、`上下文` 可视化仪表盘、`会话文件`、`工作区文件`、`Agent`、交互式 PTY `终端`、`Tmux`、`内置浏览器`、`监视器`、工作流、`MCP App` 与 `Mods` 同级页签；项目或协调者模式下首标签固定为不可关闭的 `Worker`）；设置弹窗收敛为三页签（`常规` / `用量` / `配置 (/config)`），原功能开关置顶合并入与 TUI `/config` 等价、支持多会话双向实时同步的交互式配置中心，切换 API Key 或 Provider 时运行中的本地会话自动平滑热重启。页面背后跑的还是本机的 claude：每个会话是一个 `claude -p` 子进程，工具、权限、MCP、skills、插件、hooks 和终端里一样，凭据只留在本机，浏览器拿不到。
 
 和终端相比，网页适合这些事：
 
@@ -24,7 +24,7 @@
 
 ## What it is
 
-`claude web` starts a local web server and opens a **floating multi-sheet workbench** inspired by Claude Desktop and Codex Desktop: a collapsible left rail (`New Conversation`, full-canvas `Schedule` console backed by a server-side Cron daemon, 7-tab `Customization` workspace, a collapsible `Projects` section grouping directly by Local folder or SSH host and distinguishing Coordinator projects from normal chats via four-square vs chat icons, `Recent Conversation` for project-less threads, plus Account and Settings); a floating center canvas (radial dot-matrix StartPage with two-tier composer card, warm conversational feed with sticky gradient dock, or full-canvas workbench views); and an editable, horizontally scrollable right-panel tab bar during active sessions (`Status`, visual `Context` inspector & wide dashboard, `Files`, `Workspace`, untranslated `Agent`, interactive PTY `Terminal`, untranslated `Tmux`, multi-tab `Browser`, `Monitor`, `Workflow`, `Background Tasks`, peer `MCP App` & `Mods` tabs, and Mod panes—with a pinned non-closable `Worker` tab first in Project/Coordinator mode). Settings now includes a 4th interactive **`Config (/config)`** tab with multi-session bidirectional live sync, and rotating an API key or switching providers smoothly hot-restarts running local sessions. Behind the page it is still your local claude: each session is a `claude -p` child process with the same tools, permissions, MCP servers, skills, plugins and hooks as in the terminal, and credentials stay on your machine where the browser cannot reach them.
+`claude web` starts a local web server and opens a **floating multi-sheet workbench** inspired by Claude Desktop and Codex Desktop: a collapsible left rail (`New Conversation`, full-canvas `Schedule` console backed by a server-side Cron daemon, 7-tab `Customization` workspace, a collapsible `Projects` section grouping directly by Local folder or SSH host and distinguishing Coordinator projects from normal chats via four-square vs chat icons, `Recent Conversation` for project-less threads, plus Account and Settings); a floating center canvas (radial dot-matrix StartPage with two-tier composer card, warm conversational feed with sticky gradient dock, or full-canvas workbench views); and an editable, horizontally scrollable right-panel tab bar during active sessions (`Status`, visual `Context` inspector & wide dashboard, `Files`, `Workspace`, untranslated `Agent`, interactive PTY `Terminal`, untranslated `Tmux`, multi-tab `Browser`, `Monitor`, `Workflow`, `Background Tasks`, peer `MCP App` & `Mods` tabs, and Mod panes—with a pinned non-closable `Worker` tab first in Project/Coordinator mode). Settings is converged into **3 tabs** (`General` / `Usage` / `Config (/config)`), merging the former feature toggles to the top of the interactive **`Config (/config)`** center with multi-session bidirectional live sync, and rotating an API key or switching providers smoothly hot-restarts running local sessions. Behind the page it is still your local claude: each session is a `claude -p` child process with the same tools, permissions, MCP servers, skills, plugins and hooks as in the terminal, and credentials stay on your machine where the browser cannot reach them.
 
 Compared with the terminal, the web UI is better for:
 
@@ -43,7 +43,7 @@ To see the real UI first, read the step-by-step [Claude Web tour](web-ui-tour.md
 
 ## 這是什麼
 
-`claude web` 在本機啟動網頁服務並開啟瀏覽器，提供類 Claude Desktop / Codex Desktop 風格的**懸浮多畫布工作台**體驗：左側為可摺疊的懸浮導覽列（`新對話`、`定時任務`、`自訂`、整體可摺疊並直接依本機目錄/SSH 主機位置分組、以四方塊/對話框圖示區分 Coordinator 專項與一般對話的 `專案` 區、無專案的 `最近對話`，以及底部帳號與設定）；中間為主畫布（帶徑向點陣與雙層懸浮輸入卡的起始頁、對話流與底部漸隱懸浮輸入塢，或全畫布的 `定時任務` / `自訂` 7 分欄工作區）；活躍對話時右側展開可編輯、可左右滑動的詳情標籤列（`狀態`、`上下文` 視覺化儀表板、`工作階段檔案`、`工作區檔案`、`Agent`、互動式 PTY `終端機`、`Tmux`、多標籤內建瀏覽器、`監視器`、工作流程、`MCP App` 與 `Mods` 同級頁籤；專案或協調者模式下首標籤固定為不可關閉的 `Worker`）；設定彈窗升級為四頁籤並內建支援多會話雙向即時同步的 **`進階配置 (/config)`**，切換 API Key 或 Provider 時執行中的本機工作階段會自動平滑熱重啟。頁面背後跑的仍是本機的 claude，憑據只留在本機。
+`claude web` 在本機啟動網頁服務並開啟瀏覽器，提供類 Claude Desktop / Codex Desktop 風格的**懸浮多畫布工作台**體驗：左側為可摺疊的懸浮導覽列（`新對話`、`定時任務`、`自訂`、整體可摺疊並直接依本機目錄/SSH 主機位置分組、以四方塊/對話框圖示區分 Coordinator 專項與一般對話的 `專案` 區、無專案的 `最近對話`，以及底部帳號與設定）；中間為主畫布（帶徑向點陣與雙層懸浮輸入卡的起始頁、對話流與底部漸隱懸浮輸入塢，或全畫布的 `定時任務` / `自訂` 7 分欄工作區）；活躍對話時右側展開可編輯、可左右滑動的詳情標籤列（`狀態`、`上下文` 視覺化儀表板、`工作階段檔案`、`工作區檔案`、`Agent`、互動式 PTY `終端機`、`Tmux`、多標籤內建瀏覽器、`監視器`、工作流程、`MCP App` 與 `Mods` 同級頁籤；專案或協調者模式下首標籤固定為不可關閉的 `Worker`）；設定彈窗收斂為三頁籤（`一般` / `用量` / `設定 (/config)`），原功能開關置頂合併入支援多會話雙向即時同步的互動式設定中心，切換 API Key 或 Provider 時執行中的本機工作階段會自動平滑熱重啟。頁面背後跑的仍是本機的 claude，憑據只留在本機。
 
 和終端相比，網頁適合這些事：
 
@@ -123,12 +123,11 @@ Sessions start in ~/.claude/web/workspace and run with your local credentials an
 
 ![账号与认证](images/web-ui-account.png)
 
-**第 9 步：设置和统计。** “设置”现在包含**四个页签**：
+**第 9 步：设置和统计。** “设置”已收敛为**三个页签**：
 
 - **常规**：界面语言、界面名称、外观、配色、动效、工作目录、访问地址、局域网访问状态。界面语言、外观、配色和动效只存在这个浏览器里。外观在这个浏览器里没选过时沿用 CLI 的 `/theme`：`light` 开头的主题为浅色，`dark` 开头的为深色，`auto` 和自定义主题跟随系统；CLI 没改过主题时是默认的 `dark`，页面也显示深色，想跟随系统就在这里选“跟随系统”，或在终端 `/theme` 选 auto。配色默认 Clay。动效默认“跟随系统”，选“减少”后运行中的圆点、转圈和加载闪光停下来，和系统打开“减少动态效果”时一样。页面在 React 启动前就按保存的外观、配色和动效上色，刷新时不再先闪一下 Clay 浅色。
 - **用量**：本会话和订阅额度。
-- **功能开关**：自动压缩、Git 指引、记忆提取（无头/Web 显式开启后放行后台提取，停机提供 `35s` 提取宽限）、Agent 进度摘要（按 `agentProgressSummaries` 动态启停）与输入建议（`promptSuggestions` 气泡与动态暂停），底部提供 **“打开完整 `/config` 配置编辑器”** 快捷入口。
-- **高级配置（`/config`）**：与 TUI `/config` 等价的交互式配置中心（也可直接在起始页或对话输入框输入裸 `/config` 唤起）。支持实时搜索、5 个分类筛选（`全部` / `模型与记忆` / `工作流与权限` / `界面与 CLI` / `Mods 与插件`）、作用域徽标（活跃本地会话显示 **`当前实时会话`**，无活跃会话或远端未实现时显示 **`工作区默认配置`**）、布尔开关、枚举下拉、文本/数字/数组行内编辑（含 `language` 预设下拉即选即存与“自定义…”自由输入）以及策略锁定/只读徽标；**双向实时同步**：在 UI、`功能开关`、聊天框 `/config key=value` 或其他标签页修改配置后，服务端（`GET/PUT /api/ext/config`、`list_config`/`set_config`/`sync_config` 与 `system/config_changed` 广播）会立即刷新缓存并推送到所有运行中的本地会话与已打开的设置弹窗，无需刷新页面或重开弹窗；打开设置弹窗时也会自动拉取最新 `webSettings`。
+- **配置（`/config`）**：与 TUI `/config` 等价的交互式配置中心（也可直接在起始页或对话输入框输入裸 `/config` 唤起）。原“功能开关”已合并至此页签顶部（自动压缩、后台代理进度摘要、记忆自动提取〔无头/Web 显式开启后放行后台提取，停机提供 `35s` 提取宽限〕、包含 Git 工作流指令、输入建议）。支持实时搜索、5 个分类筛选（`全部` / `模型与记忆` / `工作流与权限` / `界面与 CLI` / `Mods 与插件`）、作用域徽标（活跃本地会话显示 **`当前实时会话`**，无活跃会话或远端未实现时显示 **`工作区默认配置`**）、布尔开关、可读本地化枚举下拉（底层提交值不变，`light-*`/`dark-*` 主题变体实时同步前端外观）、文本/数字/插件 `string[]` 数组行内编辑（支持英文逗号分隔或 JSON 数组；固定槽位保存按钮避免输入时横跳）、`language` 预设下拉即选即存与“自定义…”按需输入、引擎内置项全量译文（插件项含内置 `cc-plugin-agents-md@builtin` 保留 manifest 原始英文标题与描述）、策略锁定/只读徽标（`model` 与 `teammateDefaultModel` 只读并引导使用 `/model` 或模型选择按钮；Web/Desktop 移除无用 `autoUpdatesChannel`；插件 `sensitive` 字段标记为“敏感项 / 请在插件页配置”）。**双向实时同步**：在 UI、聊天框 `/config key=value` 或其他标签页修改配置后，服务端（`GET/PUT /api/ext/config`、`list_config`/`set_config`/`sync_config` 与 `system/config_changed` 广播）会立即刷新缓存并推送到所有运行中的本地会话与已打开的设置弹窗，无需刷新页面或重开弹窗；打开设置弹窗时也会自动拉取最新 `webSettings`。
 
 “统计”按 7 天 / 30 天 / 全部汇总最常用模型、输出 tokens、会话数、连续使用天数，下面是按模型的每日 tokens 曲线和活跃热力图（悬停看当天数字）。
 

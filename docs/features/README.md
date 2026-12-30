@@ -73,7 +73,7 @@
 |  | [快捷键与 Vim 模式](keybindings-vim.md) | 自己改快捷键、回合中途排队或立即插话、在输入框里用 Vim 的选择和括号跳转 |
 |  | [自定义 UI / Branding 与 Status line](branding.md) | 改界面上显示的产品名、换掉 Logo 的 ASCII 图，用自己的脚本定制底部状态栏 |
 |  | [/diff 视图](diff-view.md) | 全屏右侧 diff 面板：会话 / 未提交 / 分支三种基准、按轮次回看、把单个文件 diff 附到下一条提示 |
-|  | [Claude Web](web-ui.md) | `claude web` 多卡片悬浮工作台：左侧沉降导航轨整合新对话、全画布 `#schedule`（服务端 Cron 守护）、七分栏 `#customize` 与本地目录/SSH 分组；四页签设置含交互式 `/config` 多会话双向实时同步、多 Provider 热重启、右侧 `MCP App`/`Mods` 同级页签、视频 `206` 拖动与可视化 `/context`；默认只监听本机 |
+|  | [Claude Web](web-ui.md) | `claude web` 多卡片悬浮工作台：左侧沉降导航轨整合新对话、全画布 `#schedule`（服务端 Cron 守护）、七分栏 `#customize` 与本地目录/SSH 分组；三页签设置（原功能开关合并置顶于交互式 `/config`，多会话双向实时同步）、多 Provider 热重启、右侧 `MCP App`/`Mods` 同级页签、视频 `206` 拖动与可视化 `/context`；默认只监听本机 |
 |  | [Claude Web 界面导览](web-ui-tour.md) | 按一次真实操作的顺序一步一张截图：多卡片悬浮起始页、全画布自定义与定时任务工作区、改代码、确认命令、Status、后台 agent、`@` 发消息、排队插话、终端、workflow、文件评论、项目与任务看板、深色外观 |
 |  | [Claude Web 项目](web-projects.md) | 在 `claude web` 里建项目：侧栏以四方块图标区分协调者项目与普通目录/SSH 分组，协调者把活拆成任务派给多个 worker 并行做（支持分块图片粘贴与精准 `@task` 路由），右侧看每个任务的过程、批准、发消息、停止和审阅；存在本机 SQLite，重启后可继续 |
 |  | [Claude Web 会话配置](web-session-config.md) | 每个 `claude web` 会话单独选插件（含 Mod）、MCP 服务器、channel 和是否运行 hooks，不改全局设置；常用组合存成配置方案，起始页新建会话时选用，项目协调者也可指定；Channels 弹窗显示哪个会话在接收消息 |
@@ -165,7 +165,7 @@ An [interactive scatter plot](https://claude.ai/artifact/5c7HFWBN11ZAVcFHConfbm)
 |  | [Keybindings and Vim mode](keybindings-vim.md) | Change keybindings, queue or interject mid-turn, and use Vim selection and bracket jumps in the input box |
 |  | [Custom UI / branding and status line](branding.md) | Change the product name shown in the UI, replace the ASCII logo, and customise the bottom status line with your own script |
 |  | [/diff view](diff-view.md) | A fullscreen diff panel on the right: session, uncommitted or branch baselines, review by turn, attach one file's diff to the next prompt |
-|  | [Claude Web](web-ui.md) | `claude web` floating multi-sheet workbench: recessed sidebar with `#schedule` (server Cron daemon), 7-tab `#customize`, and local folder / SSH host groups; 4-tab Settings with interactive `/config` multi-session live sync, live provider hot-restart, right-sidebar `MCP App`/`Mods` peer tabs, `206` video seek, and visual `/context`; localhost-only by default |
+|  | [Claude Web](web-ui.md) | `claude web` floating multi-sheet workbench: recessed sidebar with `#schedule` (server Cron daemon), 7-tab `#customize`, and local folder / SSH host groups; 3-tab Settings merging former feature toggles to the top of interactive `/config` with multi-session live sync, live provider hot-restart, right-sidebar `MCP App`/`Mods` peer tabs, `206` video seek, and visual `/context`; localhost-only by default |
 |  | [Claude Web tour](web-ui-tour.md) | One screenshot per step, in the order of a real session: floating StartPage, full-canvas Customization & Schedule workbenches, code edits, approvals, Status, background agents, `@` messages, queued interjections, terminal, workflows, file comments, projects & task board, dark theme |
 |  | [Claude Web projects](web-projects.md) | Create a project in `claude web`: four-squares Coordinator projects separated from local/SSH folder groups; the coordinator splits work across parallel workers with chunked image pastes and clean `@task` routing; persisted in local SQLite across restarts |
 |  | [Claude Web session config](web-session-config.md) | Each `claude web` session picks its own plugins (mods included), MCP servers, channels and whether hooks run, without changing global settings; save combinations as profiles, pick one on the start page or for a project coordinator; the Channels dialog shows which session receives |
@@ -258,7 +258,7 @@ An [interactive scatter plot](https://claude.ai/artifact/5c7HFWBN11ZAVcFHConfbm)
 |  | [快捷鍵與 Vim 模式](keybindings-vim.md) | 自己改快捷鍵、回合中途排隊或立即插話、在輸入框裡用 Vim 的選擇和括號跳轉 |
 |  | [自定義 UI / Branding 與 Status line](branding.md) | 改介面上顯示的產品名、換掉 Logo 的 ASCII 圖，用自己的腳本定製底部狀態列 |
 |  | [/diff 檢視](diff-view.md) | 全屏右側 diff 面板：會話 / 未提交 / 分支三種基準、按輪次回看、把單個檔案 diff 附到下一條提示 |
-|  | [Claude Web](web-ui.md) | `claude web` 多卡片懸浮工作台：左側沉降導覽軌整合新對話、全畫布 `#schedule`（伺服端 Cron 守護）、七分欄 `#customize` 與本機目錄/SSH 分組；四頁籤設定含互動式 `/config` 多會話雙向即時同步、多 Provider 熱重啟、右側 `MCP App`/`Mods` 同級頁籤、影片 `206` 拖動與視覺化 `/context`；預設只監聽本機 |
+|  | [Claude Web](web-ui.md) | `claude web` 多卡片懸浮工作台：左側沉降導覽軌整合新對話、全畫布 `#schedule`（伺服端 Cron 守護）、七分欄 `#customize` 與本機目錄/SSH 分組；三頁籤設定（原功能開關合併置頂於互動式 `/config`，多會話雙向即時同步）、多 Provider 熱重啟、右側 `MCP App`/`Mods` 同級頁籤、影片 `206` 拖動與視覺化 `/context`；預設只監聽本機 |
 |  | [Claude Web 介面導覽](web-ui-tour.md) | 按一次真實操作的順序一步一張截圖：多卡片懸浮起始頁、全畫布自定義與定時任務工作區、改程式碼、確認命令、Status、後台 agent、`@` 發訊息、排隊插話、終端、workflow、檔案評論、專案與任務看板、深色外觀 |
 |  | [Claude Web 專案](web-projects.md) | 在 `claude web` 裡建專案：側欄以四方塊圖示區分協調者專案與普通目錄/SSH 分組，協調者把活拆成任務派給多個 worker 並行做（支援分塊圖片貼上與精準 `@task` 路由），右側看每個任務的過程、批准、發訊息、停止和審閱；存在本機 SQLite，重啟後可繼續 |
 |  | [Claude Web 會話配置](web-session-config.md) | 每個 `claude web` 會話單獨選外掛（含 Mod）、MCP 伺服器、channel 和是否執行 hooks，不改全域設定；常用組合存成配置方案，起始頁新建會話時選用，專案協調者也可指定；Channels 彈窗顯示哪個會話在接收訊息 |
