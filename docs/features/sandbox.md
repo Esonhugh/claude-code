@@ -118,12 +118,14 @@ sudo apt install bubblewrap socat
 | `network.allowLocalPorts` | 端口数组（macOS） | 允许 macOS 沙箱内命令连接指定的 `localhost:<port>` 端口白名单（`2.1.352`） |
 | `allowNewRepositories` | `true` / `false`（macOS） | 开启后允许 macOS 沙箱内命令在项目目录内执行 `git clone` 或 `git init` 创建新仓库 |
 | `allowManagedExcludedCommandsOnly` | `true`（托管设置） | 仅允许托管设置中的 `excludedCommands` 生效，忽略其他来源 |
-| `credentials.preset` | `"default"` / `"none"` | 凭据保护预设：默认遮蔽本地 SSH / 云凭据（如 `~/.ssh`、`~/.aws`、`~/.okta`），Linux 沙箱写入被遮蔽目录时明确报错而非静默丢弃；设为 `"none"` 或经 `allowRead` 可按需放开 |
+| `credentials.preset` | `"default"` / `"standard"` / `"none"` | 凭据保护预设：默认遮蔽本地 SSH / 云凭据（如 `~/.ssh`、`~/.aws`、`~/.okta`），Linux 沙箱写入被遮蔽目录时明确报错而非静默丢弃；`"standard"` 为 `v2.1.302` 起兼容别名，设为 `"none"` 或经 `allowRead` 可按需放开 |
 | `credentials.envVars` | `[{ "name": "X", "mode": "deny" \| "mask" }]` | `deny`：沙箱里没有这个变量；`mask`：沙箱里是占位符，代理在发出请求时换回真值 |
 | `credentials.files` | `[{ "path": "~/.aws", "mode": "deny" \| "mask" }]` | 同上，作用于文件或目录；macOS 上 `mask` 等同 `deny` |
 | `allowNestedUserNamespaces` | `true` / `false`（默认） | 仅 Linux / WSL：允许沙箱里的命令自己建 user namespace，Chromium / Electron 的沙箱、嵌套 bubblewrap、`unshare` 需要它；**会移除代码执行隔离**，见下文 |
 
 `mask`、`network.tlsTerminate`、`credentials.awsPairs`、`sigv4` 属于实验功能，需要沙箱代理解开 HTTPS 才能替换请求里的值，一般用不到。
+
+**`v2.1.302` 兼容说明**：`v2.1.302`（`dev`）起兼容官方 `2.1.358`（TS Agent SDK `0.3.358` / Python `0.2.205`）的沙箱配置写法：`limits`（`"all"` / `"network"`，`"network"` 等价关闭文件隔离）、`filesystem.allow` / `filesystem.deny`（支持 `access: "write"`）/ `filesystem.ask` 以及 `network.allow` / `network.deny` / `network.ask` / `network.covers`，启动时自动归一化为现有 `allowWrite`、`denyRead`/`denyWrite`、`allowedDomains`/`deniedDomains`。
 
 ## `allowNestedUserNamespaces`：允许嵌套 user namespace
 
