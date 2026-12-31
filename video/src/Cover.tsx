@@ -6,7 +6,7 @@ import { RELEASE_VERSION } from "./version";
 
 const tags = [
   "ChatGPT + Gemini API 直连",
-  "Web 配装 + 零端口桌面端",
+  "悬浮工作台 + 零端口桌面端",
   "SQLite FTS5 + 30 天回收站",
   "品牌换肤 + Mods 深度定制",
   "多轮实测省 63% Token",
