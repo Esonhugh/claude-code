@@ -146,7 +146,7 @@ describe('stop notices as role:"system" turns', () => {
   })
 
   test('stays off for non-first-party ANTHROPIC_BASE_URL gateways unless forced', () => {
-    process.env.ANTHROPIC_BASE_URL = 'https://lsm.d-o.top'
+    process.env.ANTHROPIC_BASE_URL = 'https://gateway.example.com'
     expect(modelSupportsToolChanges(MODEL)).toBe(false)
     expect(systemNoticesRide({}, MODEL)).toBe(false)
     process.env.CLAUDE_CODE_FORCE_MID_CONVERSATION_SYSTEM = '1'

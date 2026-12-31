@@ -1,5 +1,5 @@
 
-VERSION := 2.1.301
+VERSION := 2.1.302
 BUILD_OS := $(shell uname -s | tr '[:upper:]' '[:lower:]')
 BUILD_ARCH := $(shell uname -m | sed -e 's/^aarch64$$/arm64/' -e 's/^x86_64$$/x64/')
 FILE := ./dist/release/claude-code-v$(VERSION)-$(BUILD_OS)-$(BUILD_ARCH)
@@ -66,6 +66,7 @@ test:
 release-check:
 	node -e "const p=require('./package.json'); if (p.version !== '0.0.0-dev') { console.error('package.json version must stay 0.0.0-dev, got ' + p.version); process.exit(1); }"
 	bun run check:changelog $(VERSION)
+	bun ./video/scripts/sync-version.mjs --check $(VERSION)
 	bun run test:changelog
 	bun ./scripts/check-readme-test-paths.mjs
 	bun run build:web

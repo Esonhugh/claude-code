@@ -20,6 +20,8 @@ import { MODS_FRAMES, ModsScene } from "./scenes/ModsScene";
 import { More, MORE_FRAMES } from "./scenes/More";
 import { Outro, OUTRO_FRAMES } from "./scenes/Outro";
 
+import { RELEASE_COVER_ID, RELEASE_ID } from "./version";
+
 const HookStandalone: React.FC = () => (
   <AbsoluteFill>
     <Background />
@@ -100,7 +102,7 @@ const OutroStandalone: React.FC = () => (
 export const RemotionRoot: React.FC = () => (
   <>
     <Composition
-      id="Release301"
+      id={RELEASE_ID}
       component={ReleaseVideo}
       durationInFrames={RELEASE_DURATION}
       fps={30}
@@ -108,7 +110,7 @@ export const RemotionRoot: React.FC = () => (
       height={1080}
     />
     <Still
-      id="Release301Cover"
+      id={RELEASE_COVER_ID}
       component={Cover}
       width={1920}
       height={1080}

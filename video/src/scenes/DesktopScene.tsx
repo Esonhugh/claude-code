@@ -1,6 +1,7 @@
 import { AbsoluteFill, Easing, Img, Interactive, interpolate, Series, staticFile, useCurrentFrame } from "remotion";
 import { Sfx } from "../Sfx";
 import { clamp, theme } from "../theme";
+import { RELEASE_VERSION } from "../version";
 import { Caption, QUESTION_FRAMES, Question, Shot } from "./Chapter";
 
 export const DESKTOP_FRAMES = QUESTION_FRAMES + 60 + 60 + 60;
@@ -95,7 +96,7 @@ const WindowShell: React.FC<{ dark: boolean }> = ({ dark }) => {
             <Img src={staticFile("desktop-build/icon.svg")} style={{ width: 42, height: 42, borderRadius: 10 }} />
             <div>
               <div style={{ fontWeight: 900, fontSize: 22 }}>EsonClaw</div>
-              <div style={{ fontFamily: theme.mono, fontSize: 15, color: muted }}>v2.1.301 · desktop</div>
+              <div style={{ fontFamily: theme.mono, fontSize: 15, color: muted }}>v{RELEASE_VERSION} · desktop</div>
             </div>
           </div>
           <div

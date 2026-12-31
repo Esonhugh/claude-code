@@ -1,14 +1,14 @@
-# v2.1.301 宣传视频项目（`video/`）
+# v2.1.302 宣传视频项目（`video/`）
 
-[宣传视频](https://github.com/user-attachments/assets/e3faf147-ac93-445d-a297-8ae1bc8e7941)，本目录是面向 `dev` 分支（`v2.1.301`）的独立 Remotion 宣传视频工程，聚焦**官方没有、本 fork 独有**的核心特性，规格为 `1920x1080`、30fps、总长 78 秒（2340 帧），全部镜头按 120 BPM（15 帧/拍）硬切卡点（成片上传至仓库附件，不入 Git）。
+[宣传视频](https://github.com/user-attachments/assets/e3faf147-ac93-445d-a297-8ae1bc8e7941)，本目录是面向 `dev` 分支（`v2.1.302`）的独立 Remotion 宣传视频工程，聚焦**官方没有、本 fork 独有**的核心特性，规格为 `1920x1080`、30fps、总长 78 秒（2340 帧），全部镜头按 120 BPM（15 帧/拍）硬切卡点（成片上传至仓库附件，不入 Git）。
 
 ## 目录结构
 
 | 文件 / 目录 | 说明 |
 | --- | --- |
-| `src/ReleaseVideo.tsx` | 主合成 `Release301`，串联痛点开场、主标题、6 个 fork 独占章节、8 项快闪、差异对比与结尾 |
-| `src/Cover.tsx` | `1920x1080` 静态封面合成 `Release301Cover` |
-| `src/Root.tsx` | 注册 `Release301`、`Release301Cover` 与 `Scenes/` 下各独立分镜 |
+| `src/ReleaseVideo.tsx` | 主合成 `Release302`，串联痛点开场、主标题、6 个 fork 独占章节、8 项快闪、差异对比与结尾 |
+| `src/Cover.tsx` | `1920x1080` 静态封面合成 `Release302Cover` |
+| `src/Root.tsx` | 注册 `Release302`、`Release302Cover` 与 `Scenes/` 下各独立分镜 |
 | `src/scenes/Hook.tsx` | 直击官方痛点开场（165 帧） |
 | `src/scenes/Intro.tsx` | Clawd 降落重击、第 6 秒落拍标题 `BEYOND OFFICIAL · FORK EXCLUSIVE`（120 帧） |
 | `src/scenes/DesktopScene.tsx` | Web 看板 + Electron 零端口桌面端（`claude web --stdio`）、三端配置隔离与逐会话配装（225 帧） |
@@ -32,8 +32,8 @@ bun run audio          # 生成 public/audio/*.wav
 bun run fonts          # 文案有新增字符时运行，下载字体子集到 public/fonts/
 bun run lint           # ESLint + TypeScript 检查
 bun run dev            # 启动 Remotion Studio 预览
-bun run render:cover   # 导出封面图 out/cover-2.1.301.png
-bun run render         # 导出完整视频 out/release-2.1.301.mp4
+bun run render:cover   # 导出封面图 out/cover-2.1.302.png
+bun run render         # 导出完整视频 out/release-2.1.302.mp4
 ```
 
 `public/shots` 与 `public/desktop-build` 分别指向 `../docs/features/images` 与 `../desktop/build`。

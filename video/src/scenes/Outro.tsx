@@ -2,13 +2,14 @@ import { AbsoluteFill, Easing, Interactive, interpolate, useCurrentFrame, useVid
 import { Clawd, clawdFrame, JUMP_WAVE, LOOK_AROUND } from "../Clawd";
 import { Sfx } from "../Sfx";
 import { clamp, theme } from "../theme";
+import { RELEASE_VERSION } from "../version";
 
 export const OUTRO_FRAMES = 180;
 
 const lines = [
   { prompt: true, text: "bun add --global @esonhugh/claude-code" },
   { prompt: true, text: "claude web   # 终端 · 网页 · 零端口桌面三栖启动" },
-  { prompt: false, text: "2.1.301 · Claude + OpenAI + Gemini + 0 Telemetry" },
+  { prompt: false, text: `${RELEASE_VERSION} · Claude + OpenAI + Gemini + 0 Telemetry` },
 ];
 
 export const Outro: React.FC = () => {
