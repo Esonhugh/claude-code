@@ -125,7 +125,7 @@ sudo apt install bubblewrap socat
 
 `mask`、`network.tlsTerminate`、`credentials.awsPairs`、`sigv4` 属于实验功能，需要沙箱代理解开 HTTPS 才能替换请求里的值，一般用不到。
 
-**`v2.1.302` 兼容说明**：`v2.1.302`（`dev`）起兼容官方 `2.1.358`（TS Agent SDK `0.3.358` / Python `0.2.205`）的沙箱配置写法：`limits`（`"all"` / `"network"`，`"network"` 等价关闭文件隔离）、`filesystem.allow` / `filesystem.deny`（支持 `access: "write"`）/ `filesystem.ask` 以及 `network.allow` / `network.deny` / `network.ask` / `network.covers`，启动时自动归一化为现有 `allowWrite`、`denyRead`/`denyWrite`、`allowedDomains`/`deniedDomains`。
+**`v2.1.302` 兼容说明**：`v2.1.302` 起兼容官方 `2.1.358`（TS Agent SDK `0.3.358` / Python `0.2.205`）的沙箱配置写法：`limits`（`"all"` / `"network"`，`"network"` 等价关闭文件隔离）、`filesystem.allow` / `filesystem.deny`（支持 `access: "write"`）/ `filesystem.ask` 以及 `network.allow` / `network.deny` / `network.ask` / `network.covers`，启动时自动归一化为现有 `allowWrite`、`denyRead`/`denyWrite`、`allowedDomains`/`deniedDomains`。
 
 ## `allowNestedUserNamespaces`：允许嵌套 user namespace
 

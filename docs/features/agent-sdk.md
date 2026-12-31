@@ -14,23 +14,19 @@
 
 本 fork 采用独立的 `2.1.2xx` / `2.1.30x` 发行版本号，**与官方 Claude Code CLI 的 `2.1.3xx` 版本号不是 1:1 同号对应关系**：
 
-- **不要按数字尾号误装旧版 SDK**：例如本 fork `v2.1.301` 的 stream-json 协议与插件/设置/Mods 契约对齐的是官方 **`2.1.352`**，**切勿**误装成 10 月份的 `@anthropic-ai/claude-agent-sdk@0.3.301`。
+- **不要按数字尾号误装旧版 SDK**：例如本 fork `v2.1.302` 的 stream-json 协议与插件/设置/Mods 契约对齐的是官方 **`2.1.352` – `2.1.358`**，**切勿**误装成旧版的 `@anthropic-ai/claude-agent-sdk@0.3.302`。
 - **不要不锁版本直接装 `@latest`**：官方每次发布新版 CLI `2.1.X` 都会同步推送同尾号的 `@anthropic-ai/claude-agent-sdk@0.3.X`，较新的 SDK 可能传入尚未移植到本 fork 的新隐藏 CLI 参数或 `control_request` 子类型。生产项目请按下方对照表**精确锁定 SDK 版本**：
 
 ```sh
-# v2.1.301（当前已发版）推荐精确锁定：
-bun add --exact @anthropic-ai/claude-agent-sdk@0.3.352   # TypeScript / JS
-pip install claude-agent-sdk==0.2.189                    # Python
-
-# v2.1.302（dev 待发布）推荐精确锁定：
+# 面向本 fork v2.1.302 推荐精确锁定：
 bun add --exact @anthropic-ai/claude-agent-sdk@0.3.358   # TypeScript / JS
 pip install claude-agent-sdk==0.2.205                    # Python
 ```
 
 | 本 fork 版本 (`@esonhugh/claude-code`) | 对齐的官方 CLI 协议基线 | 推荐锁定 TS SDK (`@anthropic-ai/claude-agent-sdk`) | 推荐锁定 Python SDK (`claude-agent-sdk`) | 兼容说明 |
 | --- | --- | --- | --- | --- |
-| **`v2.1.302`**（`dev` 待发布，#1818） | 官方 **`2.1.352` – `2.1.358`** | **`0.3.358`** / **`0.3.352`** | **`0.2.205`** / **`0.2.189`** | 补齐启动期 stdin `initialize`（`mcpServers`、`--initialize-fields`、`--managed-settings-in-initialize` 与 `*_applied` 回执）、`CLAUDE_CODE_SDK_READS_SESSION_STATE`（双向后台子代理与 `wait_for_background_agents=True`）及 `2.1.358` `sandbox` Schema 归一 |
-| **`v2.1.301`**（当前已发版） | 官方 **`2.1.352`** | **`0.3.352`**（亦兼容 `0.3.332`） | **`0.2.189`** | 完整对齐 `2.1.333`–`2.1.352` 权限/沙箱/Hooks/插件/MCP/网关与 Mods 150 事件契约 |
+| **`v2.1.302`**（当前） | 官方 **`2.1.352` – `2.1.358`** | **`0.3.358`**（亦兼容 `0.3.352` / `0.3.332`） | **`0.2.205`**（亦兼容 `0.2.189`） | 补齐启动期 stdin `initialize`（`mcpServers`、`--initialize-fields`、`--managed-settings-in-initialize` 与 `*_applied` 回执）、`CLAUDE_CODE_SDK_READS_SESSION_STATE`（双向后台子代理与 `wait_for_background_agents=True`）及 `2.1.358` `sandbox` Schema 归一 |
+| `v2.1.301` | 官方 `2.1.352` | **`0.3.352`**（亦兼容 `0.3.332`） | **`0.2.189`** | 完整对齐 `2.1.333`–`2.1.352` 权限/沙箱/Hooks/插件/MCP/网关与 Mods 150 事件契约 |
 | `v2.1.300` / `v2.1.299` | 官方 `2.1.329` – `2.1.332` | **`0.3.332`**（或 `0.3.329`） | **`0.2.189`**（或 `0.2.186`） | 完整对齐 `2.1.329` stream-json 事件与 `2.1.332` 插件/设置契约；基础查询会话亦实测兼容至 `0.3.352` |
 | `v2.1.298` | 官方 `2.1.325` – `2.1.327` | **`0.3.327`** | **`0.2.184`** | Code Mode / Advisor / 客户端版本 `2.1.327` 基线 |
 | `v2.1.297` | 官方 `2.1.318` – `2.1.319` | **`0.3.319`** | **`0.2.179`** | `reload_plugins` 与 `-p` 后台任务等待上限基线 |
@@ -49,23 +45,19 @@ This fork's CLI works as the SDK's executable: point `pathToClaudeCodeExecutable
 
 This fork maintains its own `2.1.2xx` / `2.1.30x` release line, which **does not map 1:1 by patch number to official Claude Code `2.1.3xx`**:
 
-- **Do not match patch numbers literally**: this fork's `v2.1.301` aligns its stream-json protocol and plugin/settings/Mods contracts with official **`2.1.352`** — do **not** install the much older `@anthropic-ai/claude-agent-sdk@0.3.301` from October.
+- **Do not match patch numbers literally**: this fork's `v2.1.302` aligns its stream-json protocol and plugin/settings/Mods contracts with official **`2.1.352` – `2.1.358`** — do **not** install the much older `@anthropic-ai/claude-agent-sdk@0.3.302`.
 - **Do not install unpinned `@latest`**: each official CLI `2.1.X` release ships a matching `@anthropic-ai/claude-agent-sdk@0.3.X` that may pass newly added hidden CLI flags or `control_request` subtypes before this fork ports them. Pin the exact SDK version from the matrix below:
 
 ```sh
-# v2.1.301 (latest release)
-bun add --exact @anthropic-ai/claude-agent-sdk@0.3.352   # TypeScript / JS
-pip install claude-agent-sdk==0.2.189                    # Python
-
-# v2.1.302 (upcoming, dev)
+# Recommended exact pin for fork v2.1.302:
 bun add --exact @anthropic-ai/claude-agent-sdk@0.3.358   # TypeScript / JS
 pip install claude-agent-sdk==0.2.205                    # Python
 ```
 
 | Fork release (`@esonhugh/claude-code`) | Aligned official CLI baseline | Pinned TS SDK (`@anthropic-ai/claude-agent-sdk`) | Pinned Python SDK (`claude-agent-sdk`) | Notes |
 | --- | --- | --- | --- | --- |
-| **`v2.1.302`** (upcoming, `dev`, #1818) | Official **`2.1.352` – `2.1.358`** | **`0.3.358`** / **`0.3.352`** | **`0.2.205`** / **`0.2.189`** | Adds launch-scoped stdin `initialize` (`mcpServers`, `--initialize-fields`, `--managed-settings-in-initialize`, `*_applied` receipts), `CLAUDE_CODE_SDK_READS_SESSION_STATE` (bidirectional background subagents & `wait_for_background_agents=True`), and `2.1.358` `sandbox` schema normalization |
-| **`v2.1.301`** (latest tag) | Official **`2.1.352`** | **`0.3.352`** (also `0.3.332`) | **`0.2.189`** | Full `2.1.333`–`2.1.352` permissions/sandbox/Hooks/plugins/MCP/gateway and Mods 150-event contracts |
+| **`v2.1.302`** (current) | Official **`2.1.352` – `2.1.358`** | **`0.3.358`** (also `0.3.352`, `0.3.332`) | **`0.2.205`** (also `0.2.189`) | Adds launch-scoped stdin `initialize` (`mcpServers`, `--initialize-fields`, `--managed-settings-in-initialize`, `*_applied` receipts), `CLAUDE_CODE_SDK_READS_SESSION_STATE` (bidirectional background subagents & `wait_for_background_agents=True`), and `2.1.358` `sandbox` schema normalization |
+| `v2.1.301` | Official `2.1.352` | **`0.3.352`** (also `0.3.332`) | **`0.2.189`** | Full `2.1.333`–`2.1.352` permissions/sandbox/Hooks/plugins/MCP/gateway and Mods 150-event contracts |
 | `v2.1.300` / `v2.1.299` | Official `2.1.329` – `2.1.332` | **`0.3.332`** (or `0.3.329`) | **`0.2.189`** (or `0.2.186`) | Full `2.1.329` stream-json events + `2.1.332` plugin/settings contracts; basic `query()` sessions also smoke-tested through `0.3.352` |
 | `v2.1.298` | Official `2.1.325` – `2.1.327` | **`0.3.327`** | **`0.2.184`** | Code Mode / Advisor / `2.1.327` client-version baseline |
 | `v2.1.297` | Official `2.1.318` – `2.1.319` | **`0.3.319`** | **`0.2.179`** | `reload_plugins` and `-p` background-task wait ceiling baseline |
@@ -85,23 +77,19 @@ pip install claude-agent-sdk==0.2.205                    # Python
 
 本 fork 採用獨立的 `2.1.2xx` / `2.1.30x` 發行版本號，**與官方 Claude Code CLI 的 `2.1.3xx` 版本號不是 1:1 同號對應關係**：
 
-- **不要按數字尾號誤裝舊版 SDK**：例如本 fork `v2.1.301` 的 stream-json 協議與外掛/設定/Mods 契約對齊的是官方 **`2.1.352`**，**切勿**誤裝成 10 月份的 `@anthropic-ai/claude-agent-sdk@0.3.301`。
+- **不要按數字尾號誤裝舊版 SDK**：例如本 fork `v2.1.302` 的 stream-json 協議與外掛/設定/Mods 契約對齊的是官方 **`2.1.352` – `2.1.358`**，**切勿**誤裝成舊版的 `@anthropic-ai/claude-agent-sdk@0.3.302`。
 - **不要不鎖版本直接裝 `@latest`**：官方每次發佈新版 CLI `2.1.X` 都會同步推送同尾號的 `@anthropic-ai/claude-agent-sdk@0.3.X`，較新的 SDK 可能傳入尚未移植到本 fork 的新隱藏 CLI 參數或 `control_request` 子類型。正式專案請按下方對照表**精確鎖定 SDK 版本**：
 
 ```sh
-# v2.1.301（目前最新 tag）推薦精確鎖定：
-bun add --exact @anthropic-ai/claude-agent-sdk@0.3.352   # TypeScript / JS
-pip install claude-agent-sdk==0.2.189                    # Python
-
-# v2.1.302（dev 待發佈）推薦精確鎖定：
+# 面向本 fork v2.1.302 推薦精確鎖定：
 bun add --exact @anthropic-ai/claude-agent-sdk@0.3.358   # TypeScript / JS
 pip install claude-agent-sdk==0.2.205                    # Python
 ```
 
 | 本 fork 版本 (`@esonhugh/claude-code`) | 對齊的官方 CLI 協議基線 | 推薦鎖定 TS SDK (`@anthropic-ai/claude-agent-sdk`) | 推薦鎖定 Python SDK (`claude-agent-sdk`) | 相容說明 |
 | --- | --- | --- | --- | --- |
-| **`v2.1.302`**（`dev` 待發佈，#1818） | 官方 **`2.1.352` – `2.1.358`** | **`0.3.358`** / **`0.3.352`** | **`0.2.205`** / **`0.2.189`** | 補齊啟動期 stdin `initialize`（`mcpServers`、`--initialize-fields`、`--managed-settings-in-initialize` 與 `*_applied` 回執）、`CLAUDE_CODE_SDK_READS_SESSION_STATE`（雙向背景子代理與 `wait_for_background_agents=True`）及 `2.1.358` `sandbox` Schema 歸一 |
-| **`v2.1.301`**（目前最新 tag） | 官方 **`2.1.352`** | **`0.3.352`**（亦相容 `0.3.332`） | **`0.2.189`** | 完整對齊 `2.1.333`–`2.1.352` 權限/沙箱/Hooks/外掛/MCP/閘道與 Mods 150 事件契約 |
+| **`v2.1.302`**（目前） | 官方 **`2.1.352` – `2.1.358`** | **`0.3.358`**（亦相容 `0.3.352` / `0.3.332`） | **`0.2.205`**（亦相容 `0.2.189`） | 補齊啟動期 stdin `initialize`（`mcpServers`、`--initialize-fields`、`--managed-settings-in-initialize` 與 `*_applied` 回執）、`CLAUDE_CODE_SDK_READS_SESSION_STATE`（雙向背景子代理與 `wait_for_background_agents=True`）及 `2.1.358` `sandbox` Schema 歸一 |
+| `v2.1.301` | 官方 `2.1.352` | **`0.3.352`**（亦相容 `0.3.332`） | **`0.2.189`** | 完整對齊 `2.1.333`–`2.1.352` 權限/沙箱/Hooks/外掛/MCP/閘道與 Mods 150 事件契約 |
 | `v2.1.300` / `v2.1.299` | 官方 `2.1.329` – `2.1.332` | **`0.3.332`**（或 `0.3.329`） | **`0.2.189`**（或 `0.2.186`） | 完整對齊 `2.1.329` stream-json 事件與 `2.1.332` 外掛/設定契約；基礎查詢會話亦實測相容至 `0.3.352` |
 | `v2.1.298` | 官方 `2.1.325` – `2.1.327` | **`0.3.327`** | **`0.2.184`** | Code Mode / Advisor / 客戶端版本 `2.1.327` 基線 |
 | `v2.1.297` | 官方 `2.1.318` – `2.1.319` | **`0.3.319`** | **`0.2.179`** | `reload_plugins` 與 `-p` 背景任務等待上限基線 |
@@ -169,7 +157,7 @@ result success $0.0003 完成。
 
 ```sh
 cd examples/agent-sdk
-bun add --exact @anthropic-ai/claude-agent-sdk@0.3.352   # v2.1.302 (dev) 可用 0.3.358
+bun add --exact @anthropic-ai/claude-agent-sdk@0.3.358
 CLAUDE_FORK_BIN=/path/to/built-claude bun openai-provider.mjs
 ```
 
@@ -305,7 +293,7 @@ result success 完成。
   - `--resume-drops-turn <prompt uuid>`（SDK 的 `resumeDropsTurn`）：配合 `--resume-session-at` 截断恢复时，检查被丢弃的部分只属于这一轮；混入了别的用户消息、排队消息或压缩摘要时，返回 `error_during_execution`，错误以 `Resume rejected by --resume-drops-turn:` 开头。
   - `--managed-settings <json>`（SDK 的 `managedSettings`）：作为 policy 层，只保留限制型设置（`permissions.deny` / `ask`、各类 deny 列表、`allowedMcpServers` 等允许清单、`allowManaged*Only` 等锁）；`model`、`env`、`permissions.allow` 之类会被丢弃。本机已有管理员的 managed settings 时默认忽略它，除非管理员设置 `parentSettingsBehavior: "merge"`。
   - `--project-config-root <绝对路径>`（SDK 的 `projectConfigRoot`）：项目设置、`.mcp.json`、`.claude` 下的 commands / agents / skills / workflows / output-styles 和 hooks 的 `CLAUDE_PROJECT_DIR` 都从这个目录读，而不是工作目录；此时不能改 project 范围的 MCP 配置。
-- `v2.1.302`（`dev`）起对齐 SDK `0.3.352`–`0.3.358` 与 Python `0.2.205` 的启动期 `initialize` 与会话状态协议（#1818）：
+- `v2.1.302` 起对齐 SDK `0.3.352`–`0.3.358` 与 Python `0.2.205` 的启动期 `initialize` 与会话状态协议（#1818）：
   - `--await-initialize` 首行 `initialize` 支持 launch-scoped `mcpServers`（TS SDK 默认 `mcpServersDelivery: 'initialize'`），以及配合 `--initialize-fields <csv>`（`settings`、`disallowedTools`、`additionalDirectories`）与 `--managed-settings-in-initialize`（`managedSettings`）在 `init()` 前应用启动配置；仅在首次启动应用时于 `SDKControlInitializeResponse` 返回 `mcp_servers_applied`、`settings_applied`、`disallowed_tools_applied`、`additional_directories_applied`、`managed_settings_applied`（重复 `initialize` 或未启用对应参数时为 `false`，未传入时省略）。`SDKLocalPlugin` 支持可选 `requiredByOrganization`。
   - 支持 `CLAUDE_CODE_SDK_READS_SESSION_STATE=1`：向 SDK 流输出 `{"type":"system","subtype":"session_state_changed","state":"idle"|"running"|"requires_action","sdk_host_only":true}`（包含 MCP `elicitation` 期间的 `requires_action` 与全程实时微任务 flush），同时支持 `CLAUDE_CODE_BG_TASKS_REPORT_RUNNING=0` 在等待后台任务期间上报 `idle` 并在恢复回合前切回 `running`，打通 TS SDK 双向后台子代理与 Python SDK `0.2.205` 的 `wait_for_background_agents=True`。
   - `sandbox` Schema 接受 `credentials.preset: "standard"` 以及 `2.1.358` 的 `limits`、`network.{covers,allow,ask,deny}`、`filesystem.{allow,deny,ask}` 并在适配器中归一化为运行时规则。
