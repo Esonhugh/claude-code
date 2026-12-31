@@ -2034,7 +2034,7 @@ export function startWebServer(
       if (from === 'child' && line.includes('"request_id":"ws-config-sync-')) {
         return true
       }
-      if (sessionSSH(sessionId)) {
+      if (sessionManager.get(sessionId) && sessionSSH(sessionId)) {
         let seen = sshSeenUserUuids.get(sessionId)
         if (!seen) {
           seen = new Set()
@@ -3028,13 +3028,13 @@ export function startWebServer(
           : profileId || overrides
             ? { profile_id: profileId ?? null, overrides: overrides ?? {} }
             : undefined
-        const sshBox: { sessionId?: string; pendingReady?: SSHReadyInfo } = {
-          sessionId: resume,
-        }
-        const applySSHReady = (readyId: string, info: SSHReadyInfo) => {
-          if (info.sshRemoteToken) sshSessionTokens.set(readyId, info.sshRemoteToken)
-          writeSessionSSH(db(), readyId, effectiveSSHHost, info.remoteCwd || remoteCwd || null)
-          settleSSHReadyWaiter(readyId, Boolean(info.sshRemoteToken))
+        const sshBox: { session?: SessionInfo; pendingReady?: SSHReadyInfo } = {}
+        const applySSHReady = (target: SessionInfo, info: SSHReadyInfo) => {
+          const active = sessionManager.get(target.id)
+          if (active !== target || active.status === 'stopping' || active.status === 'stopped') return
+          if (info.sshRemoteToken) sshSessionTokens.set(target.id, info.sshRemoteToken)
+          writeSessionSSH(db(), target.id, effectiveSSHHost, info.remoteCwd || remoteCwd || null)
+          settleSSHReadyWaiter(target.id, Boolean(info.sshRemoteToken))
         }
         const effectiveSSHModel = model || (!resume ? getMainLoopModel() : undefined)
         const session = sessionManager.create({
@@ -3042,11 +3042,11 @@ export function startWebServer(
           sshHost: effectiveSSHHost,
           ...(config.sshConfigPath && { sshConfigPath: config.sshConfigPath }),
           onSSHReady: info => {
-            if (!sshBox.sessionId) {
+            if (!sshBox.session) {
               sshBox.pendingReady = info
               return
             }
-            applySSHReady(sshBox.sessionId, info)
+            applySSHReady(sshBox.session, info)
           },
           permissionMode,
           model: effectiveSSHModel,
@@ -3055,8 +3055,8 @@ export function startWebServer(
           resume,
           ...spawnConfig(effectiveSessionConfig(db(), stored)),
         })
-        sshBox.sessionId = session.id
         if (spawned) {
+          sshBox.session = session
           writeSessionSSH(
             db(),
             session.id,
@@ -3064,7 +3064,7 @@ export function startWebServer(
             sshBox.pendingReady?.remoteCwd || remoteCwd || null,
           )
           if (sshBox.pendingReady) {
-            applySSHReady(session.id, sshBox.pendingReady)
+            applySSHReady(session, sshBox.pendingReady)
             sshBox.pendingReady = undefined
           } else if (!hasLiveSSHControl(session.id)) {
             ensureSSHReadyWaiter(session.id)
@@ -3511,30 +3511,32 @@ export function startWebServer(
         const model = (sameProvider ? parentSettings?.model : undefined) ?? undefined
         const effort = (sameProvider ? parentSettings?.effort : undefined) ?? undefined
         const autoCompactWindow = (sameProvider ? parentSettings?.context_window : undefined) ?? undefined
-        const attachForkSSHReady = (targetId: string, fallbackCwd?: string | null) => {
-          const box: { sessionId?: string; pendingReady?: SSHReadyInfo } = { sessionId: targetId }
-          const apply = (readyId: string, info: SSHReadyInfo) => {
-            if (info.sshRemoteToken) sshSessionTokens.set(readyId, info.sshRemoteToken)
-            writeSessionSSH(db(), readyId, ssh.sshHost, info.remoteCwd || fallbackCwd || null)
-            settleSSHReadyWaiter(readyId, Boolean(info.sshRemoteToken))
+        const attachForkSSHReady = (fallbackCwd?: string | null) => {
+          const box: { session?: SessionInfo; pendingReady?: SSHReadyInfo } = {}
+          const apply = (target: SessionInfo, info: SSHReadyInfo) => {
+            const active = sessionManager.get(target.id)
+            if (active !== target || active.status === 'stopping' || active.status === 'stopped') return
+            if (info.sshRemoteToken) sshSessionTokens.set(target.id, info.sshRemoteToken)
+            writeSessionSSH(db(), target.id, ssh.sshHost, info.remoteCwd || fallbackCwd || null)
+            settleSSHReadyWaiter(target.id, Boolean(info.sshRemoteToken))
           }
           return {
             box,
             apply,
             onSSHReady: (info: SSHReadyInfo) => {
-              if (!box.sessionId) {
+              if (!box.session) {
                 box.pendingReady = info
                 return
               }
-              apply(box.sessionId, info)
+              apply(box.session, info)
             },
           }
         }
         let spawnedTemp = false
         if (!sessionManager.get(id)) {
           try {
-            const tempReady = attachForkSSHReady(id, ssh.remoteCwd)
-            sessionManager.create({
+            const tempReady = attachForkSSHReady(ssh.remoteCwd)
+            const tempSession = sessionManager.create({
               cwd: ssh.remoteCwd ?? '',
               sshHost: ssh.sshHost,
               ...(config.sshConfigPath && { sshConfigPath: config.sshConfigPath }),
@@ -3546,8 +3548,9 @@ export function startWebServer(
               ...(typeof autoCompactWindow === 'number' && { autoCompactWindow }),
               ...spawnConfig(effectiveSessionConfig(db(), parentConfig)),
             })
+            tempReady.box.session = tempSession
             if (tempReady.box.pendingReady) {
-              tempReady.apply(id, tempReady.box.pendingReady)
+              tempReady.apply(tempSession, tempReady.box.pendingReady)
               tempReady.box.pendingReady = undefined
             } else if (!hasLiveSSHControl(id)) {
               ensureSSHReadyWaiter(id)
@@ -3605,8 +3608,8 @@ export function startWebServer(
           }
           if (background) {
             try {
-              const childReady = attachForkSSHReady(forkedId, forkedCwd)
-              sessionManager.create({
+              const childReady = attachForkSSHReady(forkedCwd)
+              const childSession = sessionManager.create({
                 cwd: forkedCwd ?? '',
                 sshHost: ssh.sshHost,
                 ...(config.sshConfigPath && { sshConfigPath: config.sshConfigPath }),
@@ -3618,8 +3621,9 @@ export function startWebServer(
                 ...(typeof autoCompactWindow === 'number' && { autoCompactWindow }),
                 ...spawnConfig(effectiveSessionConfig(db(), parentConfig)),
               })
+              childReady.box.session = childSession
               if (childReady.box.pendingReady) {
-                childReady.apply(forkedId, childReady.box.pendingReady)
+                childReady.apply(childSession, childReady.box.pendingReady)
                 childReady.box.pendingReady = undefined
               } else if (!hasLiveSSHControl(forkedId)) {
                 ensureSSHReadyWaiter(forkedId)

@@ -2747,8 +2747,10 @@ describe('claude web SSH host sessions (#1780)', () => {
   })
 
   it('spawns, mirrors, queries remote @ files, isolates local fs, resumes, and deletes SSH sessions', async () => {
+    let latestOnSSHReady: SpawnSessionOptions['onSSHReady'] | undefined
     const r = start({}, options => {
       if (options.sshHost) {
+        latestOnSSHReady = options.onSSHReady
         setTimeout(() => {
           options.onSSHReady?.({
             remoteCwd: '/srv/remote-app',
@@ -2981,6 +2983,12 @@ describe('claude web SSH host sessions (#1780)', () => {
       headers: { cookie, origin: r.origin },
     })
     expect(delRes.status).toBe(204)
+    // A late onSSHReady from the destroyed child must not resurrect session_ssh metadata (#1822)
+    latestOnSSHReady?.({
+      remoteCwd: '/srv/remote-app',
+      sshRemoteToken: 'stale-tok-after-destroy',
+      target: 'ubuntu@orb',
+    })
     expect((await fetch(`${r.base}/api/history/${sid}/messages?limit=50`, { headers: { cookie } })).status).toBe(404)
   })
 
