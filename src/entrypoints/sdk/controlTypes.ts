@@ -43,6 +43,7 @@ export type SDKLocalPlugin = {
   type: 'local'
   path: string
   skipMcpDiscovery?: boolean
+  requiredByOrganization?: boolean
 }
 
 export type SDKControlInitializeRequest = {
@@ -51,7 +52,17 @@ export type SDKControlInitializeRequest = {
   plugins?: SDKLocalPlugin[]
   protocolVersion?: string
   hooks?: Record<string, unknown>
+  /** Launch-scoped; requires --await-initialize to load from stdin. */
   mcpServers?: Record<string, McpServerConfigForProcessTransport>
+  /** Launch-scoped; requires --await-initialize and --initialize-fields settings. */
+  settings?: Record<string, unknown>
+  /** Launch-scoped; requires --await-initialize and --managed-settings-in-initialize. */
+  managedSettings?: Record<string, unknown>
+  /** Launch-scoped; requires --await-initialize and --initialize-fields disallowedTools. */
+  disallowedTools?: string[]
+  /** Launch-scoped; requires --await-initialize and --initialize-fields additionalDirectories. */
+  additionalDirectories?: string[]
+  askWhenAutoModeCannotCheck?: boolean
   sdkMcpServers?: unknown[]
   hookCallbackMatchers?: SDKHookCallbackMatcher[]
   agents?: Record<string, AgentDefinition>
@@ -66,6 +77,16 @@ export type SDKControlInitializeRequest = {
 export type SDKControlInitializeResponse = {
   /** Whether every listed plugin belongs to the process launch paths. */
   plugins_applied?: boolean
+  /** Whether launch-scoped mcpServers were applied on this initialize. */
+  mcp_servers_applied?: boolean
+  /** Whether launch-scoped settings were applied on this initialize. */
+  settings_applied?: boolean
+  /** Whether launch-scoped disallowedTools were applied on this initialize. */
+  disallowed_tools_applied?: boolean
+  /** Whether launch-scoped additionalDirectories were applied on this initialize. */
+  additional_directories_applied?: boolean
+  /** Whether launch-scoped managedSettings were applied on this initialize. */
+  managed_settings_applied?: boolean
   /** Capabilities available on this initialized SDK connection. */
   capabilities?: string[]
   /** Whether onFailure on hook matchers is honored. */
