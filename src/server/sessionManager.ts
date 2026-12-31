@@ -404,6 +404,14 @@ export class SessionManager {
     const id = resume ?? sessionId ?? randomUUID()
     const sshBox: { session?: Session; remoteCwd?: string } = {}
     const handleSSHReady: SpawnSessionOptions['onSSHReady'] = info => {
+      if (
+        sshBox.session &&
+        (sshBox.session.status === 'stopping' ||
+          sshBox.session.status === 'stopped' ||
+          this.sessions.get(id) !== sshBox.session)
+      ) {
+        return
+      }
       if (info.remoteCwd) {
         if (sshBox.session) sshBox.session.workDir = info.remoteCwd
         else sshBox.remoteCwd = info.remoteCwd
@@ -560,6 +568,7 @@ export class SessionManager {
   private wire(session: Session, child: ChildProcess): void {
     const id = session.id
     createInterface({ input: child.stdout! }).on('line', line => {
+      if (session.process !== child || session.status === 'stopped') return
       if (!line.trim()) return
       if (line.includes('"request_id":"sm-respawn"')) return
       if (session.taskLines) {
