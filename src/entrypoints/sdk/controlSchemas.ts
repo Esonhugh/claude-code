@@ -66,6 +66,7 @@ export const SDKLocalPluginSchema = lazySchema(() =>
     type: z.literal('local'),
     path: z.string(),
     skipMcpDiscovery: z.boolean().optional(),
+    requiredByOrganization: z.boolean().optional(),
   }),
 )
 
@@ -77,6 +78,14 @@ export const SDKControlInitializeRequestSchema = lazySchema(() =>
       hooks: z
         .record(HookEventSchema(), z.array(SDKHookCallbackMatcherSchema()))
         .optional(),
+      mcpServers: z
+        .record(z.string(), McpServerConfigForProcessTransportSchema())
+        .optional(),
+      settings: z.record(z.string(), z.unknown()).optional(),
+      managedSettings: z.record(z.string(), z.unknown()).optional(),
+      disallowedTools: z.array(z.string()).optional(),
+      additionalDirectories: z.array(z.string()).optional(),
+      askWhenAutoModeCannotCheck: z.boolean().optional(),
       sdkMcpServers: z.array(z.string()).optional(),
       jsonSchema: z.record(z.string(), z.unknown()).optional(),
       systemPrompt: z.union([z.string(), z.array(z.string())]).optional(),
@@ -95,6 +104,11 @@ export const SDKControlInitializeResponseSchema = lazySchema(() =>
   z
     .object({
       plugins_applied: z.boolean().optional(),
+      mcp_servers_applied: z.boolean().optional(),
+      settings_applied: z.boolean().optional(),
+      disallowed_tools_applied: z.boolean().optional(),
+      additional_directories_applied: z.boolean().optional(),
+      managed_settings_applied: z.boolean().optional(),
       hook_on_failure_supported: z
         .boolean()
         .optional()

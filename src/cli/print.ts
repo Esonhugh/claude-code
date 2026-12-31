@@ -9,7 +9,11 @@ import {
   trackModelUsageSinceLastResult,
 } from '../bootstrap/state.js'
 import { setModToolCheckPermissionHost } from '../services/tools/toolHooks.js'
-import { getInitializePluginsApplied, joinReloadAddPlugins } from '../entrypoints/sdk/launchInitialize.js'
+import {
+  getInitializeLaunchReceipts,
+  getInitializePluginsApplied,
+  joinReloadAddPlugins,
+} from '../entrypoints/sdk/launchInitialize.js'
 import { createSdkStreamState } from './streamState.js'
 import { createModCommandQueue } from '../services/mods/commandRunQueue.js'
 import { createModMcpConnections } from '../services/mods/mcpConnect.js'
@@ -2559,6 +2563,17 @@ function runHeadlessStreaming(
 
     running = true
     runPhase = undefined
+    // Stream task events and session_state_changed transitions immediately both
+    // during ask() tool calls and while waiting on background tasks.
+    let sdkFlushScheduled = false
+    setSdkEventListener(() => {
+      if (sdkFlushScheduled) return
+      sdkFlushScheduled = true
+      queueMicrotask(() => {
+        sdkFlushScheduled = false
+        for (const event of drainSdkOutput()) output.enqueue(event)
+      })
+    })
     notifySessionStateChanged('running')
     udsMessagingModule?.setPeerSessionIdle(false)
     idleTimeout.stop()
@@ -2805,17 +2820,6 @@ function runHeadlessStreaming(
           if (typeof modelOverride === 'string') {
             activeUserSpecifiedModel = modelOverride
           }
-          // ask() yields nothing while a tool runs; stream task events (a
-          // background agent or teammate finishing) as they are queued.
-          let sdkFlushScheduled = false
-          setSdkEventListener(() => {
-            if (sdkFlushScheduled) return
-            sdkFlushScheduled = true
-            queueMicrotask(() => {
-              sdkFlushScheduled = false
-              for (const event of drainSdkOutput()) output.enqueue(event)
-            })
-          })
           const deferredToolUseForTurn = pendingDeferredToolUse
           pendingDeferredToolUse = undefined
           try {
@@ -2944,7 +2948,6 @@ function runHeadlessStreaming(
             for (const queued of batch.slice(1)) queued.promptSubmitReceipt?.admit({drop:FAILED_PROMPT_BATCH_DROP})
             throw error
           } finally {
-            setSdkEventListener(undefined)
             sendNowRunningToolUseIds.clear()
             if (!promptAdmitted) cmd.promptSubmitReceipt?.admit({drop:UNSUBMITTED_PROMPT_DROP})
           }
@@ -3064,6 +3067,9 @@ function runHeadlessStreaming(
       do {
         // Drain SDK events (task_started, task_progress) before command queue
         // so progress events precede task_notification on the stream.
+        if (peek(isMainThread) !== undefined && getSessionState() === 'idle') {
+          notifySessionStateChanged('running')
+        }
         for (const event of drainSdkOutput()) {
           output.enqueue(event)
         }
@@ -3091,6 +3097,15 @@ function runHeadlessStreaming(
             waitingForAgents = true
             if (!hasMainThreadQueued) {
               runPhase = 'waiting_for_agents'
+              if (
+                isEnvDefinedFalsy(process.env.CLAUDE_CODE_BG_TASKS_REPORT_RUNNING) &&
+                getSessionState() !== 'idle'
+              ) {
+                notifySessionStateChanged('idle')
+                for (const event of drainSdkOutput()) {
+                  output.enqueue(event)
+                }
+              }
               // Like official 2.1.319: once input is closed, wait at most the
               // ceiling for background tasks (e.g. a shell whose daemon keeps
               // its output pipe open), then stop them. Their notifications
@@ -3181,6 +3196,7 @@ function runHeadlessStreaming(
           output.enqueue(event)
         }
       }
+      setSdkEventListener(undefined)
       running = false
       // Start idle timer when we finish processing and are waiting for input
       idleTimeout.start()
@@ -6967,8 +6983,10 @@ async function handleInitializeRequest(
   const capabilities = await getCapabilities()
   logForDebugging(`[ModsUI] initialize capabilities=${capabilities.join(',') || 'none'}`)
   const pluginsApplied = getInitializePluginsApplied(request.plugins, getInlinePlugins(), getInlinePluginsNoMcp())
+  const launchReceipts = getInitializeLaunchReceipts(request, !initialized)
   const initResponse: SDKControlInitializeResponse = {
     ...(pluginsApplied === undefined ? {} : { plugins_applied: pluginsApplied }),
+    ...launchReceipts,
     ...(capabilities.length ? { capabilities } : {}),
     hook_on_failure_supported: true,
     // Mods' own commands join the list once they have loaded, as official 2.1.318 lists them.

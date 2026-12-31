@@ -17,16 +17,28 @@ test('initialize response schema retains plugins_applied', () => {
 })
 
 import { afterEach } from 'bun:test'
-import { captureLaunchInitialize, getInitializePluginsApplied, joinReloadAddPlugins } from './launchInitialize.js'
+import {
+  captureLaunchInitialize,
+  getInitializeLaunchReceipts,
+  getInitializePluginsApplied,
+  joinReloadAddPlugins,
+  parseInitializeFieldsOption,
+  recordLaunchInitializeApplied,
+  type LaunchInitializeApplied,
+} from './launchInitialize.js'
 import type { SDKControlInitializeRequest, SDKControlInitializeResponse } from './controlTypes.js'
 import { getSideloadStartupError } from '../../utils/plugins/sideloadPolicy.js'
 import { resetSettingsCache, setCachedSettingsForSource } from '../../utils/settings/settingsCache.js'
 
 const entry = { type: 'local' as const, path: './plugin' }
-const initialize = (plugins: unknown = [entry]) => JSON.stringify({ type: 'control_request', request_id: 'launch', request: { subtype: 'initialize', plugins } })
+const initialize = (plugins: unknown = [entry], extra: Record<string, unknown> = {}) =>
+  JSON.stringify({ type: 'control_request', request_id: 'launch', request: { subtype: 'initialize', plugins, ...extra } })
 async function* chunks(...values: string[]) { yield* values }
 async function collect(source: AsyncIterable<string>) { let text = ''; for await (const chunk of source) text += chunk; return text }
-afterEach(resetSettingsCache)
+afterEach(() => {
+  recordLaunchInitializeApplied(undefined)
+  resetSettingsCache()
+})
 
 test('launch plugin request and receipt have explicit SDK types', () => {
   const request: SDKControlInitializeRequest = { subtype: 'initialize', plugins: [entry] }
@@ -40,7 +52,18 @@ test('peeking skips blank lines, preserves chunk boundaries and splits MCP admis
   const line = initialize([entry, { ...entry, path: './other', skipMcpDiscovery: true }])
   const values = ['\n \r\n' + line.slice(0, 20), line.slice(20) + '\n尾', '部\n']
   const capture = captureLaunchInitialize(chunks(...values))
-  expect(await capture.ready).toEqual({ kind: 'applied', pluginDirs: ['./plugin'], pluginDirsNoMcp: ['./other'], pluginCount: 2 })
+  expect(await capture.ready).toEqual({
+    kind: 'applied',
+    pluginDirs: ['./plugin'],
+    pluginDirsNoMcp: ['./other'],
+    pluginCount: 2,
+    sideloadPluginCount: 2,
+    mcpServersApplied: false,
+    settingsApplied: false,
+    disallowedToolsApplied: false,
+    additionalDirectoriesApplied: false,
+    managedSettingsApplied: false,
+  })
   const replay: string[] = []
   for await (const value of capture.input) replay.push(value)
   expect(replay).toEqual(values)
@@ -140,4 +163,132 @@ test('reload add_plugins refuses relative or malformed entries, policy, and off-
   expect(joinReloadAddPlugins([{ type: 'local', path: '/abs' }], current, { ...open, sideloadDisabled: true }).kind).toBe('refused')
   expect(joinReloadAddPlugins([{ type: 'local', path: '/abs' }], current, { offMachine: true, sideloadDisabled: true }))
     .toEqual({ kind: 'refused', message: 'reload_plugins add_plugins is not available on this connection' })
+})
+
+test('parseInitializeFieldsOption parses valid CSV fields and rejects unknown entries', () => {
+  expect([...parseInitializeFieldsOption('settings, disallowedTools,additionalDirectories')]).toEqual([
+    'settings',
+    'disallowedTools',
+    'additionalDirectories',
+  ])
+  expect(() => parseInitializeFieldsOption('settings,bogus')).toThrow('Invalid --initialize-fields entry "bogus"')
+  expect(() => parseInitializeFieldsOption('')).toThrow('Invalid --initialize-fields entry ""')
+})
+
+test('captureLaunchInitialize extracts mcpServers, --initialize-fields, managedSettings, and requiredByOrganization', async () => {
+  const mcpServers = { demo: { command: 'node', args: ['server.mjs'] } }
+  const settings = { model: 'sonnet' }
+  const managedSettings = { permissions: { deny: ['Bash(rm:*)'] } }
+  const line = initialize(
+    [
+      { ...entry, requiredByOrganization: true },
+      { ...entry, path: './user-plugin' },
+    ],
+    {
+      mcpServers,
+      settings,
+      managedSettings,
+      disallowedTools: ['Bash(curl:*)'],
+      additionalDirectories: ['/extra'],
+    },
+  ) + '\n'
+  const capture = captureLaunchInitialize(chunks(line), {
+    initializeFields: parseInitializeFieldsOption('settings,disallowedTools,additionalDirectories'),
+    managedSettingsInInitialize: true,
+  })
+  const result = await capture.ready
+  expect(result).toEqual({
+    kind: 'applied',
+    pluginDirs: ['./plugin', './user-plugin'],
+    pluginDirsNoMcp: [],
+    pluginCount: 2,
+    sideloadPluginCount: 1,
+    mcpServers,
+    mcpServersApplied: true,
+    settings,
+    settingsApplied: true,
+    disallowedTools: ['Bash(curl:*)'],
+    disallowedToolsApplied: true,
+    additionalDirectories: ['/extra'],
+    additionalDirectoriesApplied: true,
+    managedSettings,
+    managedSettingsApplied: true,
+  })
+
+  // Fields not opted in via --initialize-fields / --managed-settings-in-initialize are ignored.
+  const withoutFlags = await captureLaunchInitialize(chunks(line)).ready
+  expect(withoutFlags.kind).toBe('applied')
+  if (withoutFlags.kind === 'applied') {
+    expect(withoutFlags.mcpServersApplied).toBe(true)
+    expect(withoutFlags.settingsApplied).toBe(false)
+    expect(withoutFlags.managedSettingsApplied).toBe(false)
+    expect(withoutFlags.disallowedToolsApplied).toBe(false)
+    expect(withoutFlags.additionalDirectoriesApplied).toBe(false)
+    expect(withoutFlags.settings).toBeUndefined()
+  }
+})
+
+test('captureLaunchInitialize rejects malformed mcpServers and opted-in launch fields', async () => {
+  const opts = {
+    initializeFields: parseInitializeFieldsOption('settings,disallowedTools,additionalDirectories'),
+    managedSettingsInInitialize: true,
+  }
+  const cases: Array<[Record<string, unknown>, string]> = [
+    [{ mcpServers: [] }, 'initialize.mcpServers must be an object'],
+    [{ settings: 'bad' }, 'initialize.settings must be a JSON object'],
+    [{ managedSettings: null }, 'initialize.managedSettings must be a JSON object'],
+    [{ disallowedTools: [1] }, 'initialize.disallowedTools must be an array of strings'],
+    [{ additionalDirectories: 'not-array' }, 'initialize.additionalDirectories must be an array of strings'],
+  ]
+  for (const [extra, expected] of cases) {
+    const result = await captureLaunchInitialize(chunks(initialize([], extra) + '\n'), opts).ready
+    expect(result.kind).toBe('violation')
+    if (result.kind === 'violation') expect(result.message).toContain(expected)
+  }
+})
+
+test('getInitializeLaunchReceipts reports true only on first initialize for applied fields', () => {
+  const applied: LaunchInitializeApplied = {
+    kind: 'applied',
+    pluginDirs: [],
+    pluginDirsNoMcp: [],
+    pluginCount: 0,
+    sideloadPluginCount: 0,
+    mcpServers: { demo: { command: 'node', args: [] } },
+    mcpServersApplied: true,
+    settings: {},
+    settingsApplied: true,
+    disallowedTools: ['Bash'],
+    disallowedToolsApplied: true,
+    additionalDirectories: ['/tmp'],
+    additionalDirectoriesApplied: false,
+    managedSettings: {},
+    managedSettingsApplied: true,
+  }
+  recordLaunchInitializeApplied(applied)
+  const req = {
+    mcpServers: applied.mcpServers,
+    settings: {},
+    disallowedTools: ['Bash'],
+    additionalDirectories: ['/tmp'],
+    managedSettings: {},
+  }
+  expect(getInitializeLaunchReceipts(req, true)).toEqual({
+    mcp_servers_applied: true,
+    settings_applied: true,
+    disallowed_tools_applied: true,
+    additional_directories_applied: false,
+    managed_settings_applied: true,
+  })
+  expect(getInitializeLaunchReceipts(req, false)).toEqual({
+    mcp_servers_applied: false,
+    settings_applied: false,
+    disallowed_tools_applied: false,
+    additional_directories_applied: false,
+    managed_settings_applied: false,
+  })
+  expect(getInitializeLaunchReceipts({ mcpServers: {} }, true)).toEqual({
+    mcp_servers_applied: true,
+  })
+  expect(getInitializeLaunchReceipts({}, true)).toEqual({})
 })

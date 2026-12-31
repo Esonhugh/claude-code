@@ -400,7 +400,13 @@ import { setAllHookEventsEnabled } from 'src/utils/hooks/hookEvents.js'
 import { refreshModelCapabilities } from 'src/utils/model/modelCapabilities.js'
 import { peekForStdinData, writeToStderr } from 'src/utils/process.js'
 import { getStdinStream } from 'src/utils/stdin.js'
-import { captureLaunchInitialize } from './entrypoints/sdk/launchInitialize.js'
+import {
+  captureLaunchInitialize,
+  parseInitializeFieldsOption,
+  recordLaunchInitializeApplied,
+  type InitializeFieldName,
+  type LaunchInitializeApplied,
+} from './entrypoints/sdk/launchInitialize.js'
 import { createPluginDirNoMcpOption, createPluginUrlOption } from './cli/pluginOptions.js'
 import { setCwd } from 'src/utils/Shell.js'
 import {
@@ -1279,6 +1285,7 @@ async function run(): Promise<CommanderCommand> {
   profileCheckpoint('run_commander_initialized')
 
   let launchInput: ReturnType<typeof captureLaunchInitialize> | undefined
+  let appliedLaunchInitialize: LaunchInitializeApplied | undefined
 
   // `claude web` and the desktop app keep their own settings.json and
   // .claude.json, whatever root options come before `web`. This runs before
@@ -1299,17 +1306,39 @@ async function run(): Promise<CommanderCommand> {
         thisCommand.getOptionValue('sdkUrl') === undefined && !process.stdin.isTTY) {
       const stdin = getStdinStream()
       stdin.setEncoding('utf8')
-      launchInput = captureLaunchInitialize(stdin)
+      const initializeFields = thisCommand.getOptionValue('initializeFields') as
+        | ReadonlySet<InitializeFieldName>
+        | undefined
+      const managedSettingsInInitialize =
+        thisCommand.getOptionValue('managedSettingsInInitialize') === true
+      launchInput = captureLaunchInitialize(stdin, {
+        initializeFields,
+        managedSettingsInInitialize,
+      })
     }
     // Await async subprocess loads started at module evaluation (lines 12-20).
     // Nearly free — subprocesses complete during the ~135ms of imports above.
     // Must resolve before init() which triggers the first settings read
     // (applySafeConfigEnvironmentVariables → getSettingsForSource('policySettings')
     // → isRemoteManagedSettingsEligible → sync keychain reads otherwise ~65ms).
-    await Promise.all([
+    const [launch] = await Promise.all([
+      launchInput?.ready,
       ensureMdmSettingsLoaded(),
       ensureKeychainPrefetchCompleted(),
     ])
+    if (launch?.kind === 'violation') {
+      process.stderr.write(`${launch.message}\n`)
+      process.exit(1)
+    }
+    appliedLaunchInitialize = launch?.kind === 'applied' ? launch : undefined
+    recordLaunchInitializeApplied(appliedLaunchInitialize)
+    if (appliedLaunchInitialize?.managedSettings !== undefined) {
+      setParentManagedSettings(appliedLaunchInitialize.managedSettings)
+      resetSettingsCache()
+    }
+    if (appliedLaunchInitialize?.settings !== undefined) {
+      loadSettingsFromFlag(JSON.stringify(appliedLaunchInitialize.settings))
+    }
     profileCheckpoint('preAction_after_mdm')
     await init()
     profileCheckpoint('preAction_after_init')
@@ -1338,13 +1367,8 @@ async function run(): Promise<CommanderCommand> {
     // before .option('--plugin-dir', ...) in the chain — extra-typings
     // builds the type as options are added. Narrow with a runtime guard;
     // the collect accumulator + [] default guarantee string[] in practice.
-    const launch = await launchInput?.ready
-    if (launch?.kind === 'violation') {
-      process.stderr.write(`${launch.message}\n`)
-      process.exit(1)
-    }
-    const initializedPlugins = launch?.kind === 'applied' ? launch : undefined
-    logForDebugging(`[SDK] launch initialize=${launch?.kind ?? 'disabled'} plugins=${initializedPlugins?.pluginCount ?? 0}`)
+    const initializedPlugins = appliedLaunchInitialize
+    logForDebugging(`[SDK] launch initialize=${launch?.kind ?? 'disabled'} plugins=${initializedPlugins?.pluginCount ?? 0} mcp=${initializedPlugins?.mcpServersApplied ? 'yes' : 'no'} settings=${initializedPlugins?.settingsApplied ? 'yes' : 'no'} managedSettings=${initializedPlugins?.managedSettingsApplied ? 'yes' : 'no'}`)
     const pluginDir = thisCommand.getOptionValue('pluginDir')
     const pluginDirNoMcp = thisCommand.getOptionValue('pluginDirNoMcp')
     const pluginDirsNoMcp = mergePluginDirectories(
@@ -1354,7 +1378,7 @@ async function run(): Promise<CommanderCommand> {
     const environmentPluginDirs = filterNoMcpEnvironmentPluginDirectories(
       settlePluginDirsEnvironment(), pluginDirsNoMcp,
     )
-    const sideloadError = getSideloadStartupError(thisCommand.opts(), environmentPluginDirs, actionCommand.opts(), initializedPlugins?.pluginCount ?? 0)
+    const sideloadError = getSideloadStartupError(thisCommand.opts(), environmentPluginDirs, actionCommand.opts(), initializedPlugins?.sideloadPluginCount ?? 0)
     if (sideloadError) {
       process.stderr.write(`${sideloadError}\n`)
       process.exit(1)
@@ -1504,6 +1528,26 @@ async function run(): Promise<CommanderCommand> {
       new Option(
         '--await-initialize',
         'Read launch-scoped plugins from the first initialize stdin line (requires --input-format=stream-json)',
+      ).hideHelp(),
+    )
+    .addOption(
+      new Option(
+        '--initialize-fields <fields>',
+        'Comma-separated launch-scoped initialize fields to read from the first stdin line (settings, disallowedTools, additionalDirectories)',
+      )
+        .argParser(value => {
+          try {
+            return parseInitializeFieldsOption(value)
+          } catch (error) {
+            throw new InvalidArgumentError(errorMessage(error))
+          }
+        })
+        .hideHelp(),
+    )
+    .addOption(
+      new Option(
+        '--managed-settings-in-initialize',
+        'Read launch-scoped managedSettings from the first initialize stdin line (requires --await-initialize)',
       ).hideHelp(),
     )
     .addOption(
@@ -2038,6 +2082,32 @@ async function run(): Promise<CommanderCommand> {
         }
       }
 
+      let {
+        disallowedTools = [],
+        mcpConfig = [],
+        addDir = [],
+      } = options
+      if (appliedLaunchInitialize?.disallowedTools?.length) {
+        disallowedTools = [
+          ...disallowedTools,
+          ...appliedLaunchInitialize.disallowedTools,
+        ]
+      }
+      if (appliedLaunchInitialize?.additionalDirectories?.length) {
+        addDir = [
+          ...addDir,
+          ...appliedLaunchInitialize.additionalDirectories,
+        ]
+      }
+      if (
+        appliedLaunchInitialize?.mcpServers &&
+        Object.keys(appliedLaunchInitialize.mcpServers).length > 0
+      ) {
+        mcpConfig = [
+          ...mcpConfig,
+          JSON.stringify({ mcpServers: appliedLaunchInitialize.mcpServers }),
+        ]
+      }
       const {
         debug = false,
         debugToStderr = false,
@@ -2045,10 +2115,7 @@ async function run(): Promise<CommanderCommand> {
         allowDangerouslySkipPermissions = false,
         tools: baseTools = [],
         allowedTools = [],
-        disallowedTools = [],
-        mcpConfig = [],
         permissionMode: permissionModeCli,
-        addDir = [],
         fallbackModel,
         betas = [],
         ide = false,
@@ -2566,7 +2633,15 @@ async function run(): Promise<CommanderCommand> {
           const sideloadBlocked = areSideloadFlagsDisabled() && Object.values(allConfigs).some(config => config.type !== 'sdk')
           const remote = isEnvTruthy(process.env.CLAUDE_CODE_REMOTE) || getIsRemoteMode()
           if (sideloadBlocked && !remote) {
-            process.stderr.write(`${getSideloadFlagsError(['--mcp-config'])}\n`)
+            const flags: string[] = []
+            if (options.mcpConfig?.length) flags.push('--mcp-config')
+            if (
+              appliedLaunchInitialize?.mcpServers &&
+              Object.keys(appliedLaunchInitialize.mcpServers).length > 0
+            ) {
+              flags.push('mcpServers (initialize request)')
+            }
+            process.stderr.write(`${getSideloadFlagsError(flags.length ? flags : ['--mcp-config'])}\n`)
             process.exit(1)
           }
           const sideload = filterSideloadMcpServers(allConfigs, sideloadBlocked && remote)

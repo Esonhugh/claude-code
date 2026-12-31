@@ -517,10 +517,81 @@ function shouldAllowManagedReadPathsOnly(): boolean {
 
 type FilesystemGrant = { pattern: string; path: string }
 
+function expandStringOrArray(value: string | readonly string[]): string[] {
+  return typeof value === 'string' ? [value] : [...value]
+}
+
+function filesystemAllowPatterns(
+  fs: NonNullable<SettingsJson['sandbox']>['filesystem'],
+): string[] {
+  const patterns = [...(fs?.allowWrite ?? [])]
+  for (const entry of fs?.allow ?? []) {
+    patterns.push(
+      ...(typeof entry === 'string'
+        ? [entry]
+        : expandStringOrArray(entry.path)),
+    )
+  }
+  return patterns
+}
+
+function filesystemDenyPatterns(
+  fs: NonNullable<SettingsJson['sandbox']>['filesystem'],
+): { denyRead: string[]; denyWrite: string[] } {
+  const denyRead = [...(fs?.denyRead ?? [])]
+  const denyWrite = [...(fs?.denyWrite ?? [])]
+  for (const entry of fs?.deny ?? []) {
+    if (typeof entry === 'string') {
+      denyRead.push(entry)
+      denyWrite.push(entry)
+    } else {
+      const paths = expandStringOrArray(entry.path)
+      denyWrite.push(...paths)
+      if (entry.access !== 'write') {
+        denyRead.push(...paths)
+      }
+    }
+  }
+  return { denyRead, denyWrite }
+}
+
+function networkAllowDomainsFromConfig(
+  net: NonNullable<SettingsJson['sandbox']>['network'],
+): string[] {
+  const domains = [...(net?.allowedDomains ?? [])]
+  for (const entry of net?.allow ?? []) {
+    if (typeof entry === 'string') {
+      domains.push(entry)
+    } else if (
+      entry.path === undefined &&
+      entry.access === undefined &&
+      entry.when === undefined
+    ) {
+      domains.push(...expandStringOrArray(entry.domain))
+    }
+  }
+  return domains
+}
+
+function networkDenyDomainsFromConfig(
+  net: NonNullable<SettingsJson['sandbox']>['network'],
+): string[] {
+  const domains = [...(net?.deniedDomains ?? [])]
+  for (const entry of net?.deny ?? []) {
+    if (typeof entry === 'string') {
+      domains.push(entry)
+    } else if (entry.path === undefined && entry.access === undefined) {
+      domains.push(...expandStringOrArray(entry.domain))
+    }
+  }
+  return domains
+}
+
 /**
- * sandbox.filesystem allowRead/allowWrite as the sandbox enforces them,
- * without the built-in grants (cwd, temp dir, --add-dir, Edit rules). Each
- * grant keeps its settings pattern next to the resolved path.
+ * sandbox.filesystem allowRead/allowWrite (and 2.1.358 allow/deny aliases) as
+ * the sandbox enforces them, without the built-in grants (cwd, temp dir,
+ * --add-dir, Edit rules). Each grant keeps its settings pattern next to the
+ * resolved path.
  */
 export function getConfiguredFilesystemGrants(): {
   allowRead: FilesystemGrant[]
@@ -537,9 +608,9 @@ export function getConfiguredFilesystemGrants(): {
       pattern,
       path: resolveSandboxFilesystemPath(pattern, source),
     })
-    allowWrite.push(...(fs.allowWrite || []).map(grant))
+    allowWrite.push(...filesystemAllowPatterns(fs).map(grant))
     if (isTrustedSandboxSource(source)) {
-      for (const p of fs.denyRead || []) {
+      for (const p of filesystemDenyPatterns(fs).denyRead) {
         trustedDenyRead.push(resolveSandboxFilesystemPath(p, source))
       }
     }
@@ -605,7 +676,7 @@ export function convertToSandboxRuntimeConfig(
   if (shouldAllowManagedSandboxDomainsOnly()) {
     const policySettings = getSettingsForSource('policySettings')
     allowedDomains.push(
-      ...(policySettings?.sandbox?.network?.allowedDomains ?? []),
+      ...networkAllowDomainsFromConfig(policySettings?.sandbox?.network),
       ...webFetchDomains(policySettings?.permissions?.allow),
     )
   } else if (
@@ -615,7 +686,7 @@ export function convertToSandboxRuntimeConfig(
     // The repo's own settings cannot extend a mandated sandbox or a strict
     // allowlist.
     allowedDomains.push(
-      ...trustedSandboxList(sb => sb.network?.allowedDomains),
+      ...trustedSandboxList(sb => networkAllowDomainsFromConfig(sb.network)),
       ...new Set(
         trustedSandboxSettings().flatMap(s =>
           webFetchDomains(s.permissions?.allow),
@@ -625,14 +696,16 @@ export function convertToSandboxRuntimeConfig(
   } else {
     for (const source of SETTING_SOURCES.filter(isSettingSourceEnabled)) {
       allowedDomains.push(
-        ...(getSettingsForSource(source)?.sandbox?.network?.allowedDomains ?? []),
+        ...networkAllowDomainsFromConfig(
+          getSettingsForSource(source)?.sandbox?.network,
+        ),
       )
     }
     allowedDomains.push(...webFetchDomains(permissions.allow))
   }
 
   deniedDomains.push(...webFetchDomains(permissions.deny))
-  deniedDomains.push(...(settings.sandbox?.network?.deniedDomains ?? []))
+  deniedDomains.push(...networkDenyDomainsFromConfig(settings.sandbox?.network))
 
   // Extract filesystem paths from Edit and Read rules
   // Always include current directory and Claude temp directory as writable
@@ -782,10 +855,11 @@ export function convertToSandboxRuntimeConfig(
     // NOT the permission-rule convention (/path = settings-relative). #30067
     const fs = sourceSettings?.sandbox?.filesystem
     if (fs) {
-      for (const p of fs.denyWrite || []) {
+      const normalizedDeny = filesystemDenyPatterns(fs)
+      for (const p of normalizedDeny.denyWrite) {
         denyWrite.push(resolveSandboxFilesystemPath(p, source))
       }
-      for (const p of fs.denyRead || []) {
+      for (const p of normalizedDeny.denyRead) {
         denyRead.push(resolveSandboxFilesystemPath(p, source))
       }
     }
@@ -810,7 +884,11 @@ export function convertToSandboxRuntimeConfig(
     policySandbox?.filesystem !== undefined ||
     policySandbox?.credentials?.files?.some(f => f.mode === 'deny')
       ? policySandbox?.filesystem?.disabled
-      : trustedSandboxValue(sb => sb.filesystem?.disabled)
+      : trustedSandboxValue(
+          sb =>
+            sb.filesystem?.disabled ??
+            (sb.limits === 'network' ? true : undefined),
+        )
 
   const credentialFiles: NonNullable<
     NonNullable<SandboxRuntimeConfig['credentials']>['files']

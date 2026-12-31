@@ -2,6 +2,8 @@
 
 > 基于 @anthropic-ai/claude-agent-sdk v0.2.92 npm 包的完整分析
 > 解析 SDK 如何导出插件相关的类型、函数与运行时接口
+>
+> **版本说明**：下文结构明细保留 `v0.2.92` 历史快照；当前验证过的 `@anthropic-ai/claude-agent-sdk@0.3.352`–`0.3.358` 已精简为 41 个导出，移除了 `unstable_v2_*` API，并新增 `startup`、`forkSession`、`deleteSession`、`getSubagentMessages`、`listSubagents`、`SettingSource`、`SYSTEM_PROMPT_DYNAMIC_BOUNDARY` 等导出。
 
 ---
 

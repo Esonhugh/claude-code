@@ -124,11 +124,17 @@ export function notifySessionStateChanged(
   // their isWorking() last-message heuristics — the trailing idle event
   // currently pins them at "Running...".
   // https://anthropic.slack.com/archives/C093BJBD1CP/p1774152406752229
-  if (isEnvTruthy(process.env.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS)) {
+  const emitPublic = isEnvTruthy(
+    process.env.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS,
+  )
+  const emitSdkHostOnly =
+    !emitPublic && isEnvTruthy(process.env.CLAUDE_CODE_SDK_READS_SESSION_STATE)
+  if (emitPublic || emitSdkHostOnly) {
     enqueueSdkEvent({
       type: 'system',
       subtype: 'session_state_changed',
       state,
+      ...(emitSdkHostOnly ? { sdk_host_only: true } : {}),
     })
   }
 }

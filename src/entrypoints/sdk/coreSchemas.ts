@@ -2769,6 +2769,7 @@ export const SDKSessionStateChangedMessageSchema = lazySchema(() =>
       type: z.literal('system'),
       subtype: z.literal('session_state_changed'),
       state: z.enum(['idle', 'running', 'requires_action']),
+      sdk_host_only: z.boolean().optional(),
       uuid: UUIDPlaceholder(),
       session_id: z.string(),
     })

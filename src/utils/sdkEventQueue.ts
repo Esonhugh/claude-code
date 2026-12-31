@@ -111,6 +111,7 @@ type SessionStateChangedEvent = {
   type: 'system'
   subtype: 'session_state_changed'
   state: 'idle' | 'running' | 'requires_action'
+  sdk_host_only?: boolean
 }
 
 // A PreToolUse hook timed out or could not run, so it never checked the call.
