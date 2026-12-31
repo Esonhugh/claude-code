@@ -1,7 +1,7 @@
 {
-  "name": "release-2.1.301-video",
+  "name": "release-2.1.302-video",
   "version": "1.0.0",
-  "description": "v2.1.301 dev branch release promo video",
+  "description": "v2.1.302 dev branch release promo video",
   "private": true,
   "license": "UNLICENSED",
   "engines": {
@@ -24,13 +24,14 @@
     "typescript": "5.9.3"
   },
   "scripts": {
-    "dev": "remotion studio",
-    "build": "remotion bundle",
+    "dev": "bun ./scripts/sync-version.mjs && remotion studio",
+    "build": "bun ./scripts/sync-version.mjs && remotion bundle",
     "audio": "bun ./scripts/make-audio.mjs",
     "fonts": "bash ./scripts/make-fonts.sh",
-    "render": "remotion render Release301 out/release-2.1.301.mp4 --crf=30",
-    "render:cover": "remotion still Release301Cover out/cover-2.1.301.png",
-    "lint": "eslint src && tsc"
+    "render": "bun ./scripts/sync-version.mjs && remotion render Release302 out/release-2.1.302.mp4 --crf=30",
+    "render:cover": "bun ./scripts/sync-version.mjs && remotion still Release302Cover out/cover-2.1.302.png",
+    "lint": "bun ./scripts/sync-version.mjs --check && eslint src && tsc",
+    "sync-version": "bun ./scripts/sync-version.mjs"
   },
   "allowScripts": {
     "esbuild": false

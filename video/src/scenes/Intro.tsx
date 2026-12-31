@@ -2,6 +2,7 @@ import { AbsoluteFill, Easing, Interactive, interpolate, useCurrentFrame, useVid
 import { Clawd, clawdFrame, JUMP_WAVE, LOOK_AROUND } from "../Clawd";
 import { Sfx } from "../Sfx";
 import { clamp, theme } from "../theme";
+import { RELEASE_VERSION } from "../version";
 
 export const INTRO_FRAMES = 120;
 
@@ -50,7 +51,7 @@ export const Intro: React.FC = () => {
           textShadow: `${split}px 0 0 rgba(111,211,230,0.8), ${-split}px 0 0 rgba(217,119,87,0.9), 0 0 40px rgba(217,119,87,0.4)`,
         }}
       >
-        EsonClaw <span style={{ color: theme.accent }}>2.1.301</span>
+        EsonClaw <span style={{ color: theme.accent }}>{RELEASE_VERSION}</span>
       </Interactive.Div>
       <Interactive.Div
         name="Stamp"

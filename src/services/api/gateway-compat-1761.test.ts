@@ -798,7 +798,7 @@ describe('Item 4 & Redlines: api_request retry cost_usd / request_status & no cu
     }) as typeof globalThis.fetch
 
     // 1) Anthropic mode appends /v1/messages to ANTHROPIC_BASE_URL and respects custom Authorization
-    process.env.ANTHROPIC_BASE_URL = 'https://lsm.d-o.top'
+    process.env.ANTHROPIC_BASE_URL = 'https://gateway.example.com'
     process.env.ANTHROPIC_AUTH_TOKEN = 'env-auth-token'
     process.env.ANTHROPIC_CUSTOM_HEADERS = 'Authorization: Bearer custom-tok'
     const anthropicClient = await getAnthropicClient({
@@ -812,7 +812,7 @@ describe('Item 4 & Redlines: api_request retry cost_usd / request_status & no cu
       stream: false,
       messages: [{ role: 'user', content: 'hi' }],
     })
-    expect(seenUrls[0]).toBe('https://lsm.d-o.top/v1/messages?beta=true')
+    expect(seenUrls[0]).toBe('https://gateway.example.com/v1/messages?beta=true')
     expect(seenAuths[0]).toBe('Bearer custom-tok')
 
     // 2) OpenAI mode does not inherit ANTHROPIC_AUTH_TOKEN in defaultHeaders
