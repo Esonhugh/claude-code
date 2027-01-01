@@ -165,13 +165,19 @@ export function startSidecar({ command, args = ['web', '--stdio'], env, appOrigi
           controller.error(new Error('aborted'))
         }
       })
+      const headers = toServerHeaders(request.headers).filter(
+        ([key, val]) => key.toLowerCase() !== 'content-length' || val.trim() !== '',
+      )
+      if (body !== undefined && !headers.some(([key]) => key.toLowerCase() === 'content-length')) {
+        headers.push(['content-length', String(body.byteLength)])
+      }
       send({
         t: 'req',
         id,
         method: request.method,
         path: url.pathname + url.search,
-        headers: toServerHeaders(request.headers),
-        ...(body && { body: body.toString('base64') }),
+        headers,
+        ...(body !== undefined && { body: body.toString('base64') }),
       })
     })
   }

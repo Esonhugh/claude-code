@@ -26,20 +26,10 @@ export type AccountStatus = {
   oauth: OAuthProvider[]
 }
 
-export const FEATURE_KEYS = [
-  'autoCompact',
-  'gitInstructions',
-  'memoryExtraction',
-  'agentSummary',
-  'promptSuggestions',
-] as const
-export type FeatureKey = (typeof FEATURE_KEYS)[number]
-
 export const DAYBREAK = ['off', 'blue', 'red'] as const
 
 export type WebSettings = {
   uiName: string
-  features: Record<FeatureKey, boolean>
   /** The OpenAI Daybreak access program (`/daybreak`); off is standard access. */
   daybreak: (typeof DAYBREAK)[number]
 }
@@ -72,7 +62,7 @@ export type AccountBackend = {
   logout: () => Promise<void>
   readSettings: () => Promise<WebSettings>
   writeSettings: (
-    patch: Partial<{ uiName: string; features: Partial<Record<FeatureKey, boolean>>; daybreak: WebSettings['daybreak'] }>,
+    patch: Partial<{ uiName: string; daybreak: WebSettings['daybreak'] }>,
   ) => Promise<void>
   usage: () => Promise<object>
 }
@@ -119,9 +109,8 @@ const codeBodySchema = lazySchema(() =>
   z.object({ code: z.string().trim().min(1).max(4096) }),
 )
 const settingsBodySchema = lazySchema(() =>
-  z.object({
+  z.strictObject({
     uiName: z.string().trim().max(32).optional(),
-    features: z.partialRecord(z.enum(FEATURE_KEYS), z.boolean()).optional(),
     daybreak: z.enum(DAYBREAK).optional(),
   }),
 )
@@ -152,8 +141,8 @@ const messageOf = (err: unknown) => (err instanceof Error ? err.message : String
  *   POST   /api/account/oauth/use     { provider }  switch to the saved sign-in
  *   DELETE /api/account/oauth         cancel the pending login
  *   POST   /api/account/logout
- *   GET    /api/settings              → { uiName, features, daybreak, allow_local_network }
- *   PATCH  /api/settings              { uiName?, features?, daybreak? }
+ *   GET    /api/settings              → { uiName, daybreak, allow_local_network }
+ *   PATCH  /api/settings              { uiName?, daybreak? }
  *   GET    /api/usage                 → the `get_usage` shape for this machine
  */
 export function createAccountApi(
@@ -161,7 +150,12 @@ export function createAccountApi(
   {
     allowLocalNetwork,
     onAuthChanged,
-  }: { allowLocalNetwork: boolean; onAuthChanged?: () => void },
+    onSettingsChanged,
+  }: {
+    allowLocalNetwork: boolean
+    onAuthChanged?: () => void
+    onSettingsChanged?: () => void
+  },
 ): (req: Request, url: URL) => Promise<Response | undefined> {
   let pending:
     | { provider: OAuthProvider; url: string; manualUrl: string; flow: OAuthFlow }
@@ -304,6 +298,7 @@ export function createAccountApi(
       } catch (err) {
         return errorResponse(500, messageOf(err))
       }
+      onSettingsChanged?.()
       return Response.json({
         ...(await backend.readSettings()),
         allow_local_network: allowLocalNetwork,

@@ -262,6 +262,10 @@ export function WebTerminal({
   const pendingRef = useRef('')
   const flushingRef = useRef(false)
 
+  const cwdRef = useRef(cwd)
+  cwdRef.current = cwd
+  const standaloneCwd = sessionId ? undefined : cwd
+
   useEffect(() => {
     if (!hasOpened) return
     let cancelled = false
@@ -271,7 +275,7 @@ export function WebTerminal({
     void openWebTerminal({
       ...(sessionId ? { session_id: sessionId } : {}),
       ...(projectId ? { project_id: projectId } : {}),
-      ...(cwd ? { cwd } : {}),
+      ...(cwdRef.current ? { cwd: cwdRef.current } : {}),
       ...(gridRef.current ? { cols: gridRef.current.columns, rows: gridRef.current.rows } : {}),
     }).then(
       res => {
@@ -295,7 +299,7 @@ export function WebTerminal({
       setTermId(null)
       if (id) void closeWebTerminal(id).catch(() => {})
     }
-  }, [hasOpened, sessionId, projectId, cwd, restartKey])
+  }, [hasOpened, sessionId, projectId, standaloneCwd, restartKey])
 
   const timersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set())
   useEffect(() => {

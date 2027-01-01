@@ -91,22 +91,7 @@ export function formatPluginDisplayName(name: string): string {
         || (code >= 55296 && code <= 57343) || code === 1109742
     return replace ? replacement : char
   }).join('')
-  clean = cleanControls(clean)
-  let bounded = '', run = 0, overflow = false
-  for (const char of clean) {
-    const invisible = stringWidth(char.replace(/[\uFE0E\uFE0F\u180B-\u180F]/gu, '')) <= 0
-    if (char === '\n' || (!combining.test(char) && !invisible)) {
-      if (overflow) bounded += replacement
-      overflow = false
-      bounded += char
-      run = 0
-    } else if (run < 8) {
-      bounded += char
-      run++
-    } else overflow = true
-  }
-  if (overflow) bounded += replacement
-  clean = cleanControls(bounded).replace(/\t/g, ' ')
+  clean = cleanControls(boundInvisibleRuns(cleanControls(clean))).replace(/\t/g, ' ')
   const first = firstLineOf(clean)
   let visible = '', skipped = false
   for (const char of first) {

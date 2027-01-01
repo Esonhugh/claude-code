@@ -8,8 +8,8 @@
 import { existsSync, realpathSync } from 'fs'
 import { readdir, readFile, rm, writeFile } from 'fs/promises'
 import { join, resolve, sep } from 'path'
-import { createInterface } from 'readline/promises'
 import React from 'react'
+import { confirmPrompt } from './resetIdentity.js'
 import { Select } from '../../components/CustomSelect/select.js'
 import { Box, Text } from '../../ink.js'
 import { KeybindingSetup } from '../../keybindings/KeybindingProviderSetup.js'
@@ -226,18 +226,6 @@ async function remove(item: Item, matchPaths: ReadonlySet<string>): Promise<stri
   }
 }
 
-async function confirm(question: string): Promise<boolean> {
-  const rl = createInterface({ input: process.stdin, output: process.stdout })
-  try {
-    const answer = await rl.question(`${question} [y/N] `)
-    return /^y(es)?$/i.test(answer.trim())
-  } catch {
-    return false
-  } finally {
-    rl.close()
-  }
-}
-
 async function choose<T extends string>(
   title: string,
   options: { label: string; value: T; description?: string }[],
@@ -298,7 +286,7 @@ export async function purgeProjectHandler(path: string | undefined, options: Pur
     if (items.length === 0) exitWith(`No Claude Code project state found under ${config}.`, 1)
     printPlan('all projects', items, warnings('all'))
     if (options.dryRun) finish([], `Dry run: ${items.length} item(s) would be deleted.`)
-    if (!options.yes && !(await confirm(`Delete ${items.length} item(s) for ALL projects from this computer? This can't be undone.`))) {
+    if (!options.yes && !(await confirmPrompt(`Delete ${items.length} item(s) for ALL projects from this computer? This can't be undone.`))) {
       exitWith('Aborted.', 1)
     }
     const failures: string[] = []
@@ -345,7 +333,7 @@ export async function purgeProjectHandler(path: string | undefined, options: Pur
     finish(failures, `Purged ${deleted}/${items.length} item(s) for ${target}.`)
   }
 
-  if (!options.yes && !(await confirm(`Delete ${items.length} item(s) for ${target} from this computer? This can't be undone.`))) {
+  if (!options.yes && !(await confirmPrompt(`Delete ${items.length} item(s) for ${target} from this computer? This can't be undone.`))) {
     exitWith('Aborted.', 1)
   }
   for (const item of items) {

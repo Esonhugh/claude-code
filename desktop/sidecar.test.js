@@ -24,6 +24,7 @@ serveStdio({ input: process.stdin, output: process.stdout }, {
       path: url.pathname + url.search,
       host: req.headers.get('host'),
       origin: req.headers.get('origin'),
+      contentLength: req.headers.get('content-length'),
       body: await req.text(),
     })
   },
@@ -91,11 +92,27 @@ describe('desktop sidecar relay', () => {
       path: '/api/x?q=1',
       host: STDIO_HOST,
       origin: `http://${STDIO_HOST}`,
+      contentLength: '7',
       body: 'payload',
     })
-    // Another origin is passed on as it is, for the server to refuse.
+    // Empty POST (e.g. 0-byte file upload from Desktop renderer) also carries Content-Length: 0.
     const foreign = await sidecar.fetch(new Request(`${APP_ORIGIN}/`, { method: 'POST', headers: { origin: 'http://localhost:3000' }, body: '' }))
-    expect((await foreign.json()).origin).toBe('http://localhost:3000')
+    expect(await foreign.json()).toMatchObject({ origin: 'http://localhost:3000', contentLength: '0', body: '' })
+    // Blank Content-Length header on a binary PNG upload (e.g. worker image upload) is replaced with exact byteLength.
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    const imgRes = await sidecar.fetch(
+      new Request(`${APP_ORIGIN}/api/files/s1?name=image.png`, {
+        method: 'POST',
+        headers: { origin: APP_ORIGIN, 'content-type': 'image/png', 'content-length': '   ' },
+        body: pngBytes,
+      }),
+    )
+    expect(imgRes.status).toBe(200)
+    expect(await imgRes.json()).toMatchObject({
+      method: 'POST',
+      path: '/api/files/s1?name=image.png',
+      contentLength: String(pngBytes.byteLength),
+    })
     const empty = await sidecar.fetch(new Request(`${APP_ORIGIN}/empty`))
     expect(empty.status).toBe(204)
     expect(logs).toContain('not a frame')

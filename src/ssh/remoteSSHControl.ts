@@ -1,23 +1,46 @@
+import { join } from 'node:path'
 import type {
   SDKControlRequest,
   SDKControlSSHFileSuggestionsRequest,
+  SDKControlSSHListTreeRequest,
+  SDKControlSSHReadFileRequest,
+  SDKControlSSHUploadFileRequest,
   StdoutMessage,
 } from '../entrypoints/sdk/controlTypes.js'
 import type { ToolPermissionContext } from '../Tool.js'
 import type { AppState } from '../state/AppState.js'
 import {
   SDKControlReplayHistoryRequestSchema,
+  SDKControlSSHAgentIssuersRequestSchema,
+  SDKControlSSHAgentTranscriptRequestSchema,
   SDKControlSSHFileSuggestionsRequestSchema,
+  SDKControlSSHForkSessionRequestSchema,
+  SDKControlSSHListTreeRequestSchema,
   SDKControlSSHPermissionsRequestSchema,
+  SDKControlSSHReadFileRequestSchema,
   SDKControlSSHUpdatePermissionsRequestSchema,
+  SDKControlSSHUploadFileRequestSchema,
 } from '../entrypoints/sdk/controlSchemas.js'
 import type {
   SDKControlSSHPermissionUpdate,
   SDKControlSSHPermissionsResponse,
   SDKControlSSHUpdatePermissionsRequest,
 } from '../entrypoints/sdk/controlTypes.js'
+import { getClaudeConfigHomeDir } from '../utils/envUtils.js'
+import {
+  findAgentIssuers,
+  forkSessionWithInfo,
+  readAgentTranscript,
+  readTranscript,
+} from '../web/history.js'
 import type { Message } from '../types/message.js'
 import { errorMessage } from '../utils/errors.js'
+import {
+  queryRemoteWorkspaceTree,
+  readRemoteFileSlice,
+  uploadRemoteFileChunk,
+  type RemoteFileAccessDependencies,
+} from './remoteFileAccess.js'
 import {
   assertManagedSSHCapability,
   queryRemoteFileSuggestions,
@@ -41,6 +64,21 @@ type QueryFileSuggestions = (
   dependencies: RemoteFileSuggestionDependencies,
 ) => ReturnType<typeof queryRemoteFileSuggestions>
 
+type QueryWorkspaceTree = (
+  request: SDKControlSSHListTreeRequest,
+  dependencies: RemoteFileAccessDependencies,
+) => ReturnType<typeof queryRemoteWorkspaceTree>
+
+type ReadFileSlice = (
+  request: SDKControlSSHReadFileRequest,
+  dependencies: RemoteFileAccessDependencies,
+) => ReturnType<typeof readRemoteFileSlice>
+
+type UploadFileChunk = (
+  request: SDKControlSSHUploadFileRequest,
+  dependencies: RemoteFileAccessDependencies,
+) => ReturnType<typeof uploadRemoteFileChunk>
+
 export class ManagedSSHControlService {
   private readonly activeFileRequests = new Map<string, AbortController>()
 
@@ -51,6 +89,9 @@ export class ManagedSSHControlService {
       getSessionId: () => string
       enqueue: (message: StdoutMessage) => void
       queryFileSuggestions?: QueryFileSuggestions
+      queryWorkspaceTree?: QueryWorkspaceTree
+      readFileSlice?: ReadFileSlice
+      uploadFileChunk?: UploadFileChunk
       getToolPermissionContext?: () => ToolPermissionContext
       setAppState?: (f: (prev: AppState) => AppState) => void
     },
@@ -65,12 +106,36 @@ export class ManagedSSHControlService {
       this.handleFileSuggestions(message)
       return true
     }
+    if (message.request.subtype === 'ssh_list_tree') {
+      this.handleListTree(message)
+      return true
+    }
+    if (message.request.subtype === 'ssh_read_file') {
+      this.handleReadFile(message)
+      return true
+    }
+    if (message.request.subtype === 'ssh_upload_file') {
+      this.handleUploadFile(message)
+      return true
+    }
     if (message.request.subtype === 'ssh_permissions') {
       this.handlePermissions(message)
       return true
     }
     if (message.request.subtype === 'ssh_update_permissions') {
       this.handleUpdatePermissions(message)
+      return true
+    }
+    if (message.request.subtype === 'ssh_agent_transcript') {
+      this.handleAgentTranscript(message)
+      return true
+    }
+    if (message.request.subtype === 'ssh_agent_issuers') {
+      this.handleAgentIssuers(message)
+      return true
+    }
+    if (message.request.subtype === 'ssh_fork_session') {
+      this.handleForkSession(message)
       return true
     }
     return false
@@ -207,6 +272,49 @@ export class ManagedSSHControlService {
     }
   }
 
+  private runAsyncRequest(
+    requestId: string,
+    run: (signal: AbortSignal) => Promise<Record<string, unknown>>,
+  ): void {
+    const previous = this.activeFileRequests.get(requestId)
+    previous?.abort()
+    const controller = new AbortController()
+    this.activeFileRequests.set(requestId, controller)
+    void run(controller.signal)
+      .then(response => {
+        if (
+          controller.signal.aborted ||
+          this.activeFileRequests.get(requestId) !== controller
+        ) {
+          return
+        }
+        this.sendSuccess(requestId, response)
+      })
+      .catch(error => {
+        if (
+          controller.signal.aborted ||
+          this.activeFileRequests.get(requestId) !== controller
+        ) {
+          return
+        }
+        this.sendError(requestId, errorMessage(error))
+      })
+      .finally(() => {
+        if (this.activeFileRequests.get(requestId) === controller) {
+          this.activeFileRequests.delete(requestId)
+        }
+      })
+  }
+
+  private fileAccessDependencies(signal: AbortSignal): RemoteFileAccessDependencies {
+    return {
+      signal,
+      sessionId: this.options.getSessionId(),
+      getHistory: this.options.getHistory,
+      getToolPermissionContext: this.options.getToolPermissionContext,
+    }
+  }
+
   private handleFileSuggestions(message: SDKControlRequest): void {
     let request: SDKControlSSHFileSuggestionsRequest
     try {
@@ -219,36 +327,133 @@ export class ManagedSSHControlService {
       this.sendError(message.request_id, errorMessage(error))
       return
     }
-
-    const previous = this.activeFileRequests.get(message.request_id)
-    previous?.abort()
-    const controller = new AbortController()
-    this.activeFileRequests.set(message.request_id, controller)
     const query = this.options.queryFileSuggestions ?? queryRemoteFileSuggestions
-    void query(request, { signal: controller.signal })
-      .then(response => {
-        if (
-          controller.signal.aborted ||
-          this.activeFileRequests.get(message.request_id) !== controller
-        ) {
-          return
+    this.runAsyncRequest(message.request_id, signal => query(request, { signal }))
+  }
+
+  private handleListTree(message: SDKControlRequest): void {
+    let request: SDKControlSSHListTreeRequest
+    try {
+      request = SDKControlSSHListTreeRequestSchema().parse(message.request)
+      assertManagedSSHCapability(
+        request.ssh_remote_token,
+        this.options.environment,
+      )
+    } catch (error) {
+      this.sendError(message.request_id, errorMessage(error))
+      return
+    }
+    const query = this.options.queryWorkspaceTree ?? queryRemoteWorkspaceTree
+    this.runAsyncRequest(message.request_id, signal =>
+      query(request, this.fileAccessDependencies(signal)),
+    )
+  }
+
+  private handleReadFile(message: SDKControlRequest): void {
+    let request: SDKControlSSHReadFileRequest
+    try {
+      request = SDKControlSSHReadFileRequestSchema().parse(message.request)
+      assertManagedSSHCapability(
+        request.ssh_remote_token,
+        this.options.environment,
+      )
+    } catch (error) {
+      this.sendError(message.request_id, errorMessage(error))
+      return
+    }
+    const readSlice = this.options.readFileSlice ?? readRemoteFileSlice
+    this.runAsyncRequest(message.request_id, signal =>
+      readSlice(request, this.fileAccessDependencies(signal)),
+    )
+  }
+
+  private handleUploadFile(message: SDKControlRequest): void {
+    let request: SDKControlSSHUploadFileRequest
+    try {
+      request = SDKControlSSHUploadFileRequestSchema().parse(message.request)
+      assertManagedSSHCapability(
+        request.ssh_remote_token,
+        this.options.environment,
+      )
+    } catch (error) {
+      this.sendError(message.request_id, errorMessage(error))
+      return
+    }
+    const uploadChunk = this.options.uploadFileChunk ?? uploadRemoteFileChunk
+    this.runAsyncRequest(message.request_id, signal =>
+      uploadChunk(request, this.fileAccessDependencies(signal)),
+    )
+  }
+
+  private handleAgentTranscript(message: SDKControlRequest): void {
+    try {
+      const request = SDKControlSSHAgentTranscriptRequestSchema().parse(message.request)
+      assertManagedSSHCapability(
+        request.ssh_remote_token,
+        this.options.environment,
+      )
+      this.runAsyncRequest(message.request_id, async () => {
+        const page = await readAgentTranscript(this.options.getSessionId(), request.agent_id)
+        return {
+          found: Boolean(page),
+          messages: page?.messages ?? [],
         }
-        this.sendSuccess(message.request_id, response)
       })
-      .catch(error => {
-        if (
-          controller.signal.aborted ||
-          this.activeFileRequests.get(message.request_id) !== controller
-        ) {
-          return
+    } catch (error) {
+      this.sendError(message.request_id, errorMessage(error))
+    }
+  }
+
+  private handleAgentIssuers(message: SDKControlRequest): void {
+    try {
+      const request = SDKControlSSHAgentIssuersRequestSchema().parse(message.request)
+      assertManagedSSHCapability(
+        request.ssh_remote_token,
+        this.options.environment,
+      )
+      this.runAsyncRequest(message.request_id, async () => {
+        const issuers = await findAgentIssuers(this.options.getSessionId(), request.tool_use_ids)
+        return { issuers }
+      })
+    } catch (error) {
+      this.sendError(message.request_id, errorMessage(error))
+    }
+  }
+
+  private handleForkSession(message: SDKControlRequest): void {
+    try {
+      const request = SDKControlSSHForkSessionRequestSchema().parse(message.request)
+      assertManagedSSHCapability(
+        request.ssh_remote_token,
+        this.options.environment,
+      )
+      this.runAsyncRequest(message.request_id, async () => {
+        const uploadsDir = join(getClaudeConfigHomeDir(), 'web-uploads')
+        const forked = await forkSessionWithInfo(
+          this.options.getSessionId(),
+          request.message_id,
+          uploadsDir,
+          {
+            title: request.title,
+            baseTitle: request.base_title,
+            existingTitles: request.existing_titles ? new Set(request.existing_titles) : undefined,
+            mode: request.mode,
+            prompt: request.prompt,
+          },
+        )
+        if (!forked) return { forked: false }
+        const page = await readTranscript(forked.sessionId, undefined, 500).catch(() => undefined)
+        return {
+          forked: true,
+          session_id: forked.sessionId,
+          ...(forked.title ? { title: forked.title } : {}),
+          ...(forked.cwd ? { cwd: forked.cwd } : {}),
+          messages: page?.messages ?? [],
         }
-        this.sendError(message.request_id, errorMessage(error))
       })
-      .finally(() => {
-        if (this.activeFileRequests.get(message.request_id) === controller) {
-          this.activeFileRequests.delete(message.request_id)
-        }
-      })
+    } catch (error) {
+      this.sendError(message.request_id, errorMessage(error))
+    }
   }
 
   private sendSuccess(

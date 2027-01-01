@@ -11,13 +11,14 @@ export type SpawnSessionOptions = {
   cwd: string
   /** SSH host alias or `user@host` when running via `claude ssh` (#1780). */
   sshHost?: string
+  sshConfigPath?: string
   onSSHReady?: (info: SSHReadyInfo) => void
   permissionMode?: string
   model?: string
   /** `--effort` (low, medium, high, xhigh, max). */
   effort?: string
   /** The context window it starts with; it can still change it (`apply_flag_settings`). */
-  autoCompactWindow?: number
+  autoCompactWindow?: number | 'auto'
   /** Continue this existing transcript (its id becomes the session id). */
   resume?: boolean
   /** `plugin:<name>@<marketplace>` entries passed as `--channels`. */
@@ -123,6 +124,7 @@ export class DangerousBackend {
     sessionId,
     cwd,
     sshHost,
+    sshConfigPath,
     onSSHReady,
     permissionMode,
     model,
@@ -138,6 +140,7 @@ export class DangerousBackend {
     if (sshHost) {
       return spawnSSHSessionBridge({
         sshHost,
+        ...(sshConfigPath ? { sshConfigPath } : {}),
         sessionId,
         ...(cwd ? { cwd } : {}),
         localVersion: MACRO.VERSION,
@@ -154,6 +157,7 @@ export class DangerousBackend {
         fileCheckpointing: this.options.fileCheckpointing,
         emitSessionState: this.options.emitSessionState,
         mcpAppsHost: this.options.mcpAppsHost,
+        desktop: this.options.desktop,
         sessionArgs: this.options.sessionArgs,
         extraEnv,
         createSessionFn: this.options.createSSHSessionFn,

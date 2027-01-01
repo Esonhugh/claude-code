@@ -177,12 +177,53 @@ export type Stats = {
   } | null
 }
 
+export type ConfigScope = 'user' | 'project' | 'local'
+export type ConfigEffectiveSource = 'policy' | 'local' | 'project' | 'user' | 'default'
+export type ConfigBatchEntry = {
+  key: string
+  value?: boolean | string | number | readonly string[]
+  unset?: boolean
+}
+
+export type ConfigRow = {
+  key: string
+  label: string
+  description?: string
+  kind: 'boolean' | 'choice' | 'text' | 'number'
+  value: boolean | string | number | readonly string[]
+  options?: readonly string[]
+  provider: { plugin: string; tier: string }
+  isLocked: boolean
+  editable: boolean
+  effectiveValue?: boolean | string | number | readonly string[]
+  effectiveSource?: ConfigEffectiveSource
+  supportedScopes?: readonly ConfigScope[]
+  hasScopeOverride?: boolean
+}
+
+export type ConfigResponse = {
+  rows: ConfigRow[]
+  scope: ConfigScope
+  profile: 'web' | 'desktop'
+  hasProjectScope: boolean
+  projectCwd: string | null
+  scopePaths: { user: string; project: string | null; local: string | null }
+}
+
 const enc = encodeURIComponent
 
 function memoryContextParams(ctx?: MemoryContext): string {
   const params = new URLSearchParams()
   if (ctx?.sessionId) params.set('session', ctx.sessionId)
   if (ctx?.projectId) params.set('project', ctx.projectId)
+  return params.toString()
+}
+
+function configParams(ctx?: MemoryContext, scope?: ConfigScope): string {
+  const params = new URLSearchParams()
+  if (ctx?.sessionId) params.set('session', ctx.sessionId)
+  if (ctx?.projectId) params.set('project', ctx.projectId)
+  if (scope) params.set('scope', scope)
   return params.toString()
 }
 
@@ -219,10 +260,44 @@ export const ext = {
     )
   },
   setMemory: (key: 'autoMemory' | 'sqlite', on: boolean) => call<void>('PUT', 'memory', { key, on }),
+  createMemory: (kind: 'user' | 'project', ctx?: MemoryContext) => {
+    const qs = memoryContextParams(ctx)
+    return call<{ path: string }>('POST', qs ? `memory?${qs}` : 'memory', { kind })
+  },
   hooks: () => call<{ disabled: boolean; hooks: HookRow[] }>('GET', 'hooks'),
   mods: () => call<Mod[]>('GET', 'mods'),
   setMod: (id: string, on: boolean) => call<{ message: string }>('PUT', `mods/${enc(id)}`, { on }),
   modSource: (id: string) => call<{ source: string }>('GET', `mods/${enc(id)}/source`),
   saveModSource: (id: string, source: string) => call<void>('PUT', `mods/${enc(id)}/source`, { source }),
   stats: () => call<Stats>('GET', 'stats'),
+  config: (ctx?: MemoryContext, scope?: ConfigScope) => {
+    const qs = configParams(ctx, scope)
+    return call<ConfigResponse>('GET', qs ? `config?${qs}` : 'config')
+  },
+  setConfig: (
+    key: string,
+    value: ConfigRow['value'] | undefined,
+    ctx?: MemoryContext,
+    scope?: ConfigScope,
+    unset?: boolean,
+  ) => {
+    const qs = configParams(ctx, scope)
+    return call<ConfigResponse & { value: ConfigRow['value'] }>(
+      'PUT',
+      qs ? `config?${qs}` : 'config',
+      { key, ...(unset ? { unset: true } : { value }), ...(scope && { scope }) },
+    )
+  },
+  batchSetConfig: (
+    entries: readonly ConfigBatchEntry[],
+    ctx?: MemoryContext,
+    scope?: ConfigScope,
+  ) => {
+    const qs = configParams(ctx, scope)
+    return call<ConfigResponse & { applied: { key: string; value: ConfigRow['value'] }[] }>(
+      'PUT',
+      qs ? `config?${qs}` : 'config',
+      { entries, ...(scope && { scope }) },
+    )
+  },
 }

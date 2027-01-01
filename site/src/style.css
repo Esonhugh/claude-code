@@ -45,15 +45,15 @@ p code, li code { background: color-mix(in srgb, var(--line) 60%, transparent); 
 
 header.top { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5; background: color-mix(in srgb, var(--bg) 92%, transparent); backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); }
 body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 10; background: var(--bg); }
-header.top .wrap { display: flex; align-items: center; gap: 20px; padding-block: 12px; flex-wrap: wrap; }
-.brand { font: 600 15px var(--mono); color: var(--fg); text-decoration: none; display: flex; gap: 8px; align-items: center; }
+header.top .wrap { display: flex; align-items: center; gap: 12px; padding-block: 12px; flex-wrap: wrap; }
+.brand { font: 600 15px var(--mono); color: var(--fg); text-decoration: none; display: flex; gap: 8px; align-items: center; white-space: nowrap; }
 .brand .dot { width: 10px; height: 10px; border-radius: 50%; background: linear-gradient(90deg, var(--claude) 50%, var(--gpt) 50%); }
-nav.links { display: flex; gap: 16px; flex-wrap: wrap; font-size: 14px; flex: 1; }
-nav.links a { color: var(--muted); text-decoration: none; }
+nav.links { display: flex; gap: 10px; flex-wrap: wrap; font-size: 13.5px; flex: 1; }
+nav.links a { color: var(--muted); text-decoration: none; white-space: nowrap; }
 nav.links a:hover { color: var(--fg); }
 .toggles { display: flex; gap: 6px; }
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
-.seg button { font: 12px var(--mono); background: transparent; color: var(--muted); border: 0; padding: 4px 9px; cursor: pointer; }
+.seg button { font: 12px var(--mono); background: transparent; color: var(--muted); border: 0; padding: 4px 7px; cursor: pointer; }
 .seg button[aria-pressed="true"] { background: var(--fg); color: var(--bg); }
 
 .hero { padding-block: 72px 32px; }
@@ -197,15 +197,18 @@ footer a { color: var(--muted); }
 .viz .viz-sub { margin: 0 0 12px; font-size: 13px; color: var(--viz-ink2); }
 .viz-plot { overflow-x: auto; }
 .viz-plot svg { display: block; font-family: var(--sans); font-variant-numeric: tabular-nums; }
+.viz-plot svg text { pointer-events: none; user-select: none; }
 .viz-hit { cursor: default; outline: none; }
 .viz-hit:hover, .viz-hit:focus-visible { stroke: var(--viz-ink); stroke-width: 1.5; }
 rect.viz-hit[fill="transparent"]:hover, rect.viz-hit[fill="transparent"]:focus-visible { stroke: none; fill: color-mix(in srgb, var(--viz-grid) 50%, transparent); }
+circle.viz-hit[fill="transparent"]:hover { stroke: none; fill: color-mix(in srgb, var(--viz-ink) 14%, transparent); }
+circle.viz-hit[fill="transparent"]:focus-visible { stroke: var(--viz-ink); stroke-width: 1.5; fill: color-mix(in srgb, var(--viz-ink) 10%, transparent); }
 .viz-tip { position: absolute; z-index: 3; pointer-events: none; background: var(--viz-surface); color: var(--viz-ink2); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,.12); padding: 8px 10px; font-size: 12.5px; line-height: 1.5; max-width: 260px; }
 .viz-tip b { color: var(--viz-ink); font-variant-numeric: tabular-nums; }
 .viz-tip-title { font-weight: 600; color: var(--viz-ink); margin-bottom: 2px; }
 .viz-legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12.5px; color: var(--viz-ink2); margin-bottom: 8px; }
 .viz-legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
-.scatter-frame { width: 100%; height: 1400px; border: 1px solid var(--line); border-radius: 10px; margin-top: 20px; background: var(--viz-surface); }
+.scatter-frame { width: 100%; height: 1400px; border: 1px solid var(--line); border-radius: 10px; margin-top: 20px; background: var(--viz-surface); display: block; }
 
 /* scroll tour: sticky animation on the left, steps on the right */
 #tour { padding-block: 24px; }

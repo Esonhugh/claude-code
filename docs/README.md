@@ -51,6 +51,10 @@
 - [`research/code-mode-325-20261115.md`](research/code-mode-325-20261115.md) 分析官方 2.1.325 Code Mode（`REPL` 工具）的工具调用与执行机制，引用的模块备份在 [`recover/claude-v2.1.325-code-mode/`](../recover/claude-v2.1.325-code-mode/README.md)；对应的实施计划见 [`plan/code-mode.md`](plan/code-mode.md)。
 - [`design/private-plugin-marketplace.md`](design/private-plugin-marketplace.md) 是企业私有插件市场设计提案。
 - [`design/workflow-runtime-parity.md`](design/workflow-runtime-parity.md) 定义 Workflow runtime parity 的证据基线和行为边界。
+- [`design/claude-web.md`](design/claude-web.md) 与 [`design/claude-web-project.md`](design/claude-web-project.md) 说明 `claude web` 服务协议、悬浮工作台与 Coordinator 项目/任务架构。
+- [`design/web-desktop-workbench-ui.md`](design/web-desktop-workbench-ui.md) 记录 Web 与桌面端多卡片悬浮工作台、导航结构与交互规范。
+- [`design/ssh-local-ui-coherence.md`](design/ssh-local-ui-coherence.md) 定义 `claude ssh` / Web over SSH 与本地会话的 UI 一致性及远端能力对等边界。
+- [`design/official-divergences.md`](design/official-divergences.md) 汇总本 fork 相对官方 Claude Code 的有意差异与决策依据。
 
 研究文档描述特定时间点的观察结果，不应直接视为当前实现保证；使用结论前应检查文档中的版本、日期和证据来源。
 

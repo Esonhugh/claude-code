@@ -2,7 +2,8 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { type AgentTask, isFinished } from '../agents'
 import { getPeers, getUsage, type Peer } from '../api'
 import { type Groups, usedPanes } from '../background'
-import { type SessionFile, sessionFiles, tilde } from '../files'
+import { canonicalFileKey, type SessionFile, sessionFiles, tilde, workspaceRelativePath } from '../files'
+import { LocateIcon } from '../markdown/richLinks'
 import { type Block, isCompactPending, type ModelOption, type ModPane, type Todo } from '../protocol'
 import type { SessionChat } from '../store'
 import { selectedTmuxTool, tmuxCall, type TmuxSelection } from '../tmux'
@@ -11,13 +12,15 @@ import { BackgroundPane, type HostRequest, MonitorPane, TerminalsPane, useBackgr
 import { shortTokens } from './Composer'
 import { ContextPane } from './ContextPane'
 import { type DetailTabItem, DetailTabs, useCompactDetailPanel } from './DetailTabs'
-import { MOD_CLIENT, ModPaneTab, ModsTab } from './Mods'
+import { ModsTab } from './Mods'
 import { modelName } from './Message'
 import { compactHint, formatElapsed, modeOf, type T } from './ui'
-import { BuiltinBrowser } from './BuiltinBrowser'
+import { type BrowserOpenRequest, BuiltinBrowser } from './BuiltinBrowser'
 import { FileIcon } from './FileIcon'
+import { loadSessionAppTools, type McpAppOpenRequest, McpAppsPane } from './McpApp'
 import { WebTerminal } from './WebTerminal'
 import { WorkspaceFiles, workspaceActivityKey } from './WorkspaceFiles'
+import type { Control } from './extShared'
 
 export type SideTab =
   | 'status'
@@ -27,12 +30,12 @@ export type SideTab =
   | 'agents'
   | 'terminal'
   | 'browser'
+  | 'mcp-app'
   | 'workflow'
   | 'terminals'
   | 'monitor'
   | 'bg'
   | 'mods'
-  | `mod:${string}`
   | 'new'
 
 const runningCount = (tasks: AgentTask[]) => tasks.filter(task => !isFinished(task)).length
@@ -262,7 +265,7 @@ const PROVIDER_NAMES: Record<string, string> = {
 }
 
 /** The account line: plan and email for a sign-in, else where the key comes from in words. */
-export function accountText(t: T, env: SessionChat['env']): string | undefined {
+export function accountText(t: T, env: SessionChat['env'], webAccountSource?: string): string | undefined {
   const account = env.account
   if (account?.email) return [account.subscriptionType, account.email].filter(Boolean).join(' · ')
   const provider = account?.apiProvider && PROVIDER_NAMES[account.apiProvider]
@@ -270,6 +273,7 @@ export function accountText(t: T, env: SessionChat['env']): string | undefined {
   const source = account?.apiKeySource ?? env.apiKeySource
   if (!source || source === 'none') return undefined
   if (source === 'ANTHROPIC_API_KEY') return t('keyFromEnv')
+  if (source === 'web' || (source === '/login managed key' && webAccountSource === 'web')) return t('keyFromWeb')
   if (source === '/login managed key') return t('keyFromLogin')
   return `API key · ${source}`
 }
@@ -297,6 +301,7 @@ function StatusPane({
   sessionId,
   models,
   statusText,
+  webAccountSource,
   todos,
   request,
   groups,
@@ -309,6 +314,7 @@ function StatusPane({
   sessionId: string
   models: ModelOption[]
   statusText: string
+  webAccountSource?: string
   todos: Todo[]
   request?: (body: Json) => Promise<Json>
   groups: Groups
@@ -319,9 +325,9 @@ function StatusPane({
   // The socket lives only as long as the session process.
   const peer = chat.mode === 'live' ? peerAddress(data.status) : undefined
   const cwd = chat.cwd ?? chat.workDir ?? ''
-  const allPeers = usePeers(cwd, chat.busy, peer)
+  const allPeers = usePeers(chat.sshHost ? '' : cwd, chat.busy, peer)
   // Until get_status names this session's own socket, the list would still include the session itself.
-  const peers = chat.mode === 'live' && !data.status ? undefined : allPeers
+  const peers = chat.sshHost ? undefined : chat.mode === 'live' && !data.status ? undefined : allPeers
   const rounds = chat.items.filter(i => i.kind === 'user').length
   const compactions = chat.items.filter(i => i.kind === 'compact').length
   const context = chat.context
@@ -337,7 +343,7 @@ function StatusPane({
   const running = runningCount(agents) + runningCount(terminals) + runningCount(monitors) + runningCount(background)
   const pct = chat.contextPercent === undefined ? undefined : Math.round(chat.contextPercent)
   const suggestCompact = !!onCompact && pct !== undefined && pct >= SUGGEST_COMPACT_PERCENT
-  const account = accountText(t, env)
+  const account = accountText(t, env, webAccountSource)
   const mcp = env.mcpServers
   const roundsText = `${t('roundsValue', { n: String(rounds) })}${compactions ? t('compactedTimes', { n: String(compactions) }) : ''}`
   const todosText = todos.length
@@ -445,6 +451,7 @@ function StatusPane({
           rows={[
             [t('nameLabel'), title],
             ['ID', <SessionIdValue id={sessionId} t={t} />],
+            ...(chat.sshHost ? [[t('tipSshHost'), <span className="mono">{chat.sshHost}</span>] as [string, ReactNode]] : []),
             [t('workDir'), <span className="mono">{tilde(cwd)}</span>],
             ...(peer ? [[t('peerAddressLabel'), <SessionIdValue id={peer} t={t} />] as [string, ReactNode]] : []),
             [t('roundsLabel'), roundsText],
@@ -524,44 +531,64 @@ export function FilesPane({
   t,
   chat,
   files: providedFiles,
+  cwd: explicitCwd,
   current,
   onOpen,
+  onRevealInWorkspace,
 }: {
   t: T
   chat: SessionChat
   files?: SessionFile[]
+  cwd?: string
   current?: string
   onOpen: (path: string) => void
+  onRevealInWorkspace?: (path: string) => void
 }) {
-  const cwd = chat.cwd ?? chat.workDir
+  const cwd = explicitCwd ?? chat.cwd ?? chat.workDir
   const files = useMemo(
     () => providedFiles ?? sessionFiles(chat.items, cwd),
     [providedFiles, chat.items, cwd],
   )
+  const currentKey = current ? canonicalFileKey(current) : undefined
   if (!files.length) return <p className="note">{t('noFiles')}</p>
   return (
     <div className="filelist" style={{ maxHeight: 'none' }}>
-      {files.map(f => (
-        <button
-          type="button"
-          className="filerow"
-          key={f.path}
-          aria-current={f.path === current}
-          title={f.path}
-          onClick={() => onOpen(f.path)}
-        >
-          <span className="ficon">
-            <FileIcon name={baseName(f.path)} size={18} />
-          </span>
-          <span className="fn">
-            <b>{baseName(f.path)}</b>
-            <small className="mono">{dirName(f.path)}</small>
-          </span>
-          <span className="fmeta">
-            <span className={`tag src-${f.source}`}>{t(f.source)}</span>
-          </span>
-        </button>
-      ))}
+      {files.map(f => {
+        const canLocate = Boolean(onRevealInWorkspace && workspaceRelativePath(f.path, cwd))
+        return (
+          <div className="filerow-wrap" key={f.path}>
+            <button
+              type="button"
+              className="filerow"
+              aria-current={currentKey !== undefined && canonicalFileKey(f.path) === currentKey}
+              title={f.path}
+              onClick={() => onOpen(f.path)}
+            >
+              <span className="ficon">
+                <FileIcon name={baseName(f.path)} size={18} />
+              </span>
+              <span className="fn">
+                <b>{baseName(f.path)}</b>
+                <small className="mono">{dirName(f.path)}</small>
+              </span>
+              <span className="fmeta">
+                <span className={`tag src-${f.source}`}>{t(f.source)}</span>
+              </span>
+            </button>
+            {canLocate && (
+              <button
+                type="button"
+                className="filerow-locate"
+                aria-label={t('locateInWorkspace')}
+                title={t('locateInWorkspace')}
+                onClick={() => onRevealInWorkspace?.(f.path)}
+              >
+                <LocateIcon size={13} />
+              </button>
+            )}
+          </div>
+        )
+      })}
     </div>
   )
 }
@@ -669,12 +696,20 @@ export function SidePanel({
   title,
   models,
   statusText,
+  webAccountSource,
   currentFile,
   agentsView,
   setAgentsView,
   workflowId,
   setWorkflowId,
   onOpenFile,
+  onRevealInWorkspace,
+  workspaceReveal,
+  browserRequest,
+  mcpAppRequest,
+  control,
+  onMcpSendMessage,
+  onMcpUpdateModelContext,
   onStopTask,
   onSendTask,
   agentInput,
@@ -705,12 +740,20 @@ export function SidePanel({
   title: string
   models: ModelOption[]
   statusText: string
+  webAccountSource?: string
   currentFile?: string
   agentsView: AgentsView
   setAgentsView: (view: AgentsView) => void
   workflowId?: string
   setWorkflowId: (id: string | undefined) => void
   onOpenFile: (path: string) => void
+  onRevealInWorkspace?: (path: string) => void
+  workspaceReveal?: { path: string; seq: number }
+  browserRequest?: BrowserOpenRequest
+  mcpAppRequest?: McpAppOpenRequest
+  control?: Control
+  onMcpSendMessage?: (text: string) => void
+  onMcpUpdateModelContext?: (key: string, value: string | undefined) => void
   onStopTask: (id: string) => void
   onSendTask: (id: string, text: string, pick: AgentPick) => Promise<void>
   /** The palette, files, mode and model an agent's input box shares with the session's. */
@@ -753,11 +796,27 @@ export function SidePanel({
     })
   }, [sessionId, tabRequest, requestedTab])
 
-  const modPane = requestedTab.startsWith('mod:') ? chat.mods.panes.find(x => `mod:${x.id}` === requestedTab) : undefined
+  const [mcpAppCount, setMcpAppCount] = useState(0)
+  const mcpStatusKey = useMemo(
+    () => (chat.env?.mcpServers ?? []).map(s => `${s.name}:${s.status}`).join(','),
+    [chat.env?.mcpServers],
+  )
+  useEffect(() => {
+    if (!control) {
+      setMcpAppCount(0)
+      return
+    }
+    let live = true
+    void loadSessionAppTools(control, false, mcpStatusKey).then(list => {
+      if (!live) return
+      setMcpAppCount(list.filter(item => typeof item.resourceUri === 'string').length)
+    })
+    return () => {
+      live = false
+    }
+  }, [control, mcpStatusKey])
   const baseTab: SideTab =
-    (requestedTab === 'workspace' && !workspaceTreeSupported) || (requestedTab.startsWith('mod:') && !modPane)
-      ? 'status'
-      : requestedTab
+    requestedTab === 'workspace' && !workspaceTreeSupported ? 'status' : requestedTab
   const chatCwd = chat.cwd ?? chat.workDir ?? fallbackCwd
   const startupCwd = chat.workDir ?? chat.cwd ?? fallbackCwd
   const resolvedFiles = useMemo(
@@ -774,6 +833,7 @@ export function SidePanel({
   const closedSet = new Set(sessState.closed)
   const openedSet = new Set(sessState.opened)
   const isCoordinator = chat.coordinatorMode === true
+  const modCount = chat.mods.panes.length || Object.keys(chat.mods.status).length
 
   const rawTabs: (DetailTabItem<SideTab> & { defaultOpen?: boolean; usedOpen?: boolean; icon: string })[] = [
     ...(isCoordinator
@@ -790,18 +850,19 @@ export function SidePanel({
       : []),
     { id: 'terminal', label: t('sideUserTerminal'), closable: true, icon: '>_' },
     { id: 'browser', label: t('sideBrowser'), closable: true, icon: '⊕' },
+    { id: 'mcp-app', label: t('sideMcpApps'), count: mcpAppCount || undefined, closable: true, usedOpen: mcpAppCount > 0, icon: '⊞' },
     { id: 'workflow', label: t('sideWorkflow'), closable: true, usedOpen: used.includes('workflow'), icon: '⇄' },
     { id: 'terminals', label: t('sideTerminals'), count: terminals.length, closable: true, usedOpen: used.includes('terminals'), icon: '▣' },
     { id: 'monitor', label: t('sideMonitor'), count: monitors.length, closable: true, usedOpen: used.includes('monitor'), icon: '◉' },
     { id: 'bg', label: t('sideBg'), count: background.length, closable: true, usedOpen: used.includes('bg'), icon: '⋯' },
-    { id: 'mods', label: 'Mods', closable: true, usedOpen: Object.keys(chat.mods.status).length > 0, icon: '⧉' },
-    ...chat.mods.panes.map(x => ({
-      id: `mod:${x.id}` as SideTab,
-      label: x.title,
+    {
+      id: 'mods',
+      label: t('sideMods'),
+      count: modCount || undefined,
       closable: true,
-      usedOpen: true,
+      usedOpen: modCount > 0,
       icon: '⧉',
-    })),
+    },
   ]
 
   const visibleTabs: DetailTabItem<SideTab>[] = rawTabs
@@ -823,9 +884,6 @@ export function SidePanel({
   const closeTab = (id: SideTab | 'tmux') => {
     if (id === 'tmux' || id === 'new') return
     if (id === 'agents' && isCoordinator) return
-    if (id.startsWith('mod:')) {
-      void onModsRequest({ subtype: 'ui_close', id: id.slice(4), client_id: MOD_CLIENT }).catch(() => {})
-    }
     const idx = visibleTabs.findIndex(x => x.id === id)
     const remaining = visibleTabs.filter(x => x.id !== id)
     setTabStateBySession(prev => {
@@ -872,6 +930,8 @@ export function SidePanel({
   const openIds = new Set<string>(visibleTabs.map(x => x.id))
   const terminalOpen = visibleTabs.some(x => x.id === 'terminal')
   const browserOpen = visibleTabs.some(x => x.id === 'browser')
+  const mcpAppOpen = visibleTabs.some(x => x.id === 'mcp-app')
+  const modsOpen = visibleTabs.some(x => x.id === 'mods') || chat.mods.panes.length > 0
   const workspaceOpen = visibleTabs.some(x => x.id === 'workspace')
 
   return (
@@ -914,6 +974,7 @@ export function SidePanel({
             sessionId={sessionId}
             models={models}
             statusText={statusText}
+            webAccountSource={webAccountSource}
             todos={todos}
             request={onStatusRequest}
             groups={bg.groups}
@@ -930,7 +991,16 @@ export function SidePanel({
             onCompact={onCompact}
           />
         )}
-        {tab === 'files' && <FilesPane t={t} chat={chat} files={resolvedFiles} current={currentFile} onOpen={onOpenFile} />}
+        {tab === 'files' && (
+          <FilesPane
+            t={t}
+            chat={chat}
+            files={resolvedFiles}
+            current={currentFile}
+            onOpen={onOpenFile}
+            onRevealInWorkspace={onRevealInWorkspace}
+          />
+        )}
         {workspaceTreeSupported && workspaceOpen && (
           <WorkspaceFiles
             scope={{ kind: 'session', id: sessionId }}
@@ -938,6 +1008,8 @@ export function SidePanel({
             activityKey={workspaceActivityKey(chat)}
             cwd={startupCwd}
             onOpenFile={onOpenFile}
+            revealPath={workspaceReveal?.path}
+            revealSeq={workspaceReveal?.seq}
             active={tab === 'workspace' && (compact ? open : desktopOpen)}
             t={t}
           />
@@ -958,6 +1030,7 @@ export function SidePanel({
               id={`side:${sessionId}`}
               active={tab === 'browser' && (compact ? open : desktopOpen)}
               previewOrigins={previewOrigins}
+              openRequest={browserRequest}
               t={t}
             />
           </div>
@@ -1005,19 +1078,34 @@ export function SidePanel({
         {tab === 'monitor' && (
           <MonitorPane t={t} tasks={chat.tasks} groups={bg.groups} details={bg.details} onStop={onStopTask} />
         )}
-        {tab === 'mods' && <ModsTab mods={chat.mods} t={t} />}
-        {/* Mounted while hidden so a Mod client keeps its state across tab switches. */}
-        {chat.mods.panes.map(pane => (
-          <div key={pane.id} hidden={tab !== `mod:${pane.id}`}>
-            <ModPaneTab
-              pane={pane}
+        {mcpAppOpen && (
+          <div className="mcp-app-slot" hidden={tab !== 'mcp-app'}>
+            <McpAppsPane
+              sessionId={sessionId}
+              active={tab === 'mcp-app' && (compact ? open : desktopOpen)}
+              control={control}
+              items={chat.items}
+              mcpServers={chat.env?.mcpServers}
+              openRequest={mcpAppRequest}
+              onSendMessage={onMcpSendMessage}
+              onUpdateModelContext={onMcpUpdateModelContext}
+              onCountChange={setMcpAppCount}
+              t={t}
+            />
+          </div>
+        )}
+        {/* Mounted while hidden so Mod clients keep state across tab switches. */}
+        {modsOpen && (
+          <div className="mods-slot" hidden={tab !== 'mods'}>
+            <ModsTab
               mods={chat.mods}
               request={onModsRequest}
               t={t}
-              onCanvas={canvasMod === pane.id ? undefined : () => onModCanvas(pane)}
+              canvasMod={canvasMod}
+              onModCanvas={onModCanvas}
             />
           </div>
-        ))}
+        )}
         {tab === 'bg' && (
           <BackgroundPane t={t} tasks={chat.tasks} groups={bg.groups} details={bg.details} onStop={onStopTask} />
         )}

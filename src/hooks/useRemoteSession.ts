@@ -4,13 +4,13 @@ import { BoundedUUIDSet } from '../bridge/bridgeMessaging.js'
 import type { ToolUseConfirm } from '../components/permissions/PermissionRequest.js'
 import type { SpinnerMode } from '../components/Spinner/types.js'
 import {
-  type RemotePermissionResponse,
   type RemoteSessionConfig,
   RemoteSessionManager,
 } from '../remote/RemoteSessionManager.js'
 import {
-  createSyntheticAssistantMessage,
-  createToolStub,
+  clearCompletedToolUseIdsFromSdkMessage,
+  createRemoteToolUseConfirm,
+  trackAssistantToolUseIds,
 } from '../remote/remotePermissionBridge.js'
 import {
   convertSDKMessage,
@@ -19,9 +19,7 @@ import {
 import { useSetAppState } from '../state/AppState.js'
 import type { AppState } from '../state/AppStateStore.js'
 import type { Tool } from '../Tool.js'
-import { findToolByName } from '../Tool.js'
 import type { Message as MessageType } from '../types/message.js'
-import type { PermissionAskDecision } from '../types/permissions.js'
 import { logForDebugging } from '../utils/debug.js'
 import { truncateToWidth } from '../utils/format.js'
 import {
@@ -269,31 +267,10 @@ export function useRemoteSession({
           setIsLoading(false)
         }
 
-        // Clear in-progress tool_use IDs when their tool_result arrives.
-        // Must read the RAW sdkMessage: in non-viewerOnly mode,
-        // convertSDKMessage returns {type:'ignored'} for user messages, so the
-        // delete would never fire post-conversion. Mirrors the add site below
-        // and inProcessRunner.ts; without this the set grows unbounded for the
-        // session lifetime (BQ: CCR cohort shows 5.2x higher RSS slope).
-        if (setInProgressToolUseIDs && sdkMessage.type === 'user') {
-          // @ts-ignore - recovered code
-          const content = sdkMessage.message?.content
-          if (Array.isArray(content)) {
-            const resultIds: string[] = []
-            for (const block of content) {
-              if (block.type === 'tool_result') {
-                resultIds.push(block.tool_use_id)
-              }
-            }
-            if (resultIds.length > 0) {
-              setInProgressToolUseIDs(prev => {
-                const next = new Set(prev)
-                for (const id of resultIds) next.delete(id)
-                return next.size === prev.size ? prev : next
-              })
-            }
-          }
-        }
+        clearCompletedToolUseIdsFromSdkMessage(
+          sdkMessage,
+          setInProgressToolUseIDs,
+        )
 
         // Convert SDK message to REPL message. In viewerOnly mode, the
         // remote agent runs BriefTool (SendUserMessage) — its tool_use block
@@ -312,28 +289,7 @@ export function useRemoteSession({
           setStreamingToolUses?.(prev => (prev.length > 0 ? [] : prev))
           onStreamingText?.(() => null)
 
-          // Mark tool_use blocks as in-progress so the UI shows the correct
-          // spinner state instead of "Waiting…" (queued). In local sessions,
-          // toolOrchestration.ts handles this, but remote sessions receive
-          // pre-built assistant messages without running local tool execution.
-          if (
-            setInProgressToolUseIDs &&
-            converted.message.type === 'assistant'
-          ) {
-            const toolUseIds = converted.message.message.content
-              .filter(block => block.type === 'tool_use')
-              .map(block => block.id)
-            if (toolUseIds.length > 0) {
-              setInProgressToolUseIDs(prev => {
-                const next = new Set(prev)
-                for (const id of toolUseIds) {
-                  // @ts-ignore - recovered code
-                  next.add(id)
-                }
-                return next.size === prev.size ? prev : next
-              })
-            }
-          }
+          trackAssistantToolUseIds(converted.message, setInProgressToolUseIDs)
 
           setMessages(prev => [...prev, converted.message])
           // Note: Don't stop loading on assistant messages - the agent may still be
@@ -367,81 +323,15 @@ export function useRemoteSession({
           `[useRemoteSession] Permission request for tool: ${request.tool_name}`,
         )
 
-        // Look up the Tool object by name, or create a stub for unknown tools
-        const tool =
-          findToolByName(toolsRef.current, request.tool_name) ??
-          createToolStub(request.tool_name)
-
-        const syntheticMessage = createSyntheticAssistantMessage(
+        const toolUseConfirm = createRemoteToolUseConfirm({
           request,
           requestId,
-        )
-
-        const permissionResult: PermissionAskDecision = {
-          behavior: 'ask',
-          // @ts-ignore - recovered code
-          message:
-            request.description ?? `${request.tool_name} requires permission`,
-          // @ts-ignore - recovered code
-          suggestions: request.permission_suggestions,
-          // @ts-ignore - recovered code
-          blockedPath: request.blocked_path,
-        }
-
-        const toolUseConfirm: ToolUseConfirm = {
-          assistantMessage: syntheticMessage,
-          tool,
-          // @ts-ignore - recovered code
-          description:
-            request.description ?? `${request.tool_name} requires permission`,
-          // @ts-ignore - recovered code
-          input: request.input,
-          toolUseContext: {} as ToolUseConfirm['toolUseContext'],
-          toolUseID: request.tool_use_id,
-          permissionResult,
-          permissionPromptStartTimeMs: Date.now(),
-          onUserInteraction() {
-            // No-op for remote — classifier runs on the container
-          },
-          onAbort() {
-            const response: RemotePermissionResponse = {
-              behavior: 'deny',
-              message: 'User aborted',
-            }
-            manager.respondToPermissionRequest(requestId, response)
-            setToolUseConfirmQueue(queue =>
-              queue.filter(item => item.toolUseID !== request.tool_use_id),
-            )
-          },
-          onAllow(updatedInput, permissionUpdates, _feedback) {
-            const response: RemotePermissionResponse = {
-              behavior: 'allow',
-              updatedInput,
-              ...(permissionUpdates.length > 0
-                ? { updatedPermissions: permissionUpdates }
-                : {}),
-            }
-            manager.respondToPermissionRequest(requestId, response)
-            setToolUseConfirmQueue(queue =>
-              queue.filter(item => item.toolUseID !== request.tool_use_id),
-            )
-            // Resume loading indicator after approving
-            setIsLoading(true)
-          },
-          onReject(feedback?: string) {
-            const response: RemotePermissionResponse = {
-              behavior: 'deny',
-              message: feedback ?? 'User denied permission',
-            }
-            manager.respondToPermissionRequest(requestId, response)
-            setToolUseConfirmQueue(queue =>
-              queue.filter(item => item.toolUseID !== request.tool_use_id),
-            )
-          },
-          async recheckPermission() {
-            // No-op for remote — permission state is on the container
-          },
-        }
+          tools: toolsRef.current,
+          respond: (id, response) =>
+            manager.respondToPermissionRequest(id, response),
+          setToolUseConfirmQueue,
+          setIsLoading,
+        })
 
         setToolUseConfirmQueue(queue => [...queue, toolUseConfirm])
         // Pause loading indicator while waiting for permission

@@ -34,3 +34,22 @@ test('/clear <name> names the session being left, like 2.1.311, once it is left'
   expect(clear.argumentHint).toBe('[name]')
   expect(clear.supportsNonInteractive).toBe(true)
 })
+
+test('remote /clear delegates to remoteSessionControl.clearConversation without local clear or title writes (#1805)', async () => {
+  const beforeTitles = titles.length
+  const beforeOrders = order.length
+  const remoteCalls: Array<string | undefined> = []
+  const remoteContext = {
+    remoteSessionControl: {
+      clearConversation: async (name?: string) => {
+        remoteCalls.push(name)
+      },
+    },
+  } as never
+
+  expect(await call('   ', remoteContext)).toEqual({ type: 'text', value: '' })
+  expect(await call('  SavedName  ', remoteContext)).toEqual({ type: 'text', value: '' })
+  expect(remoteCalls).toEqual([undefined, 'SavedName'])
+  expect(titles).toHaveLength(beforeTitles)
+  expect(order).toHaveLength(beforeOrders)
+})

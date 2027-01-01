@@ -68,6 +68,7 @@ import { readModBoundAgentMessages } from './services/mods/sessionTranscript.js'
 import { countModSessionTurns } from './services/mods/sessionTurns.js'
 import { captureModSessionUsage } from './services/mods/sessionUsage.js'
 import { getConfigRows } from './components/Settings/configRows.js'
+import { getPrintConfigRows } from './cli/configControl.js'
 import { createToolCatalogForContext } from './services/mods/toolCatalog.js'
 import { createModToolHost } from './services/mods/toolHost.js'
 import { sessionAppendEngineMessage } from './services/mods/sessionAppend.js'
@@ -760,7 +761,10 @@ export class QueryEngine {
       // slash-command processing) keeps the no-op — nothing else calls
       // setMessages past that point.
       setMessages: fn => {
-        this.mutableMessages = fn(this.mutableMessages)
+        const next = fn(this.mutableMessages)
+        if (next !== this.mutableMessages) {
+          this.mutableMessages.splice(0, this.mutableMessages.length, ...next)
+        }
       },
       onChangeAPIKey: () => {},
       handleElicitation: this.config.handleElicitation,
@@ -848,12 +852,14 @@ export class QueryEngine {
       }),
       mcpConnect: modMcpConnections?.connect ?? this.config.modsSession.hostService('mcpConnect'),
       mcpRelease: modMcpConnections?.release ?? this.config.modsSession.hostService('mcpRelease'),
-      configRows: () =>
-        getConfigRows({
+      configRows: () => {
+        const configContext = {
           getAppState: this.config.getAppState,
           setAppState,
           options: { mcpClients: this.config.mcpClients },
-        }),
+        }
+        return getPrintConfigRows(configContext, getConfigRows(configContext))
+      },
       commands: () => this.config.commands,
       tasks: () => getAppState().tasks,
       agentNames: () => getAppState().agentNameRegistry,

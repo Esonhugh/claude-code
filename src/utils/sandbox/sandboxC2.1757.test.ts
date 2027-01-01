@@ -579,4 +579,87 @@ if (process.env[childFlag] !== '1') {
       rmSync(tempProj, { recursive: true, force: true })
     }
   })
+
+  test('2.1.358 / Python 0.2.205 sandbox schema aliases normalize into enforced runtime config', () => {
+    clearAllSettings()
+    try {
+      const valid = validateSettingsFileContent(
+        JSON.stringify({
+          sandbox: {
+            enabled: true,
+            limits: 'network',
+            credentials: { preset: 'standard' },
+            filesystem: {
+              allow: ['/tmp/allow-str', { path: ['/tmp/allow-a', '/tmp/allow-b'] }],
+              deny: [
+                '/tmp/deny-both',
+                { path: '/tmp/deny-write-only', access: 'write' },
+              ],
+              ask: [{ path: '/tmp/ask-path', access: 'write' }],
+            },
+            network: {
+              covers: 'everything',
+              allow: [
+                'example.com',
+                { domain: ['api.example.com'] },
+                { domain: 'scoped.example.com', path: '/v1' },
+              ],
+              ask: [{ domain: 'prompt.example.com', access: 'read' }],
+              deny: ['blocked.example.com', { domain: 'blocked-obj.example.com' }],
+            },
+          },
+        }),
+      )
+      expect(valid.isValid).toBe(true)
+
+      setCachedSettingsForSource('userSettings', {
+        sandbox: {
+          enabled: true,
+          limits: 'network',
+          credentials: { preset: 'standard' },
+          filesystem: {
+            allow: ['/tmp/allow-str', { path: ['/tmp/allow-a', '/tmp/allow-b'] }],
+            deny: [
+              '/tmp/deny-both',
+              { path: '/tmp/deny-write-only', access: 'write' },
+            ],
+          },
+          network: {
+            covers: 'everything',
+            allow: [
+              'example.com',
+              { domain: ['api.example.com'] },
+              { domain: 'scoped.example.com', path: '/v1' },
+            ],
+            deny: ['blocked.example.com', { domain: 'blocked-obj.example.com' }],
+          },
+        },
+      })
+      const cfg = convertToSandboxRuntimeConfig({
+        sandbox: {
+          network: {
+            deny: ['blocked.example.com', { domain: 'blocked-obj.example.com' }],
+          },
+        },
+      })
+      expect(cfg.filesystem.allowWrite).toContain('/tmp/allow-str')
+      expect(cfg.filesystem.allowWrite).toContain('/tmp/allow-a')
+      expect(cfg.filesystem.allowWrite).toContain('/tmp/allow-b')
+      expect(cfg.filesystem.denyRead).toContain('/tmp/deny-both')
+      expect(cfg.filesystem.denyWrite).toContain('/tmp/deny-both')
+      expect(cfg.filesystem.denyWrite).toContain('/tmp/deny-write-only')
+      expect(cfg.filesystem.denyRead).not.toContain('/tmp/deny-write-only')
+      expect(cfg.filesystem.disabled).toBe(true)
+      expect(cfg.network.allowedDomains).toContain('example.com')
+      expect(cfg.network.allowedDomains).toContain('api.example.com')
+      expect(cfg.network.allowedDomains).not.toContain('scoped.example.com')
+      expect(cfg.network.deniedDomains).toContain('blocked.example.com')
+      expect(cfg.network.deniedDomains).toContain('blocked-obj.example.com')
+      if (getPlatform() !== 'windows') {
+        expect(cfg.filesystem.denyRead).toContain(join(process.env.HOME!, '.ssh'))
+      }
+    } finally {
+      clearAllSettings()
+    }
+  })
 }

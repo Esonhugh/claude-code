@@ -1,8 +1,84 @@
+import { createReadStream, statSync } from 'node:fs'
+import { basename } from 'node:path'
+import { Readable } from 'node:stream'
+
 /**
  * Pure desktop shell helpers (application menu, directory dialog options,
- * external navigation deduplication, and idempotent sidecar failure reporting).
- * Kept free of Electron imports so they can be unit-tested directly with `bun test`.
+ * external navigation deduplication, local file Range streaming, and idempotent
+ * sidecar failure reporting). Kept free of Electron imports so they can be
+ * unit-tested directly with `bun test`.
  */
+
+const LOCAL_FILE_SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+  'Cross-Origin-Opener-Policy': 'same-origin',
+  'Cache-Control': 'no-store',
+}
+
+/**
+ * Serves an already-authorized local file directly in the Electron main process
+ * with pull-based `Readable.toWeb(createReadStream)` backpressure and full
+ * uncapped RFC 9110 Range responses so `<video>` / `<audio>` seeking never hits
+ * `--stdio` pipe head-of-line blocking or truncated 206 EOF.
+ */
+export function createLocalFileResponse(
+  request,
+  { file, contentType, disposition },
+) {
+  let size
+  try {
+    size = statSync(file).size
+  } catch {
+    return new Response(JSON.stringify({ error: 'File not found' }), {
+      status: 404,
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        ...LOCAL_FILE_SECURITY_HEADERS,
+      },
+    })
+  }
+  const headOnly = request.method === 'HEAD'
+  const headers = {
+    'Content-Type': contentType || 'application/octet-stream',
+    'Accept-Ranges': 'bytes',
+    'Content-Disposition':
+      disposition || `inline; filename*=UTF-8''${encodeURIComponent(basename(file))}`,
+    ...LOCAL_FILE_SECURITY_HEADERS,
+  }
+  const rangeHeader = request.headers.get('range') ?? ''
+  const range = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader)
+  if (range && (range[1] || range[2])) {
+    const start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]))
+    const end = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1
+    if (start > end || start >= size) {
+      return new Response(null, {
+        status: 416,
+        headers: {
+          'Content-Range': `bytes */${size}`,
+          ...LOCAL_FILE_SECURITY_HEADERS,
+        },
+      })
+    }
+    const body = headOnly ? null : Readable.toWeb(createReadStream(file, { start, end }))
+    return new Response(body, {
+      status: 206,
+      headers: {
+        ...headers,
+        'Content-Range': `bytes ${start}-${end}/${size}`,
+        'Content-Length': String(end - start + 1),
+      },
+    })
+  }
+  const body = headOnly ? null : Readable.toWeb(createReadStream(file))
+  return new Response(body, {
+    status: 200,
+    headers: {
+      ...headers,
+      'Content-Length': String(size),
+    },
+  })
+}
 
 /** Builds a streamlined cross-platform application menu without developer items. */
 export function buildAppMenuTemplate(platform = process.platform, appName = 'Claude Code') {
@@ -170,4 +246,35 @@ export function createFailOnce({ showErrorBox, exit, title = 'Claude Code' }) {
     exit(1)
     return true
   }
+}
+
+/**
+ * Computes initial Electron BrowserWindow bounds scaled gracefully to the
+ * primary display's usable workArea so 720p/768p/900p laptops never launch
+ * clipped below the taskbar/Dock while 1080p and 2K/4K monitors get generous room.
+ */
+export function computeInitialWindowBounds(workArea, { minWidth = 760, minHeight = 540 } = {}) {
+  const waW = Number.isFinite(workArea?.width) && workArea.width > 0 ? Math.floor(workArea.width) : 1280
+  const waH = Number.isFinite(workArea?.height) && workArea.height > 0 ? Math.floor(workArea.height) : 860
+  const targetW = waW >= 2200 ? 1440 : waW >= 1600 ? 1360 : 1280
+  const targetH = waH >= 1200 ? 920 : 860
+  const width = waW < minWidth ? waW : Math.max(minWidth, Math.min(targetW, waW))
+  const height = waH < minHeight ? waH : Math.max(minHeight, Math.min(targetH, waH))
+  return { width, height, minWidth, minHeight }
+}
+
+/**
+ * Parses `printf '<marker>'; env -0` output from a login shell. If the shell
+ * exited without emitting the marker (e.g. broken rc script), returns a copy
+ * of `baseEnv` rather than slicing from index 0.
+ */
+export function parseLoginShellEnv(stdout, baseEnv = process.env, marker = '__CLAUDE_DESKTOP_ENV__') {
+  const idx = typeof stdout === 'string' ? stdout.indexOf(marker) : -1
+  if (idx === -1) return { ...baseEnv }
+  const env = {}
+  for (const entry of stdout.slice(idx + marker.length).split('\0')) {
+    const eq = entry.indexOf('=')
+    if (eq > 0) env[entry.slice(0, eq)] = entry.slice(eq + 1)
+  }
+  return { ...baseEnv, ...env }
 }

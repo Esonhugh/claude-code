@@ -7,6 +7,7 @@ export const connectResponseSchema = lazySchema(() =>
     session_id: z.string(),
     ws_url: z.string(),
     work_dir: z.string().optional(),
+    model: z.string().optional(),
   }),
 )
 

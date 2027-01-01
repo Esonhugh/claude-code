@@ -1,4 +1,5 @@
 import { type CSSProperties, type FormEvent, useCallback, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import {
   type Account,
   type AuthProvider,
@@ -64,6 +65,7 @@ const keyOf = (account: Account | undefined, provider: AuthProvider) => account?
 /** The account the page shows, kept fresh while an OAuth login is pending. */
 export function useAccount(t: T) {
   const [account, setAccount] = useState<Account>()
+  const [revision, setRevision] = useState(0)
   const [flash, setFlash] = useState<string>()
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const show = useCallback((text: string) => {
@@ -82,6 +84,7 @@ export function useAccount(t: T) {
       getAccount().then(next => {
         setAccount(next)
         if (next.pending) return
+        setRevision(r => r + 1)
         if (next.error) show(next.error)
         else if (next.kind) show(t(pending === 'openai' ? 'signedInChatgpt' : 'signedInClaude'))
       }, () => {})
@@ -96,10 +99,12 @@ export function useAccount(t: T) {
     } catch (err) {
       show(err instanceof Error ? err.message : String(err))
     }
+    setRevision(r => r + 1)
     await refresh()
   }
   return {
     account,
+    revision,
     flash,
     /**
      * A saved sign-in is switched to directly; otherwise the tab opens synchronously
@@ -136,10 +141,12 @@ export function useAccount(t: T) {
     logout: () => run(() => logout(), t('signedOutFlash')),
     saveKey: async (provider: AuthProvider, key: string, baseUrl: string) => {
       setAccount(await saveApiKey(provider, key, baseUrl))
+      setRevision(r => r + 1)
       show(t('savedAndUsing', { name: keyName(provider) }))
     },
     removeKey: async (provider: AuthProvider) => {
       setAccount(await removeApiKey(provider))
+      setRevision(r => r + 1)
       show(t('keyRemoved', { name: keyName(provider) }))
     },
     copied: () => show(t('linkCopied')),
@@ -176,6 +183,7 @@ export function AccountCard({
   const [place, setPlace] = useState<CSSProperties>()
   const wrap = useRef<HTMLDivElement>(null)
   const authBtn = useRef<HTMLButtonElement>(null)
+  const authMenuRef = useRef<HTMLDivElement>(null)
   const closeTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const close = useCallback(() => {
     setOpen(false)
@@ -184,12 +192,15 @@ export function AccountCard({
   useEffect(() => {
     if (!open) return
     const onDown = (e: MouseEvent) => {
-      if (!wrap.current?.contains(e.target as Node)) close()
+      const target = e.target as Node
+      if (!wrap.current?.contains(target) && !authMenuRef.current?.contains(target)) close()
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation()
-        if (wrap.current?.contains(document.activeElement)) document.getElementById('acct-btn')?.focus()
+        if (wrap.current?.contains(document.activeElement) || authMenuRef.current?.contains(document.activeElement)) {
+          document.getElementById('acct-btn')?.focus()
+        }
         close()
       }
     }
@@ -200,13 +211,13 @@ export function AccountCard({
       window.removeEventListener('keydown', onKey, true)
     }
   }, [open, close])
-  // The sidebar clips overflow, so the flyout is fixed next to the Auth row.
+  // The sidebar clips overflow and uses backdrop-filter under Mod backdrops, so the desktop flyout portals fixed to body.
   const showAuth = (on: boolean) => {
     clearTimeout(closeTimer.current)
     setAuth(on)
     const r = authBtn.current?.getBoundingClientRect()
     if (on && r && window.matchMedia(WIDE).matches) {
-      setPlace({ left: r.right + 4, bottom: Math.max(8, window.innerHeight - r.bottom - 6) })
+      setPlace({ position: 'fixed', left: r.right + 4, bottom: Math.max(8, window.innerHeight - r.bottom - 6) })
     } else setPlace(undefined)
   }
   const pick = (action: () => void) => () => {
@@ -233,6 +244,43 @@ export function AccountCard({
       }
     }),
   ]
+  const authMenuEl = auth ? (
+    <div
+      ref={authMenuRef}
+      className="pop authmenu"
+      id="auth-menu"
+      role="menu"
+      style={place}
+      onMouseEnter={() => clearTimeout(closeTimer.current)}
+      onMouseLeave={() => {
+        if (window.matchMedia(WIDE).matches) closeTimer.current = setTimeout(() => setAuth(false), 400)
+      }}
+    >
+      <div className="mh">{t('switchAuth')}</div>
+      {rows.map(row => (
+        <div className="authrow" key={row.id}>
+          <button
+            type="button"
+            className="mi"
+            role="menuitemradio"
+            aria-checked={row.on}
+            onClick={pick(row.on && !('edit' in row) ? () => {} : row.go)}
+          >
+            <span className="ck">{row.on ? '✓' : ''}</span>
+            <span className="lbl">
+              {row.label}
+              <small>{row.sub}</small>
+            </span>
+          </button>
+          {'edit' in row && (
+            <button type="button" className="edit" aria-label={`${t('edit')} ${row.label}`} onClick={pick(row.edit)}>
+              {t('edit')}
+            </button>
+          )}
+        </div>
+      ))}
+    </div>
+  ) : null
   return (
     <div className="acctwrap" ref={wrap}>
       <button
@@ -286,33 +334,7 @@ export function AccountCard({
               {t('authMenu')}
               <span className="chev">›</span>
             </button>
-            {auth && (
-              <div className="pop authmenu" id="auth-menu" role="menu" style={place}>
-                <div className="mh">{t('switchAuth')}</div>
-                {rows.map(row => (
-                  <div className="authrow" key={row.id}>
-                    <button
-                      type="button"
-                      className="mi"
-                      role="menuitemradio"
-                      aria-checked={row.on}
-                      onClick={pick(row.on && !('edit' in row) ? () => {} : row.go)}
-                    >
-                      <span className="ck">{row.on ? '✓' : ''}</span>
-                      <span className="lbl">
-                        {row.label}
-                        <small>{row.sub}</small>
-                      </span>
-                    </button>
-                    {'edit' in row && (
-                      <button type="button" className="edit" aria-label={`${t('edit')} ${row.label}`} onClick={pick(row.edit)}>
-                        {t('edit')}
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
+            {authMenuEl && (place && typeof document !== 'undefined' ? createPortal(authMenuEl, document.body) : authMenuEl)}
           </div>
           <button type="button" className="mi" role="menuitem" onClick={pick(() => onDialog('settings'))}>
             <span className="ico">⚙</span>
@@ -338,11 +360,17 @@ export function AccountCard({
           )}
         </div>
       )}
-      {api.flash && (
-        <div className="flash" role="status">
-          {api.flash}
-        </div>
-      )}
+      {api.flash &&
+        (() => {
+          const flashEl = (
+            <div className="flash" role="status">
+              {api.flash}
+            </div>
+          )
+          return typeof document !== 'undefined' && document.body?.nodeType === 1
+            ? createPortal(flashEl, document.body)
+            : flashEl
+        })()}
     </div>
   )
 }

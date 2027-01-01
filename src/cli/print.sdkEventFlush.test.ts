@@ -130,4 +130,49 @@ if (process.env[childFlag] !== '1') {
     ).toEqual(['t1', 't2'])
     expect(writes[0]).toMatchObject({ subtype: 'session_title_changed', title: 't1' })
   })
+
+  test('notifySessionStateChanged honors CLAUDE_CODE_SDK_READS_SESSION_STATE and CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS', async () => {
+    const { notifySessionStateChanged } = await import('../utils/sessionState.js')
+    const prevPublic = process.env.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS
+    const prevSdk = process.env.CLAUDE_CODE_SDK_READS_SESSION_STATE
+    bootstrap.setIsInteractive(false)
+    sdkEvents.drainSdkOutput()
+    try {
+      delete process.env.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS
+      delete process.env.CLAUDE_CODE_SDK_READS_SESSION_STATE
+      notifySessionStateChanged('running')
+      expect(sdkEvents.drainSdkOutput()).toEqual([])
+
+      process.env.CLAUDE_CODE_SDK_READS_SESSION_STATE = '1'
+      notifySessionStateChanged('running')
+      notifySessionStateChanged('requires_action')
+      notifySessionStateChanged('idle')
+      const sdkEventsOut = sdkEvents.drainSdkOutput() as Array<{
+        type: string
+        subtype: string
+        state: string
+        sdk_host_only?: boolean
+      }>
+      expect(sdkEventsOut.map(e => ({ state: e.state, sdk_host_only: e.sdk_host_only }))).toEqual([
+        { state: 'running', sdk_host_only: true },
+        { state: 'requires_action', sdk_host_only: true },
+        { state: 'idle', sdk_host_only: true },
+      ])
+
+      process.env.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS = '1'
+      notifySessionStateChanged('running')
+      const publicEventsOut = sdkEvents.drainSdkOutput() as Array<{
+        state: string
+        sdk_host_only?: boolean
+      }>
+      expect(publicEventsOut).toHaveLength(1)
+      expect(publicEventsOut[0]?.state).toBe('running')
+      expect('sdk_host_only' in publicEventsOut[0]!).toBe(false)
+    } finally {
+      if (prevPublic === undefined) delete process.env.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS
+      else process.env.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS = prevPublic
+      if (prevSdk === undefined) delete process.env.CLAUDE_CODE_SDK_READS_SESSION_STATE
+      else process.env.CLAUDE_CODE_SDK_READS_SESSION_STATE = prevSdk
+    }
+  })
 }

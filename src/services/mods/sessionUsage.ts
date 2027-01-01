@@ -3,7 +3,8 @@ import { getSessionStartTime } from '../../bootstrap/state.js'
 import { collectContextData } from '../../commands/context/context-noninteractive.js'
 import { getTotalCost } from '../../cost-tracker.js'
 import { getRawUtilization } from '../claudeAiLimits.js'
-import { calculateContextPercentages, getContextWindowForModel } from '../../utils/context.js'
+import { calculateContextPercentages } from '../../utils/context.js'
+import { resolveAutoCompactWindow } from '../compact/autoCompact.js'
 import { getMessagesAfterCompactBoundary } from '../../utils/messages.js'
 import { getRuntimeMainLoopModel } from '../../utils/model/model.js'
 import { doesMostRecentAssistantMessageExceed200k, getCurrentUsage } from '../../utils/tokens.js'
@@ -82,7 +83,7 @@ export function captureModSessionUsage(context: Parameters<typeof collectContext
       allAgents:[...context.options.agentDefinitions.allAgents],
     }},
   }
-  const window = getContextWindowForModel(model)
+  const window = resolveAutoCompactWindow(model).window
   const current = getCurrentUsage(getMessagesAfterCompactBoundary(messages))
   const startedAt = getSessionStartTime()
   const value: ModSessionUsage = {

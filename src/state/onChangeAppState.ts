@@ -7,7 +7,13 @@ import {
   clearAwsCredentialsCache,
   clearCustomHeadersHelperCache,
   clearGcpCredentialsCache,
+  getApiKeyFromConfigOrMacOSKeychain,
+  getChatGPTOAuthInfo,
+  getClaudeAIOAuthTokens,
+  getOpenAIApiKey,
+  getOpenAIAuthInfo,
 } from '../utils/auth.js'
+import { clearGeminiAuthCaches } from '../services/gemini-auth/storage.js'
 import { getGlobalConfig, saveGlobalConfig } from '../utils/config.js'
 import { toError } from '../utils/errors.js'
 import { logError } from '../utils/log.js'
@@ -25,6 +31,7 @@ import {
 import { savePermissionMode } from '../utils/sessionStorage.js'
 import { updateSettingsForSource } from '../utils/settings/settings.js'
 import { getAPIProvider } from '../utils/model/providers.js'
+import { clearServedModelCatalogCache } from '../utils/model/servedModelCatalog.js'
 import type { AppState } from './AppStateStore.js'
 import { isAnt } from 'src/utils/userType.js'
 import { isTerminalTaskStatus } from '../taskStatus.js'
@@ -215,9 +222,16 @@ export function onChangeAppState({
       clearCustomHeadersHelperCache()
       clearAwsCredentialsCache()
       clearGcpCredentialsCache()
+      getClaudeAIOAuthTokens.cache.clear?.()
+      getApiKeyFromConfigOrMacOSKeychain.cache.clear?.()
+      getOpenAIAuthInfo.cache.clear?.()
+      getChatGPTOAuthInfo.cache.clear?.()
+      getOpenAIApiKey.cache.clear?.()
+      clearGeminiAuthCaches()
+      clearServedModelCatalogCache()
 
       // Re-apply environment variables when settings.env changes
-      // This is additive-only: new vars are added, existing may be overwritten, nothing is deleted
+      // Removed keys previously applied from settings are restored to launchEnv
       if (newState.settings.env !== oldState.settings.env) {
         applyConfigEnvironmentVariables()
       }

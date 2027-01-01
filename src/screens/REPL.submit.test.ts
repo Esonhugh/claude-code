@@ -279,6 +279,7 @@ test('production tool context exposes Mod authoring consent while generic hook p
     modsSession,
     requestPrompt,
     feature: () => false,
+    sshRemote: { isRemoteMode: false },
   })
 
   expect(context.requestPrompt).toBeUndefined()
@@ -293,6 +294,7 @@ test('production tool context exposes Mod authoring consent while generic hook p
     modsSession: undefined,
     requestPrompt,
     feature: () => false,
+    sshRemote: { isRemoteMode: false },
   })
   expect(noHost.requestModAuthoringConsent).toBeUndefined()
 })
@@ -673,7 +675,7 @@ test('the REPL native controller reads current ownership before probes and prefe
     }
   }
   const diff = extract('./REPL.tsx', '[diffController]')({
-    isRemoteExecutionSession: false, DiffController: ObservedController,
+    isRemoteExecutionSession: false, sshRemote: { isRemoteMode: false }, DiffController: ObservedController,
     diffOwnershipRef: { current: () => owned },
     getCwd: () => '/synthetic', addNotification: noop,
     getGlobalConfig: () => config,
@@ -703,7 +705,7 @@ test('diff open preference is global while base stays repository scoped', async 
   let config: any = { diffPreferences: { '/repo-a': { mode: 'branch' }, '/repo-b': { mode: 'uncommitted' } } }
   let cwd = '/repo-a'
   const makeDiff = extract('./REPL.tsx', '[diffController]')({
-    isRemoteExecutionSession: false, DiffController, initialMessages: [],
+    isRemoteExecutionSession: false, sshRemote: { isRemoteMode: false }, DiffController, initialMessages: [],
     diffOwnershipRef: { current: () => false },
     getCwd: () => cwd, addNotification: noop,
     getGlobalConfig: () => config,
@@ -733,7 +735,7 @@ test('startup resume dates the diff baseline from activation, not historical mes
   }
   const before = Date.now()
   const diff = extract('./REPL.tsx', '[diffController]')({
-    isRemoteExecutionSession: false, DiffController: ObservedController,
+    isRemoteExecutionSession: false, sshRemote: { isRemoteMode: false }, DiffController: ObservedController,
     diffOwnershipRef: { current: () => false },
     initialMessages: [{ timestamp: '2020-01-01T00:00:00Z' }],
     getCwd: () => '/repo', addNotification: noop, getGlobalConfig: () => ({}), saveGlobalConfig: noop,
@@ -1103,7 +1105,7 @@ function harness({ active = true, gap = 'mods', input = 'submitted', mode = 'pro
     repinScroll: noop, feature: () => false,
     modsSession: { runtime: { activePublicTurnId: active ? 'turn-active' : undefined } }, awaitMods: () => mods.promise,
     awaitPendingHooks: () => hooks.promise, commands, getCurrentCommands: () => commands, queryGuard: guard, isLoading: active,
-    isExternalLoading: false, activeRemote: { isRemoteMode: remote, sendMessage: async (c: any) => { remoteMessages.push(c); return true } },
+    isExternalLoading: false, setIsExternalLoading: noop, activeRemote: { isRemoteMode: remote, sendMessage: async (c: any) => { remoteMessages.push(c); return true } },
     sshRemote: { isRemoteMode: false }, isRemoteExecutionSession: false,
     getFeatureValue_CACHED_MAY_BE_STALE: () => 'off', idleHintShownRef: { current: false },
     lastQueryCompletionTimeRef: { current: 0 }, skipIdleCheckRef: { current: false },
@@ -3002,6 +3004,8 @@ test('query refresh reloads raw REPL context with live overlays and instruction 
     onTurnComplete: undefined,
     haikuTitleSessionRef: { current: 'session' },
     getSessionId: () => 'session',
+    isRemoteExecutionSession: false,
+    activeRemote: { isRemoteMode: false, sendMessage: noop },
   })
 
   await onQueryImpl([], [], new AbortController(), true, [], 'fixture')

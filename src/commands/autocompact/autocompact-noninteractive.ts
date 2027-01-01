@@ -1,4 +1,8 @@
 import {
+  getFlagSettingsInline,
+  setFlagSettingsInline,
+} from '../../bootstrap/state.js'
+import {
   type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
   logEvent,
 } from '../../services/analytics/index.js'
@@ -16,7 +20,9 @@ import {
 } from '../../utils/context.js'
 import { formatTokens } from '../../utils/format.js'
 import { renderModelName } from '../../utils/model/model.js'
+import { settingsChangeDetector } from '../../utils/settings/changeDetector.js'
 import { updateSettingsForSource } from '../../utils/settings/settings.js'
+import { resetSettingsCache } from '../../utils/settings/settingsCache.js'
 
 export const ENV_PRECEDENCE_MESSAGE =
   'CLAUDE_CODE_AUTO_COMPACT_WINDOW is set and takes precedence. Unset it to change this setting.'
@@ -91,19 +97,46 @@ export function describeAutoCompactWindow(model: string): string {
   return lines.join('\n')
 }
 
+export function parseRequestedAutoCompactWindow(
+  args: string,
+): number | 'auto' | undefined {
+  const normalized = args.trim().toLowerCase()
+  return normalized === 'auto' ||
+    normalized === 'reset' ||
+    normalized === 'unset' ||
+    normalized === 'default'
+    ? 'auto'
+    : parseCompactionWindow(normalized)
+}
+
+export function formatAutoCompactWindowResult(
+  requested: number | 'auto',
+  model: string,
+  options?: { overridden?: boolean; resultingWindow?: number },
+): string {
+  const tokens = requested === 'auto' ? undefined : requested
+  const window = options?.resultingWindow ?? resolveAutoCompactWindow(model).window
+  const overridden = options?.overridden ?? false
+  const prefix = `Auto-compact window for ${renderModelName(model)}`
+  if (tokens === undefined) {
+    return overridden
+      ? `${prefix} set to auto in settings, but a higher-priority override is active (${formatTokens(window)} tokens)`
+      : `${prefix} set to auto`
+  }
+  const suffix = overridden
+    ? `, but a higher-priority override is active (${formatTokens(window)} tokens)`
+    : window < tokens
+      ? ` (capped to model limit of ${formatTokens(window)})`
+      : ''
+  return `${prefix} set to ${formatTokens(tokens)} tokens${suffix}`
+}
+
 /** Official Xqe: saves the window for the current model in user settings. */
 export function applyAutoCompactWindow(args: string, model: string): string {
   if (resolveAutoCompactWindow(model).source === 'env') {
     return ENV_PRECEDENCE_MESSAGE
   }
-  const normalized = args.trim().toLowerCase()
-  const requested: number | 'auto' | undefined =
-    normalized === 'auto' ||
-    normalized === 'reset' ||
-    normalized === 'unset' ||
-    normalized === 'default'
-      ? 'auto'
-      : parseCompactionWindow(normalized)
+  const requested = parseRequestedAutoCompactWindow(args)
   if (requested === undefined) {
     return `Couldn't parse '${args}'. Expected 'auto' or 100k–1M tokens (e.g. 500k, 200000, or 200 as shorthand)`
   }
@@ -116,6 +149,41 @@ export function applyAutoCompactWindow(args: string, model: string): string {
   if (error) {
     return `Couldn't save setting: ${error.message}`
   }
+  const inlineFlags = getFlagSettingsInline()
+  const inlineModelSettings =
+    inlineFlags?.modelSettings &&
+    typeof inlineFlags.modelSettings === 'object'
+      ? (inlineFlags.modelSettings as Record<string, unknown>)
+      : undefined
+  if (
+    inlineFlags &&
+    ('autoCompactWindow' in inlineFlags ||
+      Boolean(inlineModelSettings && key in inlineModelSettings))
+  ) {
+    const next = { ...inlineFlags }
+    delete next.autoCompactWindow
+    if (inlineModelSettings && key in inlineModelSettings) {
+      const nextModelSettings = { ...inlineModelSettings }
+      const entry = nextModelSettings[key]
+      if (entry && typeof entry === 'object') {
+        const nextEntry = { ...(entry as Record<string, unknown>) }
+        delete nextEntry.autoCompactWindow
+        if (Object.keys(nextEntry).length === 0) {
+          delete nextModelSettings[key]
+        } else {
+          nextModelSettings[key] = nextEntry
+        }
+      }
+      if (Object.keys(nextModelSettings).length === 0) {
+        delete next.modelSettings
+      } else {
+        next.modelSettings = nextModelSettings
+      }
+    }
+    setFlagSettingsInline(next)
+    resetSettingsCache()
+  }
+  settingsChangeDetector.notifyChange('userSettings')
 
   const { window, source } = resolveAutoCompactWindow(model)
   const effective =
@@ -131,18 +199,10 @@ export function applyAutoCompactWindow(args: string, model: string): string {
     overridden,
   })
 
-  const prefix = `Auto-compact window for ${renderModelName(model)}`
-  if (tokens === undefined) {
-    return overridden
-      ? `${prefix} set to auto in settings, but a higher-priority override is active (${formatTokens(window)} tokens)`
-      : `${prefix} set to auto`
-  }
-  const suffix = overridden
-    ? `, but a higher-priority override is active (${formatTokens(window)} tokens)`
-    : window < tokens
-      ? ` (capped to model limit of ${formatTokens(window)})`
-      : ''
-  return `${prefix} set to ${formatTokens(tokens)} tokens${suffix}`
+  return formatAutoCompactWindowResult(requested, model, {
+    overridden,
+    resultingWindow: window,
+  })
 }
 
 export async function call(

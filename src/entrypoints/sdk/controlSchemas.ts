@@ -66,6 +66,7 @@ export const SDKLocalPluginSchema = lazySchema(() =>
     type: z.literal('local'),
     path: z.string(),
     skipMcpDiscovery: z.boolean().optional(),
+    requiredByOrganization: z.boolean().optional(),
   }),
 )
 
@@ -77,6 +78,14 @@ export const SDKControlInitializeRequestSchema = lazySchema(() =>
       hooks: z
         .record(HookEventSchema(), z.array(SDKHookCallbackMatcherSchema()))
         .optional(),
+      mcpServers: z
+        .record(z.string(), McpServerConfigForProcessTransportSchema())
+        .optional(),
+      settings: z.record(z.string(), z.unknown()).optional(),
+      managedSettings: z.record(z.string(), z.unknown()).optional(),
+      disallowedTools: z.array(z.string()).optional(),
+      additionalDirectories: z.array(z.string()).optional(),
+      askWhenAutoModeCannotCheck: z.boolean().optional(),
       sdkMcpServers: z.array(z.string()).optional(),
       jsonSchema: z.record(z.string(), z.unknown()).optional(),
       systemPrompt: z.union([z.string(), z.array(z.string())]).optional(),
@@ -95,6 +104,11 @@ export const SDKControlInitializeResponseSchema = lazySchema(() =>
   z
     .object({
       plugins_applied: z.boolean().optional(),
+      mcp_servers_applied: z.boolean().optional(),
+      settings_applied: z.boolean().optional(),
+      disallowed_tools_applied: z.boolean().optional(),
+      additional_directories_applied: z.boolean().optional(),
+      managed_settings_applied: z.boolean().optional(),
       hook_on_failure_supported: z
         .boolean()
         .optional()
@@ -249,6 +263,60 @@ export const SDKControlSSHUpdatePermissionsRequestSchema = lazySchema(() =>
       update: SSHPermissionUpdateSchema(),
     })
     .describe('Updates the remote-owned managed SSH permission overlay.'),
+)
+
+export const SDKControlSSHListTreeRequestSchema = lazySchema(() =>
+  z
+    .object({
+      subtype: z.literal('ssh_list_tree'),
+      version: z.literal(1),
+      dir: z
+        .string()
+        .max(2048)
+        .refine(dir => !dir.includes('\0'), 'Directory must not contain NUL'),
+      ssh_remote_token: z.string().min(1),
+    })
+    .describe('Lists bounded workspace directory entries in a managed SSH session.'),
+)
+
+export const SDKControlSSHReadFileRequestSchema = lazySchema(() =>
+  z
+    .object({
+      subtype: z.literal('ssh_read_file'),
+      version: z.literal(1),
+      path: z
+        .string()
+        .min(1)
+        .max(4096)
+        .refine(path => !path.includes('\0'), 'Path must not contain NUL'),
+      offset: z.number().int().min(0).optional(),
+      length: z.number().int().min(0).max(2 * 1024 * 1024).optional(),
+      ssh_remote_token: z.string().min(1),
+    })
+    .describe('Reads a bounded byte range of an allowed workspace file in a managed SSH session.'),
+)
+
+export const SDKControlSSHUploadFileRequestSchema = lazySchema(() =>
+  z
+    .object({
+      subtype: z.literal('ssh_upload_file'),
+      version: z.literal(1),
+      name: z
+        .string()
+        .min(1)
+        .max(255)
+        .refine(name => !name.includes('\0'), 'Filename must not contain NUL'),
+      chunk_base64: z.string().max(2 * 1024 * 1024),
+      offset: z.number().int().min(0),
+      total_size: z.number().int().min(0).max(50 * 1024 * 1024),
+      upload_path: z
+        .string()
+        .max(4096)
+        .refine(path => !path.includes('\0'), 'Upload path must not contain NUL')
+        .optional(),
+      ssh_remote_token: z.string().min(1),
+    })
+    .describe('Writes an uploaded file chunk into the remote session uploads folder in a managed SSH session.'),
 )
 
 export const SDKControlSetModelRequestSchema = lazySchema(() =>
@@ -770,6 +838,38 @@ export const SDKControlElicitationResponseSchema = lazySchema(() =>
 )
 
 
+export const SDKControlSSHAgentTranscriptRequestSchema = lazySchema(() =>
+  z.object({
+    subtype: z.literal('ssh_agent_transcript'),
+    version: z.literal(1),
+    agent_id: z.string().min(1).max(128),
+    ssh_remote_token: z.string().min(1),
+  }),
+)
+
+export const SDKControlSSHAgentIssuersRequestSchema = lazySchema(() =>
+  z.object({
+    subtype: z.literal('ssh_agent_issuers'),
+    version: z.literal(1),
+    tool_use_ids: z.array(z.string().min(1).max(128)).max(100),
+    ssh_remote_token: z.string().min(1),
+  }),
+)
+
+export const SDKControlSSHForkSessionRequestSchema = lazySchema(() =>
+  z.object({
+    subtype: z.literal('ssh_fork_session'),
+    version: z.literal(1),
+    message_id: z.string().min(1).max(128).optional(),
+    title: z.string().max(200).optional(),
+    base_title: z.string().max(200).optional(),
+    existing_titles: z.array(z.string().max(200)).max(500).optional(),
+    mode: z.enum(['branch', 'fork']).optional(),
+    prompt: z.string().optional(),
+    ssh_remote_token: z.string().min(1),
+  }),
+)
+
 // ============================================================================
 // Control Request/Response Wrappers
 // ============================================================================
@@ -786,6 +886,12 @@ export const SDKControlRequestInnerSchema = lazySchema(() =>
     SDKControlSSHFileSuggestionsRequestSchema(),
     SDKControlSSHPermissionsRequestSchema(),
     SDKControlSSHUpdatePermissionsRequestSchema(),
+    SDKControlSSHListTreeRequestSchema(),
+    SDKControlSSHReadFileRequestSchema(),
+    SDKControlSSHUploadFileRequestSchema(),
+    SDKControlSSHAgentTranscriptRequestSchema(),
+    SDKControlSSHAgentIssuersRequestSchema(),
+    SDKControlSSHForkSessionRequestSchema(),
     SDKControlSetModelRequestSchema(),
     SDKControlSetMaxThinkingTokensRequestSchema(),
     SDKControlMcpStatusRequestSchema(),

@@ -71,6 +71,10 @@ export function useFilePermissionDialog<T extends ToolInput>({
   const [noFeedbackModeEntered, setNoFeedbackModeEntered] = useState(false)
 
   // Generate options based on context
+  const remoteSuggestions =
+    toolUseConfirm.permissionResult.behavior === 'ask'
+      ? toolUseConfirm.permissionResult.suggestions
+      : undefined
   const options = useMemo(
     () =>
       getFilePermissionOptions({
@@ -81,8 +85,18 @@ export function useFilePermissionDialog<T extends ToolInput>({
         onAcceptFeedbackChange: setAcceptFeedback,
         yesInputMode,
         noInputMode,
+        isRemote: toolUseConfirm.isRemote,
+        remoteSuggestions,
       }),
-    [filePath, toolPermissionContext, operationType, yesInputMode, noInputMode],
+    [
+      filePath,
+      toolPermissionContext,
+      operationType,
+      yesInputMode,
+      noInputMode,
+      toolUseConfirm.isRemote,
+      remoteSuggestions,
+    ],
   )
 
   // Handle option selection using shared handlers

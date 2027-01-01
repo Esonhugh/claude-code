@@ -187,6 +187,7 @@ import {
 import {
   filterCommandsForRemoteMode,
   getCommands,
+  getDirectConnectLocalCommands,
   getSSHLocalCommands,
 } from './commands.js'
 import type { StatsStore } from './context/stats.js'
@@ -246,7 +247,6 @@ import {
 } from './utils/claudeInChrome/setup.js'
 import { getContextWindowForModel, parseCompactionWindow } from './utils/context.js'
 import { loadConversationForResume } from './utils/conversationRecovery.js'
-import { buildDeepLinkBanner } from './utils/deepLink/banner.js'
 import {
   hasNodeOption,
   isBareMode,
@@ -400,7 +400,13 @@ import { setAllHookEventsEnabled } from 'src/utils/hooks/hookEvents.js'
 import { refreshModelCapabilities } from 'src/utils/model/modelCapabilities.js'
 import { peekForStdinData, writeToStderr } from 'src/utils/process.js'
 import { getStdinStream } from 'src/utils/stdin.js'
-import { captureLaunchInitialize } from './entrypoints/sdk/launchInitialize.js'
+import {
+  captureLaunchInitialize,
+  parseInitializeFieldsOption,
+  recordLaunchInitializeApplied,
+  type InitializeFieldName,
+  type LaunchInitializeApplied,
+} from './entrypoints/sdk/launchInitialize.js'
 import { createPluginDirNoMcpOption, createPluginUrlOption } from './cli/pluginOptions.js'
 import { setCwd } from 'src/utils/Shell.js'
 import {
@@ -409,6 +415,7 @@ import {
 } from 'src/utils/sessionRestore.js'
 import { parseSettingSourcesFlag } from 'src/utils/settings/constants.js'
 import { plural } from 'src/utils/stringUtils.js'
+import { parseChannelEntryStrings } from './services/mcp/channelNotification.js'
 import {
   type ChannelEntry,
   getInitialMainLoopModel,
@@ -1066,41 +1073,6 @@ export async function main() {
     }
   }
 
-  // Handle deep link URIs early — this is invoked by the OS protocol handler
-  // and should bail out before full init since it only needs to parse the URI
-  // and open a terminal.
-  if (feature('LODESTONE')) {
-    const handleUriIdx = process.argv.indexOf('--handle-uri')
-    if (handleUriIdx !== -1 && process.argv[handleUriIdx + 1]) {
-      const { enableConfigs } = await import('./utils/config.js')
-      enableConfigs()
-      const uri = process.argv[handleUriIdx + 1]!
-      const { handleDeepLinkUri } = await import(
-        './utils/deepLink/protocolHandler.js'
-      )
-      const exitCode = await handleDeepLinkUri(uri)
-      process.exit(exitCode)
-    }
-
-    // macOS URL handler: when LaunchServices launches our .app bundle, the
-    // URL arrives via Apple Event (not argv). LaunchServices overwrites
-    // __CFBundleIdentifier to the launching bundle's ID, which is a precise
-    // positive signal — cheaper than importing and guessing with heuristics.
-    if (
-      process.platform === 'darwin' &&
-      process.env.__CFBundleIdentifier ===
-        'com.anthropic.claude-code-url-handler'
-    ) {
-      const { enableConfigs } = await import('./utils/config.js')
-      enableConfigs()
-      const { handleUrlSchemeLaunch } = await import(
-        './utils/deepLink/protocolHandler.js'
-      )
-      const urlSchemeResult = await handleUrlSchemeLaunch()
-      process.exit(urlSchemeResult ?? 1)
-    }
-  }
-
   // `claude assistant [sessionId]` — stash and strip so the main
   // command handles it, giving the full interactive TUI. Position-0 only
   // (matching the ssh pattern below) — indexOf would false-positive on
@@ -1136,6 +1108,13 @@ export async function main() {
       return
     }
     if (parsedSSHArgv.type === 'ssh') {
+      if (!process.stdout.isTTY || !process.stdin.isTTY) {
+        process.stderr.write(
+          'Error: claude ssh requires an interactive terminal (TTY)\n',
+        )
+        gracefulShutdownSync(1)
+        return
+      }
       Object.assign(_pendingSSH, parsedSSHArgv.pending)
       process.env.CLAUDE_CODE_SSH_LOCAL_UI = '1'
       process.argv = [
@@ -1306,6 +1285,7 @@ async function run(): Promise<CommanderCommand> {
   profileCheckpoint('run_commander_initialized')
 
   let launchInput: ReturnType<typeof captureLaunchInitialize> | undefined
+  let appliedLaunchInitialize: LaunchInitializeApplied | undefined
 
   // `claude web` and the desktop app keep their own settings.json and
   // .claude.json, whatever root options come before `web`. This runs before
@@ -1326,17 +1306,39 @@ async function run(): Promise<CommanderCommand> {
         thisCommand.getOptionValue('sdkUrl') === undefined && !process.stdin.isTTY) {
       const stdin = getStdinStream()
       stdin.setEncoding('utf8')
-      launchInput = captureLaunchInitialize(stdin)
+      const initializeFields = thisCommand.getOptionValue('initializeFields') as
+        | ReadonlySet<InitializeFieldName>
+        | undefined
+      const managedSettingsInInitialize =
+        thisCommand.getOptionValue('managedSettingsInInitialize') === true
+      launchInput = captureLaunchInitialize(stdin, {
+        initializeFields,
+        managedSettingsInInitialize,
+      })
     }
     // Await async subprocess loads started at module evaluation (lines 12-20).
     // Nearly free — subprocesses complete during the ~135ms of imports above.
     // Must resolve before init() which triggers the first settings read
     // (applySafeConfigEnvironmentVariables → getSettingsForSource('policySettings')
     // → isRemoteManagedSettingsEligible → sync keychain reads otherwise ~65ms).
-    await Promise.all([
+    const [launch] = await Promise.all([
+      launchInput?.ready,
       ensureMdmSettingsLoaded(),
       ensureKeychainPrefetchCompleted(),
     ])
+    if (launch?.kind === 'violation') {
+      process.stderr.write(`${launch.message}\n`)
+      process.exit(1)
+    }
+    appliedLaunchInitialize = launch?.kind === 'applied' ? launch : undefined
+    recordLaunchInitializeApplied(appliedLaunchInitialize)
+    if (appliedLaunchInitialize?.managedSettings !== undefined) {
+      setParentManagedSettings(appliedLaunchInitialize.managedSettings)
+      resetSettingsCache()
+    }
+    if (appliedLaunchInitialize?.settings !== undefined) {
+      loadSettingsFromFlag(JSON.stringify(appliedLaunchInitialize.settings))
+    }
     profileCheckpoint('preAction_after_mdm')
     await init()
     profileCheckpoint('preAction_after_init')
@@ -1365,13 +1367,8 @@ async function run(): Promise<CommanderCommand> {
     // before .option('--plugin-dir', ...) in the chain — extra-typings
     // builds the type as options are added. Narrow with a runtime guard;
     // the collect accumulator + [] default guarantee string[] in practice.
-    const launch = await launchInput?.ready
-    if (launch?.kind === 'violation') {
-      process.stderr.write(`${launch.message}\n`)
-      process.exit(1)
-    }
-    const initializedPlugins = launch?.kind === 'applied' ? launch : undefined
-    logForDebugging(`[SDK] launch initialize=${launch?.kind ?? 'disabled'} plugins=${initializedPlugins?.pluginCount ?? 0}`)
+    const initializedPlugins = appliedLaunchInitialize
+    logForDebugging(`[SDK] launch initialize=${launch?.kind ?? 'disabled'} plugins=${initializedPlugins?.pluginCount ?? 0} mcp=${initializedPlugins?.mcpServersApplied ? 'yes' : 'no'} settings=${initializedPlugins?.settingsApplied ? 'yes' : 'no'} managedSettings=${initializedPlugins?.managedSettingsApplied ? 'yes' : 'no'}`)
     const pluginDir = thisCommand.getOptionValue('pluginDir')
     const pluginDirNoMcp = thisCommand.getOptionValue('pluginDirNoMcp')
     const pluginDirsNoMcp = mergePluginDirectories(
@@ -1381,7 +1378,7 @@ async function run(): Promise<CommanderCommand> {
     const environmentPluginDirs = filterNoMcpEnvironmentPluginDirectories(
       settlePluginDirsEnvironment(), pluginDirsNoMcp,
     )
-    const sideloadError = getSideloadStartupError(thisCommand.opts(), environmentPluginDirs, actionCommand.opts(), initializedPlugins?.pluginCount ?? 0)
+    const sideloadError = getSideloadStartupError(thisCommand.opts(), environmentPluginDirs, actionCommand.opts(), initializedPlugins?.sideloadPluginCount ?? 0)
     if (sideloadError) {
       process.stderr.write(`${sideloadError}\n`)
       process.exit(1)
@@ -1531,6 +1528,26 @@ async function run(): Promise<CommanderCommand> {
       new Option(
         '--await-initialize',
         'Read launch-scoped plugins from the first initialize stdin line (requires --input-format=stream-json)',
+      ).hideHelp(),
+    )
+    .addOption(
+      new Option(
+        '--initialize-fields <fields>',
+        'Comma-separated launch-scoped initialize fields to read from the first stdin line (settings, disallowedTools, additionalDirectories)',
+      )
+        .argParser(value => {
+          try {
+            return parseInitializeFieldsOption(value)
+          } catch (error) {
+            throw new InvalidArgumentError(errorMessage(error))
+          }
+        })
+        .hideHelp(),
+    )
+    .addOption(
+      new Option(
+        '--managed-settings-in-initialize',
+        'Read launch-scoped managedSettings from the first initialize stdin line (requires --await-initialize)',
       ).hideHelp(),
     )
     .addOption(
@@ -2065,6 +2082,32 @@ async function run(): Promise<CommanderCommand> {
         }
       }
 
+      let {
+        disallowedTools = [],
+        mcpConfig = [],
+        addDir = [],
+      } = options
+      if (appliedLaunchInitialize?.disallowedTools?.length) {
+        disallowedTools = [
+          ...disallowedTools,
+          ...appliedLaunchInitialize.disallowedTools,
+        ]
+      }
+      if (appliedLaunchInitialize?.additionalDirectories?.length) {
+        addDir = [
+          ...addDir,
+          ...appliedLaunchInitialize.additionalDirectories,
+        ]
+      }
+      if (
+        appliedLaunchInitialize?.mcpServers &&
+        Object.keys(appliedLaunchInitialize.mcpServers).length > 0
+      ) {
+        mcpConfig = [
+          ...mcpConfig,
+          JSON.stringify({ mcpServers: appliedLaunchInitialize.mcpServers }),
+        ]
+      }
       const {
         debug = false,
         debugToStderr = false,
@@ -2072,10 +2115,7 @@ async function run(): Promise<CommanderCommand> {
         allowDangerouslySkipPermissions = false,
         tools: baseTools = [],
         allowedTools = [],
-        disallowedTools = [],
-        mcpConfig = [],
         permissionMode: permissionModeCli,
-        addDir = [],
         fallbackModel,
         betas = [],
         ide = false,
@@ -2593,7 +2633,15 @@ async function run(): Promise<CommanderCommand> {
           const sideloadBlocked = areSideloadFlagsDisabled() && Object.values(allConfigs).some(config => config.type !== 'sdk')
           const remote = isEnvTruthy(process.env.CLAUDE_CODE_REMOTE) || getIsRemoteMode()
           if (sideloadBlocked && !remote) {
-            process.stderr.write(`${getSideloadFlagsError(['--mcp-config'])}\n`)
+            const flags: string[] = []
+            if (options.mcpConfig?.length) flags.push('--mcp-config')
+            if (
+              appliedLaunchInitialize?.mcpServers &&
+              Object.keys(appliedLaunchInitialize.mcpServers).length > 0
+            ) {
+              flags.push('mcpServers (initialize request)')
+            }
+            process.stderr.write(`${getSideloadFlagsError(flags.length ? flags : ['--mcp-config'])}\n`)
             process.exit(1)
           }
           const sideload = filterSideloadMcpServers(allConfigs, sideloadBlocked && remote)
@@ -2612,12 +2660,6 @@ async function run(): Promise<CommanderCommand> {
           let reservedNameError: string | null = null
           if (nonSdkConfigNames.some(isClaudeInChromeMCPServer)) {
             reservedNameError = `Invalid MCP configuration: "${CLAUDE_IN_CHROME_MCP_SERVER_NAME}" is a reserved MCP name.`
-          } else if (feature('CHICAGO_MCP')) {
-            const { isComputerUseMCPServer, COMPUTER_USE_MCP_SERVER_NAME } =
-              await import('src/utils/computerUse/common.js')
-            if (nonSdkConfigNames.some(isComputerUseMCPServer)) {
-              reservedNameError = `Invalid MCP configuration: "${COMPUTER_USE_MCP_SERVER_NAME}" is a reserved MCP name.`
-            }
           }
           if (reservedNameError) {
             // stderr+exit(1) — a throw here becomes a silent unhandled
@@ -2755,34 +2797,6 @@ async function run(): Promise<CommanderCommand> {
       // import entirely. gates.js is light (type-only package import).
       //
       // Placed AFTER the enterprise-MCP-config check: that check rejects any
-      // dynamicMcpConfig entry with `type !== 'sdk'`, and our config is
-      // `type: 'stdio'`. An enterprise-config ant with the GB gate on would
-      // otherwise process.exit(1). Chrome has the same latent issue but has
-      // shipped without incident; chicago places itself correctly.
-      if (
-        feature('CHICAGO_MCP') &&
-        getPlatform() === 'macos' &&
-        !getIsNonInteractiveSession()
-      ) {
-        try {
-          const { getChicagoEnabled } = await import(
-            'src/utils/computerUse/gates.js'
-          )
-          if (getChicagoEnabled()) {
-            const { setupComputerUseMCP } = await import(
-              'src/utils/computerUse/setup.js'
-            )
-            const { mcpConfig, allowedTools: cuTools } = setupComputerUseMCP()
-            dynamicMcpConfig = { ...dynamicMcpConfig, ...mcpConfig }
-            allowedTools.push(...cuTools)
-          }
-        } catch (error) {
-          logForDebugging(
-            `[Computer Use MCP] Setup failed: ${errorMessage(error)}`,
-          )
-        }
-      }
-
       // Store additional directories for CLAUDE.md loading (controlled by env var)
       setAdditionalDirectoriesForClaudeMd(addDir)
 
@@ -2805,27 +2819,7 @@ async function run(): Promise<CommanderCommand> {
           raw: string[],
           flag: string,
         ): ChannelEntry[] => {
-          const entries: ChannelEntry[] = []
-          const bad: string[] = []
-          for (const c of raw) {
-            if (c.startsWith('plugin:')) {
-              const rest = c.slice(7)
-              const at = rest.indexOf('@')
-              if (at <= 0 || at === rest.length - 1) {
-                bad.push(c)
-              } else {
-                entries.push({
-                  kind: 'plugin',
-                  name: rest.slice(0, at),
-                  marketplace: rest.slice(at + 1),
-                })
-              }
-            } else if (c.startsWith('server:') && c.length > 7) {
-              entries.push({ kind: 'server', name: c.slice(7) })
-            } else {
-              bad.push(c)
-            }
-          }
+          const { entries, bad } = parseChannelEntryStrings(raw)
           if (bad.length > 0) {
             process.stderr.write(
               chalk.red(
@@ -3348,10 +3342,15 @@ async function run(): Promise<CommanderCommand> {
             getSSHLocalCommands(),
             { activeAgents: [], allAgents: [] },
           ]
-        : await Promise.all([
-            commandsPromise ?? getCommands(currentCwd),
-            agentDefsPromise ?? getAgentDefinitionsWithOverrides(currentCwd),
-          ])
+        : feature('DIRECT_CONNECT') && _pendingConnect?.url
+          ? [
+              getDirectConnectLocalCommands(),
+              { activeAgents: [], allAgents: [] },
+            ]
+          : await Promise.all([
+              commandsPromise ?? getCommands(currentCwd),
+              agentDefsPromise ?? getAgentDefinitionsWithOverrides(currentCwd),
+            ])
       logForDebugging(
         `[STARTUP] Commands and agents loaded in ${Date.now() - commandsStart}ms`,
       )
@@ -4840,6 +4839,7 @@ async function run(): Promise<CommanderCommand> {
       } else if (feature('DIRECT_CONNECT') && _pendingConnect?.url) {
         // `claude connect <url>` — full interactive TUI connected to a remote server
         let directConnectConfig
+        let launchInitialState = initialState
         try {
           const session = await createDirectConnectSession({
             serverUrl: _pendingConnect.url,
@@ -4853,6 +4853,10 @@ async function run(): Promise<CommanderCommand> {
           if (session.workDir) {
             setOriginalCwd(session.workDir)
             setCwdState(session.workDir)
+          }
+          if (!options.model && session.model) {
+            setMainLoopModelOverride(session.model)
+            launchInitialState = { ...initialState, mainLoopModel: session.model }
           }
           setDirectConnectServerUrl(_pendingConnect.url)
           directConnectConfig = session.config
@@ -4871,7 +4875,7 @@ async function run(): Promise<CommanderCommand> {
 
         await launchRepl(
           root,
-          { getFpsMetrics, stats, initialState },
+          { getFpsMetrics, stats, initialState: launchInitialState },
           {
             debug: debug || debugToStderr,
             commands,
@@ -4963,7 +4967,7 @@ async function run(): Promise<CommanderCommand> {
         const sshInfoMessage = createSystemMessage(
           _pendingSSH.local
             ? `Local ssh-proxy test session\ncwd: ${sshSession.remoteCwd}\nAuth: unix socket → local proxy`
-            : `SSH session to ${_pendingSSH.host}\nRemote cwd: ${sshSession.remoteCwd}\nAuth: unix socket -R → local proxy`,
+            : `SSH session to ${_pendingSSH.host}\nRemote cwd: ${sshSession.remoteCwd}\nAuth: ${sshSession.transport === 'stdio' ? 'stdio tunnel → local proxy' : 'unix socket -R → local proxy'}`,
           'info',
         )
 
@@ -5691,43 +5695,7 @@ async function run(): Promise<CommanderCommand> {
           )
         }
 
-        // If launched via a deep link, show a provenance banner so the user
-        // knows the session originated externally. Linux xdg-open and
-        // browsers with "always allow" set dispatch the link with no OS-level
-        // confirmation, so this is the only signal the user gets that the
-        // prompt — and the working directory / CLAUDE.md it implies — came
-        // from an external source rather than something they typed.
-        let deepLinkBanner: ReturnType<typeof createSystemMessage> | null = null
-        if (feature('LODESTONE')) {
-          if (options.deepLinkOrigin) {
-            logEvent('tengu_deep_link_opened', {
-              has_prefill: Boolean(options.prefill),
-              has_repo: Boolean(options.deepLinkRepo),
-            })
-            deepLinkBanner = createSystemMessage(
-              buildDeepLinkBanner({
-                cwd: getCwd(),
-                prefillLength: options.prefill?.length,
-                repo: options.deepLinkRepo,
-                lastFetch:
-                  options.deepLinkLastFetch !== undefined
-                    ? new Date(options.deepLinkLastFetch)
-                    : undefined,
-              }),
-              'warning',
-            )
-          } else if (options.prefill) {
-            deepLinkBanner = createSystemMessage(
-              'Launched with a pre-filled prompt — review it before pressing Enter.',
-              'warning',
-            )
-          }
-        }
-        const initialMessages = deepLinkBanner
-          ? [deepLinkBanner, ...hookMessages]
-          : hookMessages.length > 0
-            ? hookMessages
-            : undefined
+        const initialMessages = hookMessages.length > 0 ? hookMessages : undefined
 
         // Not awaited: the logo shows the token's plan until the usage reply lands.
         void prefetchChatGPTUtilization()?.catch(() => null)

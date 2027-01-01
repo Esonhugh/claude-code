@@ -228,18 +228,6 @@ import { isHumanTurn } from '../utils/messagePredicates.js'
 import { logError } from '../utils/log.js'
 // Dead code elimination: conditional imports
 /* eslint-disable custom-rules/no-process-env-top-level, @typescript-eslint/no-require-imports */
-const useVoiceIntegration: typeof import('../hooks/useVoiceIntegration.js').useVoiceIntegration =
-  feature('VOICE_MODE')
-    ? require('../hooks/useVoiceIntegration.js').useVoiceIntegration
-    : () => ({
-        stripTrailing: () => 0,
-        handleKeyEvent: () => {},
-        resetAnchor: () => {},
-      })
-const VoiceKeybindingHandler: typeof import('../hooks/useVoiceIntegration.js').VoiceKeybindingHandler =
-  feature('VOICE_MODE')
-    ? require('../hooks/useVoiceIntegration.js').VoiceKeybindingHandler
-    : () => null
 // Ant-only org warning. Conditional require so the org UUID list is
 // eliminated from external builds (one UUID is on excluded-strings).
 const useAntOrgWarningNotification: typeof import('../hooks/notifs/useAntOrgWarningNotification.js').useAntOrgWarningNotification =
@@ -287,11 +275,6 @@ const getCoordinatorUserContext: (
   ? require('../coordinator/coordinatorMode.js').getCoordinatorUserContext
   : () => ({})
 /* eslint-enable custom-rules/no-process-env-top-level, @typescript-eslint/no-require-imports */
-
-async function fireCompanionObserver(
-  _messages: unknown[],
-  _onReaction: (reaction: string) => void,
-): Promise<void> {}
 
 function UltraplanChoiceDialog(_props: Record<string, unknown>): React.ReactNode {
   return null
@@ -679,11 +662,6 @@ const WebBrowserPanelModule = feature('WEB_BROWSER_TOOL')
   ? (require('../tools/WebBrowserTool/WebBrowserPanel.js') as typeof import('../tools/WebBrowserTool/WebBrowserPanel.js'))
   : null
 /* eslint-enable @typescript-eslint/no-require-imports */
-import {
-  CompanionSprite,
-  CompanionFloatingBubble,
-  MIN_COLS_FOR_FULL_SPRITE,
-} from '../buddy/CompanionSprite.js'
 import { DevBar } from '../components/DevBar.js'
 // Session manager removed - using AppState now
 import type { RemoteSessionConfig } from '../remote/RemoteSessionManager.js'
@@ -2087,19 +2065,9 @@ export function REPL({
       } else {
         onScrollAway(handle)
         if (feature('KAIROS')) maybeLoadOlder(handle)
-        // Dismiss the companion bubble on scroll — it's absolute-positioned
-        // at bottom-right and covers transcript content. Scrolling = user is
-        // trying to read something under it.
-        if (feature('BUDDY')) {
-          setAppState(prev =>
-            prev.companionReaction === undefined
-              ? prev
-              : { ...prev, companionReaction: undefined },
-          )
-        }
       }
     },
-    [onRepin, onScrollAway, maybeLoadOlder, setAppState],
+    [onRepin, onScrollAway, maybeLoadOlder],
   )
   // Deferred SessionStart hook messages — REPL renders immediately and
   // hook messages are injected when they resolve. awaitPendingHooks()
@@ -2719,22 +2687,95 @@ export function REPL({
   >(undefined)
   const [showCostDialog, setShowCostDialog] = useState(false)
   const [conversationId, setConversationId] = useState(randomUUID())
-  const [diffController] = useState(() => isRemoteExecutionSession ? undefined : new DiffController({
-    isEnabled: () => !diffOwnershipRef.current(),
-    cwd: getCwd(),
-    notify: text => addNotification({ key: 'diff', text, priority: 'medium' }),
-    loadPreferences: root => {
-      const config = getGlobalConfig()
-      return { mode: config.diffPreferences?.[root]?.mode, open: config.diffSidebarOpen }
-    },
-    savePreferences: (root, value) => saveGlobalConfig(config => ({
-      ...config,
-      ...(value.open !== undefined ? { diffSidebarOpen: value.open } : {}),
-      ...(value.mode !== undefined ? {
-        diffPreferences: { ...config.diffPreferences, [root]: { mode: value.mode } },
-      } : {}),
-    })),
-  }))
+  const sshRemoteControlRef = useRef(sshRemote.remoteSessionControl)
+  sshRemoteControlRef.current = sshRemote.remoteSessionControl
+  const [diffController] = useState(() =>
+    isRemoteExecutionSession && !sshRemote.isRemoteMode
+      ? undefined
+      : new DiffController({
+          isEnabled: () => !diffOwnershipRef.current(),
+          cwd: getCwd(),
+          ...(sshRemote.isRemoteMode
+            ? {
+                createBackend: async ({ cwd }) => {
+                  const hunksByPath = new Map<
+                    string,
+                    import('diff').StructuredPatchHunk[]
+                  >()
+                  return {
+                    root: cwd || 'remote',
+                    async fetch(mode) {
+                      const control = sshRemoteControlRef.current
+                      if (!control) {
+                        return {
+                          kind: 'unavailable',
+                          reason: 'SSH session is not connected.',
+                        }
+                      }
+                      const res = await control.getWorkspaceDiff()
+                      if (!res.diff) {
+                        return {
+                          kind: 'unavailable',
+                          reason: 'Diff is unavailable outside a git repository.',
+                        }
+                      }
+                      hunksByPath.clear()
+                      for (const entry of res.diff.hunks) {
+                        hunksByPath.set(entry.path, entry.hunks)
+                      }
+                      return {
+                        kind: 'data',
+                        data: {
+                          root: cwd || 'remote',
+                          mode,
+                          stats: res.diff.stats,
+                          files: res.diff.perFileStats.map(file => ({
+                            path: file.path,
+                            added: file.added,
+                            removed: file.removed,
+                            isBinary: file.isBinary,
+                            renamedFrom: null,
+                            isUntracked: Boolean(file.isUntracked),
+                            isPreSession: false,
+                          })),
+                          source: { kind: 'working-tree', base: 'HEAD' },
+                          baseRef: 'HEAD',
+                          isUnborn: false,
+                          stalePaths: [],
+                          isUntrackedWithheld: false,
+                          detailsOmitted: false,
+                        },
+                      }
+                    },
+                    async fetchBody(_data, file) {
+                      if (file.isBinary) return { status: 'binary', hunks: [] }
+                      const hunks = hunksByPath.get(file.path) ?? []
+                      return {
+                        status: hunks.length > 0 ? 'ready' : 'no-body',
+                        hunks,
+                      }
+                    },
+                    async headKey() {
+                      return null
+                    },
+                  }
+                },
+              }
+            : {}),
+          notify: text => addNotification({ key: 'diff', text, priority: 'medium' }),
+          loadPreferences: root => {
+            const config = getGlobalConfig()
+            return { mode: config.diffPreferences?.[root]?.mode, open: config.diffSidebarOpen }
+          },
+          savePreferences: (root, value) => saveGlobalConfig(config => ({
+            ...config,
+            ...(value.open !== undefined ? { diffSidebarOpen: value.open } : {}),
+            ...(value.mode !== undefined ? {
+              diffPreferences: { ...config.diffPreferences, [root]: { mode: value.mode } },
+            } : {}),
+          })),
+        }),
+  )
   useEffect(() => () => diffController?.dispose(), [diffController])
   useEffect(() => { diffController?.setEnabled(!diffOwned) }, [diffController, diffOwned])
   const diffSessionId = getSessionId()
@@ -3690,8 +3731,10 @@ export function REPL({
     // generated before pressing Esc. Pushed before resetLoadingState clears
     // streamingText, and before query.ts yields the async interrupt marker,
     // giving final order [user, partial-assistant, [Request interrupted by user]].
+    // In SSH mode, the remote child emits its own interrupted assistant message
+    // over stream-json, so pushing a local synthetic copy duplicates the bubble.
     const partialText = streamingTextRef.current
-    if (partialText?.trim()) {
+    if (!sshRemote.isRemoteMode && partialText?.trim()) {
       setMessages(prev => [
         ...prev,
         createAssistantMessage({ content: partialText }),
@@ -3707,9 +3750,17 @@ export function REPL({
     }
 
     if (focusedInputDialog === 'tool-permission') {
-      // Tool use confirm handles the abort signal itself
-      toolUseConfirmQueue[0]?.onAbort()
+      // Tool use confirm handles the abort signal itself; abort every queued
+      // prompt so concurrent remote tool calls cannot stay wedged, and also
+      // interrupt the remote turn when in remote/SSH mode.
+      for (const item of toolUseConfirmQueue) {
+        item.onAbort()
+      }
       setToolUseConfirmQueue([])
+      if (activeRemote.isRemoteMode) {
+        abortController?.abort('user-cancel')
+        activeRemote.cancelRequest()
+      }
     } else if (focusedInputDialog === 'prompt') {
       // Reject all pending prompts and clear the queue
       for (const item of promptQueue) {
@@ -3717,8 +3768,13 @@ export function REPL({
       }
       setPromptQueue([])
       abortController?.abort('user-cancel')
+      if (activeRemote.isRemoteMode) {
+        activeRemote.cancelRequest()
+      }
     } else if (activeRemote.isRemoteMode) {
-      // Remote mode: send interrupt signal to CCR
+      // Remote mode: abort any local wait (e.g. SSH bootstrap waitForReady)
+      // and send interrupt signal to the remote session.
+      abortController?.abort('user-cancel')
       activeRemote.cancelRequest()
     } else {
       abortController?.abort('user-cancel')
@@ -4037,11 +4093,13 @@ export function REPL({
         | undefined
       const operation = permissionModeChangeRef.current.then(async () => {
         const permissionModeRevision = sshRemote.getPermissionModeRevision()
-        if (directConnect.isRemoteMode || remoteSession.isRemoteMode) {
+        if (remoteSession.isRemoteMode) {
           result = {
             success: false,
             error: 'Permission mode changes are unavailable in this remote session',
           }
+        } else if (directConnect.isRemoteMode) {
+          result = await directConnect.setPermissionMode(mode)
         } else {
           result = sshRemote.isRemoteMode
             ? await sshRemote.setPermissionMode(mode)
@@ -4204,9 +4262,10 @@ export function REPL({
             s.thinkingEnabled !== false ? thinkingConfig : { type: 'disabled' },
           // Merge fresh from store rather than closing over useMergedClients'
           // memoized output. initialMcpClients is a prop (session-constant).
-          mcpClients: isRemoteExecutionSession
-            ? []
-            : mergeClients(initialMcpClients, s.mcp.clients),
+          mcpClients:
+            isRemoteExecutionSession && !sshRemote.isRemoteMode
+              ? []
+              : mergeClients(initialMcpClients, s.mcp.clients),
           mcpResources: isRemoteExecutionSession ? {} : s.mcp.resources,
           ideInstallationStatus: ideInstallationStatus,
           isNonInteractiveSession: false,
@@ -4233,6 +4292,11 @@ export function REPL({
         managedSSHRemotePermissions: sshRemote.isRemoteMode
           ? sshRemote.managedSSHRemotePermissions
           : undefined,
+        remoteSessionControl: sshRemote.isRemoteMode
+          ? sshRemote.remoteSessionControl
+          : directConnect.isRemoteMode
+            ? directConnect.remoteSessionControl
+            : undefined,
         messages,
         setMessages,
         updateFileHistoryState(
@@ -4332,7 +4396,10 @@ export function REPL({
               signal,
             )
           : undefined,
-        requestPrompt: feature('HOOK_PROMPTS') ? requestPrompt : undefined,
+        requestPrompt:
+          feature('HOOK_PROMPTS') || sshRemote.isRemoteMode
+            ? requestPrompt
+            : undefined,
         contentReplacementState: contentReplacementStateRef.current,
       }
     },
@@ -4364,6 +4431,7 @@ export function REPL({
       requestPermissionModeChange,
       sshRemote.isRemoteMode,
       sshRemote.runShellCommand,
+      sshRemote.remoteSessionControl,
     ],
   )
 
@@ -4788,6 +4856,24 @@ export function REPL({
         return
       }
 
+      // Defensive guard: a remote/SSH UI session must never run local query().
+      // Forward any prompt text (for example `/plan <description>`) to the
+      // remote session instead.
+      if (isRemoteExecutionSession) {
+        const remotePrompt = newMessages
+          .filter((m): m is UserMessage => m.type === 'user' && !m.isMeta)
+          .map(m => getUserContentText(m.message.content))
+          .filter(Boolean)
+          .join('\n')
+          .trim()
+        resetLoadingState()
+        setAbortController(null)
+        if (remotePrompt && activeRemote.isRemoteMode) {
+          void activeRemote.sendMessage(remotePrompt, { uuid: randomUUID() })
+        }
+        return
+      }
+
       const toolUseContext = getToolUseContext(
         messagesIncludingNewMessages,
         newMessages,
@@ -4918,16 +5004,6 @@ export function REPL({
         abortController.signal.aborted,
       )
 
-      if (feature('BUDDY')) {
-        void fireCompanionObserver(messagesRef.current, reaction =>
-          setAppState(prev =>
-            prev.companionReaction === reaction
-              ? prev
-              : { ...prev, companionReaction: reaction },
-          ),
-        )
-      }
-
       queryCheckpoint('query_end')
 
       // Capture ant-only API metrics before resetLoadingState clears the ref.
@@ -4997,6 +5073,8 @@ export function REPL({
       awaitMods,
       sessionTitle,
       titleDisabled,
+      isRemoteExecutionSession,
+      activeRemote,
     ],
   )
 
@@ -5882,15 +5960,22 @@ export function REPL({
         !isSSHBashCommand &&
         !(
           isSlashCommand &&
-          commands.find(c => {
-            const name = input.trim().slice(1).split(/\s/)[0]
+          (() => {
+            const matched = commands.find(c => {
+              const name = input.trim().slice(1).split(/\s/)[0]
+              return (
+                isCommandEnabled(c) &&
+                (c.name === name ||
+                  c.aliases?.includes(name!) ||
+                  getCommandName(c) === name)
+              )
+            })
             return (
-              isCommandEnabled(c) &&
-              (c.name === name ||
-                c.aliases?.includes(name!) ||
-                getCommandName(c) === name)
+              matched?.type === 'local-jsx' ||
+              ((sshRemote.isRemoteMode || directConnect.isRemoteMode) &&
+                matched?.type === 'local')
             )
-          })?.type === 'local-jsx'
+          })()
         )
       ) {
         // Build content blocks when there are pasted attachments (images)
@@ -5949,6 +6034,27 @@ export function REPL({
         const remoteAbortController = createAbortController()
         setAbortController(remoteAbortController)
 
+        // If the user submits right after the prompt renders while the SSH
+        // bootstrap/history handshake is still completing, hold the submission
+        // with a loading indicator until ready instead of silently rejecting it.
+        if (sshRemote.isRemoteMode) {
+          setIsExternalLoading(true)
+          const ready = await sshRemote.waitForReady(
+            remoteAbortController.signal,
+          )
+          if (!ready || remoteAbortController.signal.aborted) {
+            setMessages(previousMessages =>
+              previousMessages.filter(
+                message => message.uuid !== userMessage.uuid,
+              ),
+            )
+            setIsExternalLoading(false)
+            setAbortController(null)
+            restoreSubmission()
+            return
+          }
+        }
+
         // Send to remote session
         const sent = await activeRemote.sendMessage(remoteContent, {
           uuid: userMessage.uuid,
@@ -5957,6 +6063,7 @@ export function REPL({
           setMessages(previousMessages =>
             previousMessages.filter(message => message.uuid !== userMessage.uuid),
           )
+          setIsExternalLoading(false)
           setAbortController(null)
           restoreSubmission()
         }
@@ -6046,6 +6153,7 @@ export function REPL({
       onBeforeQuery,
       canUseTool,
       remoteSession,
+      sshRemote,
       setMessages,
       isRemoteExecutionSession,
       awaitPendingHooks,
@@ -6198,6 +6306,19 @@ export function REPL({
   // stale closures.
   const rewindConversationTo = useCallback(
     (message: UserMessage) => {
+      if (sshRemote.remoteSessionControl) {
+        const prompts = messagesRef.current.filter(selectableUserMessagesFilter)
+        const lastSeen = prompts.at(-1)?.uuid ?? message.uuid
+        void sshRemote.remoteSessionControl
+          .rewindConversation(message.uuid, lastSeen)
+          .catch(error => {
+            addNotification({
+              key: 'remote-rewind-error',
+              text: `Remote rewind failed: ${error instanceof Error ? error.message : String(error)}`,
+              priority: 'high',
+            })
+          })
+      }
       applyConversationRewind(message, {
         messages: messagesRef.current,
         logEvent,
@@ -6216,7 +6337,7 @@ export function REPL({
         setAppState,
       })
     },
-    [setMessages, setAppState, diffController],
+    [setMessages, setAppState, diffController, sshRemote.remoteSessionControl, addNotification],
   )
 
   // Synchronous rewind + input population. Used directly by auto-restore on
@@ -6391,7 +6512,9 @@ export function REPL({
   // anything else
   useLogMessages(
     messages,
-    sshRemote.isRemoteMode || messages.length === initialMessages?.length,
+    sshRemote.isRemoteMode ||
+      isRemoteExecutionSession ||
+      messages.length === initialMessages?.length,
   )
 
   // REPL Bridge: replicate user/assistant messages to the bridge session
@@ -6670,17 +6793,6 @@ export function REPL({
     },
     [onQuery, mainLoopModel, store],
   )
-
-  // Voice input integration (VOICE_MODE builds only)
-  const voice = feature('VOICE_MODE')
-    ? // biome-ignore lint/correctness/useHookAtTopLevel: feature() is a compile-time constant
-      useVoiceIntegration({ setInputValueRaw, inputValueRef, insertTextRef })
-    : {
-        stripTrailing: () => 0,
-        handleKeyEvent: () => {},
-        resetAnchor: () => {},
-        interimRange: null,
-      }
 
   useInboxPoller({
     enabled: !isRemoteExecutionSession && isAgentSwarmsEnabled(),
@@ -7199,14 +7311,6 @@ export function REPL({
           noPrefix={showStatusInTerminalTab}
         />
         <GlobalKeybindingHandlers {...globalKeybindingProps} />
-        {feature('VOICE_MODE') ? (
-          <VoiceKeybindingHandler
-            voiceHandleKeyEvent={voice.handleKeyEvent}
-            stripTrailing={voice.stripTrailing}
-            resetAnchor={voice.resetAnchor}
-            isActive={!toolJSX?.isLocalJSXCommand}
-          />
-        ) : null}
         <CommandKeybindingHandlers
           onSubmit={onSubmit}
           isActive={!toolJSX?.isLocalJSXCommand}
@@ -7386,19 +7490,6 @@ export function REPL({
       />
     ) : null
 
-  // Narrow terminals: companion collapses to a one-liner that REPL stacks
-  // on its own row (above input in fullscreen, below in scrollback) instead
-  // of row-beside. Wide terminals keep the row layout with sprite on the right.
-  const companionNarrow = transcriptCols < MIN_COLS_FOR_FULL_SPRITE
-  // Hide the sprite when PromptInput early-returns BackgroundTasksDialog.
-  // The sprite sits as a row sibling of PromptInput, so the dialog's Pane
-  // divider draws at useTerminalSize() width but only gets terminalWidth -
-  // spriteWidth — divider stops short and dialog text wraps early. Don't
-  // check footerSelection: pill FOCUS (arrow-down to tasks pill) must keep
-  // the sprite visible so arrow-right can navigate to it.
-  const companionVisible =
-    !toolJSX?.shouldHidePromptInput && !focusedInputDialog && !showBashesDialog
-
   // In fullscreen, ALL local-jsx slash commands float in the modal slot —
   // FullscreenLayout wraps them in an absolute-positioned bottom-anchored
   // pane (▔ divider, ModalContext). Pane/Dialog inside detect the context
@@ -7436,14 +7527,6 @@ export function REPL({
         noPrefix={showStatusInTerminalTab}
       />
       <GlobalKeybindingHandlers {...globalKeybindingProps} />
-      {feature('VOICE_MODE') ? (
-        <VoiceKeybindingHandler
-          voiceHandleKeyEvent={voice.handleKeyEvent}
-          stripTrailing={voice.stripTrailing}
-          resetAnchor={voice.resetAnchor}
-          isActive={!toolJSX?.isLocalJSXCommand}
-        />
-      ) : null}
       <CommandKeybindingHandlers
         onSubmit={onSubmit}
         isActive={!toolJSX?.isLocalJSXCommand}
@@ -7497,6 +7580,49 @@ export function REPL({
         dynamicMcpConfig={dynamicMcpConfig}
         isStrictMcpConfig={strictMcpConfig}
         disabled={sshRemote.isRemoteMode}
+        remoteControl={
+          sshRemote.remoteSessionControl
+            ? {
+                reconnectMcpServer: async serverName => {
+                  await sshRemote.remoteSessionControl!.reconnectMcpServer(
+                    serverName,
+                  )
+                  const updated = store
+                    .getState()
+                    .mcp.clients.find(c => c.name === serverName)
+                  return {
+                    client:
+                      updated ??
+                      ({
+                        name: serverName,
+                        type: 'connected',
+                        capabilities: {},
+                        client: null as never,
+                        config: {
+                          type: 'stdio',
+                          command: 'remote',
+                          args: [],
+                          scope: 'dynamic',
+                        },
+                        cleanup: async () => {},
+                      }),
+                    tools: store.getState().mcp.tools,
+                    commands: [],
+                    resources: [],
+                  }
+                },
+                toggleMcpServer: async serverName => {
+                  const existing = store
+                    .getState()
+                    .mcp.clients.find(c => c.name === serverName)
+                  await sshRemote.remoteSessionControl!.toggleMcpServer(
+                    serverName,
+                    existing?.type === 'disabled',
+                  )
+                },
+              }
+            : undefined
+        }
       >
         <FullscreenLayout
           terminalUiRevision={getModUiSnapshotTerminalRevision(modPanes)}
@@ -7504,11 +7630,6 @@ export function REPL({
             ? modAbovePrompt : undefined}
           scrollRef={scrollRef}
           overlay={toolPermissionOverlay}
-          bottomFloat={
-            feature('BUDDY') && companionVisible && !companionNarrow ? (
-              <CompanionFloatingBubble />
-            ) : undefined
-          }
           modal={centeredModal}
           dockPane={modDock.map(renderModPane)}
           dockWidth={shownModDock ? shownModDock.bodyColumns + 1 : undefined}
@@ -7635,21 +7756,7 @@ export function REPL({
             </>
           }
           bottom={
-            <Box
-              flexDirection={
-                feature('BUDDY') && companionNarrow ? 'column' : 'row'
-              }
-              width="100%"
-              alignItems={
-                feature('BUDDY') && companionNarrow ? undefined : 'flex-end'
-              }
-            >
-              {feature('BUDDY') &&
-              companionNarrow &&
-              isFullscreenEnvEnabled() &&
-              companionVisible ? (
-                <CompanionSprite />
-              ) : null}
+            <Box flexDirection="row" width="100%" alignItems="flex-end">
               <Box flexDirection="column" flexGrow={1}>
                 {permissionStickyFooter}
                 {/* Immediate local-jsx commands (/btw, /sandbox, /assistant,
@@ -8171,7 +8278,7 @@ export function REPL({
                         toolPermissionContext={toolPermissionContext}
                         setToolPermissionContext={setToolPermissionContext}
                         requestPermissionModeChange={requestPermissionModeChange}
-                        apiKeyStatus={apiKeyStatus}
+                        apiKeyStatus={isRemoteExecutionSession ? 'valid' : apiKeyStatus}
                         commands={commands}
                         agents={agentDefinitions.activeAgents}
                         enableLocalIOCompletions={!isRemoteExecutionSession}
@@ -8221,7 +8328,6 @@ export function REPL({
                         setHelpOpen={setIsHelpOpen}
                         insertTextRef={insertTextRef}
                         typeaheadActiveRef={modTypeaheadActiveRef}
-                        voiceInterimRange={voice.interimRange}
                       />
                       </HoldToastsProvider>
                       <SessionBackgroundHint
@@ -8239,7 +8345,39 @@ export function REPL({
                     messages={messages}
                     preselectedMessage={messageSelectorPreselect}
                     onPreRestore={onCancel}
+                    getDiffStats={
+                      sshRemote.remoteSessionControl
+                        ? async uuid => {
+                            const res =
+                              await sshRemote.remoteSessionControl!.rewindFiles(
+                                uuid,
+                                true,
+                              )
+                            if (!res.canRewind || !res.filesChanged?.length) {
+                              return undefined
+                            }
+                            return {
+                              filesChanged: res.filesChanged,
+                              insertions: res.insertions ?? 0,
+                              deletions: res.deletions ?? 0,
+                            }
+                          }
+                        : undefined
+                    }
                     onRestoreCode={async (message: UserMessage) => {
+                      if (sshRemote.remoteSessionControl) {
+                        const res =
+                          await sshRemote.remoteSessionControl.rewindFiles(
+                            message.uuid,
+                            false,
+                          )
+                        if (!res.canRewind) {
+                          throw new Error(
+                            res.error ?? 'Failed to rewind remote files',
+                          )
+                        }
+                        return
+                      }
                       await fileHistoryRewind(
                         (
                           updater: (prev: FileHistoryState) => FileHistoryState,
@@ -8395,11 +8533,6 @@ export function REPL({
                 )}
                 {isAnt() && <DevBar />}
               </Box>
-              {feature('BUDDY') &&
-              !(companionNarrow && isFullscreenEnvEnabled()) &&
-              companionVisible ? (
-                <CompanionSprite />
-              ) : null}
             </Box>
           }
         />

@@ -9,6 +9,8 @@ describe('accountText', () => {
   it('names the key source in words instead of the raw env var', () => {
     expect(accountText(t, { apiKeySource: 'ANTHROPIC_API_KEY' })).toBe('keyFromEnv')
     expect(accountText(t, { account: { apiKeySource: '/login managed key' } })).toBe('keyFromLogin')
+    expect(accountText(t, { account: { apiKeySource: '/login managed key' } }, 'web')).toBe('keyFromWeb')
+    expect(accountText(t, { account: { apiKeySource: 'web' } })).toBe('keyFromWeb')
     expect(accountText(t, { account: { apiKeySource: 'apiKeyHelper' } })).toBe('API key · apiKeyHelper')
   })
 
@@ -238,17 +240,21 @@ describe('Tmux in the chat details sidebar', () => {
     }
   })
 
-  it('gives each Mod pane its own tab after every built-in tab', async () => {
+  it('aggregates Mod panes as keep-alive sub-tabs inside the peer Mods tab and offers MCP App in NewTabPicker', async () => {
     const react = await import('react')
     ;(globalThis as { React?: unknown }).React ??= react
     const { renderToStaticMarkup } = await import('react-dom/server')
     const { SidePanel } = await import('./SidePanel')
     const { initialState } = await import('../protocol')
     const nop = () => {}
-    const mods = { ...initialState.mods, panes: [
-      { id: 'github-project', title: 'GitHub', plugin: 'github-project' },
-      { id: 'notes', title: 'Notes', plugin: 'notes' },
-    ] }
+    const mods = {
+      ...initialState.mods,
+      shownId: 'notes',
+      panes: [
+        { id: 'github-project', title: 'GitHub', plugin: 'github-project' },
+        { id: 'notes', title: 'Notes', plugin: 'notes' },
+      ],
+    }
     const render = (tab: string) => renderToStaticMarkup(react.createElement(SidePanel, {
       t: (key => key) as T, open: true, tab: tab as never, setTab: nop, sessionId: 's1',
       chat: { ...initialState, mods, mode: 'readonly', start: 0 }, title: 'chat', models: [], statusText: 'idle',
@@ -256,18 +262,24 @@ describe('Tmux in the chat details sidebar', () => {
       onSendTask: async () => {}, agentInput: { tools: {} as never, models: [] } as never,
       onRequest: async () => ({}), onModsRequest: async () => ({}), onModCanvas: nop, onCloseTmux: nop, onClose: nop,
     }))
-    const html = render('mod:notes')
-    const labels = [...html.matchAll(/role="tab"[^>]*>([^<]+)/g)].map(m => m[1])
-    expect(labels.slice(-2)).toEqual(['GitHub', 'Notes'])
-    expect(labels.indexOf('sideAgents')).toBeLessThan(labels.indexOf('GitHub'))
-    expect(labels).not.toContain('Mods')
-    expect(html).toMatch(/aria-selected="true"[^>]*>Notes/)
+    const html = render('mods')
+    const topTabsHtml = html.split('<div class="pane"')[0]!
+    const topLabels = [...topTabsHtml.matchAll(/role="tab"[^>]*>([^<]+)/g)].map(m => m[1])
+    expect(topLabels).toContain('sideMods')
+    expect(topLabels).not.toContain('GitHub')
+    expect(topLabels).not.toContain('Notes')
+    expect(topTabsHtml).toMatch(/aria-selected="true"[^>]*>sideMods/)
+    // Internal Mod pane sub-tabs use role="tab" with keep-alive hidden slots.
+    expect(html).toContain('class="builtin-browser-tabs mods-pane-tabs"')
+    expect(html).toMatch(/aria-selected="true"[^>]*><span class="builtin-browser-tab-title">Notes<\/span><\/button>/)
     expect(html).toContain('<span class="mono mod-plugin">notes</span>')
-    // Unselected Mod panes stay mounted but hidden, so a Mod client keeps its state across tab switches.
-    expect(html).toMatch(/<div hidden="">\s*<section class="mods-tab mod-pane"><header><b>GitHub</)
-    expect(html).not.toMatch(/<div hidden="">\s*<section class="mods-tab mod-pane"><header><b>Notes</)
-    expect(render('files')).toMatch(/<div hidden="">\s*<section class="mods-tab mod-pane"><header><b>Notes</)
-    expect(render('mod:gone')).toMatch(/aria-selected="true"[^>]*>sideStatus/)
+    expect(html).toMatch(/class="mods-pane-slot" hidden=""><section class="mods-tab mod-pane"><header><b>GitHub</)
+    expect(html).not.toMatch(/class="mods-pane-slot" hidden=""><section class="mods-tab mod-pane"><header><b>Notes</)
+    expect(render('files')).toMatch(/class="mods-slot" hidden="">/)
+    const pickerHtml = render('new')
+    expect(pickerHtml).toContain('sideMcpApps')
+    expect(pickerHtml).toContain('sideMods')
+    expect(pickerHtml).not.toContain('class="nt-lbl">GitHub<')
   })
 
   it('localizes built-in tabs and permission mode in Chinese while preserving English labels and desktop collapse button', async () => {
@@ -569,8 +581,74 @@ describe('Built-in Browser tab in right sidebar (#1772)', () => {
 
     const browserHtml = renderToStaticMarkup(react.createElement(SidePanel, { ...baseProps, tab: 'browser' as never }))
     expect(browserHtml).toContain('class="builtin-browser"')
+    expect(browserHtml).toContain('class="builtin-browser-tabs"')
+    expect(browserHtml).toContain('class="builtin-browser-newtab"')
     expect(browserHtml).toContain('class="builtin-browser-url mono"')
     expect(browserHtml).toContain('aria-label="后退"')
     expect(browserHtml).toContain('aria-label="前进"')
+  })
+
+  it('routes openRequest by reusing blank tab, deduplicating existing URL, or spawning a new tab', async () => {
+    const { applyBrowserOpenRequest, browserTabTitle, createBlankBrowserTab } = await import('./BuiltinBrowser')
+    const t1 = createBlankBrowserTab('t1')
+    expect(browserTabTitle(t1, 'New tab')).toBe('New tab')
+
+    // Reuses active blank tab
+    const first = applyBrowserOpenRequest([t1], 't1', { url: 'https://github.com/Esonhugh/claude-code/pull/1801' }, 't2')
+    expect(first.tabs).toHaveLength(1)
+    expect(first.activeKey).toBe('t1')
+    expect(first.navigateTabKey).toBe('t1')
+    expect(browserTabTitle(first.tabs[0]!, 'New tab')).toBe('claude-code#1801')
+
+    // Deduplicates same URL without navigating again
+    const dup = applyBrowserOpenRequest(first.tabs, first.activeKey, { url: 'https://github.com/Esonhugh/claude-code/pull/1801' }, 't2')
+    expect(dup.tabs).toHaveLength(1)
+    expect(dup.navigateTabKey).toBeUndefined()
+
+    // Opens a fresh tab for a second distinct URL
+    const second = applyBrowserOpenRequest(first.tabs, first.activeKey, { url: 'http://localhost:5173' }, 't2')
+    expect(second.tabs).toHaveLength(2)
+    expect(second.activeKey).toBe('t2')
+    expect(second.navigateTabKey).toBe('t2')
+    expect(browserTabTitle(second.tabs[1]!, 'New tab')).toBe('localhost:5173')
+
+    // Forces a brand-new tab even for duplicate URL when newTab: true
+    const forced = applyBrowserOpenRequest(second.tabs, second.activeKey, { url: 'http://localhost:5173', newTab: true }, 't3')
+    expect(forced.tabs).toHaveLength(3)
+    expect(forced.activeKey).toBe('t3')
+  })
+
+  it('renders Mentioned badge and Workspace locate button in FilesPane for files inside cwd', async () => {
+    const react = await import('react')
+    ;(globalThis as { React?: unknown }).React ??= react
+    const { renderToStaticMarkup } = await import('react-dom/server')
+    const { FilesPane } = await import('./SidePanel')
+    const { initialState } = await import('../protocol')
+    const { translate } = await import('../i18n')
+    const t = ((key, vars) => translate('zh-Hans', key, vars)) as T
+    const html = renderToStaticMarkup(
+      react.createElement(FilesPane, {
+        t,
+        chat: {
+          ...initialState,
+          mode: 'live',
+          start: 0,
+          cwd: '/repo',
+          items: [
+            {
+              kind: 'assistant',
+              id: 'a1',
+              streamed: false,
+              blocks: [{ kind: 'text', text: 'Updated [App.tsx](file:///repo/web/src/App.tsx#L12) and `/tmp/outside.log`.' }],
+            },
+          ],
+        } as never,
+        onOpen: () => {},
+        onRevealInWorkspace: () => {},
+      }),
+    )
+    expect(html).toContain('tag src-mentioned')
+    expect(html).toContain('提及')
+    expect(html.match(/class="filerow-locate"/g)).toHaveLength(1)
   })
 })

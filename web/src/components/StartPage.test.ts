@@ -17,6 +17,10 @@ describe('StartPage SSH Host helpers (#1780)', () => {
     expect(isValidSSHTarget('orb')).toBe(true)
     expect(isValidSSHTarget('root@205.185.127.3')).toBe(true)
     expect(isValidSSHTarget('deploy@buyvm.vps.eson.ninja')).toBe(true)
+    expect(isValidSSHTarget('[::1]')).toBe(true)
+    expect(isValidSSHTarget('ubuntu@[2001:db8::1]')).toBe(true)
+    expect(isValidSSHTarget('ssh://deploy@example.com:2222')).toBe(true)
+    expect(isValidSSHTarget('ssh://ubuntu@[::1]:2222')).toBe(true)
     expect(isValidSSHTarget('')).toBe(false)
     expect(isValidSSHTarget('-oProxyCommand=sh')).toBe(false)
     expect(isValidSSHTarget('host with spaces')).toBe(false)
@@ -171,5 +175,59 @@ describe('StartPage SSH Host helpers (#1780)', () => {
         expect(messages[key]).toBeTruthy()
       }
     }
+  })
+
+  it('keeps StartPage control bar compact and single-row on desktop with full tooltip titles', async () => {
+    const react = await import('react')
+    ;(globalThis as { React?: unknown }).React ??= react
+    const { renderToStaticMarkup } = await import('react-dom/server')
+
+    const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: {
+        matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
+      },
+    })
+    try {
+      const html = renderToStaticMarkup(
+        react.createElement(StartPage, {
+          t,
+          env: {},
+          local: true,
+          workspace: '/Users/dev/workspace',
+          history: [],
+          models: [{ value: 'deepseek', displayName: 'DeepSeek-V4.1-Flash-1214', description: '' }],
+          commands: [],
+          draft: '',
+          setDraft: () => {},
+          files: [],
+          setFiles: () => {},
+          onTrust: () => {},
+          onCancelTrust: () => {},
+          onStart: () => {},
+          onOpen: () => {},
+          onViewAll: () => {},
+          menuButton: null,
+          setOptions: () => {},
+          options: { mode: 'bypassPermissions', model: 'deepseek' },
+        }),
+      )
+      // Mode button renders compact short label while preserving full mode title for hover/a11y
+      expect(html).toContain('aria-label="modeBypass"')
+      expect(html).toContain('title="modeBypass"')
+      expect(html).toContain('<span>modeShortBypass</span>')
+      expect(html).not.toContain('<span>modeBypass</span>')
+      // Full model title is preserved on hover when truncated
+      expect(html).toContain('title="DeepSeek-V4.1-Flash-1214"')
+    } finally {
+      if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow)
+      else Reflect.deleteProperty(globalThis, 'window')
+    }
+
+    const css = await Bun.file(new URL('../styles.css', import.meta.url)).text()
+    expect(css).toMatch(/\.wl-bar\s*\{[^}]*flex-wrap:\s*nowrap/)
+    expect(css).toMatch(/\.wl-bar-left\s*\{[^}]*flex-wrap:\s*nowrap/)
+    expect(css).toMatch(/\.wl-bar-right\s*\{[^}]*flex-wrap:\s*nowrap/)
   })
 })

@@ -10,8 +10,10 @@ import type { LocalJSXCommandCall, LocalJSXCommandOnDone } from '../../types/com
 import { formatTokens } from '../../utils/format.js'
 import {
   applyAutoCompactWindow,
+  formatAutoCompactWindowResult,
   getAutoCompactWindowState,
   isAboveAutoWindow,
+  parseRequestedAutoCompactWindow,
 } from './autocompact-noninteractive.js'
 import { getContextWindowTiers } from '../../utils/context.js'
 
@@ -40,9 +42,11 @@ export function contextWindowChoices(
 function AutoCompactDialog({
   model,
   onDone,
+  remoteSetAutoCompactWindow,
 }: {
   model: string
   onDone: LocalJSXCommandOnDone
+  remoteSetAutoCompactWindow?: (window: number | 'auto') => Promise<void>
 }): React.ReactNode {
   const state = React.useMemo(() => getAutoCompactWindowState(model), [model])
   const envLocked = state.source === 'env'
@@ -73,6 +77,17 @@ function AutoCompactDialog({
       finish(unchanged)
       return
     }
+    const requested: number | 'auto' = value === AUTO ? 'auto' : value
+    if (remoteSetAutoCompactWindow) {
+      void remoteSetAutoCompactWindow(requested).then(
+        () => finish(formatAutoCompactWindowResult(requested, model)),
+        err =>
+          finish(
+            `Failed to set remote auto-compact window: ${err instanceof Error ? err.message : String(err)}`,
+          ),
+      )
+      return
+    }
     finish(applyAutoCompactWindow(value === AUTO ? 'auto' : String(value), model))
   }
 
@@ -95,7 +110,7 @@ function AutoCompactDialog({
   const labels = choices.map(choice =>
     choice === AUTO ? 'auto' : formatTokens(choice),
   )
-  const gap = 4
+  const gap = choices.length > 7 ? 2 : 4
   const starts = labels.map((_, i) =>
     labels.slice(0, i).reduce((sum, label) => sum + label.length + gap, 0),
   )
@@ -174,10 +189,36 @@ function AutoCompactDialog({
 export const call: LocalJSXCommandCall = async (onDone, context, args) => {
   const model = context.options.mainLoopModel
   const trimmed = args?.trim() ?? ''
+  const remoteSetAutoCompactWindow =
+    context.remoteSessionControl?.setAutoCompactWindow
   if (trimmed) {
+    if (remoteSetAutoCompactWindow) {
+      const requested = parseRequestedAutoCompactWindow(trimmed)
+      if (requested === undefined) {
+        onDone(
+          `Couldn't parse '${trimmed}'. Expected 'auto' or 100k–1M tokens (e.g. 500k, 200000, or 200 as shorthand)`,
+        )
+        return null
+      }
+      try {
+        await remoteSetAutoCompactWindow(requested)
+        onDone(formatAutoCompactWindowResult(requested, model))
+      } catch (err) {
+        onDone(
+          `Failed to set remote auto-compact window: ${err instanceof Error ? err.message : String(err)}`,
+        )
+      }
+      return null
+    }
     onDone(applyAutoCompactWindow(trimmed, model))
     return null
   }
   logEvent('tengu_autocompact_dialog_opened', {})
-  return <AutoCompactDialog model={model} onDone={onDone} />
+  return (
+    <AutoCompactDialog
+      model={model}
+      onDone={onDone}
+      remoteSetAutoCompactWindow={remoteSetAutoCompactWindow}
+    />
+  )
 }

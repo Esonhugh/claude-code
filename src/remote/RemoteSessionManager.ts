@@ -47,6 +47,7 @@ export type RemotePermissionResponse =
   | {
       behavior: 'deny'
       message: string
+      interrupt?: boolean
     }
 
 export type RemoteSessionConfig = {

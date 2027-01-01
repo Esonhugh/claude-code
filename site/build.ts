@@ -44,9 +44,9 @@ ${bootLang}
 </head>
 <body>
 <div class="banner"><div class="wrap">
-  <span class="en">v2.1.301 is out on npm &amp; GitHub Releases (CLI + 4-platform Electron desktop installers): full official 2.1.333–2.1.352 parity (MCP param rules, sandbox allowLocalPorts &amp; credentials preset, Interrupt hook, customHeadersHelper, pluginRedirects &amp; live hot-reload, MCP event subscriptions &amp; tasks, Mods 2.1.352 with 150 events &amp; multi-repo /diff), visual Context Inspector, SSH Gemini mode, and OpenAI API key Auto Mode.</span>
-  <span class="hant">v2.1.301 已發佈到 npm 與 GitHub Releases（CLI + 四平台 Electron 桌面安裝包）：完整對齊官方 2.1.333–2.1.352（MCP 參數規則、沙箱 allowLocalPorts 與憑據預設、Interrupt hook、customHeadersHelper、pluginRedirects 與熱載入、MCP 事件訂閱與 Tasks、Mods 2.1.352 150 事件與多倉 /diff）、視覺化 Context Inspector、SSH Gemini 模式與 OpenAI API Key 自動模式。</span>
-  <span class="hans">v2.1.301 已发布到 npm 与 GitHub Releases（CLI + 四平台 Electron 桌面安装包）：完整对齐官方 2.1.333–2.1.352（MCP 参数规则、沙箱 allowLocalPorts 与凭据预设、Interrupt hook、customHeadersHelper、pluginRedirects 与热加载、MCP 事件订阅与 Tasks、Mods 2.1.352 150 事件与多仓 /diff）、可视化 Context Inspector、SSH Gemini 模式与 OpenAI API Key 自动模式。</span>
+  <span class="en">v2.1.302 is out on npm &amp; GitHub Releases (CLI + 4-platform Electron desktop installers): floating multi-card Web/Desktop workbench with #schedule Cron daemon &amp; 7-section #customize, right-sidebar MCP App &amp; Mods peer tabs, 3-scope interactive /config with batch save &amp; zero-restart hot reload, 4-tab high-density SessionConfig, 400k sweet-spot 100k–1M autocompact, full SSH 2-tier auth proxy &amp; macOS remote parity, and Agent SDK 0.3.358 / Python 0.2.205 compatibility.</span>
+  <span class="hant">v2.1.302 已發佈到 npm 與 GitHub Releases（CLI + 四平台 Electron 桌面安裝包）：Web/桌面端多卡片懸浮工作台（#schedule 定時任務守護行程與 #customize 七分欄擴充中心）、右側欄 MCP App 與 Mods 同級分頁、3 作用域互動式 /config 批次儲存與零重啟熱重載、4 分頁高密度 SessionConfig、400k 甜點區 100k–1M 自動壓縮、SSH 兩級認證代理與 macOS 遠端完整對等，以及官方 Agent SDK 0.3.358 / Python 0.2.205 相容對齊。</span>
+  <span class="hans">v2.1.302 已发布到 npm 与 GitHub Releases（CLI + 四平台 Electron 桌面安装包）：Web/桌面端多卡片悬浮工作台（#schedule 定时任务守护进程与 #customize 七分栏扩展中心）、右侧栏 MCP App 与 Mods 同级页签、3 作用域交互式 /config 批量保存与零重启热重载、4 标签高密度 SessionConfig、400k 甜点区 100k–1M 自动压缩、SSH 两级认证代理与 macOS 远端完整对等，以及官方 Agent SDK 0.3.358 / Python 0.2.205 兼容对齐。</span>
   <a href="${BLOB}/CHANGELOG.md">CHANGELOG</a>
 </div></div>
 <header class="top"><div class="wrap">
@@ -254,7 +254,8 @@ writeFileSync(
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 ${bootLang}
 ${read(join(SITE, 'src/benchmark/scatter-head.html'))}
-<style>.back{display:block;max-width:980px;margin:16px auto 0;padding-left:max(16px,env(safe-area-inset-left,0px));font-size:13px;color:var(--ink2)}</style>
+<script>if(window.self!==window.top)document.documentElement.classList.add('embedded')</script>
+<style>.back{display:block;max-width:980px;margin:16px auto 0;padding-left:max(16px,env(safe-area-inset-left,0px));font-size:13px;color:var(--ink2)}:root.embedded .back{display:none}:root.embedded .wrap{padding-block:16px 24px}</style>
 </head>
 <body>
 <a class="back" href="./"><span class="en">← How we test</span><span class="hant">← 我們怎麼測</span><span class="hans">← 我们怎么测</span></a>

@@ -1,6 +1,7 @@
 import { AbsoluteFill, Easing, Img, Interactive, interpolate, Series, staticFile, useCurrentFrame } from "remotion";
 import { Sfx } from "../Sfx";
 import { clamp, theme } from "../theme";
+import { RELEASE_VERSION } from "../version";
 import { Caption, QUESTION_FRAMES, Question, Shot } from "./Chapter";
 
 export const DESKTOP_FRAMES = QUESTION_FRAMES + 60 + 60 + 60;
@@ -95,7 +96,7 @@ const WindowShell: React.FC<{ dark: boolean }> = ({ dark }) => {
             <Img src={staticFile("desktop-build/icon.svg")} style={{ width: 42, height: 42, borderRadius: 10 }} />
             <div>
               <div style={{ fontWeight: 900, fontSize: 22 }}>EsonClaw</div>
-              <div style={{ fontFamily: theme.mono, fontSize: 15, color: muted }}>v2.1.301 · desktop</div>
+              <div style={{ fontFamily: theme.mono, fontSize: 15, color: muted }}>v{RELEASE_VERSION} · desktop</div>
             </div>
           </div>
           <div
@@ -112,7 +113,7 @@ const WindowShell: React.FC<{ dark: boolean }> = ({ dark }) => {
           >
             + 新会话
           </div>
-          {["工作区文件", "配置方案", "MCP & 插件", "后台任务"].map((item) => (
+          {["定时任务", "自定义扩展", "3 作用域 /config", "MCP App 侧栏"].map((item) => (
             <div key={item} style={{ padding: "8px 12px", fontSize: 20, color: muted }}>
               {item}
             </div>
@@ -303,7 +304,7 @@ const IsolationCardsShot: React.FC = () => {
 export const DesktopScene: React.FC = () => (
   <Series>
     <Series.Sequence name="Desktop Question" durationInFrames={QUESTION_FRAMES}>
-      <Question index={1} question="官方只有黑框终端？" answer="Web 看板 + 零端口桌面端，按会话独立配装。" />
+      <Question index={1} question="官方只有黑框终端？" answer="悬浮多卡工作台 + 零端口桌面端，保存即热重载。" />
     </Series.Sequence>
     <Series.Sequence name="Electron Window" durationInFrames={60}>
       <DesktopWindowShot />
@@ -315,10 +316,10 @@ export const DesktopScene: React.FC = () => (
       <Shot
         kind="image"
         file="web-session-config-dialog.png"
-        width={1346}
-        height={881}
-        focus={{ x: 115, y: 295, w: 1110, h: 415 }}
-        label="按会话独立开关插件、MCP、Channel 与 Hooks"
+        width={1440}
+        height={900}
+        focus={{ x: 360, y: 230, w: 720, h: 440 }}
+        label="4 分区逐会话配装 + 3 作用域 /config 保存即热重载"
         badge="官方无 Web 端"
       />
     </Series.Sequence>

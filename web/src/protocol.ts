@@ -147,6 +147,7 @@ export type ContextCategoryItem = {
 
 export type ContextDetail = {
   model?: string
+  hasDetails?: boolean
   categories: ContextCategoryItem[]
   systemPromptSections: { name: string; tokens: number }[]
   systemTools: { name: string; tokens: number }[]
@@ -227,6 +228,8 @@ export type SessionEnv = {
   hooks?: Hook[]
   /** Settings allow plan mode (`planModeAvailable`). */
   planMode?: boolean
+  /** Settings allow prompt suggestions (`promptSuggestionEnabled !== false`). */
+  promptSuggestions?: boolean
   /** Enabled ChatGPT (Codex) apps, for `@codex-app:<mention>` (`codex_apps`). */
   codexApps?: CodexAppMention[]
 }
@@ -280,6 +283,8 @@ export type ChatState = {
   rewindPoints?: string[]
   /** The API request failed and is retried (`api_retry`); cleared when a reply starts or the turn ends. */
   retry?: { attempt: number; max: number; delayMs: number; at: number; status?: number }
+  /** Predicted next user prompt from SDK `prompt_suggestion`. */
+  suggestion?: string
   mods: ModsState
 }
 
@@ -580,7 +585,7 @@ export function addUserMessage(
   } else if (arg) {
     goal = { condition: arg, status: 'active', iterations: 0, setAt: Date.now(), checks: [] }
   }
-  return { ...state, busy: true, startedAt: state.startedAt ?? Date.now(), items, goal }
+  return { ...state, busy: true, startedAt: state.startedAt ?? Date.now(), items, goal, suggestion: undefined }
 }
 
 /** A slash command the page ran itself (`/reload-plugins`): its line and its output, with no turn. */
@@ -600,7 +605,7 @@ export function addPageCommand(state: ChatState, text: string, output: string, i
  * moves it into the chat.
  */
 export function queueUserMessage(state: ChatState, text: string, uuid: string, images?: string[]): ChatState {
-  return { ...state, queued: [...state.queued, { kind: 'user', id: uuid, text, ...(images?.length && { images }) }] }
+  return { ...state, suggestion: undefined, queued: [...state.queued, { kind: 'user', id: uuid, text, ...(images?.length && { images }) }] }
 }
 
 export function isCompactCommand(text: string): boolean {
@@ -826,6 +831,7 @@ export function contextDetail(body: Json): ContextDetail {
 
   return {
     ...(str(body.model) && { model: str(body.model) }),
+    hasDetails: Array.isArray(body.systemPromptSections) || Array.isArray(body.systemTools),
     categories,
     systemPromptSections: named(body.systemPromptSections),
     systemTools: named(body.systemTools).sort((a, b) => b.tokens - a.tokens),
@@ -1151,15 +1157,23 @@ export function reduce(state: ChatState, raw: unknown): ChatState {
   if (state.retry && (raw.type === 'stream_event' || raw.type === 'assistant' || raw.type === 'result')) {
     state = { ...state, retry: undefined }
   }
+  if (state.suggestion && (raw.type === 'stream_event' || raw.type === 'assistant')) {
+    state = { ...state, suggestion: undefined }
+  }
   if (raw.type === 'system') {
     const mods = reduceModsMessage(state.mods, raw)
     if (mods) return { ...state, mods }
   }
   switch (raw.type) {
+    case 'conversation_reset':
+      return state.suggestion ? { ...state, suggestion: undefined } : state
     case 'system':
+      if (raw.subtype === 'conversation_reset') {
+        return state.suggestion ? { ...state, suggestion: undefined } : state
+      }
       // A page that attaches mid-turn learns from this that the turn is still running (its result ends it).
       if (raw.subtype === 'session_state_changed') {
-        return raw.state === 'running' ? { ...state, busy: true } : state
+        return raw.state === 'running' ? { ...state, busy: true, suggestion: undefined } : state
       }
       if (raw.subtype === 'api_retry') {
         return {
@@ -1524,6 +1538,11 @@ export function reduce(state: ChatState, raw: unknown): ChatState {
       }
     }
 
+    case 'prompt_suggestion': {
+      const text = str(raw.suggestion)?.trim()
+      return text ? { ...state, suggestion: text } : state
+    }
+
     default:
       return state
   }
@@ -1551,6 +1570,7 @@ export const REQUEST_PREFIX = {
   ext: 'web-ext-',
   background: 'web-bg-',
   apps: 'web-apps-',
+  promptSuggestions: 'web-psug-',
 } as const
 
 export type Todo = { content: string; status: string; activeForm?: string }
@@ -1705,9 +1725,44 @@ function reduceControlResponse(state: ChatState, raw: Json): ChatState {
   if (id.startsWith(REQUEST_PREFIX.mods) && Array.isArray(body.surfaces) && !state.mods.attached) {
     return { ...state, mods: { ...state.mods, attached: true } }
   }
-  // A plugins dialog's reload_plugins answers with the session's commands now, a Mod switched on or off included.
+  // A plugins dialog's reload_plugins or apply_session_config answers with current commands, plugins and MCP statuses.
   if (id.startsWith(REQUEST_PREFIX.ext) && Array.isArray(body.commands) && Array.isArray(body.plugins)) {
-    return { ...state, commands: parseCommands(body.commands) }
+    return {
+      ...state,
+      commands: parseCommands(body.commands),
+      env: {
+        ...state.env,
+        plugins: body.plugins
+          .filter(isObj)
+          .filter(p => !str(p.source)?.endsWith('@builtin'))
+          .map(p => ({ name: str(p.name) ?? '', path: str(p.path) ?? '' })),
+        ...(Array.isArray(body.mcpServers) && {
+          mcpServers: body.mcpServers
+            .filter(isObj)
+            .map(m => ({ name: str(m.name) ?? '', status: str(m.status) ?? '' })),
+        }),
+      },
+    }
+  }
+  // A hot-reloaded reload_auth answers with the new provider's models, active model and account.
+  if (id.startsWith(REQUEST_PREFIX.ext) && Array.isArray(body.models)) {
+    const account = isObj(body.account) ? body.account : undefined
+    return {
+      ...state,
+      models: parseModels(body.models),
+      model: str(body.model) ?? state.model,
+      env: {
+        ...state.env,
+        ...(account && {
+          account: withoutUndefined({
+            email: str(account.email),
+            subscriptionType: str(account.subscriptionType),
+            apiKeySource: str(account.apiKeySource),
+            apiProvider: str(account.apiProvider),
+          }),
+        }),
+      },
+    }
   }
   if (id.startsWith(REQUEST_PREFIX.initialize)) {
     const commands = Array.isArray(body.commands) ? parseCommands(body.commands) : []
@@ -1718,16 +1773,16 @@ function reduceControlResponse(state: ChatState, raw: Json): ChatState {
       commands,
       env: {
         ...state.env,
+        account: account
+          ? withoutUndefined({
+              email: str(account.email),
+              subscriptionType: str(account.subscriptionType),
+              apiKeySource: str(account.apiKeySource),
+              apiProvider: str(account.apiProvider),
+            })
+          : undefined,
         ...withoutUndefined({
           version: str(body.claude_code_version),
-          account: account
-            ? withoutUndefined({
-                email: str(account.email),
-                subscriptionType: str(account.subscriptionType),
-                apiKeySource: str(account.apiKeySource),
-                apiProvider: str(account.apiProvider),
-              })
-            : undefined,
         }),
       },
     }
@@ -1735,6 +1790,7 @@ function reduceControlResponse(state: ChatState, raw: Json): ChatState {
   if (id.startsWith(REQUEST_PREFIX.settings)) {
     const effective = isObj(body.effective) ? body.effective : {}
     const applied = isObj(body.applied) ? body.applied : {}
+    const promptSuggestions = effective.promptSuggestionEnabled !== false
     return {
       ...state,
       // A reattached page is sent the session's first init; `applied` has the model in use now.
@@ -1747,11 +1803,13 @@ function reduceControlResponse(state: ChatState, raw: Json): ChatState {
           : typeof applied.autoCompactWindow === 'number'
             ? applied.autoCompactWindow
             : state.contextWindow,
+      ...(!promptSuggestions && { suggestion: undefined }),
       env: {
         ...state.env,
         uiName: str(effective.uiName),
         hooks: hooksFrom(effective.hooks),
         planMode: effective.planModeAvailable === true,
+        promptSuggestions,
       },
     }
   }
@@ -1790,7 +1848,7 @@ function reduceControlResponse(state: ChatState, raw: Json): ChatState {
 
 export function setLocal(
   state: ChatState,
-  patch: Partial<Pick<ChatState, 'permissionMode' | 'model' | 'notice' | 'effort' | 'contextWindow'>>,
+  patch: Partial<Pick<ChatState, 'permissionMode' | 'model' | 'notice' | 'effort' | 'contextWindow' | 'suggestion'>>,
 ): ChatState {
   return { ...state, ...patch }
 }

@@ -50,6 +50,15 @@ interface MCPConnectionManagerProps {
   dynamicMcpConfig: Record<string, ScopedMcpServerConfig> | undefined
   isStrictMcpConfig: boolean
   disabled?: boolean
+  remoteControl?: {
+    reconnectMcpServer: (serverName: string) => Promise<{
+      client: MCPServerConnection
+      tools: Tool[]
+      commands: Command[]
+      resources?: ServerResource[]
+    }>
+    toggleMcpServer: (serverName: string) => Promise<void>
+  }
 }
 
 const disabledMcpConnectionContext: MCPConnectionContextValue = {
@@ -85,8 +94,16 @@ function ActiveMCPConnectionManager({
 // TODO (ollie): We may be able to get rid of this context by putting these function on app state
 export function MCPConnectionManager({
   disabled = false,
+  remoteControl,
   ...props
 }: MCPConnectionManagerProps): React.ReactNode {
+  if (remoteControl) {
+    return (
+      <MCPConnectionContext.Provider value={remoteControl}>
+        {props.children}
+      </MCPConnectionContext.Provider>
+    )
+  }
   if (disabled) {
     return (
       <MCPConnectionContext.Provider value={disabledMcpConnectionContext}>

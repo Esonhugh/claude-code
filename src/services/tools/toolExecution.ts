@@ -533,6 +533,121 @@ export function unknownToolSuffix(
     : `. ${toolName} is not among the tools available here. Continue with the tools you have.`
 }
 
+function buildToolAnalyticsContext(
+  toolName: string,
+  toolUseContext: ToolUseContext,
+  mcpServerType: McpServerType,
+  mcpServerBaseUrl: ReturnType<typeof getLoggingSafeMcpBaseUrl>,
+  requestId: string | undefined,
+) {
+  return {
+    queryChainId: toolUseContext.queryTracking
+      ?.chainId as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
+    queryDepth: toolUseContext.queryTracking?.depth,
+    ...(mcpServerType && {
+      mcpServerType:
+        mcpServerType as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
+    }),
+    ...(mcpServerBaseUrl && {
+      mcpServerBaseUrl:
+        mcpServerBaseUrl as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
+    }),
+    ...(requestId && {
+      requestId:
+        requestId as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
+    }),
+    ...mcpToolDetailsForAnalytics(toolName, mcpServerType, mcpServerBaseUrl),
+  }
+}
+
+function createCancelledToolResultUpdate(
+  toolUseId: string,
+  assistantMessageUuid: AssistantMessage['uuid'],
+): MessageUpdateLazy {
+  const content = createToolResultStopMessage(toolUseId)
+  content.content = withMemoryCorrectionHint(CANCEL_MESSAGE)
+  return {
+    message: createUserMessage({
+      content: [content],
+      toolUseResult: CANCEL_MESSAGE,
+      sourceToolAssistantUUID: assistantMessageUuid,
+    }),
+  }
+}
+
+function getImagePasteIdsForBlocks(
+  contentBlocks: ContentBlockParam[] | undefined,
+  messages: Message[],
+): number[] | undefined {
+  if (!contentBlocks?.length) return undefined
+  const imageCount = count(
+    contentBlocks,
+    (b: ContentBlockParam) => b.type === 'image',
+  )
+  if (imageCount <= 0) return undefined
+  const startId = getNextImagePasteId(messages)
+  return Array.from({ length: imageCount }, (_, i) => startId + i)
+}
+
+function createHookStoppedContinuationUpdate(
+  toolName: string,
+  toolUseID: string,
+  stopReason: string | undefined,
+): MessageUpdateLazy {
+  return {
+    message: createAttachmentMessage({
+      type: 'hook_stopped_continuation',
+      message: stopReason || 'Execution stopped by hook',
+      hookName: `PreToolUse:${toolName}`,
+      toolUseID,
+      hookEvent: 'PreToolUse',
+    }),
+  }
+}
+
+function logToolResultOTel({
+  tool,
+  toolUseID,
+  success,
+  durationMs,
+  toolParameters,
+  telemetryToolInput,
+  toolResultSizeBytes,
+  decisionInfo,
+  error,
+}: {
+  tool: Tool
+  toolUseID?: string
+  success: boolean
+  durationMs: number
+  toolParameters: Record<string, unknown>
+  telemetryToolInput: string | undefined
+  toolResultSizeBytes?: number
+  decisionInfo?: { source: string; decision: string }
+  error?: string
+}): void {
+  const mcpServerScope = isMcpTool(tool) ? getMcpServerScopeFromTool(tool) : null
+  void logOTelEvent('tool_result', {
+    tool_name: sanitizeToolNameForAnalytics(tool.name),
+    ...(toolUseID !== undefined && { use_id: toolUseID }),
+    success: success ? 'true' : 'false',
+    duration_ms: String(durationMs),
+    ...(error !== undefined && { error }),
+    ...(Object.keys(toolParameters).length > 0 && {
+      tool_parameters: jsonStringify(toolParameters),
+    }),
+    ...(telemetryToolInput && { tool_input: telemetryToolInput }),
+    ...(toolResultSizeBytes !== undefined && {
+      tool_result_size_bytes: String(toolResultSizeBytes),
+    }),
+    ...(decisionInfo && {
+      decision_source: decisionInfo.source,
+      decision_type: decisionInfo.decision,
+    }),
+    ...(mcpServerScope && { mcp_server_scope: mcpServerScope }),
+  })
+}
+
 export async function* runToolUse(
   toolUse: ToolUseBlock,
   assistantMessage: AssistantMessage,
@@ -617,15 +732,7 @@ export async function* runToolUse(
         return
       }
       if (toolUseContext.abortController.signal.aborted) {
-        const content = createToolResultStopMessage(toolUse.id)
-        content.content = withMemoryCorrectionHint(CANCEL_MESSAGE)
-        yield {
-          message: createUserMessage({
-            content: [content],
-            toolUseResult: CANCEL_MESSAGE,
-            sourceToolAssistantUUID: assistantMessage.uuid,
-          }),
-        }
+        yield createCancelledToolResultUpdate(toolUse.id, assistantMessage.uuid)
         return
       }
     }
@@ -660,22 +767,13 @@ export async function* runToolUse(
       toolUseID:
         toolUse.id as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
       isMcp: toolName.startsWith('mcp__'),
-      queryChainId: toolUseContext.queryTracking
-        ?.chainId as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-      queryDepth: toolUseContext.queryTracking?.depth,
-      ...(mcpServerType && {
-        mcpServerType:
-          mcpServerType as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-      }),
-      ...(mcpServerBaseUrl && {
-        mcpServerBaseUrl:
-          mcpServerBaseUrl as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-      }),
-      ...(requestId && {
-        requestId:
-          requestId as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-      }),
-      ...mcpToolDetailsForAnalytics(toolName, mcpServerType, mcpServerBaseUrl),
+      ...buildToolAnalyticsContext(
+        toolName,
+        toolUseContext,
+        mcpServerType,
+        mcpServerBaseUrl,
+        requestId,
+      ),
     })
     const error = `Error: No such tool available: ${toolName}${unknownToolSuffix(toolName, toolUseContext.getAppState().toolPermissionContext, currentTools.map(t => t.name))}`
     yield {
@@ -705,37 +803,15 @@ export async function* runToolUse(
         toolUseID:
           toolUse.id as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
         isMcp: tool.isMcp ?? false,
-
-        queryChainId: toolUseContext.queryTracking
-          ?.chainId as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-        queryDepth: toolUseContext.queryTracking?.depth,
-        ...(mcpServerType && {
-          mcpServerType:
-            mcpServerType as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-        }),
-        ...(mcpServerBaseUrl && {
-          mcpServerBaseUrl:
-            mcpServerBaseUrl as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-        }),
-        ...(requestId && {
-          requestId:
-            requestId as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-        }),
-        ...mcpToolDetailsForAnalytics(
+        ...buildToolAnalyticsContext(
           tool.name,
+          toolUseContext,
           mcpServerType,
           mcpServerBaseUrl,
+          requestId,
         ),
       })
-      const content = createToolResultStopMessage(toolUse.id)
-      content.content = withMemoryCorrectionHint(CANCEL_MESSAGE)
-      yield {
-        message: createUserMessage({
-          content: [content],
-          toolUseResult: CANCEL_MESSAGE,
-          sourceToolAssistantUUID: assistantMessage.uuid,
-        }),
-      }
+      yield createCancelledToolResultUpdate(toolUse.id, assistantMessage.uuid)
       return
     }
 
@@ -760,15 +836,7 @@ export async function* runToolUse(
     // when the user interrupts; report it as a cancel, not a tool failure.
     const { signal } = toolUseContext.abortController
     if (signal.aborted && error === signal.reason) {
-      const content = createToolResultStopMessage(toolUse.id)
-      content.content = withMemoryCorrectionHint(CANCEL_MESSAGE)
-      yield {
-        message: createUserMessage({
-          content: [content],
-          toolUseResult: CANCEL_MESSAGE,
-          sourceToolAssistantUUID: assistantMessage.uuid,
-        }),
-      }
+      yield createCancelledToolResultUpdate(toolUse.id, assistantMessage.uuid)
       return
     }
     logError(error)
@@ -877,26 +945,12 @@ function streamedCheckPermissionsAndCallTool(
             messageId as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
           toolName: sanitizeToolNameForAnalytics(tool.name),
           isMcp: tool.isMcp ?? false,
-
-          queryChainId: toolUseContext.queryTracking
-            ?.chainId as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-          queryDepth: toolUseContext.queryTracking?.depth,
-          ...(mcpServerType && {
-            mcpServerType:
-              mcpServerType as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-          }),
-          ...(mcpServerBaseUrl && {
-            mcpServerBaseUrl:
-              mcpServerBaseUrl as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-          }),
-          ...(requestId && {
-            requestId:
-              requestId as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-          }),
-          ...mcpToolDetailsForAnalytics(
+          ...buildToolAnalyticsContext(
             tool.name,
+            toolUseContext,
             mcpServerType,
             mcpServerBaseUrl,
+            requestId,
           ),
         })
         stream.enqueue({
@@ -1222,23 +1276,13 @@ async function checkPermissionsAndCallTool(
         messageId as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
       toolName: sanitizeToolNameForAnalytics(tool.name),
       isMcp: tool.isMcp ?? false,
-
-      queryChainId: toolUseContext.queryTracking
-        ?.chainId as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-      queryDepth: toolUseContext.queryTracking?.depth,
-      ...(mcpServerType && {
-        mcpServerType:
-          mcpServerType as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-      }),
-      ...(mcpServerBaseUrl && {
-        mcpServerBaseUrl:
-          mcpServerBaseUrl as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-      }),
-      ...(requestId && {
-        requestId:
-          requestId as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-      }),
-      ...mcpToolDetailsForAnalytics(tool.name, mcpServerType, mcpServerBaseUrl),
+      ...buildToolAnalyticsContext(
+        tool.name,
+        toolUseContext,
+        mcpServerType,
+        mcpServerBaseUrl,
+        requestId,
+      ),
     })
     return [
       {
@@ -1275,23 +1319,13 @@ async function checkPermissionsAndCallTool(
         isValidCall.message as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
       errorCode: isValidCall.errorCode,
       isMcp: tool.isMcp ?? false,
-
-      queryChainId: toolUseContext.queryTracking
-        ?.chainId as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-      queryDepth: toolUseContext.queryTracking?.depth,
-      ...(mcpServerType && {
-        mcpServerType:
-          mcpServerType as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-      }),
-      ...(mcpServerBaseUrl && {
-        mcpServerBaseUrl:
-          mcpServerBaseUrl as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-      }),
-      ...(requestId && {
-        requestId:
-          requestId as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-      }),
-      ...mcpToolDetailsForAnalytics(tool.name, mcpServerType, mcpServerBaseUrl),
+      ...buildToolAnalyticsContext(
+        tool.name,
+        toolUseContext,
+        mcpServerType,
+        mcpServerBaseUrl,
+        requestId,
+      ),
     })
     return [
       {
@@ -1651,23 +1685,13 @@ async function checkPermissionsAndCallTool(
       messageID:
         messageId as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
       toolName: sanitizeToolNameForAnalytics(tool.name),
-
-      queryChainId: toolUseContext.queryTracking
-        ?.chainId as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-      queryDepth: toolUseContext.queryTracking?.depth,
-      ...(mcpServerType && {
-        mcpServerType:
-          mcpServerType as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-      }),
-      ...(mcpServerBaseUrl && {
-        mcpServerBaseUrl:
-          mcpServerBaseUrl as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-      }),
-      ...(requestId && {
-        requestId:
-          requestId as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-      }),
-      ...mcpToolDetailsForAnalytics(tool.name, mcpServerType, mcpServerBaseUrl),
+      ...buildToolAnalyticsContext(
+        tool.name,
+        toolUseContext,
+        mcpServerType,
+        mcpServerBaseUrl,
+        requestId,
+      ),
     })
     let errorMessage = permissionDecision.message
     // Only use generic "Execution stopped" message if we don't have a detailed hook message
@@ -1695,20 +1719,10 @@ async function checkPermissionsAndCallTool(
     }
 
     // Generate sequential imagePasteIds so each image renders with a distinct label
-    let rejectImageIds: number[] | undefined
-    if (rejectContentBlocks?.length) {
-      const imageCount = count(
-        rejectContentBlocks,
-        (b: ContentBlockParam) => b.type === 'image',
-      )
-      if (imageCount > 0) {
-        const startId = getNextImagePasteId(toolUseContext.messages)
-        rejectImageIds = Array.from(
-          { length: imageCount },
-          (_, i) => startId + i,
-        )
-      }
-    }
+    const rejectImageIds = getImagePasteIdsForBlocks(
+      rejectContentBlocks,
+      toolUseContext.messages,
+    )
 
     resultingMessages.push({
       message: createUserMessage({
@@ -1757,15 +1771,9 @@ async function checkPermissionsAndCallTool(
 
     // A PreToolUse continue:false still ends the turn when the call is refused.
     if (shouldPreventContinuation) {
-      resultingMessages.push({
-        message: createAttachmentMessage({
-          type: 'hook_stopped_continuation',
-          message: stopReason || 'Execution stopped by hook',
-          hookName: `PreToolUse:${tool.name}`,
-          toolUseID: toolUseID,
-          hookEvent: 'PreToolUse',
-        }),
-      })
+      resultingMessages.push(
+        createHookStoppedContinuationUpdate(tool.name, toolUseID, stopReason),
+      )
     }
 
     return resultingMessages
@@ -1774,23 +1782,13 @@ async function checkPermissionsAndCallTool(
     messageID:
       messageId as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
     toolName: sanitizeToolNameForAnalytics(tool.name),
-
-    queryChainId: toolUseContext.queryTracking
-      ?.chainId as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-    queryDepth: toolUseContext.queryTracking?.depth,
-    ...(mcpServerType && {
-      mcpServerType:
-        mcpServerType as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-    }),
-    ...(mcpServerBaseUrl && {
-      mcpServerBaseUrl:
-        mcpServerBaseUrl as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-    }),
-    ...(requestId && {
-      requestId:
-        requestId as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-    }),
-    ...mcpToolDetailsForAnalytics(tool.name, mcpServerType, mcpServerBaseUrl),
+    ...buildToolAnalyticsContext(
+      tool.name,
+      toolUseContext,
+      mcpServerType,
+      mcpServerBaseUrl,
+      requestId,
+    ),
   })
 
   // Use the updated input from permissions if provided
@@ -2086,23 +2084,13 @@ async function checkPermissionsAndCallTool(
       preToolHookDurationMs,
       toolResultSizeBytes,
       ...(fileExtension !== undefined && { fileExtension }),
-
-      queryChainId: toolUseContext.queryTracking
-        ?.chainId as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-      queryDepth: toolUseContext.queryTracking?.depth,
-      ...(mcpServerType && {
-        mcpServerType:
-          mcpServerType as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-      }),
-      ...(mcpServerBaseUrl && {
-        mcpServerBaseUrl:
-          mcpServerBaseUrl as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-      }),
-      ...(requestId && {
-        requestId:
-          requestId as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-      }),
-      ...mcpToolDetailsForAnalytics(tool.name, mcpServerType, mcpServerBaseUrl),
+      ...buildToolAnalyticsContext(
+        tool.name,
+        toolUseContext,
+        mcpServerType,
+        mcpServerBaseUrl,
+        requestId,
+      ),
     })
 
     // Enrich tool parameters with git commit ID from successful git commit output
@@ -2123,24 +2111,14 @@ async function checkPermissionsAndCallTool(
     }
 
     // Log tool result event for OTLP with tool parameters and decision context
-    const mcpServerScope = isMcpTool(tool)
-      ? getMcpServerScopeFromTool(tool)
-      : null
-
-    void logOTelEvent('tool_result', {
-      tool_name: sanitizeToolNameForAnalytics(tool.name),
-      success: 'true',
-      duration_ms: String(durationMs),
-      ...(Object.keys(toolParameters).length > 0 && {
-        tool_parameters: jsonStringify(toolParameters),
-      }),
-      ...(telemetryToolInput && { tool_input: telemetryToolInput }),
-      tool_result_size_bytes: String(toolResultSizeBytes),
-      ...(decisionInfo && {
-        decision_source: decisionInfo.source,
-        decision_type: decisionInfo.decision,
-      }),
-      ...(mcpServerScope && { mcp_server_scope: mcpServerScope }),
+    logToolResultOTel({
+      tool,
+      success: true,
+      durationMs,
+      toolParameters,
+      telemetryToolInput,
+      toolResultSizeBytes,
+      decisionInfo,
     })
 
     // Run PostToolUse hooks
@@ -2209,20 +2187,10 @@ async function checkPermissionsAndCallTool(
       }
 
       // Generate sequential imagePasteIds so each image renders with a distinct label
-      let allowImageIds: number[] | undefined
-      if (allowContentBlocks?.length) {
-        const imageCount = count(
-          allowContentBlocks,
-          (b: ContentBlockParam) => b.type === 'image',
-        )
-        if (imageCount > 0) {
-          const startId = getNextImagePasteId(toolUseContext.messages)
-          allowImageIds = Array.from(
-            { length: imageCount },
-            (_, i) => startId + i,
-          )
-        }
-      }
+      const allowImageIds = getImagePasteIdsForBlocks(
+        allowContentBlocks,
+        toolUseContext.messages,
+      )
 
       resultingMessages.push({
         message: createUserMessage({
@@ -2364,15 +2332,9 @@ async function checkPermissionsAndCallTool(
     }
     // If hook indicated to prevent continuation after successful execution, yield a stop reason message
     if (shouldPreventContinuation) {
-      resultingMessages.push({
-        message: createAttachmentMessage({
-          type: 'hook_stopped_continuation',
-          message: stopReason || 'Execution stopped by hook',
-          hookName: `PreToolUse:${tool.name}`,
-          toolUseID: toolUseID,
-          hookEvent: 'PreToolUse',
-        }),
-      })
+      resultingMessages.push(
+        createHookStoppedContinuationUpdate(tool.name, toolUseID, stopReason),
+      )
     }
 
     // Yield the remaining hook results after the other messages are sent
@@ -2442,48 +2404,24 @@ async function checkPermissionsAndCallTool(
           error,
         ) as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
         isMcp: tool.isMcp ?? false,
-
-        queryChainId: toolUseContext.queryTracking
-          ?.chainId as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-        queryDepth: toolUseContext.queryTracking?.depth,
-        ...(mcpServerType && {
-          mcpServerType:
-            mcpServerType as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-        }),
-        ...(mcpServerBaseUrl && {
-          mcpServerBaseUrl:
-            mcpServerBaseUrl as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-        }),
-        ...(requestId && {
-          requestId:
-            requestId as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
-        }),
-        ...mcpToolDetailsForAnalytics(
+        ...buildToolAnalyticsContext(
           tool.name,
+          toolUseContext,
           mcpServerType,
           mcpServerBaseUrl,
+          requestId,
         ),
       })
       // Log tool result error event for OTLP with tool parameters and decision context
-      const mcpServerScope = isMcpTool(tool)
-        ? getMcpServerScopeFromTool(tool)
-        : null
-
-      void logOTelEvent('tool_result', {
-        tool_name: sanitizeToolNameForAnalytics(tool.name),
-        use_id: toolUseID,
-        success: 'false',
-        duration_ms: String(durationMs),
+      logToolResultOTel({
+        tool,
+        toolUseID,
+        success: false,
+        durationMs,
+        toolParameters,
+        telemetryToolInput,
+        decisionInfo,
         error: errorMessage(error),
-        ...(Object.keys(toolParameters).length > 0 && {
-          tool_parameters: jsonStringify(toolParameters),
-        }),
-        ...(telemetryToolInput && { tool_input: telemetryToolInput }),
-        ...(decisionInfo && {
-          decision_source: decisionInfo.source,
-          decision_type: decisionInfo.decision,
-        }),
-        ...(mcpServerScope && { mcp_server_scope: mcpServerScope }),
       })
     }
     const inputSchemaHint =

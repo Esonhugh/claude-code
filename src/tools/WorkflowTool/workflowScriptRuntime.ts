@@ -1,20 +1,11 @@
 import vm from 'node:vm'
 import { availableParallelism } from 'node:os'
 import { dirname } from 'node:path'
-import { mkdir, writeFile } from 'node:fs/promises'
 import type { AssistantMessage } from '../../types/message.js'
 import type { ClaudeAILimits } from '../../services/claudeAiLimits.js'
 import type { CanUseToolFn } from '../../hooks/useCanUseTool.js'
-import type { Tool, ToolUseContext } from '../../Tool.js'
+import type { ToolUseContext } from '../../Tool.js'
 import { generateTaskId } from '../../Task.js'
-import {
-  OUTPUT_FILE_TAG,
-  STATUS_TAG,
-  SUMMARY_TAG,
-  TASK_ID_TAG,
-  TASK_NOTIFICATION_TAG,
-  TOOL_USE_ID_TAG,
-} from '../../constants/xml.js'
 import { createChildAbortController } from '../../utils/abortController.js'
 import {
   classifyWorkflowAgentError,
@@ -36,10 +27,7 @@ import {
   WORKFLOW_AGENT_SKIPPED_ABORT_REASON,
   WORKFLOW_AGENT_USER_RETRY_ABORT_REASON,
 } from '../../tasks/LocalWorkflowTask/LocalWorkflowTask.js'
-import type {
-  LocalWorkflowTaskState,
-  WorkflowAgentResult,
-} from '../../tasks/LocalWorkflowTask/LocalWorkflowTask.js'
+import type { WorkflowAgentResult } from '../../tasks/LocalWorkflowTask/LocalWorkflowTask.js'
 import type { WorkflowArgs, WorkflowDryRunPhase, WorkflowDryRunPlan, WorkflowPermissionMode, WorkflowProgressEvent } from './workflowSpec.js'
 import { createWorkflowScriptAgentChainIdentity, type WorkflowResumeCacheEntry } from './workflowResumeCache.js'
 import {
@@ -72,15 +60,12 @@ import {
   startWorkflowProgressRows,
   workflowRowPreview,
 } from '../../tasks/LocalWorkflowTask/workflowProgressRows.js'
-import { emitTaskTerminatedSdk } from '../../utils/sdkEventQueue.js'
 import type { SdkWorkflowAgentProgress } from '../../types/tools.js'
 import {
   createProgressTracker,
   getProgressUpdate,
   updateProgressFromMessage,
 } from '../../tasks/LocalAgentTask/LocalAgentTask.js'
-import { getTaskOutputPath } from '../../utils/task/diskOutput.js'
-import { enqueuePendingNotification } from '../../utils/messageQueueManager.js'
 import {
   appendWorkflowJournalFailed,
   appendWorkflowJournalLaunched,
@@ -95,7 +80,15 @@ import { loadWorkflowScriptSpec } from './workflowDsl.js'
 import { validateWorkflowSpec } from './validateWorkflowSpec.js'
 import { workflowPhaseExecutionOrder } from './workflowPhaseScheduler.js'
 import { createSyntheticOutputTool } from '../SyntheticOutputTool/SyntheticOutputTool.js'
-import { callWorkflowAgent, snapshotWorkflowAgentContext } from './runWorkflow.js'
+import {
+  callWorkflowAgent,
+  enqueueWorkflowNotification,
+  extractAgentOutput as extractAgentText,
+  findAgentTool,
+  snapshotWorkflowAgentContext,
+  workflowAbortStatus,
+  writeWorkflowResult,
+} from './runWorkflow.js'
 import { workflowRetryDebugMessage } from './workflowDiagnostics.js'
 import { raiseModWorkflowAgentSpawn } from '../../services/mods/agents.js'
 import { parseEffortValue } from '../../utils/effort.js'
@@ -119,7 +112,6 @@ import {
 } from './workflowPrefixStagger.js'
 
 // --- Constants ---
-const AGENT_TOOL_NAMES = new Set(['Agent', 'Task'])
 const MAX_LOGS = 1000
 const SYNC_TIMEOUT_MS = 5000
 const DEFAULT_MAX_CONCURRENCY = Math.min(16, Math.max(2, availableParallelism() - 2))
@@ -367,23 +359,6 @@ function serializeWorkflowScriptResult(scriptResult: unknown, fallback: string):
   return serialized
 }
 
-// --- Helpers ---
-function findAgentTool(tools: readonly Tool[]): Tool | undefined {
-  return tools.find(
-    tool => AGENT_TOOL_NAMES.has(tool.name) || tool.aliases?.some(alias => AGENT_TOOL_NAMES.has(alias)),
-  )
-}
-
-function extractAgentText(output: AgentToolOutput): string {
-  return (
-    output.content
-      ?.map(b => (b.type === 'text' ? b.text ?? '' : ''))
-      .filter(Boolean)
-      .join('\n')
-      .trim() || output.status || 'completed'
-  )
-}
-
 // --- StructuredOutput schema prompt ---
 function buildSchemaPrompt(schema: object): string {
   return (
@@ -433,80 +408,6 @@ function workflowLaunchEnvelope({
     '',
     'You will be notified when it completes. Use /workflows to watch live progress.',
   ].join('\n')
-}
-
-async function writeWorkflowResult(taskId: string, resultText: string): Promise<string> {
-  const outputFile = getTaskOutputPath(taskId)
-  await mkdir(dirname(outputFile), { recursive: true })
-  await writeFile(outputFile, resultText)
-  return outputFile
-}
-
-function escapeXmlText(value: unknown): string {
-  return String(value)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-}
-
-async function enqueueWorkflowNotification({
-  taskId,
-  toolUseId,
-  status,
-  summary,
-  outputFile,
-  resultText,
-  failures = [],
-  usage,
-  setAppState,
-}: {
-  taskId: string
-  toolUseId?: string
-  status: 'completed' | 'failed' | 'killed'
-  summary: string
-  outputFile: string
-  resultText: string
-  failures?: string[]
-  usage: { total_tokens: number; tool_uses: number; duration_ms: number }
-  setAppState: ToolUseContext['setAppState']
-}): Promise<void> {
-  let shouldEnqueue = false
-  setAppState(prev => {
-    const task = prev.tasks[taskId]
-    shouldEnqueue = task?.type === 'local_workflow' && !task.notified
-    return prev
-  })
-  if (!shouldEnqueue) return
-  const toolUseIdLine = toolUseId
-    ? `\n<${TOOL_USE_ID_TAG}>${escapeXmlText(toolUseId)}</${TOOL_USE_ID_TAG}>`
-    : ''
-  const escapedResult = escapeXmlText(resultText)
-  const truncatedResult = escapedResult.length > 8000
-    ? `${escapedResult.slice(0, 8000)}\n... (truncated ${escapedResult.length - 8000} chars, full result in ${escapeXmlText(outputFile)})`
-    : escapedResult
-  const message = `<${TASK_NOTIFICATION_TAG}>
-<${TASK_ID_TAG}>${escapeXmlText(taskId)}</${TASK_ID_TAG}>${toolUseIdLine}
-<${OUTPUT_FILE_TAG}>${escapeXmlText(outputFile)}</${OUTPUT_FILE_TAG}>
-<${STATUS_TAG}>${status}</${STATUS_TAG}>
-<${SUMMARY_TAG}>${escapeXmlText(summary)}</${SUMMARY_TAG}>
-<result>${truncatedResult}</result>${failures.length > 0 ? `\n<failures>${escapeXmlText(failures.join('\n'))}</failures>` : ''}
-<usage><subagent_tokens>${usage.total_tokens}</subagent_tokens><tool_uses>${usage.tool_uses}</tool_uses><duration_ms>${usage.duration_ms}</duration_ms></usage>
-</${TASK_NOTIFICATION_TAG}>`
-  // Like official 2.1.329, SDK hosts get task_notification as the run ends,
-  // before it leaves background_tasks_changed.
-  emitTaskTerminatedSdk(taskId, status === 'killed' ? 'stopped' : status, { toolUseId, summary, outputFile, usage })
-  await enqueuePendingNotification({ value: message, mode: 'task-notification', sdkTaskNotificationSent: true })
-  setAppState(prev => {
-    const task = prev.tasks[taskId]
-    if (task?.type !== 'local_workflow' || task.notified) return prev
-    return { ...prev, tasks: { ...prev.tasks, [taskId]: { ...task, notified: true } } }
-  })
-}
-
-function workflowAbortStatus(reason: unknown): 'paused' | 'killed' | undefined {
-  if (reason === 'workflow-paused') return 'paused'
-  if (reason === 'workflow-killed') return 'killed'
-  return undefined
 }
 
 export type WorkflowScriptResume = {

@@ -11,7 +11,7 @@ import {
 import { logForDebugging } from './debug.js'
 import { isEnvTruthy } from './envUtils.js'
 import { getCanonicalName, isModelOlderThan } from './model/model.js'
-import { getAPIProvider } from './model/providers.js'
+import { getAPIProvider, isFirstPartyAnthropicBaseUrl } from './model/providers.js'
 
 /**
  * Per-conversation state of the mid-conversation tool-change beta (official
@@ -75,6 +75,7 @@ function modelSupportsSystemTurns(model: string): boolean {
 export function modelSupportsToolChanges(model: string): boolean {
   if (
     getAPIProvider() !== 'firstParty' ||
+    (!isFirstPartyAnthropicBaseUrl() && !isForced()) ||
     isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS) ||
     !modelSupportsSystemTurns(model)
   ) {
@@ -132,6 +133,7 @@ export function systemNoticesRide(
     sticky !== undefined &&
     sticky.systemRejected !== true &&
     getAPIProvider() === 'firstParty' &&
+    (isFirstPartyAnthropicBaseUrl() || isForced()) &&
     modelSupportsSystemTurns(model)
   )
 }

@@ -85,7 +85,7 @@ it('offers Workspace in the project Tasks rail without replacing its initial con
     chat, models: [], menuButton: null, draft: '', setDraft: nop, files: [], setFiles: nop, onSend: nop,
     onStop: nop, onFocus: nop, onQuote: nop, listFiles: async () => [], prompts: [], onMode: nop,
     onModel: nop, onEffort: nop, onContextWindow: nop, onAnswer: nop, onSettings: nop,
-    onStopTask: async () => {}, onSendTask: async () => {}, onSendCoordinator: async () => {}, onTasks: nop,
+    onStopTask: async () => {}, onSendTask: async () => {}, onTasks: nop,
     uploadTo: sessionId, moved: [], onOpenSession: nop, workspaceTreeSupported: true,
   }
   const render = (supported: boolean) => {

@@ -74,6 +74,44 @@ export const SandboxNetworkConfigSchema = lazySchema(() =>
         ),
       httpProxyPort: z.number().optional(),
       socksProxyPort: z.number().optional(),
+      covers: z.enum(['commands', 'everything']).optional(),
+      allow: z
+        .array(
+          z.union([
+            z.string(),
+            z.object({
+              domain: z.union([z.string(), z.array(z.string()).min(1)]),
+              path: z.union([z.string(), z.array(z.string()).min(1)]).optional(),
+              access: z.literal('read').optional(),
+              when: z.array(z.string()).min(1).optional(),
+            }),
+          ]),
+        )
+        .optional(),
+      ask: z
+        .array(
+          z.union([
+            z.string(),
+            z.object({
+              domain: z.union([z.string(), z.array(z.string()).min(1)]),
+              path: z.union([z.string(), z.array(z.string()).min(1)]).optional(),
+              access: z.literal('read').optional(),
+            }),
+          ]),
+        )
+        .optional(),
+      deny: z
+        .array(
+          z.union([
+            z.string(),
+            z.object({
+              domain: z.union([z.string(), z.array(z.string()).min(1)]),
+              path: z.union([z.string(), z.array(z.string()).min(1)]).optional(),
+              access: z.literal('write').optional(),
+            }),
+          ]),
+        )
+        .optional(),
     })
     .optional(),
 )
@@ -95,7 +133,7 @@ export const SandboxCredentialsConfigSchema = lazySchema(() =>
   z
     .object({
       preset: z
-        .enum(['default', 'none'])
+        .enum(['standard', 'default', 'none'])
         .optional()
         .describe(
           'Credential hiding preset (official 2.1.346). Defaults to masking local SSH and cloud credential paths (~/.ssh, ~/.aws, ~/.okta, etc.) in sandbox denyRead; set to "none" in trusted settings or re-open specific paths via sandbox.filesystem.allowRead.',
@@ -193,6 +231,38 @@ export const SandboxFilesystemConfigSchema = lazySchema(() =>
           'macOS and Linux/WSL only: skip filesystem isolation entirely while keeping network and seccomp isolation. ' +
             'Project and local settings are ignored; if managed settings configure sandbox.filesystem or a credentials.files deny entry, only managed settings can set this.',
         ),
+      allow: z
+        .array(
+          z.union([
+            z.string(),
+            z.object({
+              path: z.union([z.string(), z.array(z.string()).min(1)]),
+            }),
+          ]),
+        )
+        .optional(),
+      deny: z
+        .array(
+          z.union([
+            z.string(),
+            z.object({
+              path: z.union([z.string(), z.array(z.string()).min(1)]),
+              access: z.literal('write').optional(),
+            }),
+          ]),
+        )
+        .optional(),
+      ask: z
+        .array(
+          z.union([
+            z.string(),
+            z.object({
+              path: z.union([z.string(), z.array(z.string()).min(1)]),
+              access: z.literal('write').optional(),
+            }),
+          ]),
+        )
+        .optional(),
     })
     .optional(),
 )
@@ -204,6 +274,7 @@ export const SandboxSettingsSchema = lazySchema(() =>
   z
     .object({
       enabled: z.boolean().optional(),
+      limits: z.enum(['all', 'network']).optional(),
       failIfUnavailable: z
         .boolean()
         .optional()

@@ -63,8 +63,10 @@ export type ChannelHold = { sessionId: string; channel: string; since: number }
 
 /** Sees every stream-json line of every session (claude web keeps a project's tasks from them). */
 export type SessionObserver = {
-  /** A line from the child's stdout (`child`) or written to its stdin by the client (`client`). */
-  line?: (sessionId: string, line: string, from: 'child' | 'client') => void
+  /** A line from the child's stdout (`child`) or written to its stdin by the client (`client`). Returning `true` for `child` consumes the line so it is not relayed to clients. */
+  line?: (sessionId: string, line: string, from: 'child' | 'client') => boolean | void
+  /** The session's child process is being replaced in place (before spawning the new child). */
+  onRespawn?: (sessionId: string) => void
   /** The session's process ended for good (not a restart). */
   exit?: (sessionId: string) => void
 }
@@ -78,6 +80,7 @@ export type CoordinatorOptions = Pick<
 const MAX_PENDING_LINES = 1000
 const MAX_REPLAYED_TASKS = 200
 const KILL_GRACE_MS = 5000
+const DESTROY_KILL_GRACE_MS = 35_000
 
 export class SessionManagerError extends Error {
   constructor(
@@ -346,6 +349,7 @@ export class SessionManager {
   create({
     cwd,
     sshHost,
+    sshConfigPath,
     onSSHReady,
     permissionMode,
     model,
@@ -361,11 +365,12 @@ export class SessionManager {
   }: {
     cwd: string
     sshHost?: string
+    sshConfigPath?: string
     onSSHReady?: SpawnSessionOptions['onSSHReady']
     permissionMode?: string
     model?: string
     effort?: string
-    autoCompactWindow?: number
+    autoCompactWindow?: number | 'auto'
     /** Transcript id to continue; reuses a running session with that id. */
     resume?: string
     /** Id for a new session without a transcript (`--session-id`); reuses a running session with that id. */
@@ -399,6 +404,14 @@ export class SessionManager {
     const id = resume ?? sessionId ?? randomUUID()
     const sshBox: { session?: Session; remoteCwd?: string } = {}
     const handleSSHReady: SpawnSessionOptions['onSSHReady'] = info => {
+      if (
+        sshBox.session &&
+        (sshBox.session.status === 'stopping' ||
+          sshBox.session.status === 'stopped' ||
+          this.sessions.get(id) !== sshBox.session)
+      ) {
+        return
+      }
       if (info.remoteCwd) {
         if (sshBox.session) sshBox.session.workDir = info.remoteCwd
         else sshBox.remoteCwd = info.remoteCwd
@@ -408,7 +421,7 @@ export class SessionManager {
     const spawnOptions: SpawnSessionOptions = {
       sessionId: id,
       cwd,
-      ...(sshHost && { sshHost, onSSHReady: handleSSHReady }),
+      ...(sshHost && { sshHost, ...(sshConfigPath && { sshConfigPath }), onSSHReady: handleSSHReady }),
       permissionMode,
       ...(model && { model }),
       ...(effort && { effort }),
@@ -465,13 +478,13 @@ export class SessionManager {
   ): 'restarted' | 'pending' | undefined {
     const session = this.sessions.get(id)
     if (!session || session.status === 'stopping') return undefined
-    const { sessionId, cwd, sshHost, onSSHReady, systemPrompt, appendSystemPrompt, env } = session.spawnOptions
+    const { sessionId, cwd, sshHost, sshConfigPath, onSSHReady, systemPrompt, appendSystemPrompt, env } = session.spawnOptions
     const { channels, settings } = options.config ?? session.spawnOptions
     const coordinator = options.coordinator ?? { systemPrompt, appendSystemPrompt, env }
     session.restartWith = {
       sessionId,
       cwd: sshHost ? session.workDir || cwd : cwd,
-      ...(sshHost && { sshHost, onSSHReady }),
+      ...(sshHost && { sshHost, ...(sshConfigPath && { sshConfigPath }), onSSHReady }),
       ...(channels?.length && { channels }),
       ...(settings && { settings }),
       ...(options.permissionMode && { permissionMode: options.permissionMode }),
@@ -493,11 +506,29 @@ export class SessionManager {
     session.restartWith = undefined
     session.queued = []
     this.logger?.info(`session ${session.id} restarting`)
+    if (session.process.stdin && !session.process.stdin.destroyed) {
+      session.process.stdin.write(
+        JSON.stringify({
+          type: 'control_request',
+          request_id: 'sm-respawn',
+          request: { subtype: 'end_session', reason: 'restart' },
+        }) + '\n',
+      )
+    }
     session.process.stdin?.end()
-    session.process.kill('SIGTERM')
-    const forceKill = setTimeout(() => session.process.kill('SIGKILL'), KILL_GRACE_MS)
-    await session.exited
-    clearTimeout(forceKill)
+    let exitedEarly = false
+    await Promise.race([
+      session.exited.then(() => {
+        exitedEarly = true
+      }),
+      new Promise<void>(resolve => setTimeout(resolve, 100).unref?.()),
+    ])
+    if (!exitedEarly) {
+      session.process.kill('SIGTERM')
+      const forceKill = setTimeout(() => session.process.kill('SIGKILL'), KILL_GRACE_MS)
+      await session.exited
+      clearTimeout(forceKill)
+    }
     const queued = session.queued
     session.queued = undefined
     if (this.sessions.get(session.id) !== session) return
@@ -506,6 +537,11 @@ export class SessionManager {
       this.remove(session, 1000, 'session process exited')
       return
     }
+    session.init = undefined
+    session.streaming = undefined
+    session.turnRunning = false
+    session.waiting?.clear()
+    this.observer?.onRespawn?.(session.id)
     const child = this.backend.spawn(options)
     session.process = child
     session.exited = closed(child)
@@ -523,13 +559,18 @@ export class SessionManager {
     session.asks.clear()
     this.wire(session, child)
     this.write(session.id, queued.join('\n'))
+    if (session.socket) {
+      session.socket.send(JSON.stringify({ type: 'system', subtype: 'session_respawned' }) + '\n')
+    }
     if (session.restartWith && !session.busy) void this.respawn(session)
   }
 
   private wire(session: Session, child: ChildProcess): void {
     const id = session.id
     createInterface({ input: child.stdout! }).on('line', line => {
+      if (session.process !== child || session.status === 'stopped') return
       if (!line.trim()) return
+      if (line.includes('"request_id":"sm-respawn"')) return
       if (session.taskLines) {
         recordTaskLine(session.taskLines, line)
         if (session.modStatus) recordModStatus(session.modStatus, line)
@@ -542,7 +583,7 @@ export class SessionManager {
       if (line.includes('"subtype":"session_state_changed"') && session.process === child) {
         this.trackTurn(session, line)
       }
-      this.observer?.line?.(id, line, 'child')
+      if (this.observer?.line?.(id, line, 'child') === true) return
       if (session.socket) {
         session.socket.send(line + '\n')
         if (session.streaming?.at(-1)?.line === line) session.streaming.at(-1)!.sent = true
@@ -686,6 +727,34 @@ export class SessionManager {
     return holds
   }
 
+  /** Updates a running session's held channels after an in-process config hot reload. */
+  setChannelHolds(id: string, channels: string[]): void {
+    const session = this.sessions.get(id)
+    if (!session || session.status === 'stopping') return
+    session.spawnOptions = { ...session.spawnOptions, channels }
+    if (channels.length > 0) {
+      session.channelHolds = spawnHolds(channels)
+      session.channelSince = Date.now()
+    } else {
+      session.channelHolds = undefined
+      session.channelSince = undefined
+    }
+  }
+
+  /** Sends a JSON message to every active session socket matching `filter`. */
+  broadcast(message: Record<string, unknown>, filter?: (id: string) => boolean): void {
+    const payload = JSON.stringify(message) + '\n'
+    for (const session of this.sessions.values()) {
+      if (session.status === 'stopping' || !session.socket) continue
+      if (filter && !filter(session.id)) continue
+      try {
+        session.socket.send(payload)
+      } catch {
+        // Ignore sockets closing mid-broadcast.
+      }
+    }
+  }
+
   async destroy(id: string): Promise<boolean> {
     const session = this.sessions.get(id)
     if (!session) return false
@@ -696,7 +765,7 @@ export class SessionManager {
     session.process.kill('SIGTERM')
     const forceKill = setTimeout(
       () => session.process.kill('SIGKILL'),
-      KILL_GRACE_MS,
+      DESTROY_KILL_GRACE_MS,
     )
     await session.exited
     clearTimeout(forceKill)
@@ -711,8 +780,13 @@ export class SessionManager {
     clearTimeout(session.idleTimer)
     if (this.idleTimeoutMs <= 0) return
     session.idleTimer = setTimeout(() => {
-      // A detached coordinator keeps its workers running until its turn ends.
-      if (session.busy && session.spawnOptions.env?.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS) {
+      // A detached coordinator or remote SSH session keeps running until its turn ends.
+      if (
+        session.turnRunning ||
+        (session.busy &&
+          (session.spawnOptions.env?.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS ||
+            (session.sshHost && this.replayTasks)))
+      ) {
         return this.startIdleTimer(session)
       }
       // The session that last turned a channel on holds the bot (a newer

@@ -20,7 +20,7 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import { listTasks, loadTaskTranscript, type Project, type ProjectTask, reviewTask } from '../api'
-import { mentionPath, sessionFiles, tilde, uploadFile } from '../files'
+import { baseName, mentionPath, sessionFiles, tilde, uploadFile, workspaceRelativePath } from '../files'
 import {
   agentInputs,
   messageTarget,
@@ -43,23 +43,26 @@ import {
 import { type Approval, type ApprovalChoice, type ApprovalExtra, type Block, type ChatState, currentTodos, initialState, type Item, type ModelOption, type ModPane, reduce, type TaskNote } from '../protocol'
 import type { HistoryEntry, SessionChat } from '../store'
 import { toolMessage } from '../tools'
+import { WebPreviewContext } from '../webPreview'
 import type { HostRequest } from './BackgroundPanes'
-import { AskDock, ChatComposer, chatTools, type ComposerTools, type MentionTarget } from './Composer'
+import { AskDock, ChatComposer, chatTools, type ComposerTools } from './Composer'
 import { ContextPane } from './ContextPane'
 import { type DetailTabItem, DetailTabs, useCompactDetailPanel } from './DetailTabs'
 import { Dialog } from './Dialog'
-import { AgentConversation, joinTurns, Message, modelName, QuoteContext, QuoteOnSelect, replyPrompt, type SentMessage, useUnread } from './Message'
-import { MOD_CLIENT, ModPaneTab, ModsTab } from './Mods'
+import { AgentConversation, FilesContext, joinTurns, Message, modelName, QuoteContext, QuoteOnSelect, replyPrompt, type SentMessage, useUnread } from './Message'
+import { buildPlacedGroups, ModAbovePromptBand, ModsTab, ModToasts, ModView } from './Mods'
 import { WORKER_MODELS } from './ProjectDialog'
 import { FilesPane, NewTabPicker } from './SidePanel'
 import { mergeSkills, useEnabledSkills } from './StartPage'
 import { followScroll, readStored, type T, writeStored } from './ui'
-import { BuiltinBrowser } from './BuiltinBrowser'
+import { type BrowserOpenRequest, BuiltinBrowser } from './BuiltinBrowser'
+import { loadSessionAppTools, type McpAppOpenRequest, McpAppsPane } from './McpApp'
 import { WebTerminal } from './WebTerminal'
 import { WorkspaceFiles, workspaceActivityKey } from './WorkspaceFiles'
+import type { Control } from './extShared'
 
 type Show = 'chat' | 'tasks'
-type ProjectTab = 'tasks' | 'context' | 'workspace' | 'files' | 'terminal' | 'browser' | 'mods' | `mod:${string}` | 'new'
+type ProjectTab = 'tasks' | 'context' | 'workspace' | 'files' | 'terminal' | 'browser' | 'mcp-app' | 'mods' | 'new'
 
 /** The width of the coordinator column, kept per browser. */
 const WIDTH_KEY = 'claude-web-pv-width'
@@ -249,13 +252,21 @@ export function TaskLink({
         {state === 'running' ? <span className="spin" aria-hidden="true" /> : <span className={`dot ${state === 'done' ? '' : state}`} />}
         <span className="tt">{starting ? '' : '@'}{task.title}</span>
       </button>
-      <span ref={cardRef} id={previewId} className="tl-card" role="group" aria-label={t('preview')} hidden={!previewOpen}>
-        <span className="tl-row">
-          <span className={`pjbadge ${state}`}>{t(`taskState_${state}`)}</span>
-          {meta && <span className="mono">{meta}</span>}
-        </span>
-        {activity && <span className="tl-act" tabIndex={0} role="region" aria-label={task.title}>{activity}</span>}
-      </span>
+      {(() => {
+        const cardBody = (
+          <>
+            <span className="tl-row">
+              <span className={`pjbadge ${state}`}>{t(`taskState_${state}`)}</span>
+              {meta && <span className="mono">{meta}</span>}
+            </span>
+            {activity && <span className="tl-act" tabIndex={0} role="region" aria-label={task.title}>{activity}</span>}
+          </>
+        )
+        const cardAttrs = { ref: cardRef, id: previewId, className: 'tl-card', role: 'group' as const, 'aria-label': t('preview'), hidden: !previewOpen }
+        return typeof document !== 'undefined'
+          ? createPortal(<span {...cardAttrs} className="tl-card">{cardBody}</span>, document.body)
+          : <span {...cardAttrs}>{cardBody}</span>
+      })()}
     </span>
   )
 }
@@ -356,9 +367,6 @@ function TaskPane({
   dropSent,
   onSend,
   onAnswer,
-  targets,
-  picked,
-  onTarget,
   quote,
   onQuote,
 }: {
@@ -389,10 +397,6 @@ function TaskPane({
   dropSent: (ids: string[]) => void
   onSend: () => void
   onAnswer: (approval: Approval, choice: ApprovalChoice, extra?: ApprovalExtra) => void
-  /** The coordinator and the other tasks this box's `@` can address. */
-  targets: MentionTarget[]
-  picked: MentionTarget[]
-  onTarget: (picked: MentionTarget[]) => void
   /** What this box's next message replies to. */
   quote?: string
   onQuote: (taskId: string, quote: string | undefined) => void
@@ -412,6 +416,30 @@ function TaskPane({
     const feed = feedRef.current
     if (feed && atBottom.current) feed.scrollTop = feed.scrollHeight
   }, [shown.length, unread.length, task.state])
+  const parentFiles = useContext(FilesContext)
+  const parentWeb = useContext(WebPreviewContext)
+  const workerCwd = task.worktree ?? parentWeb.cwd ?? project.cwd
+  const workerFilesCtx = useMemo(
+    () => (workerCwd === parentFiles.cwd ? parentFiles : { ...parentFiles, cwd: workerCwd }),
+    [parentFiles, workerCwd],
+  )
+  const workerWebCtx = useMemo(() => {
+    const workerFiles = sessionFiles(items, workerCwd)
+    const map = new Map(parentWeb.knownFiles)
+    const baseCounts = new Map<string, number>()
+    for (const f of workerFiles) {
+      const base = baseName(f.path)
+      baseCounts.set(base, (baseCounts.get(base) ?? 0) + 1)
+    }
+    for (const f of workerFiles) {
+      map.set(f.path, f.path)
+      const rel = workspaceRelativePath(f.path, workerCwd)
+      if (rel) map.set(rel, f.path)
+      const base = baseName(f.path)
+      if (baseCounts.get(base) === 1) map.set(base, f.path)
+    }
+    return { ...parentWeb, cwd: workerCwd, knownFiles: map }
+  }, [parentWeb, items, workerCwd])
   const live = isLive(task)
   const open = canMessage(task)
   const approval = approvals[0]
@@ -421,6 +449,8 @@ function TaskPane({
       {head}
       <QuoteOnSelect t={t} feed={feedRef} onQuote={quoteHere} />
       <QuoteContext.Provider value={quoteHere}>
+      <FilesContext.Provider value={workerFilesCtx}>
+      <WebPreviewContext.Provider value={workerWebCtx}>
       <div className="feed" ref={feedRef} onScroll={e => (atBottom.current = followScroll(e.currentTarget, atBottom.current, feedTop))}>
         <div className="pjcheck">
           <b>{task.title}</b>
@@ -461,6 +491,8 @@ function TaskPane({
           </div>
         )}
       </div>
+      </WebPreviewContext.Provider>
+      </FilesContext.Provider>
       </QuoteContext.Provider>
       <div className="composer">
         {notice && (
@@ -477,6 +509,8 @@ function TaskPane({
             onAnswer={(choice, extra) => onAnswer(approval, choice, extra)}
           />
         )}
+        {/* Note (#1800): A worker task box never auto-forwards via `@` (neither `@Coordinator` nor sibling
+            workers). `@` here only completes workspace files/apps; messages always stay in this worker. */}
         <ChatComposer
           t={t}
           agent
@@ -493,9 +527,6 @@ function TaskPane({
           files={files}
           setFiles={setFiles}
           placeholder={t(!open ? 'taskPhStopped' : live ? 'taskPhRunning' : 'taskPhEnded')}
-          targets={targets}
-          picked={picked}
-          onTarget={onTarget}
           quote={quote}
           onQuote={quoteHere}
           tools={{
@@ -520,9 +551,6 @@ function TaskPane({
 
 type TaskMenu = { task: ProjectTask; x: number; y: number }
 
-/** The `@` target id of the project's coordinator (task ids are agent ids). */
-const COORDINATOR = 'coordinator'
-
 /**
  * A project: its coordinator conversation in the middle, the tasks it
  * dispatched on the right (docs/design/claude-web-project.md section 2).
@@ -537,6 +565,7 @@ export function ProjectView({
   models,
   menuButton,
   signedOut,
+  gate,
   draft,
   setDraft,
   files,
@@ -556,7 +585,6 @@ export function ProjectView({
   onSettings,
   onStopTask,
   onSendTask,
-  onSendCoordinator,
   onTasks,
   uploadTo,
   moved,
@@ -564,6 +592,14 @@ export function ProjectView({
   onLoadEarlier,
   daybreak,
   onOpenFile,
+  onRevealInWorkspace,
+  workspaceReveal,
+  browserRequest,
+  mcpAppRequest,
+  control,
+  onMcpSendMessage,
+  onMcpUpdateModelContext,
+  panelTabRequest,
   onModsRequest,
   onModCanvas,
   canvasMod,
@@ -579,6 +615,7 @@ export function ProjectView({
   models: ModelOption[]
   menuButton: ReactNode
   signedOut?: boolean
+  gate?: ReactNode
   draft: string
   setDraft: (v: string) => void
   files: File[]
@@ -601,8 +638,6 @@ export function ProjectView({
   onStopTask: (taskId: string) => Promise<unknown>
   /** Resolves with the delivery (`queued`, `resumed`…); an ended task resumes on `model` and `effort`. */
   onSendTask: (taskId: string, text: string, pick: { model?: string; effort?: string }) => Promise<void>
-  /** Sends a prompt to the coordinator, for a task box that `@`s it. */
-  onSendCoordinator: (text: string) => Promise<void>
   /** The task rows as last fetched, for the sidebar's counts. */
   onTasks: (rows: ProjectTask[]) => void
   /** The coordinator's session id: task attachments are uploaded there. */
@@ -615,6 +650,14 @@ export function ProjectView({
   /** The Daybreak access program (account-wide), offered under a ChatGPT sign-in. */
   daybreak?: ComposerTools['model']['daybreak']
   onOpenFile?: (path: string) => void
+  onRevealInWorkspace?: (path: string) => void
+  workspaceReveal?: { path: string; seq: number }
+  browserRequest?: BrowserOpenRequest
+  mcpAppRequest?: McpAppOpenRequest
+  control?: Control
+  onMcpSendMessage?: (text: string) => void
+  onMcpUpdateModelContext?: (key: string, value: string | undefined) => void
+  panelTabRequest?: { tab: 'context' | 'workspace' | 'files' | 'browser' | 'mcp-app' | 'mods'; seq: number }
   onModsRequest?: HostRequest
   onModCanvas?: (pane: ModPane) => void
   canvasMod?: string
@@ -625,12 +668,33 @@ export function ProjectView({
   const [show, setShow] = useState<Show>('chat')
   const [rightTab, setRightTab] = useState<ProjectTab>('tasks')
   const [tabState, setTabState] = useState<{ opened: string[]; closed: string[] }>({ opened: [], closed: [] })
+  const [mcpAppCount, setMcpAppCount] = useState(0)
+  const mcpStatusKey = useMemo(
+    () => (chat.env?.mcpServers ?? []).map(s => `${s.name}:${s.status}`).join(','),
+    [chat.env?.mcpServers],
+  )
+  useEffect(() => {
+    if (!control) {
+      setMcpAppCount(0)
+      return
+    }
+    let live = true
+    void loadSessionAppTools(control, false, mcpStatusKey).then(list => {
+      if (!live) return
+      setMcpAppCount(list.filter(item => typeof item.resourceUri === 'string').length)
+    })
+    return () => {
+      live = false
+    }
+  }, [control, mcpStatusKey])
   const [rows, setRows] = useState<ProjectTask[]>([])
   const compact = useCompactDetailPanel()
   const closedSet = new Set(tabState.closed)
   const openedSet = new Set(tabState.opened)
-  const modCount = Object.keys(chat.mods.status).length
-  const fileCount = useMemo(() => sessionFiles(chat.items, chat.cwd ?? chat.workDir).length, [chat.items, chat.cwd, chat.workDir])
+  const modCount = chat.mods.panes.length || Object.keys(chat.mods.status).length
+  const projectFilesCwd = chat.cwd ?? chat.workDir ?? project.cwd
+  const projectFiles = useMemo(() => sessionFiles(chat.items, projectFilesCwd), [chat.items, projectFilesCwd])
+  const fileCount = projectFiles.length
   const rawTabs: (DetailTabItem<ProjectTab> & { defaultOpen?: boolean; usedOpen?: boolean; icon: string })[] = [
     { id: 'tasks', label: t('pvTasks'), count: rows.length + moved.length, pinned: true, closable: false, defaultOpen: true, icon: '◈' },
     { id: 'context', label: t('sideContext'), closable: true, icon: '◔' },
@@ -640,14 +704,8 @@ export function ProjectView({
     { id: 'files', label: t('sideFiles'), count: fileCount, closable: true, icon: '◫' },
     { id: 'terminal', label: t('sideUserTerminal'), closable: true, icon: '>_' },
     { id: 'browser', label: t('sideBrowser'), closable: true, icon: '⊕' },
-    { id: 'mods', label: 'Mods', closable: true, usedOpen: modCount > 0, icon: '⧉' },
-    ...chat.mods.panes.map(x => ({
-      id: `mod:${x.id}` as ProjectTab,
-      label: x.title,
-      closable: true,
-      usedOpen: true,
-      icon: '⧉',
-    })),
+    { id: 'mcp-app', label: t('sideMcpApps'), count: mcpAppCount || undefined, closable: true, usedOpen: mcpAppCount > 0, icon: '⊞' },
+    { id: 'mods', label: t('sideMods'), count: modCount || undefined, closable: true, usedOpen: modCount > 0, icon: '⧉' },
   ]
   const visibleTabs: DetailTabItem<ProjectTab>[] = rawTabs
     .filter(x => x.pinned || (!closedSet.has(x.id) && (x.defaultOpen || x.usedOpen || openedSet.has(x.id) || x.id === rightTab)))
@@ -670,12 +728,11 @@ export function ProjectView({
     if (!modTarget || !chat.mods.panes.some(p => p.id === modTarget)) return
     if (lastModTargetRef.current === modTarget) return
     lastModTargetRef.current = modTarget
-    const tabId = `mod:${modTarget}` as ProjectTab
     setTabState(cur => ({
-      opened: cur.opened.includes(tabId) ? cur.opened : [...cur.opened, tabId],
-      closed: cur.closed.filter(x => x !== tabId),
+      opened: cur.opened.includes('mods') ? cur.opened : [...cur.opened, 'mods'],
+      closed: cur.closed.filter(x => x !== 'mods'),
     }))
-    setRightTab(tabId)
+    setRightTab('mods')
   }, [modTarget, chat.mods.panes])
 
   const lastContextReqRef = useRef<number>(contextTabRequest ?? 0)
@@ -690,12 +747,22 @@ export function ProjectView({
     setRightTab('context')
   }, [contextTabRequest])
 
+  const lastPanelTabReqRef = useRef<number>(panelTabRequest?.seq ?? 0)
+  useEffect(() => {
+    if (!panelTabRequest || !panelTabRequest.seq || lastPanelTabReqRef.current === panelTabRequest.seq) return
+    lastPanelTabReqRef.current = panelTabRequest.seq
+    const target: ProjectTab =
+      panelTabRequest.tab === 'workspace' && !workspaceTreeSupported ? 'files' : panelTabRequest.tab
+    setTabState(cur => ({
+      opened: cur.opened.includes(target) ? cur.opened : [...cur.opened, target],
+      closed: cur.closed.filter(x => x !== target),
+    }))
+    setRightTab(target)
+    if (compact) setShow('tasks')
+  }, [panelTabRequest, workspaceTreeSupported, compact])
+
   const closeRightTab = (id: ProjectTab) => {
     if (id === 'tasks' || id === 'new') return
-    if (id.startsWith('mod:')) {
-      if (lastModTargetRef.current === id.slice(4)) lastModTargetRef.current = undefined
-      void onModsRequest?.({ subtype: 'ui_close', id: id.slice(4), client_id: MOD_CLIENT }).catch(() => {})
-    }
     const idx = visibleTabs.findIndex(x => x.id === id)
     const remaining = visibleTabs.filter(x => x.id !== id)
     setTabState(cur => ({
@@ -731,8 +798,6 @@ export function ProjectView({
     [],
   )
   const [taskFiles, setTaskFiles] = useState<Record<string, File[]>>({})
-  // Who each task box's next message goes to, picked with `@`: the coordinator or other tasks.
-  const [taskTo, setTaskTo] = useState<Record<string, MentionTarget[]>>({})
   const [sentTo, setSentTo] = useState<Record<string, SentMessage[]>>({})
   const dropSent = useCallback(
     (ids: string[]) =>
@@ -741,8 +806,6 @@ export function ProjectView({
   )
   const [picks, setPicks] = useState<Record<string, { model?: string; effort?: string }>>({})
   const [taskNotice, setTaskNotice] = useState<string>()
-  // The tasks the coordinator box's next message goes to, picked with `@`.
-  const [toTasks, setToTasks] = useState<MentionTarget[]>([])
   const [followUntil, setFollowUntil] = useState(0)
   const [menu, setMenu] = useState<TaskMenu | null>(null)
   const [flash, setFlash] = useState<string>()
@@ -797,6 +860,8 @@ export function ProjectView({
   // Until the coordinator's first turn reports them, the model and effort it was started with.
   const chatModel = chat.model ?? project.coordinator_model ?? undefined
   const chatEffort = chat.effort ?? project.coordinator_effort ?? undefined
+  const chatContextWindow =
+    chat.contextWindow !== undefined ? chat.contextWindow : (project.coordinator_context_window ?? undefined)
   const coordinatorModel =
     !chatModel || chatModel === 'default' ? (models.find(m => m.value === 'default')?.resolvedModel ?? chatModel) : chatModel
   const modelOf = (task: ProjectTask) =>
@@ -1036,8 +1101,6 @@ export function ProjectView({
     setKeptWidth(clampWidth(current + (e.key === 'ArrowLeft' ? -24 : 24)))
   }
 
-  const boxRef = useRef({ draft, files })
-  boxRef.current = { draft, files }
   // Messages go out one at a time, in the order typed, even while an earlier one uploads.
   const delivering = useRef<Promise<unknown>>(Promise.resolve())
   const deliver = (task: ProjectTask, text: string, pending: File[], clear: () => void, restore: () => void) => {
@@ -1066,18 +1129,18 @@ export function ProjectView({
     delivering.current = run
     return run
   }
+  // Note (#1800): A worker task box always delivers to this task only — do not add `@Coordinator`
+  // or cross-worker forwarding here; users message the coordinator directly in the middle pane.
   const sendTask = async (task: ProjectTask) => {
     const typed = (taskDrafts[task.id] ?? '').trim()
     const pending = taskFiles[task.id] ?? []
     if ((!typed && !pending.length) || !canMessage(task)) return
     const quote = taskQuotes[task.id]
     const text = replyPrompt(quote, typed)
-    const to = pickedFor(task)
     const clear = () => {
       setTaskDrafts(d => ({ ...d, [task.id]: '' }))
       setTaskQuote(task.id, undefined)
       setTaskFiles(f => ({ ...f, [task.id]: [] }))
-      setTaskTo(x => ({ ...x, [task.id]: [] }))
       setTaskNotice(undefined)
     }
     const restore = () => {
@@ -1085,70 +1148,16 @@ export function ProjectView({
       setTaskDrafts(d => ({ ...d, [task.id]: d[task.id] || typed }))
       if (quote) setTaskQuotes(q => (q[task.id] ? q : { ...q, [task.id]: quote }))
       setTaskFiles(f => ({ ...f, [task.id]: f[task.id]?.length ? f[task.id]! : pending }))
-      setTaskTo(x => ({ ...x, [task.id]: x[task.id]?.length ? x[task.id]! : to }))
     }
     try {
-      // No pick: the task's own box messages the task.
-      if (!to.length) {
-        await deliver(task, text, pending, clear, restore)
-        return
-      }
-      clear()
-      for (const x of to) {
-        if (x.id === COORDINATOR) {
-          const mentions = await Promise.all(pending.map(async f => mentionPath((await uploadFile(uploadTo, f)).path)))
-          await onSendCoordinator([text, mentions.join(' ')].filter(Boolean).join('\n\n'))
-          continue
-        }
-        const other = tasks.find(row => row.id === x.id)
-        if (other) await deliver(other, text, pending, () => {}, () => {})
-      }
+      await deliver(task, text, pending, clear, restore)
     } catch (err) {
       setTaskNotice(err instanceof Error ? err.message : String(err))
     }
   }
-  /** The coordinator and the other messageable tasks, as `@` targets for a task's box. */
-  const targetsFor = (task: ProjectTask): MentionTarget[] => [
-    { id: COORDINATOR, name: t('coordinatorName'), detail: t('coordinatorDetail'), tag: t('coordinatorTag') },
-    ...tasks
-      .filter(x => x.id !== task.id && canMessage(x))
-      .map(x => ({ id: x.id, name: x.title, detail: t(`taskState_${x.state}`), tag: t('targetTag') })),
-  ]
-  const pickedFor = (task: ProjectTask): MentionTarget[] => {
-    const live = new Set(targetsFor(task).map(x => x.id))
-    return (taskTo[task.id] ?? []).filter(x => live.has(x.id))
-  }
-  const targets = tasks.filter(canMessage).map(x => ({ id: x.id, name: x.title, detail: t(`taskState_${x.state}`), tag: t('targetTag') }))
-  // Only picks that are still messageable; a task that ended drops off the row.
-  const picked = toTasks.filter(x => tasks.some(task => task.id === x.id && canMessage(task)))
-  const sendToTargets = async (to: ProjectTask[]) => {
-    const typed = draft.trim()
-    const pending = files
-    const sentTo = toTasks
-    if (!typed && !pending.length) return
-    const text = replyPrompt(quote, typed)
-    setDraft('')
-    setFiles([])
-    setToTasks([])
-    onQuote(undefined)
-    const restore = () => {
-      if (!boxRef.current.draft) setDraft(typed)
-      if (quote) onQuote(quote)
-      if (!boxRef.current.files.length) setFiles(pending)
-      setToTasks(x => (x.length ? x : sentTo))
-    }
-    // The first pick opens now: opening it after the deliveries would land on top of wherever
-    // the user has navigated while a slow send was still in flight.
-    if (to[0]) openTask(to[0].id)
-    // The same message to every pick, in the order picked.
-    for (const task of to) {
-      try {
-        await deliver(task, text, pending, () => {}, restore)
-      } catch (err) {
-        say(err instanceof Error ? err.message : String(err))
-      }
-    }
-  }
+  // Note (#1800): Tasks referenced with `@` in the coordinator box are inserted inline at the
+  // cursor position and sent to the coordinator to coordinate, never auto-forwarded to workers.
+  const targets = tasks.map(x => ({ id: x.id, name: x.title, detail: t(`taskState_${x.state}`), tag: t('targetTag') }))
 
   const ownApprovals = coordinatorApprovals(tasks, chat.approvals)
   const approval = ownApprovals[0]
@@ -1228,22 +1237,41 @@ export function ProjectView({
     const { key, vars } = taskNoteText(note, chat.tasks[note.taskId] ?? (row && { description: row.title, durationMs: row.duration_ms }))
     return t(key, vars)
   }
-  // A task notice under a message ends its turn there.
-  const feed = joinTurns(chat.items, id => notes.has(id)).map(({ item, ids }) => (
-    <Fragment key={item.id}>
-      <Message
-        item={item}
-        lastId={ids.at(-1)}
-        t={t}
-        fallbackModel={chatModel}
-        models={models}
-        streaming={chat.busy && ids.includes(chat.streamingId ?? '')}
-        role={item.kind === 'assistant' ? t('coordinatorRole') : undefined}
-        taskCard={taskCard}
-      />
-      {notes.get(ids.at(-1)!)?.map(note => <Note key={noteKey(note)} text={noteText(note)} />)}
-    </Fragment>
-  ))
+  // A task notice or placed Mod card under a message ends its turn there.
+  const placedGroups = buildPlacedGroups(chat.items, chat.mods.placed, id => notes.has(id))
+  const turns = joinTurns(chat.items, placedGroups.splitAfter)
+  const placedByAnchor = onModsRequest && chat.mods.placed.length ? placedGroups.group(turns) : undefined
+  const renderPlaced = (anchor: string) =>
+    onModsRequest &&
+    placedByAnchor?.get(anchor)?.map(row => (
+      <div key={`placed:${row.requestId}`} className="mod-placed">
+        <ModView request={onModsRequest} component="Placed" instanceId={row.requestId} mods={chat.mods} t={t} rows={12} />
+      </div>
+    ))
+  const feed = (
+    <>
+      {turns.map(({ item, ids }) => {
+        const tail = ids.at(-1)!
+        return (
+          <Fragment key={item.id}>
+            <Message
+              item={item}
+              lastId={tail}
+              t={t}
+              fallbackModel={chatModel}
+              models={models}
+              streaming={chat.busy && ids.includes(chat.streamingId ?? '')}
+              role={item.kind === 'assistant' ? t('coordinatorRole') : undefined}
+              taskCard={taskCard}
+            />
+            {renderPlaced(tail)}
+            {notes.get(tail)?.map(note => <Note key={noteKey(note)} text={noteText(note)} />)}
+          </Fragment>
+        )
+      })}
+      {renderPlaced('')}
+    </>
+  )
 
   const lanes = TASK_LANES.map(({ key, states }) => {
     const list = tasks.filter(x => (states as readonly TaskState[]).includes(x.state))
@@ -1291,7 +1319,7 @@ export function ProjectView({
       id="projview"
       data-show={show}
       aria-label={t('projectsSection')}
-      style={width ? ({ '--pvl': `${width}px` } as CSSProperties) : undefined}
+      style={width ? ({ '--pvl': `min(${width}px, calc(100% - 320px))` } as CSSProperties) : undefined}
     >
       <div
         className="pv-chat"
@@ -1347,6 +1375,15 @@ export function ProjectView({
         </div>
         </QuoteContext.Provider>
         <div className="composer">
+          <ModToasts toasts={chat.mods.toasts} />
+          {onModsRequest && (
+            <ModAbovePromptBand
+              request={onModsRequest}
+              mods={chat.mods}
+              t={t}
+              isWorking={chat.busy}
+            />
+          )}
           {chat.mode === 'elsewhere' && (
             <div className="notice" role="status">
               {t('openElsewhere')}
@@ -1366,6 +1403,7 @@ export function ProjectView({
               onAnswer={(choice, extra) => onAnswer(approval, choice, extra)}
             />
           )}
+          {signedOut && gate}
           <ChatComposer
             t={t}
             busy={chat.busy}
@@ -1374,10 +1412,7 @@ export function ProjectView({
             draft={draft}
             setDraft={setDraft}
             onSend={() => {
-              if (picked.length) {
-                void sendToTargets(picked.map(x => tasks.find(task => task.id === x.id)!))
-                return
-              }
+              if (!draft.trim() && !files.length) return
               atBottom.current = true
               onSend()
             }}
@@ -1389,8 +1424,6 @@ export function ProjectView({
             setFiles={setFiles}
             placeholder={t('coordinatorPlaceholder')}
             targets={targets}
-            picked={picked}
-            onTarget={setToTasks}
             tools={{
               ...tools,
               prompts,
@@ -1401,13 +1434,13 @@ export function ProjectView({
                 onModel,
                 onEffort,
                 daybreak,
-                contextWindow: { value: chat.contextWindow, onChange: onContextWindow },
+                contextWindow: { value: chatContextWindow, onChange: onContextWindow },
               },
             }}
           />
         </div>
       </div>
-      <aside className="pv-side" aria-label={t('panel')}>
+      {!wide && (
         <div
           className="pv-drag"
           role="separator"
@@ -1417,7 +1450,13 @@ export function ProjectView({
           aria-valuenow={width}
           onPointerDown={drag}
           onKeyDown={dragKey}
+          onDoubleClick={() => {
+            setWidth(undefined)
+            writeStored(WIDTH_KEY, undefined)
+          }}
         />
+      )}
+      <aside className="pv-side" aria-label={t('panel')}>
         <div className="pv-tabs-bar">
           {menuButton}
           <DetailTabs<ProjectTab>
@@ -1477,9 +1516,6 @@ export function ProjectView({
                 dropSent={dropSent}
                 onSend={() => void sendTask(open)}
                 onAnswer={onAnswer}
-                targets={targetsFor(open)}
-                picked={pickedFor(open)}
-                onTarget={x => setTaskTo(to => ({ ...to, [open.id]: x }))}
                 quote={taskQuotes[open.id]}
                 onQuote={setTaskQuote}
               />
@@ -1504,6 +1540,8 @@ export function ProjectView({
                   activityKey={`${workspaceActivityKey(chat)}:${project.updated_at}:${moved.length}`}
                   cwd={project.cwd ?? chat.workDir ?? chat.cwd}
                   onOpenFile={onOpenFile}
+                  revealPath={workspaceReveal?.path}
+                  revealSeq={workspaceReveal?.seq}
                   active={workspaceSelected && (!compact || show === 'tasks')}
                   t={t}
                 />
@@ -1518,7 +1556,16 @@ export function ProjectView({
                 onCompact={onCompact}
               />
             )}
-            {tab === 'files' && <FilesPane t={t} chat={chat} onOpen={onOpenFile ?? (() => {})} />}
+            {tab === 'files' && (
+              <FilesPane
+                t={t}
+                chat={chat}
+                files={projectFiles}
+                cwd={projectFilesCwd}
+                onOpen={onOpenFile ?? (() => {})}
+                onRevealInWorkspace={onRevealInWorkspace}
+              />
+            )}
             {visibleTabs.some(x => x.id === 'terminal') && (
               <div className="web-term-slot" hidden={tab !== 'terminal'}>
                 <WebTerminal
@@ -1535,23 +1582,38 @@ export function ProjectView({
                   id={`proj:${project.id}`}
                   active={tab === 'browser' && (!compact || show === 'tasks')}
                   previewOrigins={previewOrigins}
+                  openRequest={browserRequest}
                   t={t}
                 />
               </div>
             )}
-            {tab === 'mods' && <ModsTab mods={chat.mods} t={t} />}
-            {onModsRequest &&
-              chat.mods.panes.map(pane => (
-                <div key={pane.id} hidden={tab !== `mod:${pane.id}`}>
-                  <ModPaneTab
-                    pane={pane}
-                    mods={chat.mods}
-                    request={onModsRequest}
-                    t={t}
-                    onCanvas={canvasMod === pane.id || !onModCanvas ? undefined : () => onModCanvas(pane)}
-                  />
-                </div>
-              ))}
+            {visibleTabs.some(x => x.id === 'mcp-app') && (
+              <div className="mcp-app-slot" hidden={tab !== 'mcp-app'}>
+                <McpAppsPane
+                  sessionId={project.coordinator_session_id ?? project.id}
+                  active={tab === 'mcp-app' && (!compact || show === 'tasks')}
+                  control={control}
+                  items={chat.items}
+                  mcpServers={chat.env?.mcpServers}
+                  openRequest={mcpAppRequest}
+                  onSendMessage={onMcpSendMessage}
+                  onUpdateModelContext={onMcpUpdateModelContext}
+                  onCountChange={setMcpAppCount}
+                  t={t}
+                />
+              </div>
+            )}
+            {(visibleTabs.some(x => x.id === 'mods') || chat.mods.panes.length > 0) && (
+              <div className="mods-slot" hidden={tab !== 'mods'}>
+                <ModsTab
+                  mods={chat.mods}
+                  request={onModsRequest}
+                  t={t}
+                  canvasMod={canvasMod}
+                  onModCanvas={onModCanvas}
+                />
+              </div>
+            )}
           </div>
         </div>
       </aside>

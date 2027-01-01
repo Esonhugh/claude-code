@@ -141,3 +141,22 @@ test('usage validates finite arguments and structured results without requiring 
   for (const value of [{startedAt:1791080000123,context:{window:'200000'},rateLimits:[]}, {startedAt:1791080000123,context:{window:200000}}, {startedAt:1791080000123,context:{window:200000},rateLimits:[{kind:'five_hour',percentUsed:NaN}]}])
     expect(() => validateModSessionUsage(value)).toThrow('session.usage')
 })
+
+test('usage reflects configured autoCompactWindow in context.window and percent', async () => {
+  const { updateSettingsForSource } = await import('../../utils/settings/settings.js')
+  updateSettingsForSource('userSettings', {
+    modelSettings: { 'claude-sonnet-4-6': { autoCompactWindow: 128_000 } },
+  })
+  resetSettingsCache()
+  const message = createAssistantMessage({ content: 'answer' })
+  Object.assign(message.message, {
+    model: 'claude-sonnet-4-6',
+    usage: { input_tokens: 64_000, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 10 },
+  })
+  const rate = spyOn(limits, 'getRawUtilization').mockReturnValue({})
+  const ledger = spyOn(cost, 'getTotalCost').mockReturnValue(0)
+  restore.push(() => rate.mockRestore(), () => ledger.mockRestore())
+  const result = await captureModSessionUsage(context([message]))({})
+  expect(result.context.window).toBe(128_000)
+  expect(result.context.percent).toBe(50)
+})

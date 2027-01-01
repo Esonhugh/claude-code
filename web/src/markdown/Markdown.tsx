@@ -15,14 +15,25 @@ import React, {
   useEffect,
   useId,
   useMemo,
+  useRef,
   useState,
 } from 'react'
+import { FileIcon } from '../components/FileIcon'
+import { baseName, workspaceRelativePath } from '../files'
 import { LANGS, type Lang, translate } from '../i18n'
 import { useDark } from '../theme'
 import { WebPreviewContext } from '../webPreview'
 import { cachedHighlight, highlight } from './highlight'
 import { parseMarkdown, splitSettled } from './parse'
-import { localFileSrc, safeImageSrc, safeLinkHref } from './safeUrl'
+import { GitHubIcon, isBareUrlText, LocateIcon, parseGitHubUrl } from './richLinks'
+import {
+  type LocalFileRef,
+  localFileSrc,
+  parseInlineFilePath,
+  parseLocalFileHref,
+  safeImageSrc,
+  safeLinkHref,
+} from './safeUrl'
 
 type WebPreview = React.ContextType<typeof WebPreviewContext>
 
@@ -31,6 +42,7 @@ type Ctx = {
   streaming: boolean
   filesBase?: string
   preview?: WebPreview
+  inLink?: boolean
 }
 
 /** `node` followed by a "Preview" button when `url` can be framed. */
@@ -77,15 +89,23 @@ export function CodeBlock({
   code,
   lang,
   streaming,
+  highlightLine,
+  highlightEndLine,
+  jumpSeq,
 }: {
   code: string
   lang: string | null | undefined
   streaming: boolean
+  /** 1-based line number to highlight and scroll into view (used by Preview line jumps). */
+  highlightLine?: number
+  highlightEndLine?: number
+  jumpSeq?: number
 }) {
   // Held as the `{ __html }` object itself: React 19 rewrites innerHTML whenever that object is new,
   // which would drop a selection in the code on every render.
   const [html, setHtml] = useState(() => inner(streaming ? undefined : cachedHighlight(code, lang)))
   const [copied, setCopied] = useState(false)
+  const rootRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (streaming) return
     const hit = cachedHighlight(code, lang)
@@ -103,6 +123,27 @@ export function CodeBlock({
     }
   }, [code, lang, streaming])
 
+  useEffect(() => {
+    const root = rootRef.current
+    if (!root) return
+    for (const prev of root.querySelectorAll('.preview-line-hit')) {
+      prev.classList.remove('preview-line-hit')
+    }
+    if (!highlightLine || highlightLine < 1) return
+    const from = highlightLine
+    const to = Math.max(from, highlightEndLine ?? from)
+    const lines = root.querySelectorAll<HTMLElement>('.codeblock-body .line')
+    let first: HTMLElement | undefined
+    for (let n = from; n <= to; n++) {
+      const el = lines[n - 1]
+      if (el) {
+        el.classList.add('preview-line-hit')
+        first ??= el
+      }
+    }
+    first?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  }, [html, highlightLine, highlightEndLine, jumpSeq])
+
   const copy = () => {
     void navigator.clipboard?.writeText(code).then(() => {
       setCopied(true)
@@ -117,8 +158,10 @@ export function CodeBlock({
     copied ? 'copied' : 'copy',
   )
 
+  const fallbackLines = !html && highlightLine && highlightLine >= 1 ? code.split('\n') : undefined
+
   return (
-    <div className="codeblock">
+    <div className="codeblock" ref={rootRef}>
       <div className="codeblock-bar">
         <span>{lang ?? ''}</span>
         <button type="button" className="ghost" aria-label={copyLabel} onClick={copy}>
@@ -133,7 +176,16 @@ export function CodeBlock({
         />
       ) : (
         <pre className="codeblock-body">
-          <code>{code}</code>
+          <code>
+            {fallbackLines
+              ? fallbackLines.map((line, i) => (
+                  <React.Fragment key={i}>
+                    <span className="line">{line}</span>
+                    {i < fallbackLines.length - 1 ? '\n' : ''}
+                  </React.Fragment>
+                ))
+              : code}
+          </code>
         </pre>
       )}
     </div>
@@ -281,14 +333,163 @@ function renderListItem(node: ListItem, ctx: Ctx, key: number): ReactNode {
   )
 }
 
+function renderFilePill(
+  ref: LocalFileRef,
+  label: ReactNode,
+  key: number,
+  ctx: Ctx,
+  showLineBadge: boolean,
+): ReactNode {
+  const openFile = ctx.preview?.openFile
+  if (!openFile) return <span key={key}>{label}</span>
+  const canLocate = Boolean(
+    ctx.preview?.revealInWorkspace && workspaceRelativePath(ref.path, ctx.preview?.cwd),
+  )
+  const lineTag =
+    showLineBadge && ref.line
+      ? ref.endLine && ref.endLine !== ref.line
+        ? `L${ref.line}–${ref.endLine}`
+        : `L${ref.line}`
+      : undefined
+  const title = ref.line
+    ? `${ref.path}:${ref.line}${ref.endLine && ref.endLine !== ref.line ? `-${ref.endLine}` : ''}`
+    : ref.path
+  const locateLabel = ctx.preview?.revealInWorkspaceLabel ?? 'Locate in workspace'
+  return (
+    <span key={key} className="md-file-wrap">
+      <button
+        type="button"
+        className="md-file-link"
+        data-file-path={ref.path}
+        data-file-line={ref.line}
+        title={title}
+        onClick={() => openFile(ref.path, ref.line, ref.endLine)}
+      >
+        <FileIcon name={baseName(ref.path)} size={13} />
+        <span className="md-file-name">{label}</span>
+        {lineTag && <span className="md-file-line mono">{lineTag}</span>}
+      </button>
+      {canLocate && (
+        <button
+          type="button"
+          className="md-file-locate"
+          aria-label={locateLabel}
+          title={locateLabel}
+          onClick={() => ctx.preview?.revealInWorkspace?.(ref.path)}
+        >
+          <LocateIcon size={12} />
+        </button>
+      )}
+    </span>
+  )
+}
+
 function renderLink(
-  href: string | undefined,
+  rawUrl: string | undefined,
   title: string | null | undefined,
   children: ReactNode[],
+  plainLabel: string,
   key: number,
   ctx: Ctx,
 ): ReactNode {
+  if (rawUrl && ctx.preview?.openFile) {
+    const fileRef = parseLocalFileHref(rawUrl, ctx.preview.cwd)
+    if (fileRef) {
+      const hasLineInLabel = /(?:#L\d+|:\d+)\b/i.test(plainLabel)
+      return renderFilePill(fileRef, children, key, ctx, !hasLineInLabel)
+    }
+  }
+  const href = rawUrl ? safeLinkHref(rawUrl) : undefined
   if (!href) return <span key={key}>{children}</span>
+
+  const gh = parseGitHubUrl(href)
+  const compactGh = Boolean(gh && isBareUrlText(plainLabel, href))
+  const openInBrowser = ctx.preview?.openInBrowser
+  const canOpenInBrowser = Boolean(openInBrowser && ctx.preview?.browserCanOpen?.(href))
+  const onBrowserClick = canOpenInBrowser
+    ? (e: React.MouseEvent<HTMLAnchorElement>) => {
+        if (e.metaKey || e.ctrlKey || e.altKey || e.button !== 0) return
+        e.preventDefault()
+        openInBrowser?.(href, { newTab: e.shiftKey })
+      }
+    : undefined
+  const extLabel = ctx.preview?.openExternalLabel ?? 'Open in browser'
+  const linkTitle =
+    title ??
+    (canOpenInBrowser && ctx.preview?.openInBrowserLabel
+      ? `${href} · ${ctx.preview.openInBrowserLabel}`
+      : gh
+        ? href
+        : undefined)
+
+  if (gh) {
+    return (
+      <span key={key} className="gh-link-wrap">
+        <a
+          className={`gh-link gh-kind-${gh.kind}`}
+          href={href}
+          title={linkTitle}
+          target="_blank"
+          rel="noopener noreferrer nofollow"
+          onClick={onBrowserClick}
+        >
+          <GitHubIcon kind={gh.kind} size={14} />
+          {compactGh ? (
+            <>
+              <span className="gh-label">{gh.label}</span>
+              {gh.detail && <span className="gh-detail">{gh.detail}</span>}
+            </>
+          ) : (
+            <span className="gh-label">{children}</span>
+          )}
+          {!canOpenInBrowser && (
+            <span className="gh-ext-glyph" aria-hidden="true">
+              ↗
+            </span>
+          )}
+        </a>
+        {canOpenInBrowser && (
+          <a
+            className="gh-ext"
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer nofollow"
+            aria-label={extLabel}
+            title={extLabel}
+          >
+            ↗
+          </a>
+        )}
+      </span>
+    )
+  }
+
+  if (canOpenInBrowser) {
+    return (
+      <span key={key} className="md-link-wrap">
+        <a
+          href={href}
+          title={linkTitle}
+          target="_blank"
+          rel="noopener noreferrer nofollow"
+          onClick={onBrowserClick}
+        >
+          {children}
+        </a>
+        <a
+          className="md-ext"
+          href={href}
+          target="_blank"
+          rel="noopener noreferrer nofollow"
+          aria-label={extLabel}
+          title={extLabel}
+        >
+          ↗
+        </a>
+      </span>
+    )
+  }
+
   return withPreview(
     <a
       key={key}
@@ -361,28 +562,30 @@ function renderNode(node: RootContent, ctx: Ctx, key: number): ReactNode {
       return <strong key={key}>{renderChildren(node, ctx)}</strong>
     case 'delete':
       return <del key={key}>{renderChildren(node, ctx)}</del>
-    case 'inlineCode':
-      return withPreview(
+    case 'inlineCode': {
+      if (!ctx.inLink && ctx.preview?.openFile) {
+        const ref = parseInlineFilePath(node.value, ctx.preview.cwd, ctx.preview.knownFiles)
+        if (ref) {
+          return renderFilePill(ref, node.value, key, ctx, false)
+        }
+      }
+      const codeEl = (
         <code key={key} className={LONG_TOKEN.test(node.value) ? 'long' : undefined}>
           {node.value}
-        </code>,
-        node.value.trim(),
-        ctx,
-        key,
+        </code>
       )
+      return ctx.inLink ? codeEl : withPreview(codeEl, node.value.trim(), ctx, key)
+    }
     case 'break':
       return <br key={key} />
-    case 'link':
-      return renderLink(safeLinkHref(node.url), node.title, renderChildren(node, ctx), key, ctx)
+    case 'link': {
+      const linkCtx = ctx.inLink ? ctx : { ...ctx, inLink: true }
+      return renderLink(node.url, node.title, renderChildren(node, linkCtx), plainText(node), key, ctx)
+    }
     case 'linkReference': {
       const def = ctx.definitions.get(node.identifier)
-      return renderLink(
-        def ? safeLinkHref(def.url) : undefined,
-        def?.title,
-        renderChildren(node, ctx),
-        key,
-        ctx,
-      )
+      const linkCtx = ctx.inLink ? ctx : { ...ctx, inLink: true }
+      return renderLink(def?.url, def?.title, renderChildren(node, linkCtx), plainText(node), key, ctx)
     }
     case 'image':
       return renderImage(node.url, node.alt, key, ctx)

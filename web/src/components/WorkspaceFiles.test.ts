@@ -156,3 +156,31 @@ it('expires cached directory stamps by TTL or revision and prunes removed subdir
   expect(k1).not.toBe(k0)
   expect(k2).not.toBe(k1)
 })
+
+it('auto-expands ancestor folders and highlights the located file when revealRel and expandSet are passed', async () => {
+  const react = await import('react')
+  ;(globalThis as { React?: unknown }).React ??= react
+  const { renderToStaticMarkup } = await import('react-dom/server')
+  const { Branch } = await import('./WorkspaceFiles')
+  const cache = new Map([
+    ['', { entries: [{ name: 'web', type: 'directory' as const }], truncated: false }],
+    ['web', { entries: [{ name: 'src', type: 'directory' as const }], truncated: false }],
+    ['web/src', { entries: [{ name: 'App.tsx', type: 'file' as const }, { name: 'files.ts', type: 'file' as const }], truncated: false }],
+  ])
+  const html = renderToStaticMarkup(
+    react.createElement(Branch, {
+      scope: { kind: 'session', id: 's1' },
+      cache,
+      cwd: '/repo',
+      onOpenFile: () => {},
+      revealRel: 'web/src/App.tsx',
+      revealSeq: 1,
+      expandSet: new Set(['web', 'web/src']),
+      dir: '',
+      t: (key => key) as T,
+    }),
+  )
+  expect(html).toContain('aria-expanded="true"')
+  expect(html).toContain('class="workspace-file-btn revealed" data-revealed="true" title="web/src/App.tsx"')
+  expect(html).toContain('class="workspace-file-btn" title="web/src/files.ts"')
+})

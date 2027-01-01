@@ -13,7 +13,15 @@ import { homedir } from 'os'
 import { basename, dirname, join, relative, resolve, sep } from 'path'
 import { z } from 'zod/v4'
 import { getOriginalCwd } from '../bootstrap/state.js'
+import {
+  batchSetOfflineInteractiveConfig,
+  type ConfigBatchEntry,
+  type ConfigScope,
+  listOfflineInteractiveConfig,
+  setOfflineInteractiveConfig,
+} from '../cli/configControl.js'
 import { type Command, clearCommandsCache, getCommandName, getCommands } from '../commands.js'
+import type { ModConfigValue } from '../services/mods/config.js'
 import { listFilesRecursive, scanMemoryFiles } from '../memdir/memoryScan.js'
 import { getAutoMemPath, getMemoryBaseDir, isAutoMemoryEnabled } from '../memdir/paths.js'
 import type { HookCommand, HookMatcher } from '../schemas/hooks.js'
@@ -783,6 +791,24 @@ export async function listMemory(contextCwd?: string) {
   }
 }
 
+/** Creates a missing user or project CLAUDE.md without overwriting an existing file. */
+export async function createMemoryFile(
+  kind: 'user' | 'project',
+  contextCwd?: string,
+): Promise<{ path: string }> {
+  const originalCwd = getOriginalCwd()
+  const cwd = contextCwd ? resolve(contextCwd) : originalCwd
+  const target = kind === 'user' ? join(getClaudeConfigHomeDir(), 'CLAUDE.md') : join(cwd, 'CLAUDE.md')
+  await mkdir(dirname(target), { recursive: true })
+  try {
+    await writeFile(target, '# CLAUDE.md\n\n', { encoding: 'utf8', flag: 'wx' })
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err
+  }
+  clearMemoryFileCaches()
+  return { path: tildify(target) }
+}
+
 export type MemorySearchResult = {
   memory: { id: string; snippet: string; match?: [number, number] }[]
   sessions: { session: string; title?: string; snippet: string; match?: [number, number] }[]
@@ -1040,4 +1066,56 @@ export async function loadStats() {
       daily: (codex.daily_usage_buckets ?? []).map(b => ({ date: b.start_date, tokens: b.tokens })),
     },
   }
+}
+
+// ---- interactive /config ----
+
+export function describeConfigScopes(
+  contextCwd?: string,
+  desktop = false,
+): {
+  profile: 'web' | 'desktop'
+  hasProjectScope: boolean
+  projectCwd: string | null
+  scopePaths: { user: string; project: string | null; local: string | null }
+} {
+  const userFile = getSettingsFilePathForSource('userSettings')
+  const hasProjectScope = Boolean(contextCwd)
+  const resolvedProject = contextCwd ? resolve(contextCwd) : null
+  return {
+    profile: desktop ? 'desktop' : 'web',
+    hasProjectScope,
+    projectCwd: resolvedProject,
+    scopePaths: {
+      user: userFile ? tildify(userFile) : desktop ? '~/.claude/desktop/settings.json' : '~/.claude/web/settings.json',
+      project: resolvedProject ? tildify(join(resolvedProject, '.claude', 'settings.json')) : null,
+      local: resolvedProject ? tildify(join(resolvedProject, '.claude', 'settings.local.json')) : null,
+    },
+  }
+}
+
+export async function listConfig(contextCwd?: string, scope?: ConfigScope) {
+  return listOfflineInteractiveConfig(contextCwd, scope)
+}
+
+export async function setConfig(
+  key: string,
+  value: ModConfigValue | undefined,
+  contextCwd?: string,
+  scope?: ConfigScope,
+  unset?: boolean,
+) {
+  const result = await setOfflineInteractiveConfig(key, value, contextCwd, scope, unset)
+  if ('error' in result) throw new ExtError(result.error, 400)
+  return { value: result.value, rows: result.rows }
+}
+
+export async function batchSetConfig(
+  entries: readonly ConfigBatchEntry[],
+  contextCwd?: string,
+  scope?: ConfigScope,
+) {
+  const result = await batchSetOfflineInteractiveConfig(entries, contextCwd, scope)
+  if ('error' in result) throw new ExtError(result.error, 400)
+  return { applied: result.applied, rows: result.rows }
 }

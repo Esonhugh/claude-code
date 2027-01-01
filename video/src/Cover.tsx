@@ -2,10 +2,11 @@ import { AbsoluteFill, Img, Interactive, staticFile } from "remotion";
 import { Background } from "./Background";
 import { Clawd } from "./Clawd";
 import { theme } from "./theme";
+import { RELEASE_VERSION } from "./version";
 
 const tags = [
   "ChatGPT + Gemini API 直连",
-  "Web 配装 + 零端口桌面端",
+  "悬浮工作台 + 零端口桌面端",
   "SQLite FTS5 + 30 天回收站",
   "品牌换肤 + Mods 深度定制",
   "多轮实测省 63% Token",
@@ -36,7 +37,7 @@ export const Cover: React.FC = () => (
             color: theme.accent2,
           }}
         >
-          BEYOND OFFICIAL · v2.1.301
+          BEYOND OFFICIAL · v{RELEASE_VERSION}
         </div>
       </div>
 
@@ -56,7 +57,7 @@ export const Cover: React.FC = () => (
               textShadow: "0 0 60px rgba(217,119,87,0.45)",
             }}
           >
-            EsonClaw <span style={{ color: theme.accent }}>2.1.301</span>
+            EsonClaw <span style={{ color: theme.accent }}>{RELEASE_VERSION}</span>
           </Interactive.Div>
           <div style={{ marginTop: 26, fontSize: 46, fontWeight: 700, color: theme.muted }}>
             官方没有的硬核独占特性 · 终端 / Web / 桌面三栖进化

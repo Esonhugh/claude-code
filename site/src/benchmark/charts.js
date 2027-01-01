@@ -24,9 +24,28 @@
   }
   function label(parent, x, y, text, opts) {
     opts = opts || {};
-    var n = el('text', { x: x, y: y, fill: opts.fill || 'var(--viz-ink2)', 'font-size': opts.size || 12, 'text-anchor': opts.anchor || 'start', 'font-weight': opts.weight || 400, 'dominant-baseline': 'middle' }, parent);
+    var attrs = { x: x, y: y, fill: opts.fill || 'var(--viz-ink2)', 'font-size': opts.size || 12, 'text-anchor': opts.anchor || 'start', 'font-weight': opts.weight || 400, 'dominant-baseline': 'middle' };
+    if (opts.halo) {
+      attrs.stroke = 'var(--viz-surface)';
+      attrs['stroke-width'] = 4;
+      attrs['paint-order'] = 'stroke';
+      attrs['stroke-linejoin'] = 'round';
+    }
+    if (opts.noPointer) attrs['pointer-events'] = 'none';
+    var n = el('text', attrs, parent);
     n.textContent = text;
     return n;
+  }
+  function measureMaxW(svg, items) {
+    var maxW = 0;
+    items.forEach(function (it) {
+      var n = label(svg, -9999, -9999, it.text, { size: it.size, weight: it.weight });
+      var w = 0;
+      try { w = n.getComputedTextLength(); } catch (e) {}
+      n.remove();
+      if (w > maxW) maxW = w;
+    });
+    return maxW;
   }
 
   // One tooltip per card; rows are [value, label] pairs, value first.
@@ -45,9 +64,25 @@
         });
         tip.hidden = false;
         var box = card.getBoundingClientRect();
-        var x = (evt.clientX || box.left + box.width / 2) - box.left + 14;
-        var y = (evt.clientY || box.top + 40) - box.top + 14;
-        if (x + tip.offsetWidth > box.width - 8) x = Math.max(8, x - tip.offsetWidth - 28);
+        var hasPtr = typeof evt.clientX === 'number' && typeof evt.clientY === 'number';
+        var anchorX, anchorY;
+        if (hasPtr) {
+          anchorX = evt.clientX;
+          anchorY = evt.clientY;
+        } else if (evt.currentTarget && evt.currentTarget.getBoundingClientRect) {
+          var tr = evt.currentTarget.getBoundingClientRect();
+          anchorX = Math.min(tr.left + tr.width / 2, box.right - 20);
+          anchorY = tr.top + tr.height / 2;
+        } else {
+          anchorX = box.left + box.width / 2;
+          anchorY = box.top + 40;
+        }
+        var x = anchorX - box.left + 14;
+        var y = anchorY - box.top + 14;
+        if (x + tip.offsetWidth > box.width - 8) x = anchorX - box.left - tip.offsetWidth - 14;
+        x = Math.max(8, Math.min(x, Math.max(8, box.width - tip.offsetWidth - 8)));
+        if (y + tip.offsetHeight > box.height - 8) y = anchorY - box.top - tip.offsetHeight - 14;
+        y = Math.max(8, Math.min(y, Math.max(8, box.height - tip.offsetHeight - 8)));
         tip.style.left = x + 'px';
         tip.style.top = y + 'px';
       },
@@ -72,6 +107,11 @@
     var svg = el('svg', { width: w, height: height, viewBox: '0 0 ' + w + ' ' + height, role: 'img' }, box);
     return { card: card, svg: svg, w: w };
   }
+  function resizeSvg(c, w) {
+    c.w = w;
+    c.svg.setAttribute('width', w);
+    c.svg.setAttribute('viewBox', '0 0 ' + w + ' ' + c.svg.getAttribute('height'));
+  }
   var narrow = function (w) { return w < 560; };
 
   // A. Overall hit rate: mean dot + single-run range, grouped by model side.
@@ -83,11 +123,22 @@
     var rowH = stack ? 40 : 30, head = 26, gap = 14;
     var h = 30 + groups.reduce(function (s, g) { return s + head + g.rows.length * rowH + gap; }, 0);
     var c = svgFor('viz-overall', h);
-    var x0 = stack ? 16 : 210, x1 = c.w - 16, lo = 30, hi = 100;
+    var labelSize = narrow(c.w) ? 11 : 12.5;
+    var x0 = stack ? 16 : Math.max(210, Math.ceil(measureMaxW(c.svg, D.overall.map(function (r) {
+      return { text: name(r.cli), size: labelSize, weight: ours(r.cli) ? 600 : 400 };
+    }))) + 14);
+    var x1 = c.w - 16, lo = 30, hi = 100;
     var sx = function (v) { return x0 + (v - lo) / (hi - lo) * (x1 - x0); };
     var y = 8;
+    // Draw gridlines only across each group's data-row band so they never cut through group headers.
+    var bands = [];
+    var gy = y;
+    groups.forEach(function (g) {
+      bands.push([gy + head, gy + head + g.rows.length * rowH]);
+      gy += head + g.rows.length * rowH + gap;
+    });
     for (var v = lo; v <= hi; v += 10) {
-      el('line', { x1: sx(v), x2: sx(v), y1: 4, y2: h - 22, stroke: 'var(--viz-grid)' }, c.svg);
+      bands.forEach(function (b) { el('line', { x1: sx(v), x2: sx(v), y1: b[0], y2: b[1], stroke: 'var(--viz-grid)' }, c.svg); });
       label(c.svg, sx(v), h - 10, v + '%', { anchor: 'middle', size: 11, fill: 'var(--viz-muted)' });
     }
     groups.forEach(function (g) {
@@ -95,12 +146,12 @@
       y += head;
       g.rows.forEach(function (r) {
         var cy = stack ? y + 28 : y + rowH / 2, col = ours(r.cli) ? 'var(--viz-1)' : 'var(--viz-other)';
-        label(c.svg, 2, stack ? y + 10 : cy, name(r.cli), { fill: ours(r.cli) ? 'var(--viz-ink)' : 'var(--viz-ink2)', weight: ours(r.cli) ? 600 : 400, size: narrow(c.w) ? 11 : 12.5 });
+        label(c.svg, 2, stack ? y + 10 : cy, name(r.cli), { fill: ours(r.cli) ? 'var(--viz-ink)' : 'var(--viz-ink2)', weight: ours(r.cli) ? 600 : 400, size: labelSize, halo: stack });
         el('line', { x1: sx(r.min), x2: sx(r.max), y1: cy, y2: cy, stroke: col, 'stroke-width': 2, 'stroke-linecap': 'round', opacity: 0.6 }, c.svg);
         el('circle', { cx: sx(r.hit), cy: cy, r: 6, fill: col, stroke: 'var(--viz-surface)', 'stroke-width': 2 }, c.svg);
         var hit = el('rect', { x: 0, y: y, width: c.w, height: rowH, fill: 'transparent' }, c.svg);
         hover(hit, c.card, function () { return name(r.cli); }, function () {
-          return [[r.hit + '%', t('hit')], [r.min + '–' + r.max + '%', t('range')], [r.tokens + 'k', t('tokens')], ['$' + r.cost.toFixed(3), t('cost')], [String(r.n), t('runs')]];
+          return [[r.hit.toFixed(1) + '%', t('hit')], [r.min + '–' + r.max + '%', t('range')], [r.tokens.toFixed(1) + 'k', t('tokens')], ['$' + r.cost.toFixed(3), t('cost')], [String(r.n), t('runs')]];
         });
         y += rowH;
       });
@@ -114,25 +165,36 @@
   function inkOn(v) { return v >= 3 / 7 ? '#ffffff' : '#0b0b0b'; }
 
   function heatmap(id, cols, rows, opts) {
-    var cellH = 30, top = 44, lw = opts.labelW;
-    var cw = Math.max(62, Math.floor(((document.getElementById(id).querySelector('.viz-plot').clientWidth || 600) - lw) / cols.length));
-    var w = lw + cw * cols.length;
+    var cellH = 30, top = 44;
     var h = top + rows.length * cellH + 8;
     var card = document.getElementById(id);
     var box = card.querySelector('.viz-plot');
+    var availW = box.clientWidth || 600;
     box.textContent = '';
-    var svg = el('svg', { width: w, height: h, viewBox: '0 0 ' + w + ' ' + h, role: 'img' }, box);
+    var svg = el('svg', { width: availW, height: h, viewBox: '0 0 ' + availW + ' ' + h, role: 'img' }, box);
+    var labelSize = opts.labelSize || 12;
+    var maxLabelW = measureMaxW(svg, rows.map(function (r) {
+      return { text: r.label, size: labelSize, weight: r.strong ? 600 : 400 };
+    }));
+    var lw = Math.max(opts.labelW, Math.ceil(maxLabelW) + 12);
+    var colLines = [];
+    cols.forEach(function (cname) { String(cname).split('\n').forEach(function (ln) { colLines.push({ text: ln, size: 11, weight: 400 }); }); });
+    var minColW = Math.max(opts.minColW || 60, Math.ceil(measureMaxW(svg, colLines)) + 12);
+    var cw = Math.max(minColW, Math.floor((availW - lw) / cols.length));
+    var w = lw + cw * cols.length;
+    svg.setAttribute('width', w);
+    svg.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
     cols.forEach(function (cname, j) {
       var lines = String(cname).split('\n');
       lines.forEach(function (ln, k) { label(svg, lw + j * cw + cw / 2, 14 + k * 14, ln, { anchor: 'middle', size: 11, fill: 'var(--viz-ink2)' }); });
     });
     rows.forEach(function (r, i) {
       var y = top + i * cellH;
-      label(svg, 0, y + cellH / 2, r.label, { size: 12, fill: r.strong ? 'var(--viz-ink)' : 'var(--viz-ink2)', weight: r.strong ? 600 : 400 });
+      label(svg, 0, y + cellH / 2, r.label, { size: labelSize, fill: r.strong ? 'var(--viz-ink)' : 'var(--viz-ink2)', weight: r.strong ? 600 : 400 });
       r.values.forEach(function (v, j) {
         var norm = opts.norm(v);
         var rect = el('rect', { x: lw + j * cw + 1, y: y + 1, width: cw - 2, height: cellH - 2, rx: 4, fill: ramp(norm) }, svg);
-        label(svg, lw + j * cw + cw / 2, y + cellH / 2, v + '%', { anchor: 'middle', size: 11.5, fill: inkOn(norm), weight: 500 });
+        label(svg, lw + j * cw + cw / 2, y + cellH / 2, v + '%', { anchor: 'middle', size: 11.5, fill: inkOn(norm), weight: 500, noPointer: true });
         hover(rect, card, function () { return r.label + ' · ' + opts.colTitle(j); }, function () { return opts.tip(r, j); });
       });
     });
@@ -172,7 +234,11 @@
     var lift = narrow(document.getElementById('viz-multi').querySelector('.viz-plot').clientWidth) ? 18 : 0;
     var h = 12 + rows.length * (modes.length * (barH + 2) + rowGap + lift) + 24;
     var c = svgFor('viz-multi', h);
-    var stack = narrow(c.w), x0 = stack ? 16 : 210, x1 = c.w - 44, max = 500;
+    var stack = narrow(c.w), labelSize = stack ? 11.5 : 12.5;
+    var x0 = stack ? 16 : Math.max(210, Math.ceil(measureMaxW(c.svg, rows.map(function (r) {
+      return { text: name(r.cli), size: labelSize, weight: ours(r.cli) ? 600 : 400 };
+    }))) + 14);
+    var x1 = c.w - 44, max = 500;
     var sx = function (v) { return x0 + v / max * (x1 - x0); };
     for (var v = 0; v <= max; v += stack ? 250 : 100) {
       el('line', { x1: sx(v), x2: sx(v), y1: 4, y2: h - 22, stroke: 'var(--viz-grid)' }, c.svg);
@@ -181,15 +247,15 @@
     var y = 8;
     rows.forEach(function (r) {
       var blockH = modes.length * (barH + 2);
-      if (stack) { label(c.svg, 2, y + 6, name(r.cli), { fill: ours(r.cli) ? 'var(--viz-ink)' : 'var(--viz-ink2)', weight: ours(r.cli) ? 600 : 400, size: 11.5 }); y += lift; }
-      else label(c.svg, 0, y + blockH / 2, name(r.cli), { fill: ours(r.cli) ? 'var(--viz-ink)' : 'var(--viz-ink2)', weight: ours(r.cli) ? 600 : 400, size: narrow(c.w) ? 11 : 12.5 });
+      if (stack) { label(c.svg, 2, y + 6, name(r.cli), { fill: ours(r.cli) ? 'var(--viz-ink)' : 'var(--viz-ink2)', weight: ours(r.cli) ? 600 : 400, size: labelSize, halo: true }); y += lift; }
+      else label(c.svg, 0, y + blockH / 2, name(r.cli), { fill: ours(r.cli) ? 'var(--viz-ink)' : 'var(--viz-ink2)', weight: ours(r.cli) ? 600 : 400, size: labelSize });
       modes.forEach(function (m, k) {
         var by = y + k * (barH + 2);
         if (r[m] == null) return;
         var bar = el('rect', { x: x0, y: by, width: Math.max(2, sx(r[m]) - x0), height: barH, rx: 3, fill: 'var(--viz-' + (k + 1) + ')', opacity: m === 'teams' && r.teamsNote ? 0.45 : 1 }, c.svg);
-        label(c.svg, sx(r[m]) + 6, by + barH / 2, (r[m] / r.single).toFixed(1) + '×', { size: 11, fill: 'var(--viz-ink2)' });
+        label(c.svg, sx(r[m]) + 6, by + barH / 2, (r[m] / r.single).toFixed(1) + '×', { size: 11, fill: 'var(--viz-ink2)', halo: true });
         hover(bar, c.card, function () { return name(r.cli) + ' · ' + t(m); }, function () {
-          var out = [[r[m] + 'k', t('tokens')], [(r[m] / r.single).toFixed(1) + '×', t('vsSingle')]];
+          var out = [[r[m].toFixed(1) + 'k', t('tokens')], [(r[m] / r.single).toFixed(1) + '×', t('vsSingle')]];
           if (m === 'teams' && r.teamsNote) out.push(['*', t('notTeam')]);
           return out;
         });
@@ -213,7 +279,11 @@
     var rowH = stack ? 40 : 26;
     var h = rows.length * rowH + 34;
     var c = svgFor('viz-tui', h);
-    var x0 = stack ? 16 : 210, x1 = c.w - 56, max = 700;
+    var labelSize = narrow(c.w) ? 11 : 12.5;
+    var x0 = stack ? 16 : Math.max(210, Math.ceil(measureMaxW(c.svg, rows.map(function (r) {
+      return { text: name(r.cli), size: labelSize, weight: ours(r.cli) ? 600 : 400 };
+    }))) + 14);
+    var x1 = c.w - 56, max = 700;
     var sx = function (v) { return x0 + v / max * (x1 - x0); };
     for (var v = 0; v <= max; v += stack ? 350 : 100) {
       el('line', { x1: sx(v), x2: sx(v), y1: 4, y2: h - 22, stroke: 'var(--viz-grid)' }, c.svg);
@@ -221,18 +291,19 @@
     }
     rows.forEach(function (r, i) {
       var y = 6 + i * rowH + (stack ? 14 : 0);
-      label(c.svg, 2, stack ? y - 4 : y + rowH / 2 - 2, name(r.cli), { fill: ours(r.cli) ? 'var(--viz-ink)' : 'var(--viz-ink2)', weight: ours(r.cli) ? 600 : 400, size: narrow(c.w) ? 11 : 12.5 });
+      label(c.svg, 2, stack ? y - 4 : y + rowH / 2 - 2, name(r.cli), { fill: ours(r.cli) ? 'var(--viz-ink)' : 'var(--viz-ink2)', weight: ours(r.cli) ? 600 : 400, size: labelSize, halo: stack });
       var bar = el('rect', { x: x0, y: y + 4, width: sx(r.tokens) - x0, height: 14, rx: 3, fill: ours(r.cli) ? 'var(--viz-1)' : 'var(--viz-other)' }, c.svg);
-      label(c.svg, sx(r.tokens) + 6, y + 11, r.tokens + 'k', { size: 11, fill: 'var(--viz-ink2)' });
-      hover(bar, c.card, function () { return name(r.cli); }, function () { return [[r.tokens + 'k', t('tui')], [r.hit + '%', t('hit')]]; });
+      label(c.svg, sx(r.tokens) + 6, y + 11, r.tokens.toFixed(1) + 'k', { size: 11, fill: 'var(--viz-ink2)', halo: true });
+      hover(bar, c.card, function () { return name(r.cli); }, function () { return [[r.tokens.toFixed(1) + 'k', t('tui')], [r.hit.toFixed(1) + '%', t('hit')]]; });
     });
   }
 
   // F. Public benchmarks. P.cells: one row per CLI/account cell, pass rates in %.
   var P = D.public;
   var pname = function (c) { return c[lang()]; };
+  var pshort = function (c) { var k = { en: 'shortEn', zh: 'shortZh', hans: 'shortHans' }[lang()]; return c[k] || c.short; };
   function pubRows(c) {
-    return [[c.pass + '%', t('pass') + ' (n=' + c.n + ')'], [c.orig + '% / ' + c.pert + '%', t('orig') + ' / ' + t('pert')], ['$' + c.cost.toFixed(3), t('cost')], [c.tokens + 'k', t('tokens')], [c.hit + '%', t('hit')], [c.dur + 's', t('dur')], [c.version + ' · ' + c.effort, t('ver') + ' · ' + t('effort')]];
+    return [[c.pass.toFixed(1) + '%', t('pass') + ' (n=' + c.n + ')'], [c.orig.toFixed(1) + '% / ' + c.pert.toFixed(1) + '%', t('orig') + ' / ' + t('pert')], ['$' + c.cost.toFixed(3), t('cost')], [c.tokens + 'k', t('tokens')], [c.hit.toFixed(1) + '%', t('hit')], [c.dur + 's', t('dur')], [c.version + ' · ' + c.effort, t('ver') + ' · ' + t('effort')]];
   }
 
   // Pass rate per cell: dot = all 120 runs, ticks = original and perturbed halves.
@@ -242,23 +313,34 @@
     var rowH = stack ? 40 : 28, head = 26, gap = 14;
     var h = 30 + groups.reduce(function (s, g) { return s + head + g.rows.length * rowH + gap; }, 0);
     var c = svgFor('viz-pub-pass', h);
-    var x0 = stack ? 16 : 220, x1 = c.w - 46, lo = 30, hi = 80;
+    var labelSize = narrow(c.w) ? 11 : 12.5;
+    var x0 = stack ? 16 : Math.max(220, Math.ceil(measureMaxW(c.svg, P.cells.map(function (r) {
+      return { text: pname(r), size: labelSize, weight: r.ours ? 600 : 400 };
+    }))) + 16);
+    if (!stack && c.w - 48 - x0 < 240) resizeSvg(c, x0 + 240 + 48);
+    var x1 = c.w - 48, lo = 30, hi = 80;
     var sx = function (v) { return x0 + (v - lo) / (hi - lo) * (x1 - x0); };
+    var y = 8;
+    var bands = [];
+    var gy = y;
+    groups.forEach(function (g) {
+      bands.push([gy + head, gy + head + g.rows.length * rowH]);
+      gy += head + g.rows.length * rowH + gap;
+    });
     for (var v = lo; v <= hi; v += 10) {
-      el('line', { x1: sx(v), x2: sx(v), y1: 4, y2: h - 22, stroke: 'var(--viz-grid)' }, c.svg);
+      bands.forEach(function (b) { el('line', { x1: sx(v), x2: sx(v), y1: b[0], y2: b[1], stroke: 'var(--viz-grid)' }, c.svg); });
       label(c.svg, sx(v), h - 10, v + '%', { anchor: 'middle', size: 11, fill: 'var(--viz-muted)' });
     }
-    var y = 8;
     groups.forEach(function (g) {
       label(c.svg, 0, y + 12, t(g.side), { weight: 600, size: 12, fill: 'var(--viz-ink2)' });
       y += head;
       g.rows.forEach(function (r) {
         var cy = stack ? y + 28 : y + rowH / 2, col = r.ours ? 'var(--viz-1)' : 'var(--viz-other)';
-        label(c.svg, 2, stack ? y + 10 : cy, pname(r), { fill: r.ours ? 'var(--viz-ink)' : 'var(--viz-ink2)', weight: r.ours ? 600 : 400, size: narrow(c.w) ? 11 : 12.5 });
+        label(c.svg, 2, stack ? y + 10 : cy, pname(r), { fill: r.ours ? 'var(--viz-ink)' : 'var(--viz-ink2)', weight: r.ours ? 600 : 400, size: labelSize, halo: stack });
         el('line', { x1: sx(Math.min(r.orig, r.pert)), x2: sx(Math.max(r.orig, r.pert)), y1: cy, y2: cy, stroke: col, 'stroke-width': 2, 'stroke-linecap': 'round', opacity: 0.6 }, c.svg);
         [r.orig, r.pert].forEach(function (v2) { el('line', { x1: sx(v2), x2: sx(v2), y1: cy - 5, y2: cy + 5, stroke: col, 'stroke-width': 2, opacity: 0.6 }, c.svg); });
         el('circle', { cx: sx(r.pass), cy: cy, r: 6, fill: col, stroke: 'var(--viz-surface)', 'stroke-width': 2 }, c.svg);
-        label(c.svg, sx(Math.max(r.pass, r.orig, r.pert)) + 10, cy, r.pass + '%', { size: 11, fill: 'var(--viz-ink2)' });
+        label(c.svg, sx(Math.max(r.pass, r.orig, r.pert)) + 10, cy, r.pass.toFixed(1) + '%', { size: 11, fill: 'var(--viz-ink2)', halo: true });
         var hit = el('rect', { x: 0, y: y, width: c.w, height: rowH, fill: 'transparent' }, c.svg);
         hover(hit, c.card, function () { return pname(r) + ' · ' + t(r.side).split(/[（(]/)[0].trim(); }, function () { return pubRows(r); });
         y += rowH;
@@ -271,7 +353,7 @@
   function pubScatter() {
     var c = svgFor('viz-pub-scatter', narrow(document.getElementById('viz-pub-scatter').querySelector('.viz-plot').clientWidth) ? 320 : 380);
     var h = +c.svg.getAttribute('height');
-    var x0 = 44, x1 = c.w - 20, y0 = h - 34, y1 = 12, xlo = 0.05, xhi = 0.32, ylo = 40, yhi = 75;
+    var x0 = 44, x1 = c.w - 20, y0 = h - 38, y1 = 12, xlo = 0.05, xhi = 0.32, ylo = 40, yhi = 75;
     var sx = function (v) { return x0 + (v - xlo) / (xhi - xlo) * (x1 - x0); };
     var sy = function (v) { return y0 - (v - ylo) / (yhi - ylo) * (y0 - y1); };
     for (var v = ylo; v <= yhi; v += 5) {
@@ -281,25 +363,40 @@
     var step = narrow(c.w) ? 0.1 : 0.05;
     for (var u = 0.05; u <= xhi + 1e-9; u += step) {
       el('line', { x1: sx(u), x2: sx(u), y1: y1, y2: y0, stroke: 'var(--viz-grid)' }, c.svg);
-      label(c.svg, sx(u), y0 + 16, '$' + u.toFixed(2), { anchor: 'middle', size: 11, fill: 'var(--viz-muted)' });
+      label(c.svg, sx(u), y0 + 14, '$' + u.toFixed(2), { anchor: 'middle', size: 11, fill: 'var(--viz-muted)' });
     }
-    label(c.svg, x1, y0 + 28, t('cost'), { anchor: 'end', size: 11, fill: 'var(--viz-muted)' });
+    label(c.svg, x1, y0 + 29, t('cost'), { anchor: 'end', size: 11, fill: 'var(--viz-muted)' });
     var color = function (r) { return r.side === 'claude' ? 'var(--viz-2)' : 'var(--viz-3)'; };
-    // Labels go right of the dot, else left, else below, whichever overlaps no earlier label or dot.
-    var boxes = P.cells.map(function (r) { return [sx(r.cost) - 7, sy(r.pass) - 7, sx(r.cost) + 7, sy(r.pass) + 7]; });
-    var free = function (b) { return b[0] >= 0 && b[2] <= c.w && boxes.every(function (o) { return b[2] <= o[0] || b[0] >= o[2] || b[3] <= o[1] || b[1] >= o[3]; }); };
-    P.cells.forEach(function (r) {
-      var cx = sx(r.cost), cy = sy(r.pass);
-      el('circle', { cx: cx, cy: cy, r: r.ours ? 7 : 6, fill: color(r), stroke: r.ours ? 'var(--viz-ink)' : 'var(--viz-surface)', 'stroke-width': 2 }, c.svg);
-      if (!narrow(c.w) || r.ours) {
-        var tw = r.short.length * 6.6;
+    var pts = P.cells.map(function (r) {
+      var txt = pshort(r);
+      var tw = measureMaxW(c.svg, [{ text: txt, size: 11, weight: r.ours ? 600 : 400 }]) || txt.length * 6.8;
+      return { r: r, cx: sx(r.cost), cy: sy(r.pass), txt: txt, tw: tw };
+    });
+    // Draw all dots first, then labels, then hit targets sized to avoid swallowing adjacent dots.
+    pts.forEach(function (p) {
+      el('circle', { cx: p.cx, cy: p.cy, r: p.r.ours ? 7 : 6, fill: color(p.r), stroke: p.r.ours ? 'var(--viz-ink)' : 'var(--viz-surface)', 'stroke-width': 2 }, c.svg);
+    });
+    var boxes = pts.map(function (p) { return [p.cx - 8, p.cy - 8, p.cx + 8, p.cy + 8]; });
+    var free = function (b) { return b[0] >= x0 && b[2] <= c.w - 4 && b[1] >= y1 && b[3] <= y0 && boxes.every(function (o) { return b[2] <= o[0] || b[0] >= o[2] || b[3] <= o[1] || b[1] >= o[3]; }); };
+    pts.forEach(function (p) {
+      if (!narrow(c.w) || p.r.ours) {
+        var cx = p.cx, cy = p.cy, tw = p.tw;
         var spots = [[cx + 10, cy - 1, 'start', [cx + 9, cy - 8, cx + 11 + tw, cy + 6]], [cx - 10, cy - 1, 'end', [cx - 11 - tw, cy - 8, cx - 9, cy + 6]], [cx, cy + 17, 'middle', [cx - tw / 2, cy + 9, cx + tw / 2, cy + 23]], [cx, cy - 15, 'middle', [cx - tw / 2, cy - 23, cx + tw / 2, cy - 9]]];
         var s = spots.filter(function (q) { return free(q[3]); })[0] || spots[0];
         boxes.push(s[3]);
-        label(c.svg, s[0], s[1], r.short, { anchor: s[2], size: 11, fill: r.ours ? 'var(--viz-ink)' : 'var(--viz-ink2)', weight: r.ours ? 600 : 400 });
+        label(c.svg, s[0], s[1], p.txt, { anchor: s[2], size: 11, fill: p.r.ours ? 'var(--viz-ink)' : 'var(--viz-ink2)', weight: p.r.ours ? 600 : 400, halo: true });
       }
-      var hit = el('circle', { cx: cx, cy: cy, r: 14, fill: 'transparent' }, c.svg);
-      hover(hit, c.card, function () { return pname(r) + ' · ' + (r.side === 'claude' ? 'Claude' : 'ChatGPT'); }, function () { return pubRows(r); });
+    });
+    pts.forEach(function (p, i) {
+      var nn = Infinity;
+      pts.forEach(function (q, j) {
+        if (i === j) return;
+        var d = Math.hypot(p.cx - q.cx, p.cy - q.cy);
+        if (d < nn) nn = d;
+      });
+      var hr = Math.min(12, Math.max(5, Math.floor(nn / 2)));
+      var hit = el('circle', { cx: p.cx, cy: p.cy, r: hr, fill: 'transparent' }, c.svg);
+      hover(hit, c.card, function () { return pname(p.r) + ' · ' + (p.r.side === 'claude' ? 'Claude' : 'ChatGPT'); }, function () { return pubRows(p.r); });
     });
     var legend = c.card.querySelector('.viz-legend');
     legend.textContent = '';
@@ -318,35 +415,66 @@
     var full = [t('tb2'), t('swebenchpro'), t('spread')];
     var cols = (small ? ['TB2', 'SWE-Pro', 'Sheet'] : full).map(function (x, j) { return x + '\n(' + [48, 48, 24][j] + ')'; });
     heatmap('viz-pub-suites', cols, P.cells.map(function (r) {
-      return { label: (small ? r.short : pname(r)) + (r.side === 'claude' ? ' · Claude' : ' · ChatGPT'), strong: r.ours, values: keys.map(function (k) { return Math.round(r.suites[k].pass / r.suites[k].n * 100); }), raw: r };
+      return { label: (small ? pshort(r) : pname(r)) + (r.side === 'claude' ? ' · Claude' : ' · ChatGPT'), strong: r.ours, values: keys.map(function (k) { return Math.round(r.suites[k].pass / r.suites[k].n * 100); }), raw: r };
     }), {
       labelW: small ? 128 : 230,
+      labelSize: small ? 11 : 12,
+      minColW: small ? 56 : 112,
       norm: function (v) { return v / 100; },
       colTitle: function (j) { return full[j]; },
       tip: function (r, j) { var x = r.raw.suites[keys[j]]; return [[x.pass + ' / ' + x.n, t('passed')], ['$' + x.cost.toFixed(3), t('cost')]]; },
     });
   }
 
-  function renderAll() { overall(); tasks(); idle(); multi(); tui(); if (P) { pubPass(); pubScatter(); pubSuites(); } }
+  function renderAll() {
+    document.querySelectorAll('.viz-tip').forEach(function (tip) { tip.hidden = true; });
+    overall(); tasks(); idle(); multi(); tui();
+    if (P) { pubPass(); pubScatter(); pubSuites(); }
+  }
   renderAll();
   new MutationObserver(renderAll).observe(root, { attributes: true, attributeFilter: ['data-lang', 'data-theme'] });
   var timer;
   window.addEventListener('resize', function () { clearTimeout(timer); timer = setTimeout(renderAll, 120); });
 
-  // Same-origin iframe: grow it to the scatter page's height.
+  // Same-origin iframe: match height to body content (grows and shrinks cleanly).
   var frame = document.getElementById('scatter-frame');
   if (frame) {
-    var fit = function () { try { frame.style.height = frame.contentDocument.documentElement.scrollHeight + 'px'; } catch (e) {} };
+    var ro = null;
+    var fit = function () {
+      try {
+        var doc = frame.contentDocument;
+        if (!doc || !doc.body) return;
+        var border = frame.offsetHeight - frame.clientHeight;
+        var h = Math.ceil(doc.body.getBoundingClientRect().height);
+        if (h > 0) frame.style.height = (h + border) + 'px';
+      } catch (e) {}
+    };
     // The frame follows this page's language and theme toggles.
     var sync = function () {
       try {
         var el = frame.contentDocument.documentElement;
-        el.setAttribute('data-lang', root.getAttribute('data-lang') || 'en');
+        var l = root.getAttribute('data-lang') || 'en';
+        el.setAttribute('data-lang', l);
+        el.lang = l === 'zh' ? 'zh-Hant' : l === 'hans' ? 'zh-Hans' : 'en';
         if (root.hasAttribute('data-theme')) el.setAttribute('data-theme', root.getAttribute('data-theme'));
         else el.removeAttribute('data-theme');
       } catch (e) {}
     };
+    var initFrame = function () {
+      sync();
+      fit();
+      try {
+        if (ro) ro.disconnect();
+        ro = new ResizeObserver(fit);
+        ro.observe(frame.contentDocument.body);
+      } catch (e) {}
+    };
     new MutationObserver(sync).observe(root, { attributes: true, attributeFilter: ['data-lang', 'data-theme'] });
-    frame.addEventListener('load', function () { sync(); fit(); new ResizeObserver(fit).observe(frame.contentDocument.body); });
+    frame.addEventListener('load', initFrame);
+    try {
+      if (frame.contentDocument && frame.contentDocument.readyState === 'complete' && frame.contentDocument.getElementById('chart')) {
+        initFrame();
+      }
+    } catch (e) {}
   }
 })();

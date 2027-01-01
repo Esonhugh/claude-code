@@ -6,10 +6,12 @@
 import { getMainLoopModelOverride } from '../../bootstrap/state.js'
 import {
   getAnthropicApiKeyWithSource,
+  getOpenAIAuthInfo,
   getSubscriptionType,
   isClaudeAISubscriber,
   isProSubscriber,
 } from '../auth.js'
+import { getGlobalConfig } from '../config.js'
 import {
   has1mContext,
   isNative1MModel,
@@ -21,11 +23,18 @@ import { getModelStrings, resolveOverriddenModel } from './modelStrings.js'
 import { formatModelPricing, getOpusCostTier } from '../modelCost.js'
 import { getSettings_DEPRECATED } from '../settings/settings.js'
 import type { PermissionMode } from '../permissions/PermissionMode.js'
-import { getAPIProvider, isFirstPartyAnthropicBaseUrl } from './providers.js'
+import {
+  getAPIProvider,
+  isFirstPartyAnthropicBaseUrl,
+  isFirstPartyOpenAIBaseUrl,
+} from './providers.js'
 import { LIGHTNING_BOLT } from '../../constants/figures.js'
 import { isModelAllowed } from './modelAllowlist.js'
 import { getServedDefaultModel } from './servedModelCatalog.js'
-import { getOpenAIServedDefaultModel } from './openaiModelOptions.js'
+import {
+  getModelDiscoveryCacheKey,
+  getOpenAIServedDefaultModel,
+} from './openaiModelOptions.js'
 import { type ModelAlias, isModelAlias } from './aliases.js'
 import { capitalize } from '../stringUtils.js'
 import { isAnt } from 'src/utils/userType.js'
@@ -49,6 +58,26 @@ export function getSmallFastModel(): ModelName {
     !hasConsoleApiKey()
   ) {
     return getMainLoopModel()
+  }
+  // On a custom OpenAI-compatible gateway (non-ChatGPT, non-api.openai.com),
+  // avoid defaulting helper queries to gpt-5.6-luna which gateways rarely serve.
+  if (
+    getAPIProvider() === 'openai' &&
+    !process.env.ANTHROPIC_DEFAULT_HAIKU_MODEL &&
+    !isFirstPartyOpenAIBaseUrl() &&
+    !getOpenAIAuthInfo()?.isChatGPT
+  ) {
+    if (getUserSpecifiedModelSetting()) {
+      return getMainLoopModel()
+    }
+    const config = getGlobalConfig()
+    const firstDiscovered =
+      config.additionalModelOptionsCacheKey === getModelDiscoveryCacheKey()
+        ? config.additionalModelOptionsCache?.find(
+            o => typeof o?.value === 'string' && !o.label?.endsWith(' (Hidden)'),
+          )?.value
+        : undefined
+    return firstDiscovered || getMainLoopModel()
   }
   return getDefaultHaikuModel()
 }

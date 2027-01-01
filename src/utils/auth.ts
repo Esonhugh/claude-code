@@ -18,10 +18,6 @@ import {
   preferThirdPartyAuthentication,
 } from '../bootstrap/state.js'
 import {
-  getMockSubscriptionType,
-  shouldUseMockSubscription,
-} from '../services/mockRateLimits.js'
-import {
   isOAuthTokenExpired,
   refreshOAuthToken,
   shouldUseClaudeAIAuth,
@@ -119,7 +115,12 @@ export function isAnthropicAuthEnabled(): boolean {
   // ~/.claude settings (apiKeyHelper, settings.env.ANTHROPIC_API_KEY) MUST NOT
   // flip this — they'd cause a header mismatch with the proxy and a bogus
   // "invalid x-api-key" from the API. See src/ssh/sshAuthProxy.ts.
-  if (process.env.ANTHROPIC_UNIX_SOCKET) {
+  if (
+    process.env.ANTHROPIC_UNIX_SOCKET ||
+    (process.env.CLAUDE_CODE_SSH_STDIO_PROXY === '1' &&
+      process.env.CLAUDE_CODE_USE_OPENAI !== '1' &&
+      process.env.CLAUDE_CODE_USE_GEMINI !== '1')
+  ) {
     return !!process.env.CLAUDE_CODE_OAUTH_TOKEN
   }
 
@@ -140,9 +141,14 @@ export function isAnthropicAuthEnabled(): boolean {
     process.env.CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR
 
   // Check if API key is from an external source (not managed by /login)
-  const { source: apiKeySource } = getAnthropicApiKeyWithSource({
-    skipRetrievingKeyFromApiKeyHelper: true,
-  })
+  let apiKeySource: ApiKeySource = 'none'
+  try {
+    apiKeySource = getAnthropicApiKeyWithSource({
+      skipRetrievingKeyFromApiKeyHelper: true,
+    }).source
+  } catch {
+    // getAnthropicApiKeyWithSource throws under CI/test when no env credential is set.
+  }
   const hasExternalApiKey =
     apiKeySource === 'ANTHROPIC_API_KEY' || apiKeySource === 'apiKeyHelper'
 
@@ -275,7 +281,11 @@ export function getAnthropicApiKeyWithSource(
     }
   }
 
-  if (isEnvTruthy(process.env.CI) || process.env.NODE_ENV === 'test') {
+  if (
+    (isEnvTruthy(process.env.CI) &&
+      !isEnvTruthy(process.env.CLAUDE_CODE_WEB_MANAGED_AUTH)) ||
+    process.env.NODE_ENV === 'test'
+  ) {
     // Check for API key from file descriptor first
     const apiKeyFromFd = getApiKeyFromFileDescriptor()
     if (apiKeyFromFd) {
@@ -2075,11 +2085,6 @@ export function hasOpusAccess(): boolean {
 }
 
 export function getSubscriptionType(): SubscriptionType | null {
-  // Check for mock subscription type first (ANT-only testing)
-  if (shouldUseMockSubscription()) {
-    return getMockSubscriptionType()
-  }
-
   if (!isAnthropicAuthEnabled()) {
     return null
   }
@@ -2341,7 +2346,10 @@ export async function validateForceLoginOrg(): Promise<OrgValidationResult> {
   // `claude ssh` remote: real auth lives on the local machine and is injected
   // by the proxy. The placeholder token can't be validated against the profile
   // endpoint. The local side already ran this check before establishing the session.
-  if (process.env.ANTHROPIC_UNIX_SOCKET) {
+  if (
+    process.env.ANTHROPIC_UNIX_SOCKET ||
+    process.env.CLAUDE_CODE_SSH_STDIO_PROXY === '1'
+  ) {
     return { valid: true }
   }
 

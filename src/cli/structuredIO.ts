@@ -162,6 +162,7 @@ export class StructuredIO {
   private onControlRequestSent?: (request: SDKControlRequest) => void
   private onControlRequestResolved?: (requestId: string) => void
   private readonly pendingPermissionRechecks = new Set<() => void>()
+  private pendingElicitations = 0
   /**
    * Fork: forwards a permission prompt to channel servers that relay
    * approvals (as interactiveHandler does in the REPL). Its answer races the
@@ -815,8 +816,11 @@ export class StructuredIO {
         if (recheck) this.pendingPermissionRechecks.delete(recheck)
         channelAbortController.abort()
         // Only transition back to 'running' if no other permission prompts
-        // are pending (concurrent tool execution can have multiple in-flight).
-        if (this.getPendingPermissionRequests().length === 0) {
+        // or elicitations are pending (concurrent execution can have multiple in-flight).
+        if (
+          this.getPendingPermissionRequests().length === 0 &&
+          this.pendingElicitations === 0
+        ) {
           notifySessionStateChanged('running')
         }
         parentSignal.removeEventListener('abort', onParentAbort)
@@ -895,6 +899,8 @@ export class StructuredIO {
     url?: string,
     elicitationId?: string,
   ): Promise<ElicitResult> {
+    this.pendingElicitations++
+    notifySessionStateChanged('requires_action')
     try {
       const result = await this.sendRequest<ElicitResult>(
         {
@@ -912,6 +918,14 @@ export class StructuredIO {
       return result
     } catch {
       return { action: 'cancel' as const }
+    } finally {
+      this.pendingElicitations--
+      if (
+        this.pendingElicitations === 0 &&
+        this.getPendingPermissionRequests().length === 0
+      ) {
+        notifySessionStateChanged('running')
+      }
     }
   }
 

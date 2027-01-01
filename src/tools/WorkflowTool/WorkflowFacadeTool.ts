@@ -1,7 +1,6 @@
 import { z } from 'zod/v4'
 import { buildTool, type ToolDef } from '../../Tool.js'
 import { lazySchema } from '../../utils/lazySchema.js'
-import { getCwd } from '../../utils/cwd.js'
 import { getInitialSettings } from '../../utils/settings/settings.js'
 import { getGlobalConfig } from '../../utils/config.js'
 import type { WorkflowArgs, WorkflowDryRunPlan, WorkflowSpec } from './workflowSpec.js'
@@ -9,7 +8,7 @@ import { loadWorkflowScriptSpec, preflightWorkflowScript } from './workflowDsl.j
 import { loadWorkflowSpecByNameOrPath } from './workflowDiscovery.js'
 import { hasWorkflowScriptMeta, parseWorkflowScript } from './workflowScriptParser.js'
 import { validateWorkflowSpec } from './validateWorkflowSpec.js'
-import { runWorkflowPlan } from './runWorkflow.js'
+import { runWorkflowPlan, workflowCwd as resolveCwd } from './runWorkflow.js'
 import { loadWorkflowScriptResume, runWorkflowScript } from './workflowScriptRuntime.js'
 import { workflowPermissionPreviewInput } from './workflowPermissionPreviewInput.js'
 import {
@@ -93,10 +92,6 @@ const outputSchema = lazySchema(() => z.string())
 type OutputSchema = ReturnType<typeof outputSchema>
 export type Output = z.infer<OutputSchema>
 
-type WorkflowFacadeToolContext = {
-  getCwd?: () => string
-}
-
 function normalizeWorkflowRunArgs(args: WorkflowArgs | undefined): string {
   if (args === undefined || args === null) return ''
   return typeof args === 'string' ? args.trim() : JSON.stringify(args).trim()
@@ -126,18 +121,6 @@ function workflowScriptLabel(script: string): string {
   }
   const firstLine = script.split('\n').find(line => line.trim())?.trim() ?? ''
   return firstLine.length > 60 ? `${firstLine.slice(0, 59)}…` : firstLine
-}
-
-function resolveCwd(context: WorkflowFacadeToolContext | unknown): string {
-  if (
-    context &&
-    typeof context === 'object' &&
-    'getCwd' in context &&
-    typeof context.getCwd === 'function'
-  ) {
-    return context.getCwd()
-  }
-  return getCwd()
 }
 
 export function normalizeWorkflowFacadeInput(

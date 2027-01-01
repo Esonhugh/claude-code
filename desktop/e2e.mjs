@@ -407,13 +407,18 @@ async function run() {
   mkdirSync(rawWorkspaceDir, { recursive: true })
   const workspaceDir = canonPath(rawWorkspaceDir)
   const mp4File = join(workspaceDir, 'demo.mp4')
+  const movFile = join(workspaceDir, 'clip.mov')
   const mp3File = join(workspaceDir, 'song.mp3')
   const svgFile = join(workspaceDir, 'chart.svg')
-  const mp4Bytes = Buffer.alloc(4096, 0)
+  const mp4Size = 3 * 1024 * 1024
+  const mp4Bytes = Buffer.alloc(mp4Size, 0)
   mp4Bytes.writeUInt32BE(24, 0)
   mp4Bytes.write('ftypisom', 4)
+  mp4Bytes.write('SEEKOK', 2_621_440)
   writeFileSync(mp4File, mp4Bytes)
   const realMp4File = canonPath(mp4File)
+  writeFileSync(movFile, mp4Bytes.subarray(0, 4096))
+  const realMovFile = canonPath(movFile)
   writeFileSync(mp3File, Buffer.from('49443303000000000000fffb906400000000', 'hex'))
   writeFileSync(
     svgFile,
@@ -473,33 +478,75 @@ async function run() {
     const sid = uiSession.session_id
     if (!sid) throw new Error(`failed to create workspace session: ${JSON.stringify(uiSession)}`)
 
-    // 1. #1770: First-open media streaming over --stdio has explicit Content-Length on 206 Range and foreground openLocal works on first click.
+    // 1. #1770 & video seek fix: desktop local-file streaming serves uncapped >2 MiB Range requests,
+    // seeks past 2 MiB cleanly, normalizes .mov to video/mp4, and foreground openLocal works on first click.
     const mediaProbe = await page(`(async () => {
-      const r = await fetch('/api/files/' + encodeURIComponent(${JSON.stringify(sid)}) + '?path=' + encodeURIComponent(${JSON.stringify(realMp4File)}), {
-        headers: { Range: 'bytes=0-1023' },
-      })
+      const mp4Url = '/api/files/' + encodeURIComponent(${JSON.stringify(sid)}) + '?path=' + encodeURIComponent(${JSON.stringify(realMp4File)})
+      const movUrl = '/api/files/' + encodeURIComponent(${JSON.stringify(sid)}) + '?path=' + encodeURIComponent(${JSON.stringify(realMovFile)})
+      const r = await fetch(mp4Url, { headers: { Range: 'bytes=0-1023' } })
+      const rOpen = await fetch(mp4Url, { headers: { Range: 'bytes=0-' } })
+      const openBuf = await rOpen.arrayBuffer()
+      const rSeek = await fetch(mp4Url, { headers: { Range: 'bytes=2621440-2621445' } })
+      const seekText = await rSeek.text()
+      const rMov = await fetch(movUrl, { method: 'HEAD' })
       const errOpen = await window.claudeDesktop.openLocal(${JSON.stringify(sid)}, ${JSON.stringify(realMp4File)}, false)
       const errReveal = await window.claudeDesktop.openLocal(${JSON.stringify(sid)}, ${JSON.stringify(realMp4File)}, true)
+      const up = await fetch('/api/files/' + encodeURIComponent(${JSON.stringify(sid)}) + '?name=desktop-upload.txt', {
+        method: 'POST',
+        body: 'DESKTOP_UPLOAD_OK',
+      })
+      const upMeta = await up.json().catch(() => ({}))
+      const upRead = up.ok
+        ? await fetch('/api/files/' + encodeURIComponent(${JSON.stringify(sid)}) + '?path=' + encodeURIComponent(upMeta.path || ''))
+        : null
+      const emptyUp = await fetch('/api/files/' + encodeURIComponent(${JSON.stringify(sid)}) + '?name=empty.txt', {
+        method: 'POST',
+        body: '',
+      })
       return {
         status: r.status,
         contentLength: r.headers.get('content-length'),
         contentRange: r.headers.get('content-range'),
         bytes: (await r.arrayBuffer()).byteLength,
+        openStatus: rOpen.status,
+        openLength: rOpen.headers.get('content-length'),
+        openRange: rOpen.headers.get('content-range'),
+        openBytes: openBuf.byteLength,
+        seekStatus: rSeek.status,
+        seekRange: rSeek.headers.get('content-range'),
+        seekText,
+        movStatus: rMov.status,
+        movType: rMov.headers.get('content-type'),
         errOpen,
         errReveal,
+        upStatus: up.status,
+        upText: upRead ? await upRead.text() : '',
+        emptyUpStatus: emptyUp.status,
       }
     })()`)
     if (
       mediaProbe.status !== 206 ||
       mediaProbe.contentLength !== '1024' ||
-      mediaProbe.contentRange !== 'bytes 0-1023/4096' ||
+      mediaProbe.contentRange !== `bytes 0-1023/${mp4Size}` ||
       mediaProbe.bytes !== 1024 ||
+      mediaProbe.openStatus !== 206 ||
+      mediaProbe.openLength !== String(mp4Size) ||
+      mediaProbe.openRange !== `bytes 0-${mp4Size - 1}/${mp4Size}` ||
+      mediaProbe.openBytes !== mp4Size ||
+      mediaProbe.seekStatus !== 206 ||
+      mediaProbe.seekRange !== `bytes 2621440-2621445/${mp4Size}` ||
+      mediaProbe.seekText !== 'SEEKOK' ||
+      mediaProbe.movStatus !== 200 ||
+      mediaProbe.movType !== 'video/mp4' ||
       mediaProbe.errOpen !== null ||
       mediaProbe.errReveal !== null ||
+      mediaProbe.upStatus !== 200 ||
+      mediaProbe.upText !== 'DESKTOP_UPLOAD_OK' ||
+      mediaProbe.emptyUpStatus !== 200 ||
       !samePath(openPathCalls[0], realMp4File) ||
       !samePath(showItemCalls[0], realMp4File)
     ) {
-      throw new Error(`#1770 media stdio/openLocal failed: ${JSON.stringify({ mediaProbe, openPathCalls, showItemCalls, realMp4File })}`)
+      throw new Error(`#1770 media stdio/openLocal/upload failed: ${JSON.stringify({ mediaProbe, openPathCalls, showItemCalls, realMp4File })}`)
     }
 
     // Navigate the live UI to the session and open the Workspace tab in the right sidebar.
@@ -682,6 +729,48 @@ async function run() {
       throw new Error(`#1773 terminal double-input detected in screen:\n${termText}`)
     }
     log('ok   #1773 right-sidebar WebTerminal native keystrokes and paste have zero double input')
+
+    // 5. #1807: Verify floating workbench zero horizontal overflow and real Chromium frosted-glass backdrop-filter.
+    const wbGlass = await page(`(() => {
+      const appEl = document.querySelector('.app.wb-floating')
+      const sessions = document.querySelector('.sessions')
+      const side = document.querySelector('.side')
+      if (!appEl || !sessions || !side) return { err: 'missing wb-floating sheets' }
+      const overflowBefore = document.documentElement.scrollWidth - window.innerWidth
+      appEl.classList.add('has-mod-backdrop')
+      document.documentElement.classList.add('has-mod-backdrop')
+      document.documentElement.style.setProperty('--mod-glass-blur', '14px')
+      const sessionsBlur = getComputedStyle(sessions).backdropFilter
+      const sideBlur = getComputedStyle(side).backdropFilter
+      appEl.classList.remove('has-mod-backdrop')
+      document.documentElement.classList.remove('has-mod-backdrop')
+      document.documentElement.style.removeProperty('--mod-glass-blur')
+      return { overflowBefore, sessionsBlur, sideBlur }
+    })()`)
+    if (
+      wbGlass.err ||
+      wbGlass.overflowBefore > 1 ||
+      !String(wbGlass.sessionsBlur).includes('blur(14px)') ||
+      !String(wbGlass.sideBlur).includes('blur(14px)')
+    ) {
+      throw new Error(`#1807 floating workbench glass/overflow regression: ${JSON.stringify(wbGlass)}`)
+    }
+    log('ok   #1807 floating workbench zero overflow and Chromium frosted-glass backdrop-filter verified')
+
+    // 6. #1810: Verify MCP App and Mods appear as first-class peer tabs in NewTabPicker and mount .mcp-apps-pane.
+    await page(`document.querySelector('.side-tabs-bar .tab-add')?.click()`)
+    await until('NewTabPicker open for #1810 peer tabs', () => page(`Boolean(document.querySelector('.nt-pane'))`))
+    const peerLabels = await page(`Array.from(document.querySelectorAll('.nt-item .nt-lbl')).map(el => el.textContent?.trim() || '')`)
+    if (!peerLabels.includes('MCP App') || !peerLabels.includes('Mods')) {
+      throw new Error(`#1810 expected MCP App and Mods peer tabs in NewTabPicker, got: ${JSON.stringify(peerLabels)}`)
+    }
+    await page(`Array.from(document.querySelectorAll('.nt-item')).find(b => b.querySelector('.nt-lbl')?.textContent?.trim() === 'MCP App')?.click()`)
+    await until('McpAppsPane mounted in right sidebar', () => page(`Boolean(document.querySelector('.mcp-apps-pane'))`))
+    await page(`document.querySelector('.side-tabs-bar .tab-add')?.click()`)
+    await until('NewTabPicker open for Mods peer tab', () => page(`Boolean(document.querySelector('.nt-pane'))`))
+    await page(`Array.from(document.querySelectorAll('.nt-item')).find(b => b.querySelector('.nt-lbl')?.textContent?.trim() === 'Mods')?.click()`)
+    await until('ModsTab peer pane mounted in right sidebar', () => page(`Boolean(document.querySelector('.mods-slot .mods-pane-host'))`))
+    log('ok   #1810 right-sidebar MCP App and Mods peer tabs verified')
   } finally {
     shell.openPath = origOpenPath
     shell.showItemInFolder = origShowItem

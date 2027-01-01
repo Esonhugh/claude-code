@@ -198,7 +198,7 @@ function generateSectionReminders(
 /**
  * Substitute variables in the prompt template using {{variable}} syntax
  */
-function substituteVariables(
+export function substituteVariables(
   template: string,
   variables: Record<string, string>,
 ): string {

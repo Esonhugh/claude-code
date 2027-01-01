@@ -189,3 +189,44 @@ export async function recheckAutoModeGate(
     }
   })
 }
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+/**
+ * Recursively merges `incoming` into `existing` for `apply_flag_settings`:
+ * - Plain objects are merged recursively so sibling keys survive.
+ * - Arrays and primitives replace the target key.
+ * - `null` deletes the key at any nesting depth (JSON cannot transmit `undefined`,
+ *   and Zod rejects nested `null`s, which would otherwise disable the whole layer).
+ */
+export function mergeFlagSettingsInline(
+  existing: Record<string, unknown> | null | undefined,
+  incoming: Record<string, unknown>,
+): Record<string, unknown> {
+  const result: Record<string, unknown> = {}
+  if (isPlainObject(existing)) {
+    for (const [key, value] of Object.entries(existing)) {
+      if (value === null || value === undefined) continue
+      result[key] = isPlainObject(value) ? mergeFlagSettingsInline(value, {}) : value
+    }
+  }
+  for (const [key, value] of Object.entries(incoming)) {
+    if (value === null) {
+      delete result[key]
+      continue
+    }
+    if (value === undefined) continue
+    const prev = result[key]
+    if (isPlainObject(value)) {
+      result[key] = mergeFlagSettingsInline(
+        isPlainObject(prev) ? prev : undefined,
+        value,
+      )
+    } else {
+      result[key] = value
+    }
+  }
+  return result
+}

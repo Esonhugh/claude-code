@@ -3,7 +3,12 @@ import { logForDebugging } from '../../../utils/debug.js'
 import { execFileNoThrow } from '../../../utils/execFileNoThrow.js'
 import { IT2_COMMAND, isInITerm2, isIt2CliAvailable } from './detection.js'
 import { registerITermBackend } from './registry.js'
-import type { CreatePaneResult, PaneBackend, PaneId } from './types.js'
+import {
+  type CreatePaneResult,
+  createSequentialLock,
+  type PaneBackend,
+  type PaneId,
+} from './types.js'
 
 // Track session IDs for teammates
 const teammateSessionIds: string[] = []
@@ -12,23 +17,7 @@ const teammateSessionIds: string[] = []
 let firstPaneUsed = false
 
 // Lock mechanism to prevent race conditions when spawning teammates in parallel
-let paneCreationLock: Promise<void> = Promise.resolve()
-
-/**
- * Acquires a lock for pane creation, ensuring sequential execution.
- * Returns a release function that must be called when done.
- */
-function acquirePaneCreationLock(): Promise<() => void> {
-  let release: () => void
-  const newLock = new Promise<void>(resolve => {
-    release = resolve
-  })
-
-  const previousLock = paneCreationLock
-  paneCreationLock = newLock
-
-  return previousLock.then(() => release!)
-}
+const acquirePaneCreationLock = createSequentialLock()
 
 /**
  * Runs an it2 CLI command and returns the result.

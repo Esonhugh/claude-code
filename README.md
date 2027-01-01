@@ -1,7 +1,7 @@
 # Unofficial Claude Code
 
 
-https://github.com/user-attachments/assets/e3faf147-ac93-445d-a297-8ae1bc8e7941
+https://github.com/user-attachments/assets/8ec1ea07-6e24-4cc5-af2d-e33f924a1391
 
 
 基于 Claude Code 分发产物恢复的非官方 TypeScript/TSX 源码工作区，并持续维护本地 CLI、Agent、Workflow、OpenAI/Codex 与 Google Gemini 兼容、Claude Web、Electron 桌面应用和调试能力。
@@ -36,7 +36,7 @@ https://github.com/user-attachments/assets/e3faf147-ac93-445d-a297-8ae1bc8e7941
 
 项目网站：<https://esonhugh.github.io/claude-code/>（功能导览、文档、基准结果与网页界面演示）。
 
-当前发布版本为 `2.1.301`；发布历史、具体变更和验收边界统一记录在 [`CHANGELOG.md`](CHANGELOG.md)。
+当前发布版本为 `2.1.302`；发布历史、具体变更和验收边界统一记录在 [`CHANGELOG.md`](CHANGELOG.md)。
 
 ## 安装与运行
 
@@ -114,10 +114,10 @@ bun ./dist/cli.js --help
 | 工具 | [Tmux 工具（原 Terminal）](docs/features/terminal-tool.md) | 给 Claude 一个能持续交互的终端：开 REPL、操作 TUI、按 Ctrl+C，跑完自动通知；开了 Bash 沙箱时终端也在沙箱里跑 |
 |  | [Monitor 工具](docs/features/monitor-tool.md) | 让 Claude 在后台盯着日志或命令输出，有新内容就自动叫醒它，不用反复 sleep 轮询 |
 |  | [Code Mode（实验性）](docs/features/code-mode.md) | 设 `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1` 启动后，Claude 只用一个 `REPL` 工具，写一段 JavaScript 一次调用 Read、Grep、Bash 等多个工具；每次调用照常走权限确认和 hook；以 auto / bypass 模式启动时脚本在后台跑，结果在同一轮送回；等待时你说话会结束等待，之后跑完的脚本在 Claude 空闲时开启新一轮 |
-|  | [定时任务：Cron、/loop 与 ScheduleWakeup](docs/features/scheduled-tasks.md) | 让 Claude 按时间自动做事：「每 5 分钟看一下构建」「工作日早上 9 点汇总 PR」；`/loop` 一句话设定 |
+|  | [定时任务：Cron、/loop 与 ScheduleWakeup](docs/features/scheduled-tasks.md) | 让 Claude 按时间自动做事：「每 5 分钟看一下构建」「工作日早上 9 点汇总 PR」；`/loop` 一句话设定，Web/桌面端提供 `#schedule` 全画布管理与服务端常驻 Cron 守护进程 |
 |  | [终端程序状态（OSC 7501）](docs/features/terminal-status.md) | 支持的终端能在标签页上显示 Claude 正在忙、在等你批准、还是已经做完，不用切回来看 |
-| 上下文与记忆 | [记忆：auto memory 与 SQLite FTS5 检索](docs/features/memory.md) | Claude 把跨会话有用的事（项目约定、你的偏好）记到文件里，下次自动带上；可切换 SQLite 全文检索，提供 `Recall` / `Remember` 工具、30 天可恢复回收站，以及 Web/Desktop 跨项目记忆检索 |
-|  | [自动压缩窗口](docs/features/compaction.md) | 对话太长时把早期内容压成摘要，请求超长时先压缩再重试；`/autocompact`（`/context-window`）在 128k / 200k / 272k / 500k / 1M 档位里选上下文窗口（按模型分别保存，网页模型菜单也有），`CLAUDE_CODE_MAX_CONTEXT_TOKENS` 强制指定窗口，`/compact` 手动压缩；可换成只保留最近用户消息原文的 Codex 式压缩（`compact.mode: "codex"`），或用 `compact.keepRecentRatio` 让自动压缩原样多保留最近几轮 |
+| 上下文与记忆 | [记忆：auto memory 与 SQLite FTS5 检索](docs/features/memory.md) | Claude 把跨会话有用的事（项目约定、你的偏好）记到文件里，下次自动带上；可切换 SQLite 全文检索，提供 `Recall` / `Remember` 工具（后台子代理仅开放只读 `Recall`、支持 `/compact` 后自动召回与 `scope`/`scopes` 归一化）、30 天可恢复回收站，以及 Web/Desktop 跨项目记忆检索与缺失 `CLAUDE.md` 一键创建 |
+|  | [自动压缩窗口](docs/features/compaction.md) | 对话太长时把早期内容压成摘要，请求超长时先压缩再重试；`/autocompact`（`/context-window`）在 128k / 200k / 272k / 500k / 1M / `auto` 档位间选择（按模型分别保存，CLI / 无头 / Web / 桌面端 / `claude ssh` 四端窗口口径一致），`CLAUDE_CODE_MAX_CONTEXT_TOKENS` 强制指定窗口，`/compact` 手动压缩；可换成只保留最近用户消息原文的 Codex 式压缩（`compact.mode: "codex"`），或用 `compact.keepRecentRatio` 让自动压缩原样多保留最近几轮 |
 |  | [Prompt context 与 Tool search](docs/features/prompt-context.md) | 让每次请求更省 token：提示词分层利于缓存，MCP 工具用到时才加载，大量同类工具只发一行汇总 |
 |  | [Agent 基准测试套件（bench/）](docs/features/agent-bench.md) | 仓库里的基准工具：多个 CLI × Claude / ChatGPT 账号跑同一批任务，逐请求记录，算命中率、token、API 等价花费并画图；公开基准带防污染扰动 |
 |  | [缓存命中与用户体验基准](docs/features/cache-benchmark.md) | 本 fork 与官方 Claude Code、Codex、opencode、pi、oh-my-pi 跑同一批真实任务：缓存命中率、token、API 等价花费、启动速度与稳定性（附图表） |
@@ -142,7 +142,7 @@ bun ./dist/cli.js --help
 |  | [Channels](docs/features/channels.md) | 让 Telegram、Discord 或你自己写的 MCP server 把消息推进正在运行的会话，还能在手机上远程批准工具调用 |
 |  | [Mods / Function Hooks](docs/features/mods.md) | 用一个 JS/TS 文件改造 Claude 本身：加命令、拦截或改写工具调用、编译沙箱 Wasm、在界面上加状态条、侧边面板与被动 Backdrop SVG，终端和 `claude web` 里都能显示（作者声明与运行时核心契约均已对齐官方 2.1.352，150 事件、CAS、`vcs.*` 多仓 `/diff`、`process.*` 与 `http.stream`/`model.stream`） |
 |  | [Mods 远程客户端（stream-json）](docs/features/mods-sdk-client.md) | 给桌面 / IDE 等外部界面用的协议：通过 stream-json 让 Mod 把界面画到你自己的前端上，并把点击、输入传回来 |
-|  | [Agent SDK 与 stream-json 控制协议](docs/features/agent-sdk.md) | 在自己的程序里调用 Claude：官方 Agent SDK（TS / Python）可以直接驱动本 fork 的 CLI（`v2.1.301` 推荐精确锁定 TS `0.3.352` / Python `0.2.189`，内附版本对照表），用 `env` / `settings` / `plugins` 打开 fork 功能（附示例）；`system/init`、`stream_event`、`result` 的字段和 refusal、`/clear`、任务事件按官方 2.1.352 输出 |
+|  | [Agent SDK 与 stream-json 控制协议](docs/features/agent-sdk.md) | 在自己的程序里调用 Claude：官方 Agent SDK（TS / Python）可以直接驱动本 fork 的 CLI（`v2.1.302` 推荐精确锁定 TS `0.3.358` / Python `0.2.205`，内附版本对照表），用 `env` / `settings` / `plugins` 打开 fork 功能（附示例）；`system/init`、`stream_event`、`result` 的字段和 refusal、`/clear`、任务事件按官方 2.1.352 输出 |
 |  | [VS Code 插件](docs/features/vscode-extension.md) | 让官方 VS Code 插件改用本 fork 运行：面板里的 `/status`、`/usage`、`/memory`、`/sandbox` 等对话框都能正常打开 |
 | 开发与发布 | [构建、发布与终端验收工具](docs/features/build-and-release.md) | 给贡献者：怎么从源码构建出可运行的 binary、怎么和官方版本对照、发布流程做了什么 |
 

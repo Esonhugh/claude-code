@@ -87,19 +87,22 @@ test('reports a window larger than the model limit as capped', () => {
   )
 })
 
-test('works for third-party model names', () => {
-  expect(applyAutoCompactWindow('200', 'gpt-5.5')).toBe(
-    'Auto-compact window for gpt-5.5 set to 200k tokens',
+test('works for third-party model names and allows selecting up to 1M when window is unknown', () => {
+  expect(applyAutoCompactWindow('400k', 'gpt-5.5')).toBe(
+    'Auto-compact window for gpt-5.5 set to 400k tokens',
   )
+  expect(getContextWindowTiers('gpt-5.5')).toEqual([
+    100_000, 128_000, 200_000, 272_000, 320_000, 400_000, 500_000, 1_000_000,
+  ])
 })
 
 test('warns about token usage only when the window exceeds auto', () => {
-  // Sonnet 5 has a 1M window and auto-compacts at 967K by default.
-  applyAutoCompactWindow('1m', 'claude-sonnet-5')
+  // Sonnet 5 has a 1M physical window and auto-compacts at 400K by default.
+  applyAutoCompactWindow('500k', 'claude-sonnet-5')
   expect(describeAutoCompactWindow('claude-sonnet-5')).toContain(
     'Overriding auto may result in high token usage',
   )
-  applyAutoCompactWindow('500k', 'claude-sonnet-5')
+  applyAutoCompactWindow('400k', 'claude-sonnet-5')
   expect(describeAutoCompactWindow('claude-sonnet-5')).not.toContain(
     'Overriding auto',
   )
@@ -132,13 +135,21 @@ test('the non-interactive command shows the window without arguments', async () 
   )
 })
 
-test('tiers stop at the model maximum', () => {
-  expect(getContextWindowTiers('claude-opus-5-5')).toEqual([128_000, 200_000, 272_000, 500_000, 1_000_000])
-  expect(getContextWindowTiers('claude-haiku-5-5')).toEqual([128_000, 200_000, 272_000, 500_000, 1_000_000])
-  expect(getContextWindowTiers('claude-haiku-4-5-20251001')).toEqual([128_000, 200_000])
-  expect(getContextWindowTiers('claude-sonnet-4-6[1M]')).toEqual([128_000, 200_000, 272_000, 500_000, 1_000_000])
+test('tiers stop at the model maximum and offer all tiers when no maximum is reported', () => {
+  const allTiers = [
+    100_000, 128_000, 200_000, 272_000, 320_000, 400_000, 500_000, 1_000_000,
+  ]
+  expect(getContextWindowTiers('claude-opus-5-5')).toEqual(allTiers)
+  expect(getContextWindowTiers('claude-haiku-5-5')).toEqual(allTiers)
+  expect(getContextWindowTiers('claude-haiku-4-5-20251001')).toEqual([
+    100_000, 128_000, 200_000,
+  ])
+  expect(getContextWindowTiers('claude-sonnet-4-6[1M]')).toEqual(allTiers)
+  expect(getContextWindowTiers('unlisted-gateway-model')).toEqual(allTiers)
   process.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS = '262144'
-  expect(getContextWindowTiers('claude-opus-5-5')).toEqual([128_000, 200_000, 262_144])
+  expect(getContextWindowTiers('claude-opus-5-5')).toEqual([
+    100_000, 128_000, 200_000, 262_144,
+  ])
   process.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS = '50000'
   expect(getContextWindowTiers('claude-opus-5-5')).toEqual([])
 })
@@ -149,4 +160,53 @@ test('slider stops keep a saved window that is not a tier', () => {
   expect(contextWindowChoices(tiers, 272_000)).toEqual({ choices: [0, 200_000, 272_000], index: 2 })
   expect(contextWindowChoices(tiers, 150_000)).toEqual({ choices: [0, 150_000, 200_000, 272_000], index: 1 })
   expect(contextWindowChoices(tiers, 1_000_000)).toEqual({ choices: [0, 200_000, 272_000], index: 2 })
+})
+
+test('clears inline flagSettings autoCompactWindow override and notifies userSettings', async () => {
+  const { getFlagSettingsInline, setFlagSettingsInline } = await import(
+    '../../bootstrap/state.js'
+  )
+  const { settingsChangeDetector } = await import(
+    '../../utils/settings/changeDetector.js'
+  )
+  const notifySpy = spyOn(settingsChangeDetector, 'notifyChange')
+  setFlagSettingsInline({
+    autoCompactWindow: 'auto',
+    effortLevel: 'high',
+    modelSettings: { 'claude-haiku-4-5': { autoCompactWindow: 200_000 } },
+  })
+  resetSettingsCache()
+  try {
+    expect(applyAutoCompactWindow('150k', 'claude-haiku-4-5-20251001')).toBe(
+      'Auto-compact window for Haiku 4.5 set to 150k tokens',
+    )
+    expect(getFlagSettingsInline()).toEqual({ effortLevel: 'high' })
+    expect(notifySpy).toHaveBeenCalledWith('userSettings')
+  } finally {
+    notifySpy.mockRestore()
+    setFlagSettingsInline(undefined)
+  }
+})
+
+test('remote /autocompact forwards to remoteSessionControl without writing local settings.json', async () => {
+  const { existsSync } = await import('node:fs')
+  const { call: interactiveCall } = await import('./autocompact.js')
+  const sent: (number | 'auto')[] = []
+  const messages: (string | undefined)[] = []
+  const context = {
+    options: { mainLoopModel: 'claude-haiku-4-5-20251001' },
+    remoteSessionControl: {
+      setAutoCompactWindow: async (window: number | 'auto') => {
+        sent.push(window)
+      },
+    },
+  } as unknown as Parameters<typeof interactiveCall>[1]
+  await interactiveCall(msg => messages.push(msg), context, '150k')
+  await interactiveCall(msg => messages.push(msg), context, 'auto')
+  expect(sent).toEqual([150_000, 'auto'])
+  expect(messages).toEqual([
+    'Auto-compact window for Haiku 4.5 set to 150k tokens',
+    'Auto-compact window for Haiku 4.5 set to auto',
+  ])
+  expect(existsSync(join(root, 'config', 'settings.json'))).toBe(false)
 })

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import * as react from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { translate } from '../i18n'
-import { AskDock, buildAskQuestionPayload, contextWindowChoices, decoratedRuns, effectiveEffort, effortChoices, filterWebModels, formatWindow, InputBox, isValidCustomModel, matchApps, matchTargets, ModeButton, modelButtonLabel, ModelMenu, pinText, PlusMenu, resolveQuestionAnswer, shownModels } from './Composer'
+import { AskDock, buildAskQuestionPayload, contextWindowChoices, decoratedRuns, effectiveEffort, effortChoices, filterWebModels, findMentionToken, formatWindow, InputBox, isValidCustomModel, matchApps, matchTargets, ModeButton, modelButtonLabel, ModelMenu, pinText, PlusMenu, resolveQuestionAnswer, shownModels } from './Composer'
 import { nextMode, offeredModes, type T } from './ui'
 
 ;(globalThis as { React?: unknown }).React ??= react
@@ -127,6 +127,81 @@ describe('matchTargets', () => {
   })
 })
 
+describe('findMentionToken and inline / and @ completion in InputBox', () => {
+  const targets = [
+    { id: 't1', name: 'Refactor API gateway', detail: 'Running', tag: 'task' },
+    { id: 't2', name: 'Run integration tests', detail: 'Done', tag: 'task' },
+  ]
+  const commands = [
+    { name: 'compact', description: 'Compact history', argumentHint: '' },
+    { name: 'simplify', description: 'Simplify code', argumentHint: '' },
+  ]
+
+  it('triggers @ completion at any cursor position (including after CJK/punctuation) and skips emails or whitespace', () => {
+    expect(findMentionToken('@')).toEqual({ start: 0, end: 1, query: '' })
+    expect(findMentionToken('@Ref')).toEqual({ start: 0, end: 4, query: 'Ref' })
+    expect(findMentionToken('请看 @Ref')).toEqual({ start: 3, end: 7, query: 'Ref' })
+    expect(findMentionToken('请看@Ref')).toEqual({ start: 2, end: 6, query: 'Ref' })
+    expect(findMentionToken('（@Ref')).toEqual({ start: 1, end: 5, query: 'Ref' })
+    expect(findMentionToken('请看 @Ref 的进度', 7)).toEqual({ start: 3, end: 7, query: 'Ref' })
+    expect(findMentionToken('请看 @Ref 的进度', 8)).toBeUndefined()
+    expect(findMentionToken('@Ref ')).toBeUndefined()
+    expect(findMentionToken('user@example.com')).toBeUndefined()
+    expect(findMentionToken('a@/b')).toBeUndefined()
+    expect(findMentionToken('@"my file.txt"')).toBeUndefined()
+  })
+
+  it('opens / and @ completions mid-sentence and hides them after whitespace or when unmatchable', () => {
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'window')
+    try {
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        value: { matchMedia: () => ({ matches: false }) },
+      })
+      const render = (draft: string, localeT: T = t) =>
+        renderToStaticMarkup(
+          react.createElement(InputBox, {
+            t: localeT,
+            busy: false,
+            draft,
+            setDraft: () => {},
+            onSend: () => {},
+            onStop: () => {},
+            files: [],
+            setFiles: () => {},
+            commands,
+            targets,
+          }),
+        )
+
+      const slashMid = render('请帮我 /co')
+      expect(slashMid).toContain('role="listbox"')
+      expect(slashMid).toContain('/compact')
+
+      const slashAfterSpace = render('请帮我 /co ')
+      expect(slashAfterSpace).not.toContain('role="listbox"')
+
+      const slashUnmatched = render('请帮我 /nonexistent')
+      expect(slashUnmatched).not.toContain('role="listbox"')
+
+      const mentionMid = render('先对比@Ref', tZh)
+      expect(mentionMid).toContain('role="listbox"')
+      expect(mentionMid).toContain('引用任务')
+      expect(mentionMid).toContain('@Refactor API gateway')
+      expect(mentionMid).not.toContain('to-chip')
+
+      const mentionAfterSpace = render('先对比@Ref ', tZh)
+      expect(mentionAfterSpace).not.toContain('role="listbox"')
+
+      const mentionUnmatched = render('先对比@zzz', tZh)
+      expect(mentionUnmatched).not.toContain('role="listbox"')
+    } finally {
+      if (original) Object.defineProperty(globalThis, 'window', original)
+      else Reflect.deleteProperty(globalThis, 'window')
+    }
+  })
+})
+
 describe('matchApps', () => {
   const apps = [
     { mention: 'gmail', name: 'Gmail' },
@@ -153,22 +228,30 @@ describe('decoratedRuns', () => {
 })
 
 describe('context window choices', () => {
+  const allTiers = [
+    100_000, 128_000, 200_000, 272_000, 320_000, 400_000, 500_000, 1_000_000,
+  ]
   const models = [
-    { value: 'default', displayName: 'Default', contextWindowTiers: [128_000, 200_000, 272_000, 500_000, 1_000_000] },
-    { value: 'gpt-5.5', displayName: 'GPT', contextWindowTiers: [128_000, 200_000, 272_000] },
+    { value: 'default', displayName: 'Default', contextWindowTiers: allTiers },
+    { value: 'gpt-5.5', displayName: 'GPT', contextWindowTiers: [100_000, 128_000, 200_000, 272_000] },
     { value: 'small', displayName: 'Small' },
   ]
-  it('offers auto, then the model tiers', () => {
-    expect(contextWindowChoices('gpt-5.5', models, null)).toEqual([null, 128_000, 200_000, 272_000])
-    expect(contextWindowChoices(undefined, models, undefined)).toEqual([null, 128_000, 200_000, 272_000, 500_000, 1_000_000])
+  it('offers auto, then the model tiers, and falls back to all tiers for unlisted custom models', () => {
+    expect(contextWindowChoices('gpt-5.5', models, null)).toEqual([null, 100_000, 128_000, 200_000, 272_000])
+    expect(contextWindowChoices(undefined, models, undefined)).toEqual([null, ...allTiers])
     expect(contextWindowChoices('small', models, null)).toEqual([])
+    const narrowDefault = [{ value: 'default', displayName: 'Haiku', contextWindowTiers: [100_000, 128_000, 200_000] }]
+    expect(contextWindowChoices('custom-gateway-model', narrowDefault, null)).toEqual([null, ...allTiers])
+    expect(contextWindowChoices(undefined, [], null)).toEqual([null, ...allTiers])
   })
   it('keeps a configured window that is not a tier, and shows one above the maximum as the maximum', () => {
-    expect(contextWindowChoices('gpt-5.5', models, 150_000)).toEqual([null, 128_000, 150_000, 200_000, 272_000])
-    expect(contextWindowChoices('gpt-5.5', models, 1_000_000)).toEqual([null, 128_000, 200_000, 272_000])
+    expect(contextWindowChoices('gpt-5.5', models, 150_000)).toEqual([null, 100_000, 128_000, 150_000, 200_000, 272_000])
+    expect(contextWindowChoices('gpt-5.5', models, 1_000_000)).toEqual([null, 100_000, 128_000, 200_000, 272_000])
   })
   it('labels windows like the TUI', () => {
-    expect([128_000, 272_000, 872_000, 1_000_000].map(formatWindow)).toEqual(['128k', '272k', '872k', '1M'])
+    expect([100_000, 128_000, 272_000, 320_000, 400_000, 872_000, 1_000_000].map(formatWindow)).toEqual([
+      '100k', '128k', '272k', '320k', '400k', '872k', '1M',
+    ])
   })
 })
 

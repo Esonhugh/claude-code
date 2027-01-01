@@ -57,16 +57,18 @@ import {
   worktreeBranchName,
 } from './utils/worktree.js'
 import { isAnt } from 'src/utils/userType.js'
+import { getManagedSSHRemoteToken } from './ssh/remoteFileSuggestions.js'
 
 
 export function isHostManagedSSHRemote(
   environment: NodeJS.ProcessEnv = process.env,
 ): boolean {
+  const token = getManagedSSHRemoteToken(environment)
   return (
     environment.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST === '1' &&
     environment.CLAUDE_CODE_SSH_REMOTE === '1' &&
-    environment.CLAUDE_CODE_SSH_REMOTE_TOKEN !== undefined &&
-    environment.CLAUDE_CODE_SSH_REMOTE_TOKEN !== ''
+    typeof token === 'string' &&
+    token !== ''
   )
 }
 
@@ -448,11 +450,6 @@ export async function setup(
     void import('./utils/sessionFileAccessHooks.js').then(m =>
       m.registerSessionFileAccessHooks(),
     ) // Register session file access analytics hooks
-    if (feature('TEAMMEM')) {
-      void import('./services/teamMemorySync/watcher.js').then(m =>
-        m.startTeamMemoryWatcher(),
-      ) // Start team memory sync watcher
-    }
   }
   initSinks() // Attach error log + analytics sinks and drain queued events
 

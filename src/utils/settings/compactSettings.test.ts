@@ -71,6 +71,10 @@ describe('settings schema', () => {
 
   test('validates the auto compact window used by production compaction', () => {
     expect(SettingsSchema().parse({ autoCompactWindow: 150_000 }).autoCompactWindow).toBe(150_000)
+    expect(SettingsSchema().parse({ autoCompactWindow: 'auto', effortLevel: 'low' })).toMatchObject({
+      autoCompactWindow: 'auto',
+      effortLevel: 'low',
+    })
     expect(SettingsSchema().safeParse({ autoCompactWindow: 99_999 }).success).toBe(false)
     expect(SettingsSchema().safeParse({ autoCompactWindow: 1_000_001 }).success).toBe(false)
     expect(SettingsSchema().safeParse({ autoCompactWindow: 150_000.5 }).success).toBe(false)
@@ -117,5 +121,45 @@ describe('settings schema', () => {
     })
 
     expect(result.success).toBe(false)
+  })
+
+  test('mergeFlagSettingsInline recursively merges nested objects and deletes nested nulls', async () => {
+    const { mergeFlagSettingsInline } = await import('./applySettingsChange.js')
+    const step1 = mergeFlagSettingsInline(
+      { effortLevel: 'high', autoCompactWindow: 150_000 },
+      {
+        modelSettings: { 'claude-opus-5-5': { effortLevel: 'low' } },
+        env: { FOO: '1', BAR: '2' },
+      },
+    )
+    const step2 = mergeFlagSettingsInline(step1, {
+      modelSettings: {
+        'claude-sonnet-5-5': { effortLevel: 'medium' },
+        'claude-opus-5-5': { effortLevel: null },
+      },
+      env: { BAR: null, BAZ: '3' },
+    })
+    expect(step2).toEqual({
+      effortLevel: 'high',
+      autoCompactWindow: 150_000,
+      modelSettings: {
+        'claude-opus-5-5': {},
+        'claude-sonnet-5-5': { effortLevel: 'medium' },
+      },
+      env: { FOO: '1', BAZ: '3' },
+    })
+    expect(SettingsSchema().safeParse(step2).success).toBe(true)
+  })
+
+  test('clearStartupEffort releases --effort override so resetting effort to default works', async () => {
+    const { clearStartupEffort, getEffortForModel, getStartupEffort } = await import('../effort.js')
+    try {
+      getStartupEffort('low')
+      expect(getEffortForModel('claude-sonnet-4-6')).toBe('low')
+      clearStartupEffort()
+      expect(getEffortForModel('claude-sonnet-4-6')).not.toBe('low')
+    } finally {
+      clearStartupEffort()
+    }
   })
 })

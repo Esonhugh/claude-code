@@ -756,6 +756,7 @@ export type SDKSessionStateChangedMessage = {
   type: 'system'
   subtype: 'session_state_changed'
   state: 'idle' | 'running' | 'requires_action'
+  sdk_host_only?: boolean
   uuid: string
   session_id: string
 }

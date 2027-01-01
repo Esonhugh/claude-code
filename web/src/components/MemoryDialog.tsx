@@ -86,6 +86,8 @@ export function MemoryResults({
   sessionTitle,
   onSelect,
   onOpenSession,
+  creating,
+  onCreate,
 }: {
   z: ExtProps['z']
   q: string
@@ -101,6 +103,8 @@ export function MemoryResults({
   sessionTitle?: (id: string) => string | undefined
   onSelect: (id: string) => void
   onOpenSession?: (id: string) => void
+  creating?: boolean
+  onCreate?: (kind: 'user' | 'project') => void
 }) {
   return (
     <div className="memgrid" style={m ? undefined : { gridTemplateColumns: 'minmax(0, 1fr)' }}>
@@ -132,7 +136,27 @@ export function MemoryResults({
       </div>
       {m && (
         <pre className="memview">
-          {emptyPreview(m) ? <span className="note">{z(emptyPreview(m)!)}</span> : highlight(m.body, previewQuery)}
+          {emptyPreview(m) ? (
+            <span className="note">
+              {z(emptyPreview(m)!)}
+              {m.missing && (m.kind === 'user' || m.kind === 'project') && onCreate && (
+                <>
+                  {' '}
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={creating}
+                    data-mem-create={m.kind}
+                    onClick={() => onCreate(m.kind as 'user' | 'project')}
+                  >
+                    {z('创建 CLAUDE.md')}
+                  </button>
+                </>
+              )}
+            </span>
+          ) : (
+            highlight(m.body, previewQuery)
+          )}
         </pre>
       )}
     </div>
@@ -161,6 +185,7 @@ export function MemoryBody({
     sessions: MemorySessionHit[]
   }>()
   const [searchError, setSearchError] = useState<string>()
+  const [creating, setCreating] = useState(false)
   const ctx: MemoryContext | undefined = sessionId || projectId ? { sessionId, projectId } : undefined
   const load = () => ext.memory(ctx).then(setData, e => setError(errorText(e)))
   useEffect(() => {
@@ -256,6 +281,18 @@ export function MemoryBody({
       flash(errorText(e))
     }
   }
+  const create = async (kind: 'user' | 'project') => {
+    setCreating(true)
+    try {
+      await ext.createMemory(kind, ctx)
+      await load()
+      flash(z('已创建 CLAUDE.md'))
+    } catch (e) {
+      flash(errorText(e))
+    } finally {
+      setCreating(false)
+    }
+  }
   const index = data.index
   const ftsHit = m ? ftsNow?.memory.find(h => h.id === m.id) : undefined
   const previewQuery = m && ftsHit && !matchRanges(m.body, q).length ? snippetParts(ftsHit)[1] || q : q
@@ -323,6 +360,8 @@ export function MemoryBody({
         sessionTitle={sessionTitle}
         onSelect={setOpen}
         onOpenSession={onOpenSession}
+        creating={creating}
+        onCreate={kind => void create(kind)}
       />
     </>
   )

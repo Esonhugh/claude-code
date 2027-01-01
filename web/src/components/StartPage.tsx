@@ -6,6 +6,7 @@ import { tilde } from '../files'
 import type { ModelOption, SessionEnv } from '../protocol'
 import type { HistoryEntry, StartOptions } from '../store'
 import { InputBox, ModeItems, ModelMenu, modelButtonLabel } from './Composer'
+import { FolderIcon, MessageIcon } from './Icons'
 import { modelOption } from './Message'
 import { configSummary, ProfilesDialog, useProfiles } from './SessionConfig'
 import { canPickDirectory, Clawd, FootMenu, modeOf, nextMode, pickDirectory, type T } from './ui'
@@ -29,8 +30,11 @@ const folderName = (dir: string) => dir.split(/[\\/]/).filter(Boolean).at(-1) ??
 
 export function isValidSSHTarget(raw: string): boolean {
   const trimmed = raw.trim()
-  if (!trimmed || trimmed.length > 256 || trimmed.startsWith('-') || /\s/.test(trimmed)) return false
-  return /^[A-Za-z0-9._-]+(@[A-Za-z0-9._-]+)?$/.test(trimmed)
+  if (!trimmed || trimmed.length > 256 || trimmed.startsWith('-') || /[\s\x00-\x1f\x7f]/.test(trimmed)) return false
+  if (/^ssh:\/\//i.test(trimmed)) {
+    return /^ssh:\/\/([A-Za-z0-9._-]+@)?(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(:\d{1,5})?$/.test(trimmed)
+  }
+  return /^([A-Za-z0-9._-]+@)?(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)$/.test(trimmed)
 }
 
 export function formatSSHHostDetail(host: SSHHostOption): string {
@@ -50,7 +54,7 @@ export function filterSSHHosts(hosts: SSHHostOption[], query: string): SSHHostOp
   const q = query.trim().toLowerCase()
   if (!q) return hosts
   return hosts.filter(h =>
-    [h.name, h.sshHost, h.hostName ?? '', h.user ?? '', h.startDirectory ?? ''].some(field =>
+    [h.id, h.name, h.sshHost, h.hostName ?? '', h.user ?? '', h.startDirectory ?? ''].some(field =>
       field.toLowerCase().includes(q),
     ),
   )
@@ -140,6 +144,7 @@ function SSHHostFlyout({
   const [hostQuery, setHostQuery] = useState('')
   const [customOpen, setCustomOpen] = useState(false)
   const [customValue, setCustomValue] = useState('')
+  const [customError, setCustomError] = useState(false)
   const flyoutRef = useRef<HTMLDivElement>(null)
   const [flyoutStyle, setFlyoutStyle] = useState<CSSProperties>()
   const filtered = filterSSHHosts(hosts, hostQuery)
@@ -165,9 +170,13 @@ function SSHHostFlyout({
 
   const submitCustom = (raw: string) => {
     const trimmed = raw.trim()
-    if (!isValidSSHTarget(trimmed)) return false
-    const match = hosts.find(h => h.sshHost === trimmed || h.name === trimmed)
-    onSelect(match ? match.sshHost : trimmed, match?.startDirectory)
+    if (!isValidSSHTarget(trimmed)) {
+      setCustomError(true)
+      return false
+    }
+    setCustomError(false)
+    const match = hosts.find(h => h.id === trimmed || h.sshHost === trimmed || h.name === trimmed)
+    onSelect(match ? match.id : trimmed, match?.startDirectory)
     return true
   }
 
@@ -186,13 +195,15 @@ function SSHHostFlyout({
             if (e.key !== 'Enter') return
             const q = hostQuery.trim().toLowerCase()
             if (!q) return
-            const exact = filtered.find(h => h.name.toLowerCase() === q || h.sshHost.toLowerCase() === q)
+            const exact = filtered.find(
+              h => h.id.toLowerCase() === q || h.name.toLowerCase() === q || h.sshHost.toLowerCase() === q,
+            )
             if (exact) {
-              onSelect(exact.sshHost, exact.startDirectory)
+              onSelect(exact.id, exact.startDirectory)
               return
             }
             if (filtered.length === 1) {
-              onSelect(filtered[0]!.sshHost, filtered[0]!.startDirectory)
+              onSelect(filtered[0]!.id, filtered[0]!.startDirectory)
               return
             }
             submitCustom(hostQuery)
@@ -205,7 +216,8 @@ function SSHHostFlyout({
         {filtered.length > 0 ? (
           filtered.map(host => {
             const detail = formatSSHHostDetail(host)
-            const checked = selectedHost === host.sshHost || selectedHost === host.name
+            const checked =
+              selectedHost === host.id || selectedHost === host.sshHost || selectedHost === host.name
             return (
               <button
                 type="button"
@@ -213,7 +225,7 @@ function SSHHostFlyout({
                 key={host.id}
                 aria-checked={checked}
                 className="wl-env-item"
-                onClick={() => onSelect(host.sshHost, host.startDirectory)}
+                onClick={() => onSelect(host.id, host.startDirectory)}
               >
                 <SSHHostIcon />
                 <span className="wl-env-lbl">
@@ -232,24 +244,32 @@ function SSHHostFlyout({
       </div>
       <div className="wl-ssh-foot">
         {customOpen ? (
-          <input
-            className="wl-ssh-custom-in"
-            placeholder={t('envCustomHostPh')}
-            aria-label={t('envConnectSshHost')}
-            autoComplete="off"
-            autoFocus
-            value={customValue}
-            onChange={e => setCustomValue(e.target.value)}
-            onKeyDown={e => {
-              if (e.key === 'Enter') {
-                e.preventDefault()
-                submitCustom(customValue)
-              } else if (e.key === 'Escape') {
-                e.stopPropagation()
-                setCustomOpen(false)
-              }
-            }}
-          />
+          <>
+            <input
+              className="wl-ssh-custom-in"
+              placeholder={t('envCustomHostPh')}
+              aria-label={t('envConnectSshHost')}
+              aria-invalid={customError || undefined}
+              autoComplete="off"
+              autoFocus
+              value={customValue}
+              onChange={e => {
+                setCustomValue(e.target.value)
+                if (customError) setCustomError(false)
+              }}
+              onKeyDown={e => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  submitCustom(customValue)
+                } else if (e.key === 'Escape') {
+                  e.stopPropagation()
+                  setCustomOpen(false)
+                  setCustomError(false)
+                }
+              }}
+            />
+            {customError && <div className="wl-ssh-warn">{t('envCustomHostPh')}</div>}
+          </>
         ) : (
           <button
             type="button"
@@ -257,6 +277,7 @@ function SSHHostFlyout({
             onClick={() => {
               if (hostQuery.trim() && submitCustom(hostQuery)) return
               setCustomValue(hostQuery.trim())
+              setCustomError(false)
               setCustomOpen(true)
             }}
           >
@@ -501,7 +522,7 @@ export function StartPage({
   const shown = dirs.filter(d => !query || d.toLowerCase().includes(query.toLowerCase())).slice(0, 12)
   const recent = recentSessionsForStart(history, options, cwd, tempRoot)
   const selectedSSHHost = options.sshHost
-    ? sshHosts.find(h => h.sshHost === options.sshHost || h.name === options.sshHost)
+    ? sshHosts.find(h => h.id === options.sshHost || h.sshHost === options.sshHost || h.name === options.sshHost)
     : undefined
   const activeRemoteDir = options.remoteCwd?.trim() || selectedSSHHost?.startDirectory || '~'
   const recentRemoteDirs = options.sshHost
@@ -522,6 +543,7 @@ export function StartPage({
   }, [profiles, options.profileId, profile])
   return (
     <section className="welcome" aria-label={t('newSession').replace(/^\+\s*/, '')}>
+      <div className="wl-dots" aria-hidden="true" />
       {menuButton}
       <div className="wl-col">
         <div className="wl-hi">
@@ -543,38 +565,37 @@ export function StartPage({
             </div>
           </div>
         )}
-        <InputBox
-          t={t}
-          start
-          busy={false}
-          signedOut={signedOut}
-          draft={draft}
-          setDraft={setDraft}
-          onSend={onStart}
-          onStop={() => {}}
-          files={files}
-          setFiles={setFiles}
-          commands={palette}
-          skills={skills.map(x => x.name)}
-          listFiles={options.temporary || options.sshHost ? undefined : listFiles}
-          onShiftTab={() => {
-            const auto = (modelOption(options.model ?? 'default', models) ?? models.find(m => m.value === 'default'))?.supportsAutoMode !== false
-            setOptions({ mode: nextMode(options.mode, env.planMode, auto) })
-          }}
-          history={options.temporary || options.sshHost || !cwd ? undefined : { cwd }}
-        />
-        {error && (
-          <div className="notice" role="alert">
-            {error}
-          </div>
-        )}
-        <div className="wl-bar">
+        <div className="wl-composer-card">
+          <InputBox
+            t={t}
+            start
+            busy={false}
+            signedOut={signedOut}
+            draft={draft}
+            setDraft={setDraft}
+            onSend={onStart}
+            onStop={() => {}}
+            files={files}
+            setFiles={setFiles}
+            commands={palette}
+            skills={skills.map(x => x.name)}
+            listFiles={options.temporary || options.sshHost ? undefined : listFiles}
+            onShiftTab={() => {
+              const auto = (modelOption(options.model ?? 'default', models) ?? models.find(m => m.value === 'default'))?.supportsAutoMode !== false
+              setOptions({ mode: nextMode(options.mode, env.planMode, auto) })
+            }}
+            history={options.temporary || options.sshHost || !cwd ? undefined : { cwd }}
+          />
+          <div className="wl-bar">
           <span className="wl-bar-left">
             {local && (
               <FootMenu
                 menuClass="pop wl-pick wl-env-pick"
                 fixed
                 label={options.sshHost ? t('envSshHost') : t('envThisComputer')}
+                buttonProps={{
+                  title: options.sshHost ? (selectedSSHHost?.name ?? options.sshHost) : t('envThisComputer'),
+                }}
                 button={
                   options.sshHost ? (
                     <>
@@ -606,6 +627,7 @@ export function StartPage({
                 menuClass="pop wl-pick"
                 fixed
                 label={t('envRemoteDir')}
+                buttonProps={{ title: activeRemoteDir }}
                 button={
                   <>
                     <span className="mono">⌂</span> <span>{activeRemoteDir}</span>
@@ -671,9 +693,13 @@ export function StartPage({
               <FootMenu
                 menuClass="pop wl-pick"
                 fixed
+                buttonProps={{
+                  title: options.temporary ? t('temporaryChats') : (cwd ?? ''),
+                  'data-picker': 'folder',
+                } as Record<string, string>}
                 button={
                   <>
-                    <span className="mono">{options.temporary ? '◌' : '⌂'}</span>{' '}
+                    {options.temporary ? <MessageIcon size={13} className="env-ico" /> : <FolderIcon size={13} className="env-ico" />}{' '}
                     <span>{options.temporary ? t('temporaryChats') : folderName(cwd ?? '')}</span>
                   </>
                 }
@@ -763,6 +789,7 @@ export function StartPage({
               right
               fixed
               label={t('profile')}
+              buttonProps={{ title: profile?.name ?? t('profile') }}
               button={
                 <>
                   <span className="mono">◇</span> <span>{profile?.name ?? t('profile')}</span>
@@ -811,6 +838,7 @@ export function StartPage({
                 <FootMenu
                   menuClass="pop wl-pick wl-modes"
                   buttonClass="perm"
+                  label={modeTitle}
                   buttonProps={{ 'data-mode': currentMode.key, title: modeTitle }}
                   right
                   fixed
@@ -819,7 +847,7 @@ export function StartPage({
                       <span className="pmark" aria-hidden="true">
                         {currentMode.mark}
                       </span>
-                      <span>{modeTitle}</span>
+                      <span>{t(currentMode.shortKey)}</span>
                     </>
                   }
                 >
@@ -836,30 +864,42 @@ export function StartPage({
                 </FootMenu>
               )
             })()}
-            <FootMenu
-              menuClass="pop wl-pick wl-models"
-              fixed
-              label={t('model')}
-              right
-              button={<span className="ml">{modelButtonLabel(options.model ?? 'default', options.effort, models, t, defaultModel)}</span>}
-            >
-              {close => (
-                <ModelMenu
-                  t={t}
-                  model={options.model ?? defaultModel ?? 'default'}
-                  effort={options.effort}
-                  defaultEffort="high"
-                  models={models}
-                  onModel={model => setOptions({ model })}
-                  onEffort={effort => setOptions({ effort })}
-                  contextWindow={{ value: options.contextWindow, onChange: contextWindow => setOptions({ contextWindow }) }}
-                  daybreak={daybreak}
-                  close={close}
-                />
-              )}
-            </FootMenu>
+            {(() => {
+              const modelLabel = modelButtonLabel(options.model ?? 'default', options.effort, models, t, defaultModel)
+              return (
+                <FootMenu
+                  menuClass="pop wl-pick wl-models"
+                  fixed
+                  label={t('model')}
+                  buttonProps={{ title: modelLabel }}
+                  right
+                  button={<span className="ml">{modelLabel}</span>}
+                >
+                  {close => (
+                    <ModelMenu
+                      t={t}
+                      model={options.model ?? defaultModel ?? 'default'}
+                      effort={options.effort}
+                      defaultEffort="high"
+                      models={models}
+                      onModel={model => setOptions({ model })}
+                      onEffort={effort => setOptions({ effort })}
+                      contextWindow={{ value: options.contextWindow, onChange: contextWindow => setOptions({ contextWindow }) }}
+                      daybreak={daybreak}
+                      close={close}
+                    />
+                  )}
+                </FootMenu>
+              )
+            })()}
           </span>
         </div>
+        </div>
+        {error && (
+          <div className="notice" role="alert">
+            {error}
+          </div>
+        )}
         <div className="wl-recent">
           <div className="rh">
             <span>

@@ -11,10 +11,42 @@ export type SlashCommand = {
   aliases?: string[]
 }
 
-/** The partial command name while the draft is just `/name`, else undefined. */
-export function paletteQuery(draft: string): string | undefined {
-  const match = /^\/(\S*)$/.exec(draft)
-  return match ? match[1]!.toLowerCase() : undefined
+export type SlashToken = { start: number; end: number; query: string }
+
+/**
+ * The active `/query` token immediately before `caret` (default: end of `draft`).
+ * Matches at start, after whitespace, or after CJK/punctuation, while ignoring URLs (`https://`),
+ * POSIX/relative paths (`src/web/foo`, `./a`, `~/b`), `@/path` mentions, and tokens followed by whitespace.
+ */
+export function findSlashToken(draft: string, caret = draft.length): SlashToken | undefined {
+  const pos = Math.max(0, Math.min(caret, draft.length))
+  // Do not pop up completions when the caret sits in the middle of an ASCII command word (e.g. `/com|pact`).
+  if (pos < draft.length && /[A-Za-z0-9_-]/.test(draft[pos]!)) return undefined
+  const before = draft.slice(0, pos)
+  const match = /(^|[^A-Za-z0-9_.:~/@-])\/([^\s/]*)$/.exec(before)
+  if (!match) return undefined
+  const query = match[2]!
+  return { start: before.length - query.length - 1, end: pos, query: query.toLowerCase() }
+}
+
+/** Replaces `[start, end)` with `token` + a single trailing space (without duplicating an existing space). */
+export function applyCompletion(
+  draft: string,
+  start: number,
+  end: number,
+  token: string,
+): { draft: string; caret: number } {
+  const after = draft.slice(end).replace(/^ /, '')
+  const inserted = `${token} `
+  return {
+    draft: `${draft.slice(0, start)}${inserted}${after}`,
+    caret: start + inserted.length,
+  }
+}
+
+/** The partial command name of the active `/name` token before `caret`, else undefined. */
+export function paletteQuery(draft: string, caret = draft.length): string | undefined {
+  return findSlashToken(draft, caret)?.query
 }
 
 /**
@@ -75,11 +107,11 @@ export function recallList(prompts: readonly string[], shared: readonly string[]
 /** Slash commands the page answers with its own panel instead of sending them: name → panel (and Settings tab). */
 const NATIVE_COMMANDS: Record<
   string,
-  | { dialog: 'stats' | 'settings' | 'mcp' | 'hooks' | 'plugins' | 'memory' | 'skills' | 'keys'; tab?: 'general' | 'usage' | 'features' }
+  | { dialog: 'stats' | 'settings' | 'mcp' | 'hooks' | 'mods' | 'plugins' | 'memory' | 'skills' | 'keys'; tab?: 'general' | 'usage' | 'config' }
   | { menu: 'model' }
   | { clear: true }
   | { reload: true }
-  | { panel: 'status' | 'context' | 'files' | 'bg' | 'workflow' }
+  | { panel: 'status' | 'context' | 'files' | 'bg' | 'workflow' | 'mcp-app' | 'mods' }
   | { search: true }
   | { export: true }
   | { branch: true; title?: string }
@@ -92,13 +124,15 @@ const NATIVE_COMMANDS: Record<
   model: { menu: 'model' },
   effort: { menu: 'model' },
   stats: { dialog: 'stats' },
-  config: { dialog: 'settings' },
+  config: { dialog: 'settings', tab: 'config' },
   settings: { dialog: 'settings' },
   theme: { dialog: 'settings' },
   usage: { dialog: 'settings', tab: 'usage' },
   cost: { dialog: 'settings', tab: 'usage' },
   mcp: { dialog: 'mcp' },
   hooks: { dialog: 'hooks' },
+  mods: { dialog: 'mods' },
+  mod: { dialog: 'mods' },
   plugin: { dialog: 'plugins' },
   plugins: { dialog: 'plugins' },
   memory: { dialog: 'memory' },
@@ -128,6 +162,7 @@ const PAGE_ROWS = [
   { name: 'reload-plugins', key: 'cmdReloadPlugins' },
   { name: 'plugin', aliases: ['plugins'], key: 'cmdPlugin' },
   { name: 'hooks', key: 'cmdHooks' },
+  { name: 'mods', aliases: ['mod'], key: 'cmdMods' },
   { name: 'memory', key: 'cmdMemory' },
   { name: 'skills', key: 'cmdSkills' },
   { name: 'theme', key: 'cmdTheme' },

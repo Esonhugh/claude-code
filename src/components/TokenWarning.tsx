@@ -2,6 +2,7 @@ import { feature } from 'bun:bundle'
 import * as React from 'react'
 import { useSyncExternalStore } from 'react'
 import { Box, Text } from '../ink.js'
+import { useAppState } from '../state/AppState.js'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../services/analytics/growthbook.js'
 import {
   calculateTokenWarningState,
@@ -72,6 +73,8 @@ function CollapseLabel({
 }
 
 export function TokenWarning({ tokenUsage, model }: Props): React.ReactNode {
+  const settings = useAppState(s => s.settings)
+  void settings
   const { percentLeft, isAboveWarningThreshold, isAboveErrorThreshold } =
     calculateTokenWarningState(tokenUsage, model)
 

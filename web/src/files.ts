@@ -103,14 +103,39 @@ export function fileUrl(
 
 export type Uploaded = { path: string; name: string; size: number }
 
+const MIME_EXT: Record<string, string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/gif': 'gif',
+  'image/webp': 'webp',
+  'image/svg+xml': 'svg',
+  'image/bmp': 'bmp',
+  'image/avif': 'avif',
+}
+
+export function uploadFilename(file: Pick<File, 'name' | 'type'>): string {
+  const trimmed = file.name.trim()
+  if (trimmed) return trimmed
+  const mime = file.type.split(';')[0]?.trim().toLowerCase() ?? ''
+  const ext = MIME_EXT[mime]
+  if (ext) return `image.${ext}`
+  if (mime.startsWith('image/')) {
+    const sub = mime.slice('image/'.length).replace(/[^a-z0-9]/g, '')
+    if (sub) return `image.${sub}`
+  }
+  return 'upload'
+}
+
 export async function uploadFile(sessionId: string, file: File): Promise<Uploaded> {
-  const res = await fetch(`${filesBase(sessionId)}?name=${encodeURIComponent(file.name)}`, {
+  const name = uploadFilename(file)
+  const res = await fetch(`${filesBase(sessionId)}?name=${encodeURIComponent(name)}`, {
     method: 'POST',
+    headers: file.type ? { 'Content-Type': file.type } : undefined,
     body: file,
   })
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string }
-    throw new Error(`${file.name}: ${body.error ?? res.statusText}`)
+    throw new Error(`${name}: ${body.error ?? res.statusText}`)
   }
   return (await res.json()) as Uploaded
 }
@@ -196,7 +221,7 @@ export type TextSegment = { text: string } | { path: string }
 export function splitMentions(text: string): TextSegment[] {
   const out: TextSegment[] = []
   const re =
-    /(^|\s)@(?:"((?:[^"\\]|\\.)+)"|((?:\/|[A-Za-z]:[\\/])\S*)|((?!codex-app:)(?!\.\.(?:\/|$))(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]*[A-Za-z0-9_-]|[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,16})(?=$|[\s,;:!?)]|\.(?=\s|$))))/g
+    /(^|[^A-Za-z0-9._%+-])@(?:"((?:[^"\\]|\\.)+)"|((?:\/|[A-Za-z]:[\\/])\S*)|((?!codex-app:)(?!\.\.(?:[\\/]|$))(?:[A-Za-z0-9_.-]+[\\/][A-Za-z0-9_./\\-]*[A-Za-z0-9_-]|[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,16})(?=$|[\s,;:!?)，。；：！？）】」』、\u4e00-\u9fff]|\.(?=\s|$))))/g
   let last = 0
   for (let m = re.exec(text); m; m = re.exec(text)) {
     const start = m.index + m[1]!.length
@@ -216,7 +241,7 @@ export function splitMentions(text: string): TextSegment[] {
         continue
       }
     } else if (m[4] !== undefined) {
-      if (!path || path.split('/').some(seg => seg === '..' || seg === '')) continue
+      if (!path || path.split(/[\\/]/).some(seg => seg === '..' || seg === '')) continue
     } else if (!path || !/^(\/|[A-Za-z]:[\\/])/.test(path)) {
       continue
     }
@@ -228,7 +253,7 @@ export function splitMentions(text: string): TextSegment[] {
   return out
 }
 
-export type SessionFile = { path: string; source: 'upload' | 'read' | 'edited' | 'written' }
+export type SessionFile = { path: string; source: 'mentioned' | 'upload' | 'read' | 'edited' | 'written' }
 
 const TOOL_SOURCE: Record<string, SessionFile['source']> = {
   Read: 'read',
@@ -237,29 +262,152 @@ const TOOL_SOURCE: Record<string, SessionFile['source']> = {
   NotebookEdit: 'edited',
   Write: 'written',
 }
-const RANK = { read: 0, upload: 1, edited: 2, written: 3 }
+const RANK: Record<SessionFile['source'], number> = { mentioned: 0, read: 1, upload: 2, edited: 3, written: 4 }
 
-function resolveSessionPath(path: string, cwd: string | undefined): string {
+/** Canonical comparison key for deduplicating and matching paths across `/` and `\` (and Windows drive casing). */
+export function canonicalFileKey(path: string): string {
+  const norm = path.replace(/\\/g, '/').replace(/\/+$/, '')
+  return /^[A-Za-z]:\//.test(norm) ? norm.toLowerCase() : norm
+}
+
+/** Joins a relative file path onto `cwd`, preserving Windows `\` separators when `cwd` is a Windows drive path. */
+export function joinWorkspacePath(path: string, cwd: string | undefined): string {
   if (!cwd || /^(\/|[A-Za-z]:[\\/])/.test(path)) return path
   const base = cwd.replace(/[\\/]+$/, '')
-  const rel = path.replace(/^\.\/+/, '')
-  return base ? `${base}/${rel}` : rel
+  const rel = path.replace(/^(?:\.[\\/])+/, '')
+  if (!base) return rel
+  if (/^[A-Za-z]:[\\/]/.test(cwd)) {
+    return `${base}\\${rel.replace(/\//g, '\\')}`
+  }
+  return `${base}/${rel.replace(/\\/g, '/')}`
+}
+
+function resolveSessionPath(path: string, cwd: string | undefined): string {
+  return joinWorkspacePath(path, cwd)
+}
+
+const MIME_PREFIX = /^(?:text|image|video|audio|application|font|multipart|model|message)\//i
+const KNOWN_BARE_NAMES = new Set(['Dockerfile', 'Makefile', 'Procfile', 'Vagrantfile', 'Gemfile', 'Rakefile', 'LICENSE', 'README'])
+
+function stripLineRef(raw: string): string {
+  const hash = /^(.*?)#L\d+(?:-L?\d+)?$/i.exec(raw)
+  if (hash) return hash[1]!
+  const colon = /^(.*?):\d+(?:-\d+)?(?::\d+)?$/.exec(raw)
+  if (colon && !/^[A-Za-z]$/.test(colon[1]!)) return colon[1]!
+  return raw
 }
 
 /**
- * Files a chat touched, newest first: uploads and @-mentions in user messages
- * and file tools in the transcript. A file keeps its strongest action.
+ * Extracts local file references mentioned in assistant Markdown replies (excluding fenced code blocks):
+ * `[label](file:///...)`, `[label](src/foo.ts#L10)`, and inline-code paths `` `src/foo/bar.ts` ``.
+ */
+export function extractMarkdownFiles(text: string): string[] {
+  if (!text) return []
+  // Strip fenced code blocks (```...``` or ~~~...~~~) so illustrative snippets don't pollute the Files tab.
+  const stripped = text.replace(/^(?:`{3,}|~{3,})[^\n]*\n[\s\S]*?^(?:`{3,}|~{3,})[ \t]*$/gm, '')
+  const found = new Set<string>()
+  const addCandidate = (raw: string, allowBareExt: boolean) => {
+    const trimmed = raw.trim()
+    if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('//') || /\s/.test(trimmed)) return
+    if (/^file:\/\//i.test(trimmed)) {
+      try {
+        const parsed = new URL(trimmed)
+        if (parsed.hostname && parsed.hostname.toLowerCase() !== 'localhost') return
+        let path = decodeURIComponent(parsed.pathname)
+        if (/^\/[A-Za-z]:[\\/]/.test(path)) path = path.slice(1)
+        if (path && !path.split(/[\\/]/).includes('..')) found.add(path)
+      } catch {
+        // Ignore malformed file URLs.
+      }
+      return
+    }
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed) || MIME_PREFIX.test(trimmed)) return
+    const target = stripLineRef(trimmed)
+    if (
+      !target ||
+      /[\\/]$/.test(target) ||
+      target.startsWith('/api/') ||
+      target.split(/[\\/]/).includes('..') ||
+      /^[a-zA-Z][a-zA-Z0-9+.-]+:/.test(target) ||
+      /^[a-zA-Z]:(?![\\/])/.test(target)
+    ) {
+      return
+    }
+    const isAbs = /^\/[^/]+\/[^/]+/.test(target) || /^[A-Za-z]:[\\/][^\\/]/.test(target)
+    const isRelPath =
+      !target.startsWith('/') &&
+      !target.startsWith('\\') &&
+      /^[A-Za-z0-9_.-]+(?:[\\/][A-Za-z0-9_.-]+)+$/.test(target)
+    const base = target.split(/[\\/]/).at(-1) ?? ''
+    const validName = /\.[A-Za-z0-9]{1,12}$/.test(base) || KNOWN_BARE_NAMES.has(base)
+    if ((isAbs || isRelPath) && validName) {
+      found.add(target)
+    } else if (allowBareExt && /^[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,12}$/.test(target) && !target.startsWith('.')) {
+      found.add(target)
+    }
+  }
+
+  for (const m of stripped.matchAll(/\[[^\]\n]+\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)) {
+    addCandidate(m[1]!, true)
+  }
+  for (const m of stripped.matchAll(/`([^`\n]{3,260})`/g)) {
+    const code = m[1]!.trim()
+    if (/[\s$*?<>|'"()[\]{}=;,!]/.test(code) || code.startsWith('-')) continue
+    addCandidate(code, false)
+  }
+  return [...found]
+}
+
+/**
+ * Returns the workspace-relative POSIX path when `filePath` is strictly inside `cwd`,
+ * or undefined when `filePath` is outside `cwd` or `cwd` is unavailable.
+ */
+export function workspaceRelativePath(filePath: string, cwd: string | undefined): string | undefined {
+  if (!filePath || !cwd) return undefined
+  const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '')
+  const root = norm(cwd)
+  const target = norm(filePath)
+  if (!root) return undefined
+  if (!/^(\/|[A-Za-z]:\/)/.test(target)) {
+    const clean = target.replace(/^\.\/+/, '')
+    return clean && !clean.split('/').includes('..') ? clean : undefined
+  }
+  const win = /^[A-Za-z]:\//.test(root)
+  const rCmp = win ? root.toLowerCase() : root
+  const tCmp = win ? target.toLowerCase() : target
+  if (!tCmp.startsWith(`${rCmp}/`)) return undefined
+  const rel = target.slice(root.length + 1)
+  return rel && !rel.split('/').includes('..') ? rel : undefined
+}
+
+/** Ancestor directory paths for a workspace-relative file path (`a/b/c.ts` → `['a', 'a/b']`). */
+export function ancestorDirs(relPath: string): string[] {
+  const parts = relPath.split('/').filter(Boolean)
+  const out: string[] = []
+  for (let i = 1; i < parts.length; i++) out.push(parts.slice(0, i).join('/'))
+  return out
+}
+
+/**
+ * Files a chat touched or mentioned, newest first: uploads and @-mentions in user messages,
+ * file links/paths in assistant replies, and file tools in the transcript. A file keeps its strongest action.
  */
 const userMentionsCache = new WeakMap<Extract<Item, { kind: 'user' }>, SessionFile[]>()
+const assistantMentionsCache = new WeakMap<object, { text: string; files: string[] }>()
 const settledToolPathCache = new WeakMap<object, string | null>()
 
 export function sessionFiles(items: Item[], cwd?: string): SessionFile[] {
-  const found = new Map<string, SessionFile['source']>()
+  const found = new Map<string, SessionFile>()
   const add = (path: string, source: SessionFile['source']) => {
     const resolved = resolveSessionPath(path, cwd)
-    const prev = found.get(resolved)
-    found.delete(resolved)
-    found.set(resolved, prev && RANK[prev] > RANK[source] ? prev : source)
+    const key = canonicalFileKey(resolved)
+    const prev = found.get(key)
+    found.delete(key)
+    if (prev && RANK[prev.source] > RANK[source]) {
+      found.set(key, prev)
+    } else {
+      found.set(key, { path: prev && RANK[prev.source] === RANK[source] ? prev.path : resolved, source })
+    }
   }
   for (const item of items) {
     if (item.kind === 'user') {
@@ -280,6 +428,15 @@ export function sessionFiles(items: Item[], cwd?: string): SessionFile[] {
     }
     if (item.kind !== 'assistant') continue
     for (const block of item.blocks) {
+      if (block?.kind === 'text' && block.text) {
+        let cached = assistantMentionsCache.get(block)
+        if (!cached || cached.text !== block.text) {
+          cached = { text: block.text, files: extractMarkdownFiles(block.text) }
+          assistantMentionsCache.set(block, cached)
+        }
+        for (const p of cached.files) add(p, 'mentioned')
+        continue
+      }
       const source = block?.kind === 'tool' ? TOOL_SOURCE[block.name] : undefined
       if (!source || block?.kind !== 'tool') continue
       // An edit awaiting approval, denied or failed has not changed the file.
@@ -302,7 +459,7 @@ export function sessionFiles(items: Item[], cwd?: string): SessionFile[] {
       }
     }
   }
-  return [...found].reverse().map(([path, source]) => ({ path, source }))
+  return [...found.values()].reverse()
 }
 
 /** Where the previewed file sits among the chat's files; undefined when there is nothing to step to. */
@@ -310,7 +467,8 @@ export function fileNeighbors(
   files: SessionFile[],
   path: string,
 ): { index: number; total: number; prev?: string; next?: string } | undefined {
-  const index = files.findIndex(f => f.path === path)
+  const key = canonicalFileKey(path)
+  const index = files.findIndex(f => canonicalFileKey(f.path) === key)
   if (index === -1 || files.length < 2) return undefined
   return { index, total: files.length, prev: files[index - 1]?.path, next: files[index + 1]?.path }
 }

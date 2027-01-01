@@ -27,6 +27,7 @@ mock.module('../utils/gracefulShutdown.js', () => ({
   registerSSHResumeHintContext: () => () => {},
 }))
 
+const { getTotalCost } = await import('../cost-tracker.js')
 const { useSSHSession } = await import('./useSSHSession.js')
 
 const remoteSessionId = '11111111-1111-4111-8111-111111111111'
@@ -44,6 +45,9 @@ const replayedAssistant: SDKAssistantMessage = {
 let callbacks: SSHSessionCallbacks | undefined
 const sentMessages: Array<{ content: unknown; options: unknown }> = []
 const fileSuggestionRequests: unknown[] = []
+const controlRequests: Array<Record<string, unknown>> = []
+const elicitationResponses: Array<{ requestId: string; result: unknown }> = []
+const reconnectCalls: Array<{ resumeSessionId?: string; cwd?: string }> = []
 let disconnectCount = 0
 let proxyStopCount = 0
 const manager = {
@@ -56,6 +60,43 @@ const manager = {
     return true
   },
   respondToPermissionRequest() {},
+  respondToElicitationRequest(requestId: string, result: unknown) {
+    elicitationResponses.push({ requestId, result })
+  },
+  async sendControlRequest(request: Record<string, unknown>) {
+    controlRequests.push(request)
+    if (request.subtype === 'mcp_status') {
+      return {
+        mcpServers: [
+          {
+            name: 'remote-srv',
+            status: 'connected',
+            config: { type: 'http', url: 'https://example.test/mcp' },
+            tools: [{ name: 'ping' }],
+          },
+        ],
+      }
+    }
+    if (request.subtype === 'set_cwd') {
+      return { status: 'ok', cwd: '/srv/project/sub', changed: true, transcript_relocated: false }
+    }
+    if (request.subtype === 'get_context_usage') {
+      return { percentage: 12, totalTokens: 1200 }
+    }
+    if (request.subtype === 'get_workspace_diff') {
+      return { files: [] }
+    }
+    if (request.subtype === 'rewind_files') {
+      return { canRewind: true }
+    }
+    if (request.subtype === 'rewind_conversation') {
+      return { rewound: true, prefillText: 'prev', precedingAssistantUuid: null }
+    }
+    if (request.subtype === 'get_settings') {
+      return { applied: { model: 'claude-opus-5-5', effort: 'high', autoCompactWindow: 150_000 } }
+    }
+    return {}
+  },
   setPermissionMode: async () => ({ success: true as const }),
   runShellCommand: async () => ({
     stdout: '',
@@ -95,7 +136,7 @@ const session = {
       proxyStopCount++
     },
   },
-  proc: { exitCode: null, signalCode: null },
+  proc: { exitCode: null, signalCode: null, kill() {} },
   createManager(nextCallbacks: SSHSessionCallbacks) {
     callbacks = nextCallbacks
     return manager
@@ -106,10 +147,13 @@ const session = {
 let snapshot:
   | {
       messages: Message[]
+      appState: ReturnType<typeof getDefaultAppState>
       isReady: boolean
+      waitForReady: (signal?: AbortSignal) => Promise<boolean>
       remoteSessionId: string | null
       remoteFileSuggestionProvider: ReturnType<typeof useSSHSession>['remoteFileSuggestionProvider']
       managedSSHRemotePermissions: ReturnType<typeof useSSHSession>['managedSSHRemotePermissions']
+      remoteSessionControl: ReturnType<typeof useSSHSession>['remoteSessionControl']
       streamMode: SpinnerMode
       streamingToolUses: StreamingToolUse[]
       inProgressToolUseIDs: Set<string>
@@ -162,10 +206,13 @@ function Harness(): null {
   })
   snapshot = {
     messages,
+    appState,
     isReady: ssh.isReady,
+    waitForReady: ssh.waitForReady,
     remoteSessionId: ssh.remoteSessionId,
     remoteFileSuggestionProvider: ssh.remoteFileSuggestionProvider,
     managedSSHRemotePermissions: ssh.managedSSHRemotePermissions,
+    remoteSessionControl: ssh.remoteSessionControl,
     streamMode,
     streamingToolUses,
     inProgressToolUseIDs,
@@ -223,6 +270,13 @@ try {
   )
   assert.equal(sentMessages.length, 0)
 
+  const abortCtrl = new AbortController()
+  const abortedWait = snapshot.waitForReady(abortCtrl.signal)
+  abortCtrl.abort('user-cancel')
+  assert.equal(await abortedWait, false)
+
+  const pendingReady = snapshot.waitForReady()
+
   assert.ok(
     callbacks,
     'SSH manager callbacks must be installed before bootstrap',
@@ -255,6 +309,8 @@ try {
   )
 
   assert.ok(snapshot)
+  assert.equal(await pendingReady, true)
+  assert.equal(await snapshot.waitForReady(), true)
   assert.equal(snapshot.isReady, true)
   assert.equal(snapshot.remoteSessionId, remoteSessionId)
   assert.equal(snapshot.goalActive, true)
@@ -531,6 +587,146 @@ try {
     { query: '/srv/project/s', mode: 'path', limit: 10 },
   ])
 
+  // P2 (#1805): remote result cost restoration
+  await act(() =>
+    onMessage({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      num_turns: 1,
+      duration_ms: 1200,
+      duration_api_ms: 900,
+      result: 'done',
+      total_cost_usd: 0.0123,
+      usage: { input_tokens: 100, output_tokens: 50, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
+      modelUsage: {
+        'claude-opus-5-5': {
+          inputTokens: 100,
+          outputTokens: 50,
+          cacheReadInputTokens: 0,
+          cacheCreationInputTokens: 0,
+          webSearchRequests: 0,
+          costUSD: 0.0123,
+          contextWindow: 200000,
+        },
+      },
+      uuid: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+      session_id: remoteSessionId,
+    } as unknown as SDKMessage),
+  )
+  assert.equal(getTotalCost(), 0.0123)
+
+  // P2 (#1805): mcp_status projection marks clients as isRemoteSSH: true
+  assert.ok(snapshot.remoteSessionControl)
+  await act(async () => {
+    await snapshot!.remoteSessionControl!.getMcpStatus()
+  })
+  assert.equal(snapshot.appState.mcp.clients.length, 1)
+  assert.equal(snapshot.appState.mcp.clients[0]?.name, 'remote-srv')
+  assert.equal(
+    (snapshot.appState.mcp.clients[0]?.config as { isRemoteSSH?: boolean } | undefined)?.isRemoteSSH,
+    true,
+  )
+
+  // P2 (#1805): elicitation queue, respond, elicitation_complete, and cancel removal
+  const { onElicitationRequest, onElicitationCancelled } = callbacks
+  assert.ok(onElicitationRequest)
+  assert.ok(onElicitationCancelled)
+  await act(() =>
+    onElicitationRequest(
+      {
+        subtype: 'elicitation',
+        mcp_server_name: 'remote-srv',
+        mode: 'url',
+        message: 'Sign in remotely',
+        url: 'https://example.test/auth',
+        elicitation_id: 'elicit-1',
+      },
+      'req-elicit-1',
+    ),
+  )
+  assert.equal(snapshot.appState.elicitation.queue.length, 1)
+  await act(() =>
+    onMessage({
+      type: 'system',
+      subtype: 'elicitation_complete',
+      mcp_server_name: 'remote-srv',
+      elicitation_id: 'elicit-1',
+      uuid: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
+      session_id: remoteSessionId,
+    } as unknown as SDKMessage),
+  )
+  assert.equal(
+    (snapshot.appState.elicitation.queue[0] as { completed?: boolean } | undefined)?.completed,
+    true,
+  )
+  snapshot.appState.elicitation.queue[0]!.respond({ action: 'accept', content: { ok: true } })
+  assert.deepEqual(elicitationResponses, [
+    { requestId: 'req-elicit-1', result: { action: 'accept', content: { ok: true } } },
+  ])
+  await act(() => onElicitationCancelled('req-elicit-1'))
+  assert.equal(snapshot.appState.elicitation.queue.length, 0)
+
+  // P2 (#1805): conversation_reset updates remoteSessionId
+  const resetSessionId = '99999999-9999-4999-8999-999999999999'
+  await act(() =>
+    onMessage({
+      type: 'system',
+      subtype: 'conversation_reset',
+      uuid: '12121212-1212-4212-8212-121212121212',
+      session_id: resetSessionId,
+    } as unknown as SDKMessage),
+  )
+  assert.equal(snapshot.remoteSessionId, resetSessionId)
+
+  // Real top-level conversation_reset clears cwd/goal and picks up the new session_id from the next message
+  const topResetSessionId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+  await act(() =>
+    onMessage({
+      type: 'conversation_reset',
+      new_conversation_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      uuid: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      trigger: 'clear',
+      timestamp: new Date().toISOString(),
+      session_id: resetSessionId,
+    } as unknown as SDKMessage),
+  )
+  assert.equal(snapshot.messages.length, 0)
+  await act(() =>
+    onMessage({
+      type: 'system',
+      subtype: 'init',
+      uuid: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      session_id: topResetSessionId,
+      cwd: '/srv/project',
+      tools: [],
+      mcp_servers: [],
+      model: 'claude-sonnet-4-6',
+      permissionMode: 'default',
+    } as unknown as SDKMessage),
+  )
+  assert.equal(snapshot.remoteSessionId, topResetSessionId)
+
+  // P2 (#1805): remoteSessionControl RPC forwarding
+  const cwdRes = await snapshot.remoteSessionControl.setCwd('sub')
+  assert.deepEqual(cwdRes, { status: 'ok', cwd: '/srv/project/sub', changed: true, transcript_relocated: false })
+  assert.deepEqual(await snapshot.remoteSessionControl.getContextUsage(true), { percentage: 12, totalTokens: 1200 })
+  assert.deepEqual(await snapshot.remoteSessionControl.getWorkspaceDiff(), { files: [] })
+  assert.deepEqual(await snapshot.remoteSessionControl.rewindFiles('u1', true), { canRewind: true })
+  assert.deepEqual(await snapshot.remoteSessionControl.rewindConversation('u1', 'u2'), {
+    rewound: true,
+    prefillText: 'prev',
+    precedingAssistantUuid: null,
+  })
+  assert.equal(controlRequests.some(r => r.subtype === 'set_cwd' && r.path === 'sub'), true)
+  assert.equal(controlRequests.some(r => r.subtype === 'get_context_usage'), true)
+  assert.equal(controlRequests.some(r => r.subtype === 'get_workspace_diff'), true)
+  assert.equal(controlRequests.some(r => r.subtype === 'rewind_files' && r.dry_run === true), true)
+  assert.equal(
+    controlRequests.some(r => r.subtype === 'rewind_conversation' && r.target_message_uuid === 'u1'),
+    true,
+  )
+
   await act(() =>
     onPermissionRequest(
       {
@@ -551,10 +747,75 @@ try {
   assert.deepEqual(snapshot.remoteTaskIds, [])
   assert.equal(snapshot.inProgressToolUseIDs.size, 0)
 
+  // P2 (#1805): remoteSessionControl RPC forwarding & [Fix-8c/8d] state sync
+  const { getFlagSettingsInline } = await import('../bootstrap/state.js')
+  assert.equal(getFlagSettingsInline()?.autoCompactWindow, 150_000)
+  await act(async () => {
+    await snapshot!.remoteSessionControl!.setModel('claude-sonnet-4-6')
+    await snapshot!.remoteSessionControl!.setEffort!('low')
+    await snapshot!.remoteSessionControl!.setAutoCompactWindow!(128_000)
+  })
+  assert.equal(getFlagSettingsInline()?.autoCompactWindow, 128_000)
+  assert.equal(snapshot.appState.effortValue, 'low')
+  assert.equal(
+    controlRequests.some(
+      r =>
+        r.subtype === 'apply_flag_settings' &&
+        (r.settings as Record<string, unknown> | undefined)?.autoCompactWindow === 128_000,
+    ),
+    true,
+  )
+  assert.equal(
+    controlRequests.some(
+      r =>
+        r.subtype === 'apply_flag_settings' &&
+        (r.settings as Record<string, unknown> | undefined)?.effortLevel === 'low',
+    ),
+    true,
+  )
+
+  // P2 (#1805): manual reconnect() wires new session with cwd, model, and permissionMode hints
+  ;(session as { reconnect?: unknown }).reconnect = async (opts: {
+    resumeSessionId?: string
+    cwd?: string
+    model?: string
+    permissionMode?: string
+  }) => {
+    reconnectCalls.push(opts)
+    return session
+  }
+  const reconnectOutcome = await act(() => snapshot!.remoteSessionControl!.reconnect())
+  assert.equal(reconnectOutcome.ok, true)
+  assert.equal(reconnectCalls.length, 1)
+  assert.equal(reconnectCalls[0]?.cwd, '/srv/project/sub')
+  assert.equal((reconnectCalls[0] as { model?: string })?.model, 'claude-sonnet-4-6')
+
+  // Bootstrap after reconnect re-applies mid-session effort & autoCompactWindow overrides
+  const reqCountBeforeRebootstrap = controlRequests.length
+  await act(() =>
+    onBootstrap({
+      sessionId: resetSessionId,
+      history: [],
+    }),
+  )
+  const rebootstrapReqs = controlRequests.slice(reqCountBeforeRebootstrap)
+  assert.equal(
+    rebootstrapReqs.some(
+      r =>
+        r.subtype === 'apply_flag_settings' &&
+        (r.settings as Record<string, unknown> | undefined)?.effortLevel === 'low' &&
+        (r.settings as Record<string, unknown> | undefined)?.autoCompactWindow === 128_000,
+    ),
+    true,
+  )
+
+  const disconnectsBeforeManual = disconnectCount
+  const stopsBeforeManual = proxyStopCount
   const { disconnect } = snapshot
   await act(() => disconnect())
-  assert.equal(disconnectCount, 1)
-  assert.equal(proxyStopCount, 1)
+  assert.equal(getFlagSettingsInline()?.autoCompactWindow, undefined)
+  assert.equal(disconnectCount, disconnectsBeforeManual + 1)
+  assert.equal(proxyStopCount, stopsBeforeManual + 1)
   assert.equal(snapshot.permissionQueueSize, 0)
   assert.equal(snapshot.isReady, false)
   assert.equal(snapshot.remoteSessionId, null)

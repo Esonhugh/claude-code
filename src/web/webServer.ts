@@ -5,7 +5,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { brotliDecompressSync } from 'zlib'
 import { rm } from 'fs/promises'
 import { homedir } from 'os'
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path'
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'path'
 import { z } from 'zod/v4'
 import { checkoutNotice } from '../commands/fork/fork.js'
 import { addToHistory, getTimestampedHistory } from '../history.js'
@@ -32,7 +32,12 @@ import {
 } from '../server/sessionManager.js'
 import { isCoordinatorMode } from '../coordinator/coordinatorMode.js'
 import { getFlagSettingsPath } from '../bootstrap/state.js'
-import { getGlobalConfig, isPathTrusted, savePathTrusted } from '../utils/config.js'
+import {
+  getGlobalConfig,
+  isPathTrusted,
+  resetGlobalConfigCache,
+  savePathTrusted,
+} from '../utils/config.js'
 import { getSharedGlobalClaudeFile } from '../utils/env.js'
 import { getClaudeConfigHomeDir, isEnvTruthy } from '../utils/envUtils.js'
 import { normalizePathForConfigKey } from '../utils/path.js'
@@ -69,6 +74,16 @@ import {
 import { type AccountBackend, createAccountApi } from './account.js'
 import { coordinatorSpawn } from './coordinator.js'
 import {
+  createSchedule,
+  deleteSchedule,
+  listSchedules,
+  ScheduleError,
+  type ScheduleTarget,
+  updateSchedule,
+} from './schedules.js'
+import { createCronScheduler, type CronScheduler } from '../utils/cronScheduler.js'
+import { hasCronTasksSync } from '../utils/cronTasks.js'
+import {
   coordinatorSessionIds,
   createSessionProfile,
   deleteSessionMeta,
@@ -81,12 +96,14 @@ import {
   patchSessionSettings,
   type Project,
   ProjectStore,
+  readFolders,
   readSessionConfig,
   readSessionMeta,
   readSessionSettings,
   readSessionSSH,
   type SessionSettings,
   type StoredSessionConfig,
+  touchFolders,
   updateSessionProfile,
   writeSessionConfig,
   writeSessionSSH,
@@ -96,9 +113,16 @@ import { resolveSSHConnection, SSHSessionError } from '../ssh/createSSHSession.j
 import { checkSSHProviderSupport, discoverSSHHosts } from '../ssh/sshConfigParser.js'
 import {
   deleteSSHMirrorTranscript,
+  readSSHAgentIssuersCache,
+  readSSHAgentTranscriptCache,
   readSSHMirrorSnippet,
   readSSHMirrorTranscript,
   recordSSHMirrorLine,
+  type SSHReadyInfo,
+  truncateSSHMirrorFromMessage,
+  writeSSHAgentIssuersCache,
+  writeSSHAgentTranscriptCache,
+  writeSSHMirrorMessages,
 } from './sshSessionBridge.js'
 import { type SessionConfig, sessionConfigSchema, sessionSpawnConfig, withChannelReceivers } from './sessionConfig.js'
 import { deleteTranscript, loadSidebar } from './sidebar.js'
@@ -262,6 +286,8 @@ const createSessionBodySchema = lazySchema(() =>
     model: z.string().regex(MODEL).optional(),
     // An effort level, passed to `--effort` (a resumed session keeps the one the page showed).
     effort: z.string().regex(EFFORT).optional(),
+    // An auto-compact context window override (null resets to auto) applied on child stdin before turn 1.
+    context_window: z.number().int().min(100_000).max(1_000_000).nullable().optional(),
     // A new session's config (#796): a profile and its own entries over it. A resumed session keeps the stored one.
     profile_id: z.string().regex(PROFILE_ID).nullable().optional(),
     config: sessionConfigSchema().optional(),
@@ -299,7 +325,35 @@ const createProjectBodySchema = lazySchema(() =>
     })
     .strict(),
 )
-const patchProjectBodySchema = lazySchema(() => projectFieldsSchema().partial().strict())
+const patchProjectBodySchema = lazySchema(() =>
+  projectFieldsSchema()
+    .partial()
+    .strict(),
+)
+
+const SCHEDULE_ID = /^[A-Za-z0-9_-]{1,64}$/
+const createScheduleBodySchema = lazySchema(() =>
+  z
+    .object({
+      cwd: z.string().min(1).max(4096).optional(),
+      cron: z.string().min(1).max(200),
+      prompt: z.string().min(1).max(8000),
+      recurring: z.boolean().optional(),
+      trust: z.boolean().optional(),
+    })
+    .strict(),
+)
+const patchScheduleBodySchema = lazySchema(() =>
+  z
+    .object({
+      cwd: z.string().min(1).max(4096),
+      cron: z.string().min(1).max(200).optional(),
+      prompt: z.string().min(1).max(8000).optional(),
+      recurring: z.boolean().optional(),
+      trust: z.boolean().optional(),
+    })
+    .strict(),
+)
 
 /**
  * The CLI's theme (`/theme`) as the page's light, dark or system: what the page
@@ -377,30 +431,48 @@ const inputTerminalBodySchema = lazySchema(() =>
 // Decided by the served type: Bun maps more extensions to these than any list here (.shtml, .xht, .cjs, .ts…).
 const ACTIVE_TYPE = /html|xml|javascript|ecmascript/i
 
-// Bounds open-ended `Range: bytes=<start>-` media probes over the single shared
-// `--stdio` JSONL pipe so Chromium's initial header/moov seek never head-of-line blocks.
-const STDIO_OPEN_RANGE_BYTES = 2 * 1024 * 1024
+const MEDIA_CONTENT_TYPES: Record<string, string> = {
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
+  '.mov': 'video/mp4',
+  '.webm': 'video/webm',
+  '.ogv': 'video/ogg',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
+  '.flac': 'audio/flac',
+  '.ogg': 'audio/ogg',
+  '.oga': 'audio/ogg',
+  '.opus': 'audio/ogg',
+}
 
-function fileResponse(req: Request, path: string, download: boolean, stdio = false): Response {
+function fileContentType(path: string, detectedType: string): string {
+  const mediaType = MEDIA_CONTENT_TYPES[extname(path).toLowerCase()]
+  if (mediaType) return mediaType
+  return ACTIVE_TYPE.test(detectedType)
+    ? 'text/plain; charset=utf-8'
+    : detectedType || 'application/octet-stream'
+}
+
+function fileDisposition(path: string, download: boolean): string {
+  return `${download ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(basename(path))}`
+}
+
+function fileResponse(req: Request, path: string, download: boolean): Response {
   const file = Bun.file(path)
   const size = file.size
   const headOnly = req.method === 'HEAD'
-  const type = ACTIVE_TYPE.test(file.type)
-    ? 'text/plain; charset=utf-8'
-    : file.type || 'application/octet-stream'
+  const type = fileContentType(path, file.type)
   const headers: Record<string, string> = {
     'Content-Type': type,
     'Accept-Ranges': 'bytes',
-    'Content-Disposition': `${download ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(basename(path))}`,
+    'Content-Disposition': fileDisposition(path, download),
   }
   const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.get('range') ?? '')
   if (range && (range[1] || range[2])) {
     const start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]))
-    const rawEnd = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1
-    const end =
-      stdio && !download && range[1] && !range[2]
-        ? Math.min(start + STDIO_OPEN_RANGE_BYTES - 1, rawEnd)
-        : rawEnd
+    const end = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1
     if (start > end || start >= size) {
       return new Response(null, {
         status: 416,
@@ -480,11 +552,42 @@ const patchProfileBodySchema = lazySchema(() =>
     .refine(body => Object.keys(body).length > 0),
 )
 const sessionConfigBodySchema = lazySchema(() =>
-  z.strictObject({ profile_id: z.string().regex(PROFILE_ID).nullable(), overrides: sessionConfigSchema() }),
+  z.strictObject({
+    profile_id: z.string().regex(PROFILE_ID).nullable(),
+    overrides: sessionConfigSchema(),
+  }),
 )
 const channelBodySchema = lazySchema(() => z.object({ plugin: z.string().max(300), on: z.boolean() }))
 const memoryToggleSchema = lazySchema(() => z.object({ key: z.enum(['autoMemory', 'sqlite']), on: z.boolean() }))
+const memoryCreateSchema = lazySchema(() => z.object({ kind: z.enum(['user', 'project']) }))
 const modSourceSchema = lazySchema(() => z.object({ source: z.string().max(512 * 1024) }))
+const configScopeSchema = lazySchema(() => z.enum(['user', 'project', 'local']))
+const configValueSchema = lazySchema(() =>
+  z.union([z.boolean(), z.string(), z.number(), z.array(z.string())]),
+)
+const configBodySchema = lazySchema(() =>
+  z.union([
+    z.object({
+      scope: configScopeSchema().optional(),
+      entries: z
+        .array(
+          z.object({
+            key: z.string().trim().min(1).max(200),
+            value: configValueSchema().optional(),
+            unset: z.boolean().optional(),
+          }),
+        )
+        .min(1)
+        .max(200),
+    }),
+    z.object({
+      scope: configScopeSchema().optional(),
+      key: z.string().trim().min(1).max(200),
+      value: configValueSchema().optional(),
+      unset: z.boolean().optional(),
+    }),
+  ]),
+)
 
 async function parseBody<T>(req: Request, schema: z.ZodType<T>): Promise<T> {
   const parsed = schema.safeParse(await readJson(req))
@@ -524,13 +627,19 @@ async function handleExtApi(
   {
     desktop,
     pluginsChanged,
+    skillsChanged,
+    configChanged,
     channelHolds = () => [],
     resolveContextCwd,
+    resolveExplicitWorkspace,
   }: {
     desktop: boolean
     pluginsChanged: () => void
+    skillsChanged?: () => void
+    configChanged?: () => void
     channelHolds?: () => ChannelHold[]
-    resolveContextCwd?: (url: URL) => Promise<string | undefined>
+    resolveContextCwd?: (url: URL) => Promise<string | null | undefined>
+    resolveExplicitWorkspace?: () => string | undefined
   },
 ): Promise<Response> {
   const match = EXT_PATH.exec(url.pathname)
@@ -538,6 +647,7 @@ async function handleExtApi(
   const [, area, rawArg, sub] = match
   // The dialogs read and edit settings files that sessions, the TUI or the user also change.
   resetSettingsCache()
+  resetGlobalConfigCache()
   const arg = rawArg === undefined ? undefined : decodeURIComponent(rawArg)
   const route = `${req.method} ${area}${arg === undefined ? '' : '/:arg'}${sub ? `/${sub}` : ''}`
   const ok = () => new Response(null, { status: 204 })
@@ -549,6 +659,8 @@ async function handleExtApi(
         return Response.json(await ext.skillContent(arg!))
       case 'PUT skills/:arg':
         await ext.setSkillEnabled(arg!, (await parseBody(req, onBodySchema())).on)
+        skillsChanged?.()
+        configChanged?.()
         return ok()
       case 'GET plugins':
         return Response.json({ ...(await ext.listPlugins()), localSources: desktop })
@@ -583,20 +695,25 @@ async function handleExtApi(
         return ok()
       }
       case 'GET memory':
-        return Response.json(await ext.listMemory(await resolveContextCwd?.(url)))
+        return Response.json(await ext.listMemory((await resolveContextCwd?.(url)) ?? undefined))
       case 'GET memory/:arg':
         if (arg !== 'search') break
         return Response.json(
           await ext.searchMemoryIndex(
             url.searchParams.get('q') ?? '',
             (['memory', 'session'] as const).find(s => s === url.searchParams.get('scope')) ?? 'all',
-            await resolveContextCwd?.(url),
+            (await resolveContextCwd?.(url)) ?? undefined,
           ),
         )
       case 'PUT memory': {
         const body = await parseBody(req, memoryToggleSchema())
         ext.setMemoryToggle(body.key, body.on)
+        configChanged?.()
         return ok()
+      }
+      case 'POST memory': {
+        const body = await parseBody(req, memoryCreateSchema())
+        return Response.json(await ext.createMemoryFile(body.kind, (await resolveContextCwd?.(url)) ?? undefined))
       }
       case 'GET hooks':
         return Response.json(await ext.listHooks())
@@ -611,9 +728,51 @@ async function handleExtApi(
         return Response.json(await ext.modSource(arg!))
       case 'PUT mods/:arg/source':
         await ext.saveModSource(arg!, (await parseBody(req, modSourceSchema())).source)
+        pluginsChanged()
         return ok()
       case 'GET stats':
         return Response.json(await ext.loadStats())
+      case 'GET config': {
+        const resolvedCtx = await resolveContextCwd?.(url)
+        const configCwd = resolvedCtx === null ? undefined : (resolvedCtx ?? resolveExplicitWorkspace?.())
+        const rawScope = url.searchParams.get('scope')
+        if (rawScope && rawScope !== 'user' && rawScope !== 'project' && rawScope !== 'local') {
+          return errorResponse(400, 'Invalid scope')
+        }
+        const scope = (rawScope as 'user' | 'project' | 'local' | null) ?? 'user'
+        if ((scope === 'project' || scope === 'local') && !configCwd) {
+          return errorResponse(400, 'No active project or workspace directory for project/local scope')
+        }
+        const rows = await ext.listConfig(configCwd, scope)
+        return Response.json({
+          rows,
+          scope,
+          ...ext.describeConfigScopes(configCwd, desktop),
+        })
+      }
+      case 'PUT config': {
+        const resolvedCtx = await resolveContextCwd?.(url)
+        const configCwd = resolvedCtx === null ? undefined : (resolvedCtx ?? resolveExplicitWorkspace?.())
+        const body = await parseBody(req, configBodySchema())
+        const rawScope = url.searchParams.get('scope') ?? body.scope
+        if (rawScope && rawScope !== 'user' && rawScope !== 'project' && rawScope !== 'local') {
+          return errorResponse(400, 'Invalid scope')
+        }
+        const scope = (rawScope as 'user' | 'project' | 'local' | undefined) ?? 'user'
+        if ((scope === 'project' || scope === 'local') && !configCwd) {
+          return errorResponse(400, 'No active project or workspace directory for project/local scope')
+        }
+        const result =
+          'entries' in body
+            ? await ext.batchSetConfig(body.entries, configCwd, scope)
+            : await ext.setConfig(body.key, body.value, configCwd, scope, body.unset)
+        configChanged?.()
+        return Response.json({
+          ...result,
+          scope,
+          ...ext.describeConfigScopes(configCwd, desktop),
+        })
+      }
     }
   } catch (err) {
     if (err instanceof ext.ExtError) return errorResponse(err.status, err.message)
@@ -795,11 +954,12 @@ export function startWebServer(
       config.account ?? (await import('./accountBackend.js')).localAccountBackend(),
       {
         allowLocalNetwork: config.allowLocalNetwork === true,
-        ...(discoverModels && {
-          onAuthChanged: () => {
-            void fetchBootstrapData()
-          },
-        }),
+        onAuthChanged: () => {
+          hotReloadAuthEverywhere()
+        },
+        onSettingsChanged: () => {
+          syncConfigEverywhere()
+        },
       },
     )
     return accountApi(req, url)
@@ -853,8 +1013,47 @@ export function startWebServer(
 
   const sshSessionTokens = new Map<string, string>()
   const sshSeenUserUuids = new Map<string, Set<string>>()
-  const sshFileRequests = new Map<string, (files: string[]) => void>()
-  let sshFileReqSeq = 0
+  type SSHReadyWaiter = {
+    promise: Promise<boolean>
+    resolve: (ready: boolean) => void
+  }
+  const sshReadyWaiters = new Map<string, SSHReadyWaiter>()
+  type PendingSSHControl = {
+    sessionId: string
+    resolve: (response: Record<string, unknown>) => void
+    reject: (error: Error) => void
+    timer: ReturnType<typeof setTimeout>
+  }
+  const sshControlRequests = new Map<string, PendingSSHControl>()
+  let sshControlReqSeq = 0
+
+  function ensureSSHReadyWaiter(sessionId: string): SSHReadyWaiter {
+    let waiter = sshReadyWaiters.get(sessionId)
+    if (!waiter) {
+      let resolveFn!: (ready: boolean) => void
+      const promise = new Promise<boolean>(resolve => {
+        resolveFn = resolve
+      })
+      waiter = { promise, resolve: resolveFn }
+      sshReadyWaiters.set(sessionId, waiter)
+    }
+    return waiter
+  }
+
+  function settleSSHReadyWaiter(sessionId: string, ready: boolean): void {
+    const waiter = sshReadyWaiters.get(sessionId)
+    if (!waiter) return
+    sshReadyWaiters.delete(sessionId)
+    waiter.resolve(ready)
+  }
+
+  function rejectPendingSSHControlRequests(sessionId: string, reason: string): void {
+    for (const [reqId, pending] of [...sshControlRequests.entries()]) {
+      if (pending.sessionId !== sessionId) continue
+      sshControlRequests.delete(reqId)
+      pending.reject(new Error(reason))
+    }
+  }
 
   function sessionSSH(id: string): { sshHost: string; remoteCwd: string | null } | undefined {
     const running = sessionManager.get(id)
@@ -865,21 +1064,105 @@ export function startWebServer(
     return stored ? { sshHost: stored.sshHost, remoteCwd: stored.remoteCwd } : undefined
   }
 
-  function queryRemoteSSHFiles(sessionId: string, query: string): Promise<string[]> {
+  function hasLiveSSHControl(sessionId: string): boolean {
+    const active = sessionManager.get(sessionId)
+    return Boolean(sshSessionTokens.get(sessionId) && active && active.status !== 'stopping')
+  }
+
+  async function waitForSSHReady(
+    sessionId: string,
+    signal?: AbortSignal,
+    timeoutMs = 30_000,
+  ): Promise<boolean> {
+    if (hasLiveSSHControl(sessionId)) return true
+    const active = sessionManager.get(sessionId)
+    if (!active || active.status === 'stopping' || !active.sshHost) return false
+    if (signal?.aborted) return false
+    const waiter = ensureSSHReadyWaiter(sessionId)
+    return new Promise<boolean>(resolve => {
+      let settled = false
+      const done = (ready: boolean) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', onAbort)
+        resolve(ready && hasLiveSSHControl(sessionId))
+      }
+      const onAbort = () => done(false)
+      const timer = setTimeout(() => done(false), timeoutMs)
+      timer.unref?.()
+      signal?.addEventListener('abort', onAbort, { once: true })
+      void waiter.promise.then(ready => done(ready))
+    })
+  }
+
+  function classifySSHFileError(err: unknown): Response {
+    const msg = err instanceof Error ? err.message : String(err)
+    if (/offline|restarting/i.test(msg)) return errorResponse(503, 'SSH session is offline')
+    if (/timed out/i.test(msg)) return errorResponse(504, 'SSH file request timed out')
+    if (/aborted/i.test(msg)) return errorResponse(499, 'Request aborted')
+    if (
+      /not found|enoent|no such file|outside|denied|not allowed|not a regular|invalid path|hidden|directory|symlink/i.test(
+        msg,
+      )
+    ) {
+      return errorResponse(404, 'File not found')
+    }
+    return errorResponse(502, msg || 'Remote SSH file request failed')
+  }
+
+  function sendSSHControlRequest<T extends Record<string, unknown>>(
+    sessionId: string,
+    prefix: string,
+    payload: Record<string, unknown>,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<T> {
     const token = sshSessionTokens.get(sessionId)
     const active = sessionManager.get(sessionId)
-    if (!token || !active || active.status === 'stopping') return Promise.resolve([])
-    const trimmed = query.slice(0, 200)
-    if (trimmed.includes('\0')) return Promise.resolve([])
-    const reqId = `server-ssh-files-${++sshFileReqSeq}`
-    return new Promise(resolveFiles => {
-      const timer = setTimeout(() => {
-        if (sshFileRequests.delete(reqId)) resolveFiles([])
-      }, 2_000)
-      timer.unref?.()
-      sshFileRequests.set(reqId, files => {
+    if (!token || !active || active.status === 'stopping') {
+      return Promise.reject(new Error('SSH session is offline'))
+    }
+    if (signal?.aborted) {
+      return Promise.reject(new Error('Request aborted'))
+    }
+    const reqId = `server-ssh-${prefix}-${++sshControlReqSeq}`
+    return new Promise<T>((resolveReq, rejectReq) => {
+      const cleanup = () => {
         clearTimeout(timer)
-        resolveFiles(files)
+        signal?.removeEventListener('abort', onAbort)
+      }
+      const onAbort = () => {
+        if (!sshControlRequests.delete(reqId)) return
+        cleanup()
+        sessionManager.write(
+          sessionId,
+          JSON.stringify({ type: 'control_cancel_request', request_id: reqId }),
+        )
+        rejectReq(new Error('Request aborted'))
+      }
+      const timer = setTimeout(() => {
+        if (!sshControlRequests.delete(reqId)) return
+        cleanup()
+        sessionManager.write(
+          sessionId,
+          JSON.stringify({ type: 'control_cancel_request', request_id: reqId }),
+        )
+        rejectReq(new Error('SSH control request timed out'))
+      }, timeoutMs)
+      timer.unref?.()
+      signal?.addEventListener('abort', onAbort, { once: true })
+      sshControlRequests.set(reqId, {
+        sessionId,
+        timer,
+        resolve: response => {
+          cleanup()
+          resolveReq(response as T)
+        },
+        reject: err => {
+          cleanup()
+          rejectReq(err)
+        },
       })
       sessionManager.write(
         sessionId,
@@ -887,16 +1170,282 @@ export function startWebServer(
           type: 'control_request',
           request_id: reqId,
           request: {
-            subtype: 'ssh_file_suggestions',
-            version: 1,
-            query: trimmed,
-            limit: 30,
-            mode: trimmed.includes('/') ? 'path' : 'fuzzy',
+            ...payload,
             ssh_remote_token: token,
           },
         }),
       )
     })
+  }
+
+  async function queryRemoteSSHFiles(sessionId: string, query: string): Promise<string[]> {
+    const trimmed = query.slice(0, 200)
+    if (trimmed.includes('\0')) return []
+    if (!hasLiveSSHControl(sessionId) && !(await waitForSSHReady(sessionId, undefined, 5_000))) {
+      return []
+    }
+    try {
+      const res = await sendSSHControlRequest<{ items?: { path?: unknown }[] }>(
+        sessionId,
+        'files',
+        {
+          subtype: 'ssh_file_suggestions',
+          version: 1,
+          query: trimmed,
+          limit: 30,
+          mode: trimmed.includes('/') ? 'path' : 'fuzzy',
+          show_on_empty: true,
+        },
+        2_000,
+      )
+      return Array.isArray(res.items)
+        ? res.items.flatMap(item => (typeof item?.path === 'string' ? [item.path] : []))
+        : []
+    } catch {
+      return []
+    }
+  }
+
+  async function queryRemoteSSHTree(
+    sessionId: string,
+    dir: string,
+    signal?: AbortSignal,
+  ): Promise<{ entries: { name: string; type: 'directory' | 'file' }[]; truncated: boolean } | undefined> {
+    if (!hasLiveSSHControl(sessionId)) return undefined
+    try {
+      const res = await sendSSHControlRequest<{
+        entries?: { name?: unknown; type?: unknown }[]
+        truncated?: unknown
+      }>(
+        sessionId,
+        'tree',
+        { subtype: 'ssh_list_tree', version: 1, dir },
+        10_000,
+        signal,
+      )
+      if (!Array.isArray(res.entries)) return undefined
+      const entries = res.entries.flatMap(e =>
+        typeof e?.name === 'string' && (e.type === 'directory' || e.type === 'file')
+          ? [{ name: e.name, type: e.type as 'directory' | 'file' }]
+          : [],
+      )
+      return { entries, truncated: res.truncated === true }
+    } catch {
+      return undefined
+    }
+  }
+
+  const REMOTE_SSH_READ_INITIAL_BYTES = 1024 * 1024
+  const REMOTE_SSH_READ_STREAM_CHUNK = 512 * 1024
+  const REMOTE_SSH_UPLOAD_CHUNK = 512 * 1024
+
+  type RemoteFileSlice = {
+    size: number
+    offset: number
+    data_base64: string
+    eof: boolean
+    resolved_path?: string
+  }
+
+  function readRemoteSSHFileSlice(
+    sessionId: string,
+    path: string,
+    offset: number,
+    length: number,
+    signal?: AbortSignal,
+  ): Promise<RemoteFileSlice> {
+    return sendSSHControlRequest<RemoteFileSlice>(
+      sessionId,
+      'read',
+      { subtype: 'ssh_read_file', version: 1, path, offset, length },
+      15_000,
+      signal,
+    )
+  }
+
+  async function remoteSSHFileResponse(
+    req: Request,
+    sessionId: string,
+    rawPath: string,
+    download: boolean,
+  ): Promise<Response> {
+    if (!hasLiveSSHControl(sessionId) && !(await waitForSSHReady(sessionId, req.signal, 15_000))) {
+      return errorResponse(503, 'SSH session is offline')
+    }
+    const headOnly = req.method === 'HEAD'
+    const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.get('range') ?? '')
+    const hasRange = Boolean(range && (range[1] || range[2]))
+    const isSuffixRange = Boolean(hasRange && !range![1] && range![2])
+
+    let first: RemoteFileSlice
+    let start: number
+    let end: number
+    try {
+      if (headOnly || isSuffixRange) {
+        first = await readRemoteSSHFileSlice(sessionId, rawPath, 0, 0, req.signal)
+      } else {
+        const reqStart = hasRange ? Number(range![1]) : 0
+        const reqEnd = hasRange && range![2] ? Number(range![2]) : undefined
+        const reqLen =
+          reqEnd !== undefined
+            ? Math.max(0, Math.min(reqEnd - reqStart + 1, REMOTE_SSH_READ_INITIAL_BYTES))
+            : REMOTE_SSH_READ_INITIAL_BYTES
+        first = await readRemoteSSHFileSlice(sessionId, rawPath, reqStart, reqLen, req.signal)
+      }
+    } catch (err) {
+      return classifySSHFileError(err)
+    }
+
+    const size = first.size
+    if (typeof size !== 'number' || !Number.isInteger(size) || size < 0) {
+      return errorResponse(404, 'File not found')
+    }
+    const displayPath = first.resolved_path || rawPath
+    const headers: Record<string, string> = {
+      'Content-Type': fileContentType(displayPath, Bun.file(displayPath).type),
+      'Accept-Ranges': 'bytes',
+      'Content-Disposition': fileDisposition(displayPath, download),
+    }
+
+    if (hasRange) {
+      start = range![1] ? Number(range![1]) : Math.max(0, size - Number(range![2]))
+      end = range![1] && range![2] ? Math.min(Number(range![2]), size - 1) : size - 1
+      if (start > end || start >= size) {
+        return new Response(null, {
+          status: 416,
+          headers: { 'Content-Range': `bytes */${size}` },
+        })
+      }
+      headers['Content-Range'] = `bytes ${start}-${end}/${size}`
+    } else {
+      start = 0
+      end = size - 1
+    }
+
+    const contentLength = Math.max(0, end - start + 1)
+    headers['Content-Length'] = String(contentLength)
+    const status = hasRange ? 206 : 200
+    if (headOnly || contentLength === 0) {
+      return new Response(null, { status, headers })
+    }
+
+    let initialBuf: Buffer
+    if (isSuffixRange || first.offset !== start) {
+      try {
+        const slice = await readRemoteSSHFileSlice(
+          sessionId,
+          rawPath,
+          start,
+          Math.min(contentLength, REMOTE_SSH_READ_INITIAL_BYTES),
+          req.signal,
+        )
+        initialBuf = slice.data_base64 ? Buffer.from(slice.data_base64, 'base64') : Buffer.alloc(0)
+      } catch (err) {
+        return classifySSHFileError(err)
+      }
+    } else {
+      initialBuf = first.data_base64 ? Buffer.from(first.data_base64, 'base64') : Buffer.alloc(0)
+    }
+
+    if (initialBuf.byteLength >= contentLength) {
+      return new Response(new Uint8Array(initialBuf.subarray(0, contentLength)), { status, headers })
+    }
+
+    let nextOffset = start + initialBuf.byteLength
+    let sentInitial = false
+    const streamAbort = new AbortController()
+    const onReqAbort = () => streamAbort.abort()
+    req.signal.addEventListener('abort', onReqAbort, { once: true })
+
+    const stream = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (!sentInitial) {
+          sentInitial = true
+          if (initialBuf.byteLength > 0) {
+            controller.enqueue(new Uint8Array(initialBuf))
+            if (nextOffset > end) {
+              req.signal.removeEventListener('abort', onReqAbort)
+              controller.close()
+            }
+            return
+          }
+        }
+        const remaining = end - nextOffset + 1
+        if (remaining <= 0) {
+          req.signal.removeEventListener('abort', onReqAbort)
+          controller.close()
+          return
+        }
+        try {
+          const slice = await readRemoteSSHFileSlice(
+            sessionId,
+            rawPath,
+            nextOffset,
+            Math.min(REMOTE_SSH_READ_STREAM_CHUNK, remaining),
+            streamAbort.signal,
+          )
+          const buf = slice.data_base64 ? Buffer.from(slice.data_base64, 'base64') : Buffer.alloc(0)
+          if (buf.byteLength === 0) {
+            req.signal.removeEventListener('abort', onReqAbort)
+            controller.close()
+            return
+          }
+          const emit = buf.byteLength > remaining ? buf.subarray(0, remaining) : buf
+          nextOffset += emit.byteLength
+          controller.enqueue(new Uint8Array(emit))
+          if (nextOffset > end || slice.eof) {
+            req.signal.removeEventListener('abort', onReqAbort)
+            controller.close()
+          }
+        } catch (err) {
+          req.signal.removeEventListener('abort', onReqAbort)
+          controller.error(err)
+        }
+      },
+      cancel() {
+        req.signal.removeEventListener('abort', onReqAbort)
+        streamAbort.abort()
+      },
+    })
+    return new Response(stream, { status, headers })
+  }
+
+  async function uploadRemoteSSHFile(
+    sessionId: string,
+    name: string,
+    body: ArrayBuffer,
+    signal?: AbortSignal,
+  ): Promise<{ path: string; name: string; size: number }> {
+    const raw = Buffer.from(body)
+    const totalSize = raw.byteLength
+    if (totalSize > uploadLimits.fileBytes) {
+      throw new UploadError(413, 'File is larger than the upload limit')
+    }
+    let uploadPath: string | undefined
+    let savedName = name
+    let offset = 0
+    do {
+      const slice = raw.subarray(offset, offset + REMOTE_SSH_UPLOAD_CHUNK)
+      const res = await sendSSHControlRequest<{ path: string; name: string; size: number }>(
+        sessionId,
+        'upload',
+        {
+          subtype: 'ssh_upload_file',
+          version: 1,
+          name,
+          chunk_base64: slice.toString('base64'),
+          offset,
+          total_size: totalSize,
+          ...(uploadPath ? { upload_path: uploadPath } : {}),
+        },
+        15_000,
+        signal,
+      )
+      uploadPath = res.path
+      savedName = res.name
+      offset += slice.byteLength
+    } while (offset < totalSize)
+    return { path: uploadPath!, name: savedName, size: totalSize }
   }
 
   async function sessionCwd(id: string): Promise<string | undefined> {
@@ -960,6 +1509,58 @@ export function startWebServer(
     })
   }
 
+  async function readBoundedUploadBody(req: Request, maxBytes: number): Promise<ArrayBuffer> {
+    const header = req.headers.get('content-length')
+    if (header !== null && header.trim() !== '') {
+      const trimmed = header.trim()
+      if (!/^\d+$/.test(trimmed)) {
+        throw new UploadError(400, 'Invalid Content-Length')
+      }
+      const declared = Number(trimmed)
+      if (!Number.isSafeInteger(declared) || declared > maxBytes) {
+        throw new UploadError(413, 'File is larger than the upload limit')
+      }
+    }
+    if (!req.body) return new ArrayBuffer(0)
+    const reader = req.body.getReader()
+    const chunks: Uint8Array[] = []
+    let total = 0
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (!value || value.byteLength === 0) continue
+        total += value.byteLength
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {})
+          throw new UploadError(413, 'File is larger than the upload limit')
+        }
+        chunks.push(value)
+      }
+    } finally {
+      reader.releaseLock()
+    }
+    if (chunks.length === 0) return new ArrayBuffer(0)
+    if (chunks.length === 1) {
+      const only = chunks[0]!
+      if (
+        only.buffer instanceof ArrayBuffer &&
+        only.byteOffset === 0 &&
+        only.byteLength === only.buffer.byteLength
+      ) {
+        return only.buffer
+      }
+      return only.slice().buffer
+    }
+    const merged = new Uint8Array(total)
+    let offset = 0
+    for (const chunk of chunks) {
+      merged.set(chunk, offset)
+      offset += chunk.byteLength
+    }
+    return merged.buffer
+  }
+
   async function handleFiles(
     req: Request,
     url: URL,
@@ -983,40 +1584,67 @@ export function startWebServer(
       return Response.json({ files })
     }
     if (req.method === 'POST' && !pdf) {
-      // An empty file is a valid upload: only a missing or malformed length is refused.
-      const header = req.headers.get('content-length')
-      const length = header === null ? NaN : Number(header)
-      if (!Number.isInteger(length) || length < 0) {
-        return errorResponse(411, 'Content-Length required')
-      }
-      if (length > uploadLimits.fileBytes) {
-        return errorResponse(413, 'File is larger than the upload limit')
-      }
       try {
+        const body = await readBoundedUploadBody(req, uploadLimits.fileBytes)
+        const uploadName = url.searchParams.get('name')?.trim() || 'upload'
+        if (sessionSSH(id)) {
+          if (!hasLiveSSHControl(id) && !(await waitForSSHReady(id, req.signal, 30_000))) {
+            return errorResponse(503, 'SSH session is offline')
+          }
+          const saved = await uploadRemoteSSHFile(id, uploadName, body, req.signal)
+          return Response.json(saved)
+        }
         const saved = await saveUpload(
           config.uploadsDir,
           id,
-          url.searchParams.get('name') ?? 'upload',
-          await req.arrayBuffer(),
+          uploadName,
+          body,
           uploadLimits,
         )
         return Response.json(saved)
       } catch (err) {
         if (err instanceof UploadError) return errorResponse(err.status, err.message)
+        if (sessionSSH(id)) {
+          const msg = err instanceof Error ? err.message : String(err)
+          if (/offline|restarting/i.test(msg)) return errorResponse(503, 'SSH session is offline')
+          if (/timed out/i.test(msg)) return errorResponse(504, 'SSH upload timed out')
+          if (/limit/i.test(msg)) return errorResponse(413, msg)
+          return errorResponse(502, msg)
+        }
         throw err
       }
     }
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       return errorResponse(405, 'Method not allowed')
     }
-    const file = await sessionFile(id, url.searchParams.get('path') ?? '')
-    if (!file) return errorResponse(404, 'File not found')
-    const isStdio = Boolean(config.stdio)
-    if (!pdf) return fileResponse(req, file, url.searchParams.has('download'), isStdio)
-    const converted = await convertToPdf(file)
-    return converted
-      ? fileResponse(req, converted, false, isStdio)
-      : errorResponse(501, 'No converter available for this file')
+    const rawPath = url.searchParams.get('path') ?? ''
+    const download = url.searchParams.has('download')
+    const file = await sessionFile(id, rawPath)
+    if (!file) {
+      if (rawPath && sessionSSH(id)) {
+        if (pdf) return errorResponse(501, 'No converter available for this file')
+        if (!hasLiveSSHControl(id) && !(await waitForSSHReady(id, req.signal, 15_000))) {
+          return errorResponse(503, 'SSH session is offline')
+        }
+        if (config.stdio && url.searchParams.get('resolve_only') === '1') {
+          return Response.json({ file: null, remote: true })
+        }
+        return remoteSSHFileResponse(req, id, rawPath, download)
+      }
+      return errorResponse(404, 'File not found')
+    }
+    const target = pdf ? await convertToPdf(file) : file
+    if (!target) return errorResponse(501, 'No converter available for this file')
+    if (config.stdio && url.searchParams.get('resolve_only') === '1') {
+      const bunFile = Bun.file(target)
+      return Response.json({
+        file: target,
+        contentType: fileContentType(target, bunFile.type),
+        disposition: fileDisposition(target, !pdf && download),
+        size: bunFile.size,
+      })
+    }
+    return fileResponse(req, target, !pdf && download)
   }
 
   /** A 409 asking the page to confirm trust in `directory`, unless it is trusted (or now accepted). */
@@ -1080,6 +1708,131 @@ export function startWebServer(
     }
   }
 
+  const reloadSkillsEverywhere = () => {
+    for (const session of sessionManager.list()) {
+      if (session.status === 'stopping' || sessionSSH(session.id)) continue
+      sessionManager.write(
+        session.id,
+        JSON.stringify({
+          type: 'control_request',
+          request_id: `web-ext-skills-${++reloadRequests}`,
+          request: { subtype: 'reload_skills' },
+        }),
+      )
+    }
+  }
+
+  const AUTH_SYNC_ENV_KEYS = [
+    'CLAUDE_CODE_USE_OPENAI',
+    'CLAUDE_CODE_USE_GEMINI',
+    'ANTHROPIC_BASE_URL',
+    'OPENAI_BASE_URL',
+    'GEMINI_BASE_URL',
+    'ANTHROPIC_API_KEY',
+    'ANTHROPIC_AUTH_TOKEN',
+    'OPENAI_API_KEY',
+    'OPENAI_AUTH_TOKEN',
+    'GEMINI_API_KEY',
+  ] as const
+
+  const hotReloadAuthEverywhere = () => {
+    resetSettingsCache()
+    resetGlobalConfigCache()
+    const nextProvider = getAPIProvider()
+    const envPatch: Record<string, string | null> = Object.fromEntries(
+      AUTH_SYNC_ENV_KEYS.map(key => [key, process.env[key] ?? null]),
+    )
+    for (const session of sessionManager.list()) {
+      if (session.status === 'stopping' || sessionSSH(session.id)) continue
+      const prevProvider = sessionProviders.get(session.id)
+      const crossProvider = prevProvider !== undefined && prevProvider !== nextProvider
+      sessionProviders.set(session.id, nextProvider)
+      if (crossProvider) {
+        const row = readSessionSettings(db(), session.id)
+        patchSessionSettings(db(), session.id, nextProvider, {
+          ...(row?.permission_mode && { permission_mode: row.permission_mode }),
+        })
+        const projectId = coordinators.get(session.id)
+        if (projectId) {
+          projects().update(projectId, {
+            coordinator_model: null,
+            coordinator_effort: null,
+            coordinator_context_window: null,
+          })
+        }
+      }
+      sessionManager.write(
+        session.id,
+        JSON.stringify({
+          type: 'control_request',
+          request_id: `web-ext-auth-${++reloadRequests}`,
+          request: {
+            subtype: 'reload_auth',
+            env: envPatch,
+            reset_model: crossProvider,
+          },
+        }),
+      )
+    }
+    sessionManager.broadcast({ type: 'system', subtype: 'config_changed' })
+    if (discoverModels) {
+      void fetchBootstrapData().then(
+        () => sessionManager.broadcast({ type: 'system', subtype: 'config_changed' }),
+        () => {},
+      )
+    }
+  }
+
+  const hotReloadSessionConfig = (
+    sessionId: string,
+    cfg?: { channels: string[]; settings?: string },
+    coordinator?: {
+      append_system_prompt: string | null
+      subagent_model: string | null
+      subagent_effort: string | null
+    },
+  ) => {
+    if (cfg) sessionManager.setChannelHolds(sessionId, cfg.channels)
+    sessionManager.write(
+      sessionId,
+      JSON.stringify({
+        type: 'control_request',
+        request_id: `web-ext-session-cfg-${++reloadRequests}`,
+        request: {
+          subtype: 'apply_session_config',
+          ...(cfg && {
+            settings_json: cfg.settings ?? null,
+            base_settings_path: getFlagSettingsPath() ?? null,
+            channels: cfg.channels,
+          }),
+          ...(coordinator && { coordinator }),
+        },
+      }),
+    )
+    sessionManager.broadcast({ type: 'system', subtype: 'config_changed' }, sid => sid === sessionId)
+  }
+
+  let configSyncSeq = 0
+  const syncConfigEverywhere = (exceptSessionId?: string, notifyExceptSocket = true) => {
+    resetSettingsCache()
+    resetGlobalConfigCache()
+    for (const session of sessionManager.list()) {
+      if (session.status === 'stopping' || sessionSSH(session.id) || session.id === exceptSessionId) continue
+      sessionManager.write(
+        session.id,
+        JSON.stringify({
+          type: 'control_request',
+          request_id: `ws-config-sync-${++configSyncSeq}`,
+          request: { subtype: 'sync_config' },
+        }),
+      )
+    }
+    sessionManager.broadcast(
+      { type: 'system', subtype: 'config_changed' },
+      !notifyExceptSocket && exceptSessionId ? id => id !== exceptSessionId : undefined,
+    )
+  }
+
   // Coordinator session id → its project, for the lines the session manager relays.
   const coordinators = new Map<string, string>()
   // The coordinator's own set_model / effort requests in flight, kept once it accepts them.
@@ -1125,9 +1878,11 @@ export function startWebServer(
   // Each session's model, effort, context window and permission mode, kept once the session accepts them,
   // for a page that opens it again after its process is gone. Keyed by `<session id>:<request id>`.
   const sessionSettingRequests = new Map<string, Partial<Omit<SessionSettings, 'provider'>>>()
-  // Sessions that just ran `/effort ...` or `/model ...` so the next `get_settings` syncs applied values to SQLite.
-  const pendingCommandSync = new Map<string, { effort: boolean; model: boolean }>()
-  const getSettingsSyncRequests = new Map<string, { effort: boolean; model: boolean }>()
+  // Sessions that just ran `/effort ...`, `/model ...`, `/autocompact ...`, or `/context-window ...` so the next `get_settings` syncs applied values to SQLite.
+  const pendingCommandSync = new Map<string, { effort: boolean; model: boolean; contextWindow: boolean }>()
+  const getSettingsSyncRequests = new Map<string, { effort: boolean; model: boolean; contextWindow: boolean }>()
+  const pendingSetConfigRequests = new Set<string>()
+  const pendingConfigCommandSessions = new Set<string>()
   // The provider each session's process started under (an account switch since does not change it).
   const sessionProviders = new Map<string, string>()
   const saveSessionSettings = (sessionId: string, patch: Partial<Omit<SessionSettings, 'provider'>>) =>
@@ -1141,25 +1896,63 @@ export function startWebServer(
       .join('\n')
   }
   const watchSessionSettings = (sessionId: string, line: string, from: 'child' | 'client') => {
-    if (from === 'client' && line.includes('"type":"user"') && (line.includes('/effort') || line.includes('/model'))) {
+    if (
+      from === 'client' &&
+      line.includes('"type":"user"') &&
+      (line.includes('/effort') || line.includes('/model') || line.includes('/autocompact') || line.includes('/context-window') || line.includes('/config'))
+    ) {
       const text = extractUserText(parseLine(line)).trim()
+      const cur = pendingCommandSync.get(sessionId)
       if (/^\/effort(?:\s+\S|$)/.test(text)) {
-        const cur = pendingCommandSync.get(sessionId)
-        pendingCommandSync.set(sessionId, { effort: true, model: cur?.model ?? false })
+        pendingCommandSync.set(sessionId, { effort: true, model: cur?.model ?? false, contextWindow: cur?.contextWindow ?? false })
       } else if (/^\/model\s+\S/.test(text)) {
-        pendingCommandSync.set(sessionId, { effort: true, model: true })
+        pendingCommandSync.set(sessionId, { effort: true, model: true, contextWindow: true })
+      } else if (/^\/(?:autocompact|context-window)(?:\s+\S|$)/.test(text)) {
+        pendingCommandSync.set(sessionId, { effort: cur?.effort ?? false, model: cur?.model ?? false, contextWindow: true })
+      } else if (!sessionSSH(sessionId) && /^\/config\s+\S*=/.test(text)) {
+        pendingConfigCommandSessions.add(sessionId)
+      }
+      return
+    }
+    if (from === 'child' && pendingConfigCommandSessions.has(sessionId) && line.includes('"type":"result"')) {
+      pendingConfigCommandSessions.delete(sessionId)
+      syncConfigEverywhere(sessionId)
+      return
+    }
+    if (from === 'child' && line.includes('"subtype":"status"') && line.includes('"permissionMode"')) {
+      const msg = parseLine(line)
+      if (
+        msg?.type === 'system' &&
+        msg.subtype === 'status' &&
+        (PERMISSION_MODES as readonly unknown[]).includes(msg.permissionMode)
+      ) {
+        const mode = msg.permissionMode as string
+        saveSessionSettings(sessionId, { permission_mode: mode })
+        const projectId = coordinators.get(sessionId)
+        if (projectId) {
+          projects().update(projectId, { permission_mode: mode as Project['permission_mode'] })
+        }
       }
       return
     }
     if (!line.includes('"control_')) return
     if (from === 'child') {
-      if ((!sessionSettingRequests.size && !getSettingsSyncRequests.size) || !line.includes('"type":"control_response"')) return
+      if (
+        (!sessionSettingRequests.size &&
+          !getSettingsSyncRequests.size &&
+          !pendingSetConfigRequests.size) ||
+        !line.includes('"type":"control_response"')
+      ) return
       const response = parseLine(line)?.response as {
         request_id?: unknown
         subtype?: unknown
-        response?: { applied?: { model?: unknown; effort?: unknown } }
+        response?: { applied?: { model?: unknown; effort?: unknown; autoCompactWindow?: unknown } }
       } | undefined
       const key = `${sessionId}:${String(response?.request_id)}`
+      if (pendingSetConfigRequests.delete(key)) {
+        if (response?.subtype === 'success') syncConfigEverywhere(sessionId, false)
+        return
+      }
       const patch = sessionSettingRequests.get(key)
       if (patch) {
         sessionSettingRequests.delete(key)
@@ -1182,7 +1975,13 @@ export function startWebServer(
           sync.model && typeof applied.model === 'string' && MODEL.test(applied.model)
             ? { model: applied.model }
             : {}
-        const combined = { ...modelPatch, ...effortPatch }
+        const contextPatch =
+          sync.contextWindow && applied.autoCompactWindow === null
+            ? { context_window: null }
+            : sync.contextWindow && typeof applied.autoCompactWindow === 'number' && Number.isFinite(applied.autoCompactWindow)
+              ? { context_window: applied.autoCompactWindow }
+              : {}
+        const combined = { ...modelPatch, ...effortPatch, ...contextPatch }
         if (Object.keys(combined).length) {
           saveSessionSettings(sessionId, combined)
           const projectId = coordinators.get(sessionId)
@@ -1190,6 +1989,7 @@ export function startWebServer(
             projects().update(projectId, {
               ...('model' in modelPatch && { coordinator_model: modelPatch.model }),
               ...('effort' in effortPatch && { coordinator_effort: effortPatch.effort }),
+              ...('context_window' in contextPatch && { coordinator_context_window: contextPatch.context_window }),
             })
           }
         }
@@ -1200,6 +2000,10 @@ export function startWebServer(
     const msg = parseLine(line)
     const request = (msg?.request ?? {}) as Record<string, unknown>
     if (typeof msg?.request_id !== 'string') return
+    if (request.subtype === 'set_config' && !sessionSSH(sessionId)) {
+      pendingSetConfigRequests.add(`${sessionId}:${msg.request_id}`)
+      return
+    }
     if (request.subtype === 'get_settings') {
       const sync = pendingCommandSync.get(sessionId)
       if (sync) {
@@ -1227,7 +2031,10 @@ export function startWebServer(
   }
   sessionManager.observe({
     line(sessionId, line, from) {
-      if (sessionSSH(sessionId)) {
+      if (from === 'child' && line.includes('"request_id":"ws-config-sync-')) {
+        return true
+      }
+      if (sessionManager.get(sessionId) && sessionSSH(sessionId)) {
         let seen = sshSeenUserUuids.get(sessionId)
         if (!seen) {
           seen = new Set()
@@ -1241,25 +2048,48 @@ export function startWebServer(
             if (ssh) writeSessionSSH(db(), sessionId, ssh.sshHost, msg.cwd)
           }
         }
+        if (from === 'child' && line.includes('"rewound":true')) {
+          const resp = parseLine(line)?.response as {
+            subtype?: unknown
+            response?: { rewound?: unknown; targetMessageUuid?: unknown }
+          } | undefined
+          const targetUuid =
+            resp?.subtype === 'success' &&
+            resp.response?.rewound === true &&
+            typeof resp.response.targetMessageUuid === 'string'
+              ? resp.response.targetMessageUuid
+              : undefined
+          if (targetUuid) {
+            void truncateSSHMirrorFromMessage(configDir, sessionId, targetUuid)
+          }
+        }
       }
-      if (from === 'child' && sshFileRequests.size && line.includes('"type":"control_response"')) {
+      if (from === 'child' && sshControlRequests.size && line.includes('"type":"control_response"')) {
         const response = parseLine(line)?.response as {
           request_id?: unknown
           subtype?: unknown
-          response?: { items?: { path?: unknown }[] }
+          response?: Record<string, unknown>
+          error?: unknown
         } | undefined
         const reqId = typeof response?.request_id === 'string' ? response.request_id : undefined
-        const resolver = reqId ? sshFileRequests.get(reqId) : undefined
-        if (reqId && resolver) {
-          sshFileRequests.delete(reqId)
-          const items = response?.subtype === 'success' && Array.isArray(response.response?.items)
-            ? response.response.items.flatMap(item => (typeof item?.path === 'string' ? [item.path] : []))
-            : []
-          resolver(items)
+        const pending = reqId ? sshControlRequests.get(reqId) : undefined
+        if (reqId && pending) {
+          sshControlRequests.delete(reqId)
+          if (response?.subtype === 'success') {
+            pending.resolve(response.response ?? {})
+          } else {
+            const detail = typeof response?.error === 'string' && response.error ? response.error : 'SSH control request failed'
+            pending.reject(new Error(detail))
+          }
+          return true
         }
       }
       watchAgentSend(sessionId, line, from)
       watchSessionSettings(sessionId, line, from)
+      if (from === 'child' && line.includes('"subtype":"scheduled_task_fire"')) {
+        const live = sessionManager.list().find(s => s.id === sessionId)
+        if (!live?.attached) patchSessionMeta(db(), sessionId, { unread: true })
+      }
       const projectId = coordinators.get(sessionId)
       if (!projectId) return
       if (from === 'child') {
@@ -1298,11 +2128,21 @@ export function startWebServer(
         if (Object.keys(patch).length) settingRequests.set(key, { projectId, patch })
       }
     },
+    onRespawn(sessionId) {
+      sshSessionTokens.delete(sessionId)
+      rejectPendingSSHControlRequests(sessionId, 'SSH session is restarting')
+      settleSSHReadyWaiter(sessionId, false)
+      if (sessionManager.get(sessionId)?.sshHost) {
+        ensureSSHReadyWaiter(sessionId)
+      }
+    },
     exit(sessionId) {
       pendingCommandSync.delete(sessionId)
       sessionProviders.delete(sessionId)
       sshSessionTokens.delete(sessionId)
       sshSeenUserUuids.delete(sessionId)
+      settleSSHReadyWaiter(sessionId, false)
+      rejectPendingSSHControlRequests(sessionId, 'SSH session is offline')
       for (const key of [...agentSends.keys(), ...agentQueued.keys(), ...sessionSettingRequests.keys(), ...settingRequests.keys()]) {
         if (!key.startsWith(`${sessionId}:`)) continue
         agentSends.delete(key)
@@ -1404,6 +2244,21 @@ export function startWebServer(
     if (activeProjectTrees >= 4) return uncached(errorResponse(503, 'Workspace Files busy'))
     activeProjectTrees++
     try {
+      if (scope === 'session' && sessionSSH(id)) {
+        const mark = db().query('SELECT archived_at FROM session_meta WHERE session_id = ?').get(id) as {
+          archived_at: number | null
+        } | null
+        if (mark && mark.archived_at !== null) return unavailable()
+        if (!hasLiveSSHControl(id) && !(await waitForSSHReady(id, req.signal, 15_000))) {
+          return uncached(errorResponse(503, 'SSH session is offline'))
+        }
+        const tree = await queryRemoteSSHTree(id, parts.join('/'), req.signal)
+        if (tree && !req.signal.aborted && hasLiveSSHControl(id)) {
+          return uncached(Response.json(tree))
+        }
+        if (!hasLiveSSHControl(id)) return uncached(errorResponse(503, 'SSH session is offline'))
+        return uncached(errorResponse(502, 'Failed to load remote workspace files'))
+      }
       const session = scope === 'session' ? sessionManager.get(id) : undefined
       const binding = session && sessionTreeRoots.get(session)
       const coldRoot = scope === 'session' && !session ? await confirmedTranscriptTreeRoot(id) : undefined
@@ -1447,6 +2302,205 @@ export function startWebServer(
       return uncached(errorResponse(500, 'Could not list directory'))
     } finally {
       activeProjectTrees--
+    }
+  }
+
+  function scheduleTargets(): ScheduleTarget[] {
+    const out: ScheduleTarget[] = []
+    const seen = new Set<string>()
+    const push = (t: ScheduleTarget) => {
+      if (!t.cwd || seen.has(t.cwd) || !isDirectory(t.cwd)) return
+      seen.add(t.cwd)
+      out.push(t)
+    }
+    for (const p of projects().list(false)) {
+      const cwd = realOr(p.cwd)
+      if (!treeRootTrusted(cwd)) continue
+      push({ cwd, label: p.name, projectId: p.id, projectName: p.name })
+    }
+    const ws = realOr(config.workspace)
+    push({ cwd: ws, label: ws.split(/[\\/]/).filter(Boolean).at(-1) ?? ws })
+    for (const s of sessionManager.list()) {
+      if (s.sshHost || !s.workDir) continue
+      const cwd = realOr(s.workDir)
+      if (!treeRootTrusted(cwd)) continue
+      push({ cwd, label: cwd.split(/[\\/]/).filter(Boolean).at(-1) ?? cwd })
+    }
+    for (const rawCwd of readFolders(db()).keys()) {
+      const cwd = realOr(rawCwd)
+      if (!treeRootTrusted(cwd)) continue
+      push({ cwd, label: cwd.split(/[\\/]/).filter(Boolean).at(-1) ?? cwd })
+    }
+    return out
+  }
+
+  function scheduleTargetForCwd(cwd: string): ScheduleTarget {
+    const match = scheduleTargets().find(t => t.cwd === cwd)
+    return match ?? { cwd, label: cwd.split(/[\\/]/).filter(Boolean).at(-1) ?? cwd }
+  }
+
+  const serverCronId = randomUUID()
+  const cronSchedulers = new Map<string, CronScheduler>()
+  let serverStopped = false
+
+  async function deliverScheduledTask(cwd: string, prompt: string): Promise<void> {
+    if (serverStopped || !isDirectory(cwd) || !treeRootTrusted(cwd)) return
+    const userLine = JSON.stringify({
+      type: 'user',
+      session_id: '',
+      parent_tool_use_id: null,
+      uuid: randomUUID(),
+      message: { role: 'user', content: [{ type: 'text', text: prompt }] },
+    })
+    try {
+      const project = projects().list(false).find(p => realOr(p.cwd) === cwd)
+      if (project) {
+        const { session } = await ensureCoordinatorSession(project)
+        sessionManager.write(session.id, userLine)
+        if (!sessionManager.list().find(s => s.id === session.id)?.attached) {
+          patchSessionMeta(db(), session.id, { unread: true })
+        }
+        return
+      }
+      const existing = sessionManager
+        .list()
+        .find(
+          s =>
+            !s.sshHost &&
+            !coordinators.has(s.id) &&
+            s.status !== 'stopping' &&
+            s.workDir &&
+            realOr(s.workDir) === cwd,
+        )
+      const session =
+        existing ??
+        sessionManager.create({
+          cwd,
+          ...spawnConfig({}),
+          onCreated: created => {
+            const root = treeRootTrusted(cwd) ? identifyTreeRoot(cwd) : undefined
+            if (root) sessionTreeRoots.set(created, { root })
+          },
+        })
+      if (!existing) sessionProviders.set(session.id, getAPIProvider())
+      touchFolders(db(), new Map([[cwd, Date.now()]]))
+      sessionManager.write(session.id, userLine)
+      if (!sessionManager.list().find(s => s.id === session.id)?.attached) {
+        patchSessionMeta(db(), session.id, { unread: true })
+      }
+    } catch (err) {
+      logger.warn(`scheduled task delivery failed in ${cwd}: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+
+  function syncWebCronSchedulers(): void {
+    if (serverStopped) return
+    const activeTargets = new Set<string>()
+    for (const target of scheduleTargets()) {
+      if (!treeRootTrusted(target.cwd) || !hasCronTasksSync(target.cwd)) continue
+      activeTargets.add(target.cwd)
+      if (cronSchedulers.has(target.cwd)) continue
+      const scheduler = createCronScheduler({
+        dir: target.cwd,
+        lockIdentity: `${serverCronId}:${target.cwd}`,
+        isLoading: () => false,
+        onFire: () => {},
+        onFireTask: task => {
+          void deliverScheduledTask(target.cwd, task.prompt)
+        },
+        onMissed: () => {},
+      })
+      cronSchedulers.set(target.cwd, scheduler)
+      scheduler.start()
+    }
+    for (const [cwd, scheduler] of cronSchedulers) {
+      if (!activeTargets.has(cwd)) {
+        scheduler.stop()
+        cronSchedulers.delete(cwd)
+      }
+    }
+  }
+
+  const stopWebCronSchedulers = (): void => {
+    serverStopped = true
+    clearTimeout(cronInitTimer)
+    clearInterval(cronSyncTimer)
+    for (const scheduler of cronSchedulers.values()) scheduler.stop()
+    cronSchedulers.clear()
+  }
+
+  const cronInitTimer = setTimeout(syncWebCronSchedulers, 50)
+  cronInitTimer.unref?.()
+  const cronSyncTimer = setInterval(syncWebCronSchedulers, 15_000)
+  cronSyncTimer.unref?.()
+
+  /**
+   *   GET    /api/schedules           → { schedules, targets } aggregated across workspace & projects
+   *   POST   /api/schedules           → create a scheduled task in cwd (409 needs_trust if untrusted)
+   *   PATCH  /api/schedules/:id       → update cron/prompt/recurring on a task in cwd
+   *   DELETE /api/schedules/:id?cwd=  → delete a task in cwd
+   */
+  async function handleSchedules(req: Request, url: URL): Promise<Response> {
+    const { pathname } = url
+    try {
+      if (pathname === '/api/schedules') {
+        if (req.method === 'GET') {
+          const targets = scheduleTargets()
+          const schedules = await listSchedules(targets)
+          return Response.json({ schedules, targets }, { headers: { 'cache-control': 'no-store' } })
+        }
+        if (req.method !== 'POST') return errorResponse(405, 'Method not allowed')
+        const parsed = createScheduleBodySchema().safeParse(await readJson(req))
+        if (!parsed.success) return errorResponse(400, 'Invalid schedule request')
+        const body = parsed.data
+        const cwd = normalizeProjectDir(body.cwd ?? config.workspace)
+        if (!cwd) return errorResponse(400, 'Not a directory')
+        const refused = checkTrust(cwd, body.trust)
+        if (refused) return refused
+        touchFolders(db(), new Map([[cwd, Date.now()]]))
+        const created = await createSchedule(scheduleTargetForCwd(cwd), {
+          cron: body.cron,
+          prompt: body.prompt,
+          recurring: body.recurring,
+        })
+        syncWebCronSchedulers()
+        return Response.json(created, { status: 201 })
+      }
+      const idMatch = /^\/api\/schedules\/([^/]+)$/.exec(pathname)
+      if (!idMatch) return errorResponse(404, 'Not found')
+      const id = decodeURIComponent(idMatch[1]!)
+      if (!SCHEDULE_ID.test(id)) return errorResponse(400, 'Invalid schedule id')
+      if (req.method === 'PATCH') {
+        const parsed = patchScheduleBodySchema().safeParse(await readJson(req))
+        if (!parsed.success) return errorResponse(400, 'Invalid schedule update')
+        const body = parsed.data
+        const cwd = normalizeProjectDir(body.cwd)
+        if (!cwd) return errorResponse(400, 'Not a directory')
+        const refused = checkTrust(cwd, body.trust)
+        if (refused) return refused
+        touchFolders(db(), new Map([[cwd, Date.now()]]))
+        const updated = await updateSchedule(scheduleTargetForCwd(cwd), id, {
+          cron: body.cron,
+          prompt: body.prompt,
+          recurring: body.recurring,
+        })
+        syncWebCronSchedulers()
+        return Response.json(updated)
+      }
+      if (req.method === 'DELETE') {
+        const rawCwd = url.searchParams.get('cwd') ?? config.workspace
+        const cwd = normalizeProjectDir(rawCwd)
+        if (!cwd) return errorResponse(400, 'Not a directory')
+        const refused = checkTrust(cwd, false)
+        if (refused) return refused
+        await deleteSchedule(cwd, id)
+        syncWebCronSchedulers()
+        return new Response(null, { status: 204 })
+      }
+      return errorResponse(405, 'Method not allowed')
+    } catch (err) {
+      if (err instanceof ScheduleError) return errorResponse(err.status, err.message)
+      throw err
     }
   }
 
@@ -1513,22 +2567,23 @@ export function startWebServer(
       if (!parsed.success) return errorResponse(400, 'Invalid request')
       if (unknownProfile(parsed.data.coordinator_profile_id)) return errorResponse(400, 'Unknown profile')
       const updated = projects().update(id, parsed.data)!
-      const changed =
+      const coordPromptChanged =
         updated.instructions !== project.instructions ||
         updated.worker_model !== project.worker_model ||
-        updated.worker_effort !== project.worker_effort ||
-        updated.coordinator_profile_id !== project.coordinator_profile_id
-      // A running coordinator picks up new instructions, task model or profile by restarting with --resume,
-      // with the model, effort and context window it had.
-      if (changed && updated.coordinator_session_id) {
-        sessionManager.restart(updated.coordinator_session_id, {
-          permissionMode: updated.permission_mode,
-          ...(updated.coordinator_model && { model: updated.coordinator_model }),
-          ...(updated.coordinator_effort && { effort: updated.coordinator_effort }),
-          ...(updated.coordinator_context_window && { autoCompactWindow: updated.coordinator_context_window }),
-          coordinator: coordinatorSpawn(updated),
-          config: coordinatorConfig(updated),
-        })
+        updated.worker_effort !== project.worker_effort
+      const profileChanged = updated.coordinator_profile_id !== project.coordinator_profile_id
+      if ((coordPromptChanged || profileChanged) && updated.coordinator_session_id && sessionManager.get(updated.coordinator_session_id)) {
+        hotReloadSessionConfig(
+          updated.coordinator_session_id,
+          profileChanged ? coordinatorConfig(updated) : undefined,
+          coordPromptChanged
+            ? {
+                append_system_prompt: updated.instructions.trim() || null,
+                subagent_model: updated.worker_model ?? null,
+                subagent_effort: updated.worker_effort ?? null,
+              }
+            : undefined,
+        )
       }
       return Response.json(projectJson(updated))
     }
@@ -1583,35 +2638,41 @@ export function startWebServer(
    * A coordinator that never ran a turn has no transcript: the new one keeps its id, so a page
    * attached to it reconnects, and a second open at the same time gets the same process.
    */
-  async function openCoordinator(project: Project): Promise<Response> {
-    if (!isDirectory(project.cwd)) return errorResponse(400, 'Not a directory')
+  async function ensureCoordinatorSession(project: Project): Promise<{ session: SessionInfo; fresh: boolean }> {
     const previous = project.coordinator_session_id
     const resume =
       previous && (sessionManager.get(previous) || (await resolveSessionFilePath(previous))) ? previous : undefined
+    const root = treeRootTrusted(project.cwd)
+      ? !resume
+        ? identifyTreeRoot(project.cwd)
+        : await confirmedTranscriptTreeRoot(resume, project.cwd)
+      : undefined
+    let fresh = false
+    const session = sessionManager.create({
+      cwd: project.cwd,
+      permissionMode: project.permission_mode,
+      ...(project.coordinator_model && { model: project.coordinator_model }),
+      ...(project.coordinator_effort && { effort: project.coordinator_effort }),
+      ...(project.coordinator_context_window && { autoCompactWindow: project.coordinator_context_window }),
+      resume,
+      ...(!resume && previous && { sessionId: previous }),
+      ...coordinatorConfig(project),
+      coordinator: coordinatorSpawn(project),
+      onCreated: created => {
+        fresh = !resume
+        sessionProviders.set(created.id, getAPIProvider())
+        if (root) sessionTreeRoots.set(created, { root, projectId: project.id })
+      },
+    })
+    coordinators.set(session.id, project.id)
+    if (session.id !== previous) projects().update(project.id, { coordinator_session_id: session.id })
+    return { session, fresh }
+  }
+
+  async function openCoordinator(project: Project): Promise<Response> {
+    if (!isDirectory(project.cwd)) return errorResponse(400, 'Not a directory')
     try {
-      const root = treeRootTrusted(project.cwd)
-        ? !resume
-          ? identifyTreeRoot(project.cwd)
-          : await confirmedTranscriptTreeRoot(resume, project.cwd)
-        : undefined
-      let fresh = false
-      const session = sessionManager.create({
-        cwd: project.cwd,
-        permissionMode: project.permission_mode,
-        ...(project.coordinator_model && { model: project.coordinator_model }),
-        ...(project.coordinator_effort && { effort: project.coordinator_effort }),
-        ...(project.coordinator_context_window && { autoCompactWindow: project.coordinator_context_window }),
-        resume,
-        ...(!resume && previous && { sessionId: previous }),
-        ...coordinatorConfig(project),
-        coordinator: coordinatorSpawn(project),
-        onCreated: session => {
-          fresh = !resume
-          if (root) sessionTreeRoots.set(session, { root, projectId: project.id })
-        },
-      })
-      coordinators.set(session.id, project.id)
-      if (session.id !== previous) projects().update(project.id, { coordinator_session_id: session.id })
+      const { session, fresh } = await ensureCoordinatorSession(project)
       // `fresh`: a new coordinator, with no transcript to load yet.
       return Response.json({ session_id: session.id, work_dir: session.workDir, ...(fresh ? { fresh: true } : {}) })
     } catch (err) {
@@ -1638,26 +2699,67 @@ export function startWebServer(
       return Response.json(createSessionProfile(db(), parsed.data.name, parsed.data.config), { status: 201 })
     }
     if (!PROFILE_ID.test(id)) return errorResponse(400, 'Invalid profile id')
+    const snapshotAffected = () => {
+      const affected: Array<
+        { kind: 'coordinator'; sessionId: string; projectId: string } | { kind: 'session'; sessionId: string }
+      > = []
+      for (const s of sessionManager.list()) {
+        if (s.status === 'stopping' || sessionSSH(s.id)) continue
+        const pid = coordinators.get(s.id)
+        if (pid) {
+          if (projects().get(pid)?.coordinator_profile_id === id) {
+            affected.push({ kind: 'coordinator', sessionId: s.id, projectId: pid })
+          }
+        } else if (readSessionConfig(db(), s.id)?.profile_id === id) {
+          affected.push({ kind: 'session', sessionId: s.id })
+        }
+      }
+      return affected
+    }
+    const reloadAffected = (
+      affected: Array<
+        { kind: 'coordinator'; sessionId: string; projectId: string } | { kind: 'session'; sessionId: string }
+      >,
+    ) => {
+      for (const target of affected) {
+        if (target.kind === 'coordinator') {
+          const proj = projects().get(target.projectId)
+          if (proj) hotReloadSessionConfig(target.sessionId, coordinatorConfig(proj))
+        } else {
+          hotReloadSessionConfig(
+            target.sessionId,
+            spawnConfig(effectiveSessionConfig(db(), readSessionConfig(db(), target.sessionId))),
+          )
+        }
+      }
+    }
     if (req.method === 'PATCH') {
       const parsed = patchProfileBodySchema().safeParse(await readJson(req))
       if (!parsed.success) return errorResponse(400, 'Invalid request')
+      const affected = parsed.data.config !== undefined ? snapshotAffected() : []
       const profile = updateSessionProfile(db(), id, parsed.data)
-      return profile ? Response.json(profile) : errorResponse(404, 'Profile not found')
+      if (!profile) return errorResponse(404, 'Profile not found')
+      reloadAffected(affected)
+      return Response.json(profile)
     }
     if (req.method === 'DELETE') {
-      return deleteSessionProfile(db(), id) ? new Response(null, { status: 204 }) : errorResponse(404, 'Profile not found')
+      const affected = snapshotAffected()
+      if (!deleteSessionProfile(db(), id)) return errorResponse(404, 'Profile not found')
+      reloadAffected(affected)
+      return new Response(null, { status: 204 })
     }
     return errorResponse(405, 'Method not allowed')
   }
 
   const MAX_USER_TERMINALS = 16
   let ptyManager: PtySessionManager | undefined
+  const terminalDisplayCwds = new Map<string, string>()
   const userTerminals = () => (ptyManager ??= new PtySessionManager({ driver: createBunPtyDriver() }))
   const terminalSnapshot = (mgr: PtySessionManager, id: string) => {
     const status = mgr.status(id)
     return {
       id: status.sessionId,
-      cwd: status.cwd,
+      cwd: terminalDisplayCwds.get(id) ?? status.cwd,
       command: status.command,
       cols: status.cols,
       rows: status.rows,
@@ -1678,17 +2780,23 @@ export function startWebServer(
   async function handleTerminals(req: Request, pathname: string, local: boolean): Promise<Response> {
     if (pathname === '/api/terminals') {
       if (req.method === 'GET') {
-        return Response.json({ terminals: userTerminals().list() })
+        return Response.json({
+          terminals: userTerminals()
+            .list()
+            .map(t => ({ ...t, cwd: terminalDisplayCwds.get(t.sessionId) ?? t.cwd })),
+        })
       }
       if (req.method !== 'POST') return errorResponse(405, 'Method not allowed')
       const parsed = openTerminalBodySchema().safeParse(await readJson(req))
       if (!parsed.success) return errorResponse(400, 'Invalid request')
       const { cwd: rawCwd, session_id: sessionId, project_id: projectId, cols, rows } = parsed.data
       let targetDir: string | undefined
+      let displayCwd: string | undefined
       let sshCommand: { command: string; args: string[] } | undefined
       const sshSession = !projectId && sessionId ? sessionSSH(sessionId) : undefined
       if (sshSession) {
         if (!local) return errorResponse(403, 'SSH terminals are only available from this machine')
+        resetSettingsCache()
         let conn: ReturnType<typeof resolveSSHConnection>
         try {
           conn = resolveSSHConnection(sshSession.sshHost)
@@ -1697,8 +2805,20 @@ export function startWebServer(
         }
         const remoteDir = rawCwd?.trim() || sshSession.remoteCwd || conn.startDirectory
         const shellExec = 'exec "${SHELL:-/bin/sh}" -l'
-        const remoteInit = remoteDir ? `cd -- ${quote([remoteDir])} 2>/dev/null; ${shellExec}` : shellExec
+        let remoteInit = shellExec
+        if (remoteDir) {
+          let cdTarget: string
+          if (remoteDir === '~' || remoteDir === '~/') {
+            cdTarget = '"$HOME"'
+          } else if (remoteDir.startsWith('~/')) {
+            cdTarget = `"$HOME"/${quote([remoteDir.slice(2)])}`
+          } else {
+            cdTarget = quote([remoteDir])
+          }
+          remoteInit = `cd -- ${cdTarget} 2>/dev/null; ${shellExec}`
+        }
         targetDir = ensureDefaultWorkspace()
+        displayCwd = `ssh://${sshSession.sshHost}${remoteDir ? (remoteDir.startsWith('/') ? remoteDir : `/${remoteDir}`) : '/~'}`
         const customSshCfg = config.sshConfigPath ?? process.env.CLAUDE_CODE_SSH_CONFIG?.trim()
         sshCommand = {
           command: 'ssh',
@@ -1748,6 +2868,7 @@ export function startWebServer(
           rows,
           ...(sshCommand && { command: sshCommand.command, args: sshCommand.args }),
         })
+        if (displayCwd) terminalDisplayCwds.set(record.sessionId, displayCwd)
         return Response.json(terminalSnapshot(mgr, record.sessionId), { status: 201 })
       } catch (err) {
         return terminalError(err)
@@ -1787,6 +2908,7 @@ export function startWebServer(
     if (req.method === 'DELETE') {
       try {
         mgr.close(id)
+        terminalDisplayCwds.delete(id)
         return new Response(null, { status: 204 })
       } catch (err) {
         return terminalError(err)
@@ -1797,8 +2919,8 @@ export function startWebServer(
 
   /**
    *   GET /api/sessions/:id/config → { profile_id, overrides, effective }
-   *   PUT /api/sessions/:id/config { profile_id, overrides } → saved; a running session restarts with
-   *       --resume and the new config, keeping its model, effort, context window and permission mode
+   *   PUT /api/sessions/:id/config { profile_id, overrides } → saved; a running local session hot-reloads
+   *       in-process; a running SSH session restarts with --resume so remote flags take effect
    *
    * A coordinator's config is its project's coordinator profile, so it has none of its own.
    */
@@ -1821,18 +2943,33 @@ export function startWebServer(
     if (unknownProfile(parsed.data.profile_id)) return errorResponse(400, 'Unknown profile')
     const stored: StoredSessionConfig = { profile_id: parsed.data.profile_id ?? null, overrides: parsed.data.overrides }
     writeSessionConfig(db(), id, stored)
-    if (!sessionManager.get(id)) return json(stored, { restart: null })
-    // The model, effort, context window and permission mode the session runs with, as the page shows them.
-    const { provider, ...settings } = readSessionSettings(db(), id) ?? {}
-    const kept: Partial<Omit<SessionSettings, 'provider'>> = provider === (sessionProviders.get(id) ?? getAPIProvider()) ? settings : {}
+    if (!sessionManager.get(id)) return json(stored, { applied: 'saved', restart: null })
+    if (!sessionSSH(id)) {
+      hotReloadSessionConfig(id, spawnConfig(effectiveSessionConfig(db(), stored)))
+      return json(stored, { applied: 'hot_reloaded', restart: null })
+    }
+    // Remote SSH sessions still restart so remote `--channels` flags are applied.
+    const nextProvider = getAPIProvider()
+    const prevProvider = sessionProviders.get(id) ?? nextProvider
+    const sameProvider = prevProvider === nextProvider
+    sessionProviders.set(id, nextProvider)
+    const row = readSessionSettings(db(), id)
+    const kept: Partial<Omit<SessionSettings, 'provider'>> =
+      sameProvider && row?.provider === nextProvider ? row : {}
+    const permissionMode = row?.permission_mode ?? undefined
+    if (!sameProvider && row) {
+      patchSessionSettings(db(), id, nextProvider, {
+        ...(permissionMode && { permission_mode: permissionMode }),
+      })
+    }
     const restart = sessionManager.restart(id, {
-      ...(kept.permission_mode && { permissionMode: kept.permission_mode }),
+      ...(permissionMode && { permissionMode }),
       ...(kept.model && { model: kept.model }),
       ...(kept.effort && { effort: kept.effort }),
       ...(kept.context_window && { autoCompactWindow: kept.context_window }),
       config: spawnConfig(effectiveSessionConfig(db(), stored)),
     })
-    return json(stored, { restart: restart ?? null })
+    return json(stored, { applied: 'saved', restart: restart ?? null })
   }
 
   async function createSession(req: Request, local: boolean): Promise<Response> {
@@ -1854,6 +2991,7 @@ export function startWebServer(
       permission_mode: permissionMode,
       model,
       effort,
+      context_window: contextWindow,
       trust,
       profile_id: profileId,
       config: overrides,
@@ -1870,6 +3008,7 @@ export function startWebServer(
     if (effectiveSSHHost) {
       if (!local) return errorResponse(403, 'SSH sessions can only be started from this machine')
       if (temporary) return errorResponse(400, 'Temporary chats are not supported with SSH hosts')
+      resetSettingsCache()
       let resolvedConn: ReturnType<typeof resolveSSHConnection>
       try {
         resolvedConn = resolveSSHConnection(effectiveSSHHost)
@@ -1889,32 +3028,59 @@ export function startWebServer(
           : profileId || overrides
             ? { profile_id: profileId ?? null, overrides: overrides ?? {} }
             : undefined
-        let createdSessionId = resume ?? ''
+        const sshBox: { session?: SessionInfo; pendingReady?: SSHReadyInfo } = {}
+        const applySSHReady = (target: SessionInfo, info: SSHReadyInfo) => {
+          const active = sessionManager.get(target.id)
+          if (active !== target || active.status === 'stopping' || active.status === 'stopped') return
+          if (info.sshRemoteToken) sshSessionTokens.set(target.id, info.sshRemoteToken)
+          writeSessionSSH(db(), target.id, effectiveSSHHost, info.remoteCwd || remoteCwd || null)
+          settleSSHReadyWaiter(target.id, Boolean(info.sshRemoteToken))
+        }
+        const effectiveSSHModel = model || (!resume ? getMainLoopModel() : undefined)
         const session = sessionManager.create({
           cwd: remoteCwd,
           sshHost: effectiveSSHHost,
+          ...(config.sshConfigPath && { sshConfigPath: config.sshConfigPath }),
           onSSHReady: info => {
-            if (!createdSessionId) return
-            if (info.sshRemoteToken) sshSessionTokens.set(createdSessionId, info.sshRemoteToken)
-            writeSessionSSH(db(), createdSessionId, effectiveSSHHost, info.remoteCwd || remoteCwd || null)
+            if (!sshBox.session) {
+              sshBox.pendingReady = info
+              return
+            }
+            applySSHReady(sshBox.session, info)
           },
           permissionMode,
-          model,
+          model: effectiveSSHModel,
           effort,
+          ...(contextWindow !== undefined && { autoCompactWindow: contextWindow ?? 'auto' }),
           resume,
           ...spawnConfig(effectiveSessionConfig(db(), stored)),
         })
-        createdSessionId = session.id
         if (spawned) {
-          writeSessionSSH(db(), session.id, effectiveSSHHost, remoteCwd || null)
+          sshBox.session = session
+          writeSessionSSH(
+            db(),
+            session.id,
+            effectiveSSHHost,
+            sshBox.pendingReady?.remoteCwd || remoteCwd || null,
+          )
+          if (sshBox.pendingReady) {
+            applySSHReady(session, sshBox.pendingReady)
+            sshBox.pendingReady = undefined
+          } else if (!hasLiveSSHControl(session.id)) {
+            ensureSSHReadyWaiter(session.id)
+          }
           sessionProviders.set(session.id, getAPIProvider())
           if (!resume && stored) writeSessionConfig(db(), session.id, stored)
-          if (model || effort || permissionMode) {
-            saveSessionSettings(session.id, {
-              ...(model && { model }),
-              ...(effort && { effort }),
-              ...(permissionMode && { permission_mode: permissionMode }),
-            })
+          if (effectiveSSHModel || effort || contextWindow !== undefined || permissionMode) {
+            const persistedSSHModel = effectiveSSHModel && effectiveSSHModel !== 'default' ? effectiveSSHModel : undefined
+            if (persistedSSHModel || effort || contextWindow !== undefined || permissionMode) {
+              saveSessionSettings(session.id, {
+                ...(persistedSSHModel && { model: persistedSSHModel }),
+                ...(effort && { effort }),
+                ...(contextWindow !== undefined && { context_window: contextWindow }),
+                ...(permissionMode && { permission_mode: permissionMode }),
+              })
+            }
           }
         }
         return Response.json({
@@ -1972,6 +3138,7 @@ export function startWebServer(
         permissionMode,
         model,
         effort,
+        ...(contextWindow !== undefined && { autoCompactWindow: contextWindow ?? 'auto' }),
         resume,
         ...spawnConfig(effectiveSessionConfig(db(), stored)),
         onCreated: session => {
@@ -1981,12 +3148,16 @@ export function startWebServer(
       if (spawned) {
         sessionProviders.set(session.id, getAPIProvider())
         if (!resume && stored) writeSessionConfig(db(), session.id, stored)
-        if (model || effort || permissionMode) {
-          saveSessionSettings(session.id, {
-            ...(model && { model }),
-            ...(effort && { effort }),
-            ...(permissionMode && { permission_mode: permissionMode }),
-          })
+        if (model || effort || contextWindow !== undefined || permissionMode) {
+          const persistedModel = model && model !== 'default' ? model : undefined
+          if (persistedModel || effort || contextWindow !== undefined || permissionMode) {
+            saveSessionSettings(session.id, {
+              ...(persistedModel && { model: persistedModel }),
+              ...(effort && { effort }),
+              ...(contextWindow !== undefined && { context_window: contextWindow }),
+              ...(permissionMode && { permission_mode: permissionMode }),
+            })
+          }
         }
       }
       return Response.json({
@@ -2019,8 +3190,9 @@ export function startWebServer(
         // The browser runs on this machine, so it may open files there.
         local,
         workspace_tree: treeAvailable(local),
-        // Read each time: `/theme` in a session may have changed it.
+        // Read each time: `/theme` or `/config` in a session may have changed them.
         theme: cliWebTheme(getGlobalConfig().theme),
+        prefers_reduced_motion: (resetSettingsCache(), getInitialSettings().prefersReducedMotion === true),
         ...((isCoordinatorMode() || isEnvTruthy(process.env.CLAUDE_CODE_COORDINATOR_MODE)) && {
           coordinator_mode: true,
         }),
@@ -2130,6 +3302,7 @@ export function startWebServer(
       const parsed = sessionMetaBodySchema().safeParse(await readJson(req))
       if (!parsed.success) return errorResponse(400, 'Invalid request')
       const projectId = parsed.data.project_id
+      if (projectId && sessionSSH(id)) return errorResponse(400, 'SSH sessions cannot be moved into a local project')
       if (projectId && projects().get(projectId)?.archived_at !== null) return errorResponse(400, 'Unknown project')
       return Response.json(patchSessionMeta(db(), id, parsed.data))
     }
@@ -2213,9 +3386,33 @@ export function startWebServer(
         return errorResponse(400, 'Invalid id')
       }
       const page = await readAgentTranscript(id, agentId)
-      return page
-        ? Response.json({ messages: withQueued(page.messages, agentQueued.get(`${id}:${agentId}`) ?? []) })
-        : errorResponse(404, 'Agent not found')
+      if (page) {
+        return Response.json({ messages: withQueued(page.messages, agentQueued.get(`${id}:${agentId}`) ?? []) })
+      }
+      if (sessionSSH(id)) {
+        if (await waitForSSHReady(id, req.signal, 10_000)) {
+          try {
+            const remote = await sendSSHControlRequest<{ found?: boolean; messages?: Record<string, unknown>[] }>(
+              id,
+              'agent',
+              { subtype: 'ssh_agent_transcript', version: 1, agent_id: agentId },
+              15_000,
+              req.signal,
+            )
+            if (remote.found && Array.isArray(remote.messages)) {
+              await writeSSHAgentTranscriptCache(configDir, id, agentId, remote.messages)
+              return Response.json({ messages: withQueued(remote.messages, agentQueued.get(`${id}:${agentId}`) ?? []) })
+            }
+          } catch {
+            // Fall through to offline cache.
+          }
+        }
+        const cached = await readSSHAgentTranscriptCache(configDir, id, agentId)
+        if (cached) {
+          return Response.json({ messages: withQueued(cached, agentQueued.get(`${id}:${agentId}`) ?? []) })
+        }
+      }
+      return errorResponse(404, 'Agent not found')
     }
     const issuersMatch = AGENT_ISSUERS_PATH.exec(pathname)
     if (issuersMatch && req.method === 'GET') {
@@ -2223,6 +3420,32 @@ export function startWebServer(
       const toolUseIds = url.searchParams.getAll('tool_use_id')
       if (!SESSION_ID.test(id) || toolUseIds.length > 100 || !toolUseIds.every(t => AGENT_ID.test(t))) {
         return errorResponse(400, 'Invalid id')
+      }
+      if (sessionSSH(id)) {
+        if (await waitForSSHReady(id, req.signal, 10_000)) {
+          try {
+            const remote = await sendSSHControlRequest<{ issuers?: Record<string, string> }>(
+              id,
+              'issuers',
+              { subtype: 'ssh_agent_issuers', version: 1, tool_use_ids: toolUseIds },
+              15_000,
+              req.signal,
+            )
+            const issuers = remote.issuers && typeof remote.issuers === 'object' ? remote.issuers : {}
+            if (Object.keys(issuers).length > 0) {
+              await writeSSHAgentIssuersCache(configDir, id, issuers)
+            }
+            return Response.json(issuers)
+          } catch {
+            // Fall through to offline cache.
+          }
+        }
+        const cached = (await readSSHAgentIssuersCache(configDir, id)) ?? {}
+        const picked: Record<string, string> = {}
+        for (const tid of toolUseIds) {
+          if (cached[tid]) picked[tid] = cached[tid]!
+        }
+        return Response.json(picked)
       }
       return Response.json(await findAgentIssuers(id, toolUseIds))
     }
@@ -2279,6 +3502,165 @@ export function startWebServer(
         ...recent.map(h => h.title),
       ])
       const baseTitle = parentMeta?.title || coordProject?.name || recent.find(h => h.id === id)?.title
+      const ssh = sessionSSH(id)
+      if (ssh) {
+        const parentSettings = readSessionSettings(db(), id)
+        const parentConfig = readSessionConfig(db(), id)
+        const sameProvider = !parentSettings || parentSettings.provider === getAPIProvider()
+        const permissionMode = (sameProvider ? parentSettings?.permission_mode : undefined) ?? undefined
+        const model = (sameProvider ? parentSettings?.model : undefined) ?? undefined
+        const effort = (sameProvider ? parentSettings?.effort : undefined) ?? undefined
+        const autoCompactWindow = (sameProvider ? parentSettings?.context_window : undefined) ?? undefined
+        const attachForkSSHReady = (fallbackCwd?: string | null) => {
+          const box: { session?: SessionInfo; pendingReady?: SSHReadyInfo } = {}
+          const apply = (target: SessionInfo, info: SSHReadyInfo) => {
+            const active = sessionManager.get(target.id)
+            if (active !== target || active.status === 'stopping' || active.status === 'stopped') return
+            if (info.sshRemoteToken) sshSessionTokens.set(target.id, info.sshRemoteToken)
+            writeSessionSSH(db(), target.id, ssh.sshHost, info.remoteCwd || fallbackCwd || null)
+            settleSSHReadyWaiter(target.id, Boolean(info.sshRemoteToken))
+          }
+          return {
+            box,
+            apply,
+            onSSHReady: (info: SSHReadyInfo) => {
+              if (!box.session) {
+                box.pendingReady = info
+                return
+              }
+              apply(box.session, info)
+            },
+          }
+        }
+        let spawnedTemp = false
+        if (!sessionManager.get(id)) {
+          try {
+            const tempReady = attachForkSSHReady(ssh.remoteCwd)
+            const tempSession = sessionManager.create({
+              cwd: ssh.remoteCwd ?? '',
+              sshHost: ssh.sshHost,
+              ...(config.sshConfigPath && { sshConfigPath: config.sshConfigPath }),
+              onSSHReady: tempReady.onSSHReady,
+              resume: id,
+              ...(permissionMode && { permissionMode }),
+              ...(model && { model }),
+              ...(effort && { effort }),
+              ...(typeof autoCompactWindow === 'number' && { autoCompactWindow }),
+              ...spawnConfig(effectiveSessionConfig(db(), parentConfig)),
+            })
+            tempReady.box.session = tempSession
+            if (tempReady.box.pendingReady) {
+              tempReady.apply(tempSession, tempReady.box.pendingReady)
+              tempReady.box.pendingReady = undefined
+            } else if (!hasLiveSSHControl(id)) {
+              ensureSSHReadyWaiter(id)
+            }
+            spawnedTemp = true
+          } catch (err) {
+            if (err instanceof SessionManagerError) return errorResponse(err.status, err.message)
+            throw err
+          }
+        }
+        try {
+          const ready = await waitForSSHReady(id, req.signal, 30_000)
+          if (!ready) return errorResponse(503, 'SSH session is offline')
+          const res = await sendSSHControlRequest<{
+            forked?: boolean
+            session_id?: string
+            title?: string
+            cwd?: string
+            messages?: Record<string, unknown>[]
+          }>(
+            id,
+            'fork',
+            {
+              subtype: 'ssh_fork_session',
+              version: 1,
+              ...(messageId && { message_id: messageId }),
+              ...(title && { title }),
+              ...(baseTitle && { base_title: baseTitle }),
+              existing_titles: [...existingTitles].slice(0, 500),
+              mode: background ? 'fork' : 'branch',
+              ...(prompt !== undefined && { prompt }),
+            },
+            30_000,
+            req.signal,
+          )
+          if (!res.forked || typeof res.session_id !== 'string' || !SESSION_ID.test(res.session_id)) {
+            return errorResponse(404, messageId ? 'Message not found' : 'Session not found')
+          }
+          const forkedId = res.session_id
+          const forkedCwd = typeof res.cwd === 'string' && res.cwd ? res.cwd : ssh.remoteCwd
+          writeSessionSSH(db(), forkedId, ssh.sshHost, forkedCwd)
+          if (Array.isArray(res.messages)) {
+            await writeSSHMirrorMessages(configDir, forkedId, res.messages)
+          }
+          if (typeof res.title === 'string' && res.title) {
+            patchSessionMeta(db(), forkedId, { title: res.title })
+          }
+          if (parentSettings) {
+            const { provider, ...rest } = parentSettings
+            patchSessionSettings(db(), forkedId, provider, rest)
+          }
+          if (parentConfig) writeSessionConfig(db(), forkedId, parentConfig)
+          if (parentMeta?.projectId && projects().get(parentMeta.projectId)?.archived_at === null) {
+            patchSessionMeta(db(), forkedId, { project_id: parentMeta.projectId })
+          }
+          if (background) {
+            try {
+              const childReady = attachForkSSHReady(forkedCwd)
+              const childSession = sessionManager.create({
+                cwd: forkedCwd ?? '',
+                sshHost: ssh.sshHost,
+                ...(config.sshConfigPath && { sshConfigPath: config.sshConfigPath }),
+                onSSHReady: childReady.onSSHReady,
+                resume: forkedId,
+                ...(permissionMode && { permissionMode }),
+                ...(model && { model }),
+                ...(effort && { effort }),
+                ...(typeof autoCompactWindow === 'number' && { autoCompactWindow }),
+                ...spawnConfig(effectiveSessionConfig(db(), parentConfig)),
+              })
+              childReady.box.session = childSession
+              if (childReady.box.pendingReady) {
+                childReady.apply(childSession, childReady.box.pendingReady)
+                childReady.box.pendingReady = undefined
+              } else if (!hasLiveSSHControl(forkedId)) {
+                ensureSSHReadyWaiter(forkedId)
+              }
+            } catch (err) {
+              if (err instanceof SessionManagerError) return errorResponse(err.status, err.message)
+              throw err
+            }
+            sessionProviders.set(forkedId, getAPIProvider())
+            const initialPrompt = prompt?.trim()
+            if (initialPrompt) {
+              sessionManager.write(
+                forkedId,
+                JSON.stringify({
+                  type: 'user',
+                  uuid: randomUUID(),
+                  session_id: '',
+                  parent_tool_use_id: null,
+                  message: { role: 'user', content: [{ type: 'text', text: initialPrompt }] },
+                }),
+              )
+            }
+          }
+          return Response.json({
+            session_id: forkedId,
+            ...(res.title && { title: res.title }),
+            ...(forkedCwd && { cwd: forkedCwd }),
+            ...(background && { running: true }),
+          })
+        } catch (err) {
+          return classifySSHFileError(err)
+        } finally {
+          if (spawnedTemp && sessionManager.canAttach(id)) {
+            void sessionManager.destroy(id)
+          }
+        }
+      }
       const tryFork = () =>
         forkSessionWithInfo(id, messageId, config.uploadsDir, {
           title,
@@ -2380,10 +3762,15 @@ export function startWebServer(
     if (pathname === '/api/projects' || pathname.startsWith('/api/projects/')) {
       return handleProjects(req, url, local)
     }
+    if (pathname === '/api/schedules' || pathname.startsWith('/api/schedules/')) {
+      return handleSchedules(req, url)
+    }
     if (pathname.startsWith('/api/ext/')) {
       return handleExtApi(req, url, config.configDir ?? getClaudeConfigHomeDir(), {
         desktop: !!config.stdio,
         pluginsChanged: reloadPluginsEverywhere,
+        skillsChanged: reloadSkillsEverywhere,
+        configChanged: () => syncConfigEverywhere(),
         channelHolds: () => sessionManager.channelHolds(),
         resolveContextCwd: async reqUrl => {
           const projectId = reqUrl.searchParams.get('project')
@@ -2393,6 +3780,7 @@ export function startWebServer(
           }
           const sessionId = reqUrl.searchParams.get('session')
           if (sessionId && SESSION_ID.test(sessionId)) {
+            if (sessionSSH(sessionId)) return null
             const active = sessionManager.get(sessionId)
             const root = active && sessionTreeRoots.get(active)?.root.path
             if (root && treeRootTrusted(root)) return root
@@ -2401,6 +3789,10 @@ export function startWebServer(
           }
           return undefined
         },
+        resolveExplicitWorkspace: () =>
+          !config.usesDefaultWorkspace && isDirectory(config.workspace)
+            ? realOr(config.workspace)
+            : undefined,
       })
     }
     if (
@@ -2573,6 +3965,7 @@ export function startWebServer(
     return {
       port: 0,
       stop: () => {
+        stopWebCronSchedulers()
         taskStore?.stopLive('restart')
         ptyManager?.closeAll()
         void cleanupConvertedPdfs()
@@ -2603,6 +3996,7 @@ export function startWebServer(
   return {
     port,
     stop: force => {
+      stopWebCronSchedulers()
       // Before the coordinators go: their workers stop because the server does.
       taskStore?.stopLive('restart')
       ptyManager?.closeAll()

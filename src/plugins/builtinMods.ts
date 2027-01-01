@@ -15,7 +15,7 @@ import { loadModDeclaration } from '../services/mods/loader.js'
 import type { ModDeclaration } from '../services/mods/types.js'
 
 const verifiedDefinitions = new WeakMap<BuiltinPluginDefinition, string>()
-function definitionCoordinates(definition: BuiltinPluginDefinition): string {
+export function definitionCoordinates(definition: BuiltinPluginDefinition): string {
   return JSON.stringify({name:definition.name,path:definition.path,version:definition.version,hookModules:definition.hookModules})
 }
 /** Query only: identity is issued privately after the verified archive is materialized. */

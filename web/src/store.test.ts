@@ -74,6 +74,22 @@ describe('groupSidebar', () => {
     ])
     expect(groupSidebar(entries, { filter: 'orb' }).folders.map(g => g.name)).toEqual(['SSH · orb'])
   })
+
+  it('classifies locationKind as local or ssh and places project-less/no-cwd sessions in temporary/recent (#1807)', () => {
+    const entries = [
+      { id: 'loc', title: 'Local', cwd: '/work/repo', lastModified: 3 },
+      { id: 'ssh1', title: 'SSH', cwd: '/srv/gpu', sshHost: 'gpu-01', lastModified: 4 },
+      { id: 'ssh2', title: 'SSHPrefix', cwd: 'ssh:build-arm', lastModified: 5 },
+      { id: 'free', title: 'Freeform', lastModified: 7 },
+    ]
+    const groups = groupSidebar(entries, { tempRoot: '/tmp/temp' })
+    expect(groups.temporary.map(e => e.id)).toEqual(['free'])
+    expect(groups.folders.map(g => ({ name: g.name, locationKind: g.locationKind }))).toEqual([
+      { name: 'ssh:build-arm', locationKind: 'ssh' },
+      { name: 'SSH · gpu-01', locationKind: 'ssh' },
+      { name: 'repo', locationKind: 'local' },
+    ])
+  })
 })
 
 describe('appReducer', () => {
@@ -160,6 +176,25 @@ describe('appReducer', () => {
       appReducer(initialAppState, { type: 'created', id: 's', workDir: '/w', title: 't', start, runs: 'claude-sonnet-5-5' }).chats.s!.model
     expect(created({ mode: 'default' })).toBe('claude-sonnet-5-5')
     expect(created({ mode: 'default', model: 'opus' })).toBe('opus')
+  })
+
+  it('keeps start effort and contextWindow on a newly created chat', () => {
+    const state = appReducer(initialAppState, {
+      type: 'created',
+      id: 's',
+      workDir: '/w',
+      title: 't',
+      start: { mode: 'default', effort: 'high', contextWindow: 150_000 },
+    })
+    expect(state.chats.s).toMatchObject({ effort: 'high', contextWindow: 150_000 })
+    const autoState = appReducer(initialAppState, {
+      type: 'created',
+      id: 's2',
+      workDir: '/w',
+      title: 't',
+      start: { mode: 'default', contextWindow: null },
+    })
+    expect(autoState.chats.s2?.contextWindow).toBeNull()
   })
 
   it('keeps tab-created sessions the disk listing does not have yet', () => {

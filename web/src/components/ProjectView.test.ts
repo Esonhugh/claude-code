@@ -63,3 +63,45 @@ describe('task preview ownership', () => {
     expect(taskPreviewReducer(focused, { type: 'activate' })).toBeNull()
   })
 })
+
+describe('coordinator @task mentions', () => {
+  it('inserts coordinator @task mentions inline without line-start chips or any @ auto-forwarding', async () => {
+    const projectViewSrc = await Bun.file(new URL('./ProjectView.tsx', import.meta.url)).text()
+    const appSrc = await Bun.file(new URL('../App.tsx', import.meta.url)).text()
+    const composerSrc = await Bun.file(new URL('./Composer.tsx', import.meta.url)).text()
+    expect(projectViewSrc).not.toContain('sendToTargets')
+    expect(projectViewSrc).not.toContain('onSendCoordinator')
+    expect(projectViewSrc).not.toContain('targetMode')
+    expect(projectViewSrc).not.toContain('toTasks')
+    expect(appSrc).not.toContain('sendToTask(id, x.id')
+    expect(appSrc).not.toContain('onSendCoordinator')
+    expect(appSrc).not.toContain('agentTargets')
+    expect(composerSrc).not.toContain('to-chip')
+    expect(composerSrc).toContain('findMentionToken')
+    expect(composerSrc).toContain('findSlashToken')
+  })
+})
+
+describe('coordinator Mods UI & splitter layout parity', () => {
+  it('mounts ModAbovePromptBand, ModToasts, inline Placed cards, and keeps pv-drag outside pv-side', async () => {
+    const projectViewSrc = await Bun.file(new URL('./ProjectView.tsx', import.meta.url)).text()
+    expect(projectViewSrc).toContain('<ModAbovePromptBand')
+    expect(projectViewSrc).toContain('<ModToasts')
+    expect(projectViewSrc).toContain('buildPlacedGroups')
+    expect(projectViewSrc).toContain('className="mod-placed"')
+    const dragIdx = projectViewSrc.indexOf('className="pv-drag"')
+    const sideIdx = projectViewSrc.indexOf('<aside className="pv-side"')
+    expect(dragIdx).toBeGreaterThan(-1)
+    expect(sideIdx).toBeGreaterThan(dragIdx)
+  })
+
+  it('registers MCP App and Mods as peer ProjectTab entries without top-level mod:* scatter', async () => {
+    const projectViewSrc = await Bun.file(new URL('./ProjectView.tsx', import.meta.url)).text()
+    expect(projectViewSrc).toContain("id: 'mcp-app'")
+    expect(projectViewSrc).toContain("id: 'mods'")
+    expect(projectViewSrc).toContain('<McpAppsPane')
+    expect(projectViewSrc).toContain('className="mcp-app-slot"')
+    expect(projectViewSrc).toContain('className="mods-slot"')
+    expect(projectViewSrc).not.toContain('`mod:${')
+  })
+})

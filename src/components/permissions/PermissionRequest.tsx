@@ -152,6 +152,7 @@ export type ToolUseConfirm<Input extends AnyObject = AnyObject> = {
   classifierAutoApproved?: boolean
   classifierMatchedRule?: string
   workerBadge?: WorkerBadgeProps
+  isRemote?: boolean
   onUserInteraction(): void
   onAbort(): void
   onDismissCheckmark?(): void

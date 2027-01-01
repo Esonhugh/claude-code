@@ -1,6 +1,19 @@
 import { describe, expect, it } from 'bun:test'
 import { localFileSrc } from './markdown/safeUrl'
-import { dataUrlFile, fileNeighbors, homeRelative, mentionPath, parseCsv, previewKind, sessionFiles, splitMentions } from './files'
+import {
+  ancestorDirs,
+  dataUrlFile,
+  extractMarkdownFiles,
+  fileNeighbors,
+  homeRelative,
+  mentionPath,
+  parseCsv,
+  previewKind,
+  sessionFiles,
+  splitMentions,
+  uploadFilename,
+  workspaceRelativePath,
+} from './files'
 import { userMessage } from './protocol'
 
 describe('files', () => {
@@ -106,6 +119,13 @@ describe('files', () => {
       { path: 'docs/my file.md' },
       { text: ', ignore @alice and @../secret and @codex-app:x' },
     ])
+    expect(splitMentions('请看@README.md和@src/app.ts，忽略user@example.com')).toEqual([
+      { text: '请看' },
+      { path: 'README.md' },
+      { text: '和' },
+      { path: 'src/app.ts' },
+      { text: '，忽略user@example.com' },
+    ])
     expect(
       sessionFiles(
         [
@@ -159,5 +179,103 @@ describe('dataUrlFile', () => {
     expect(file.name).toBe('image-1.png')
     expect([...new Uint8Array(await file.arrayBuffer())]).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a])
     expect(dataUrlFile('https://x/a.png', 'a')).toBeUndefined()
+  })
+})
+
+describe('mentioned files & workspace helpers', () => {
+  it('extracts file links and inline-code paths from assistant Markdown while skipping code fences and URLs', () => {
+    const md = [
+      'Updated [Preview.tsx](file:///repo/web/src/components/Preview.tsx#L10-L20) and [README](README.md).',
+      'Also inspect `web/src/App.tsx:42` and ignore `text/plain`, `../secret.txt`, and https://github.com/a/b/pull/1.',
+      '```ts',
+      'const ignored = `src/inside-fence.ts`',
+      '```',
+    ].join('\n')
+    expect(extractMarkdownFiles(md)).toEqual([
+      '/repo/web/src/components/Preview.tsx',
+      'README.md',
+      'web/src/App.tsx',
+    ])
+  })
+
+  it('computes workspaceRelativePath and ancestorDirs cleanly across Unix and Windows paths', () => {
+    expect(workspaceRelativePath('/repo/web/src/App.tsx', '/repo')).toBe('web/src/App.tsx')
+    expect(workspaceRelativePath('/repo/web/src/App.tsx', '/repo/')).toBe('web/src/App.tsx')
+    expect(workspaceRelativePath('/other/App.tsx', '/repo')).toBeUndefined()
+    expect(workspaceRelativePath('C:\\Work\\src\\app.ts', 'C:\\work')).toBe('src/app.ts')
+    expect(workspaceRelativePath('./src/a.ts', '/repo')).toBe('src/a.ts')
+    expect(workspaceRelativePath('../outside.ts', '/repo')).toBeUndefined()
+    expect(ancestorDirs('web/src/components/App.tsx')).toEqual(['web', 'web/src', 'web/src/components'])
+    expect(ancestorDirs('README.md')).toEqual([])
+  })
+
+  it('includes assistant-mentioned files in sessionFiles and preserves stronger tool sources', () => {
+    const files = sessionFiles(
+      [
+        {
+          kind: 'assistant',
+          id: 'a1',
+          streamed: false,
+          blocks: [
+            { kind: 'tool', id: 't1', name: 'Edit', input: JSON.stringify({ file_path: '/repo/web/src/App.tsx' }), result: 'ok' },
+            { kind: 'text', text: 'Edited [App.tsx](file:///repo/web/src/App.tsx#L5) and referenced `web/src/files.ts:10`.' },
+          ],
+        },
+      ],
+      '/repo',
+    )
+    expect(files).toEqual([
+      { path: '/repo/web/src/files.ts', source: 'mentioned' },
+      { path: '/repo/web/src/App.tsx', source: 'edited' },
+    ])
+  })
+
+  it('recognizes Windows backslash relative mentions/paths and deduplicates mixed slash variants in sessionFiles', () => {
+    expect(splitMentions('check @src\\gateway\\router.ts please')).toEqual([
+      { text: 'check ' },
+      { path: 'src\\gateway\\router.ts' },
+      { text: ' please' },
+    ])
+    expect(extractMarkdownFiles('Check `src\\gateway\\router.ts:14` and `.\\src\\app.ts`')).toEqual([
+      'src\\gateway\\router.ts',
+      '.\\src\\app.ts',
+    ])
+    const files = sessionFiles(
+      [
+        {
+          kind: 'assistant',
+          id: 'w1',
+          streamed: false,
+          blocks: [
+            { kind: 'tool', id: 't1', name: 'Edit', input: JSON.stringify({ file_path: 'C:\\Work\\src\\app.ts' }), result: 'ok' },
+            { kind: 'text', text: 'Updated `src/app.ts:10`, `src\\app.ts:12`, and `.\\src\\extra.ts`.' },
+          ],
+        },
+      ],
+      'C:\\Work',
+    )
+    expect(files).toEqual([
+      { path: 'C:\\Work\\src\\extra.ts', source: 'mentioned' },
+      { path: 'C:\\Work\\src\\app.ts', source: 'edited' },
+    ])
+    expect(fileNeighbors(files, 'c:/work/src/app.ts')).toEqual({
+      index: 1,
+      total: 2,
+      prev: 'C:\\Work\\src\\extra.ts',
+      next: undefined,
+    })
+  })
+
+  it('derives a sensible uploadFilename when pasted images have an empty file.name', () => {
+    expect(uploadFilename({ name: 'shot.png', type: 'image/png' })).toBe('shot.png')
+    expect(uploadFilename({ name: '  diagram.webp  ', type: 'image/webp' })).toBe('diagram.webp')
+    expect(uploadFilename({ name: '', type: 'image/png' })).toBe('image.png')
+    expect(uploadFilename({ name: '   ', type: 'image/jpeg' })).toBe('image.jpg')
+    expect(uploadFilename({ name: '', type: 'image/webp' })).toBe('image.webp')
+    expect(uploadFilename({ name: '', type: 'image/svg+xml' })).toBe('image.svg')
+    expect(uploadFilename({ name: '', type: 'image/png; charset=binary' })).toBe('image.png')
+    expect(uploadFilename({ name: '', type: 'image/heic' })).toBe('image.heic')
+    expect(uploadFilename({ name: '', type: 'application/octet-stream' })).toBe('upload')
+    expect(uploadFilename({ name: '', type: '' })).toBe('upload')
   })
 })

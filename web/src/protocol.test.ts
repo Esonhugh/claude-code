@@ -22,6 +22,7 @@ import {
   permissionResponse,
   queueUserMessage,
   reduce,
+  setLocal,
   unsupportedControlResponse,
   isConnectionDrop,
 } from './protocol'
@@ -380,6 +381,7 @@ describe('reduce', () => {
       uiName: 'Claw',
       hooks: [{ event: 'Stop', matcher: '', command: 'say hi' }],
       planMode: false,
+      promptSuggestions: true,
     })
   })
 
@@ -913,6 +915,23 @@ describe('conversation extras', () => {
       threshold: 187000,
     })
     expect(state.contextDetail?.categories.find(c => c.id === 'mcp_tools')?.tokens).toBe(4000)
+    expect(state.contextDetail?.hasDetails).toBe(false)
+    const detailed = reduce(state, {
+      type: 'control_response',
+      response: {
+        subtype: 'success',
+        request_id: 'web-context-2',
+        response: {
+          totalTokens: 76000,
+          maxTokens: 200000,
+          percentage: 38,
+          isAutoCompactEnabled: true,
+          systemPromptSections: [{ name: 'Base', tokens: 9000 }],
+          systemTools: [{ name: 'Bash', tokens: 1200 }],
+        },
+      },
+    })
+    expect(detailed.contextDetail?.hasDetails).toBe(true)
   })
 
   it('keeps the latest rate limit per window', () => {
@@ -1305,5 +1324,60 @@ describe('currentTodos streaming performance (#1776)', () => {
     } finally {
       JSON.parse = origParse
     }
+  })
+})
+
+describe('prompt_suggestion and respawn initialize account refresh', () => {
+  it('stores prompt_suggestion and clears it on send, turn start, reset, or setLocal', () => {
+    const suggested = reduce(initialState, {
+      type: 'prompt_suggestion',
+      suggestion: '  Run the tests next  ',
+      uuid: 'ps-1',
+    })
+    expect(suggested.suggestion).toBe('Run the tests next')
+
+    expect(reduce(suggested, { type: 'prompt_suggestion', suggestion: '   ' }).suggestion).toBe('Run the tests next')
+    expect(addUserMessage(suggested, 'hello', undefined, 'u1').suggestion).toBeUndefined()
+    expect(queueUserMessage(suggested, 'later', 'u2').suggestion).toBeUndefined()
+    expect(
+      reduce(suggested, { type: 'system', subtype: 'session_state_changed', state: 'running' }).suggestion,
+    ).toBeUndefined()
+    expect(reduce(suggested, { type: 'conversation_reset' }).suggestion).toBeUndefined()
+    expect(reduce(suggested, { type: 'system', subtype: 'conversation_reset' }).suggestion).toBeUndefined()
+    expect(
+      reduce(suggested, { type: 'stream_event', event: { type: 'message_start', message: { id: 'm1' } } }).suggestion,
+    ).toBeUndefined()
+    expect(setLocal(suggested, { suggestion: undefined }).suggestion).toBeUndefined()
+  })
+
+  it('clears stale env.account when initialize omits account', () => {
+    const signedIn = reduce(initialState, {
+      type: 'control_response',
+      response: {
+        subtype: 'success',
+        request_id: 'web-init-1',
+        response: {
+          claude_code_version: '1.0.0',
+          account: { apiProvider: 'openai', apiKeySource: 'config', email: 'a@b.c' },
+          models: [],
+          commands: [],
+        },
+      },
+    })
+    expect(signedIn.env.account?.apiProvider).toBe('openai')
+
+    const signedOut = reduce(signedIn, {
+      type: 'control_response',
+      response: {
+        subtype: 'success',
+        request_id: 'web-init-2',
+        response: {
+          claude_code_version: '1.0.0',
+          models: [],
+          commands: [],
+        },
+      },
+    })
+    expect(signedOut.env.account).toBeUndefined()
   })
 })

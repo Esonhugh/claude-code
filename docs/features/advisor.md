@@ -176,6 +176,8 @@ Advisor 讓主模型在關鍵節點向另一個模型請教：動手之前、卡
 - 网关的报错和 Anthropic API 的格式一样（报错里点出 `anthropic-beta` 和被拒的标识）：客户端自动去掉它们重发，这一次启动内不再对这个地址发送。
 - 网关的报错是别的格式（例如只说 `unsupported beta flag`）：客户端认不出来，**每一轮都会失败并显示 `API Error: 400 …`**。这时请设置 `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1`（只用本地 advisor），或者去掉 `CLAUDE_CODE_ENABLE_EXPERIMENTAL_ADVISOR_TOOL`。
 
+> **第三方网关防护（PR #1814）**：使用非官方 `ANTHROPIC_BASE_URL` 自定义网关时，客户端会自动跳过一方 Advisor `mid-conversation-tool-changes` 与 `role: "system"` 通知 beta，避免未兼容网关返回 HTTP 400。
+
 ## 环境变量
 
 | 变量 | 作用 |

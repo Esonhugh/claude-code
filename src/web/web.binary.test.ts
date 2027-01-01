@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'fs'
+import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'fs'
 import { createServer as createNetServer } from 'net'
 import { homedir, tmpdir, userInfo } from 'os'
 import { delimiter, dirname, join, parse, sep } from 'path'
@@ -402,6 +402,8 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
         } else if (coordinator && lastText.includes('DISPATCH_MULTI')) {
           blocks = [agent('MultiA', 'WORKER_MULTI_A run'), agent('MultiB', 'WORKER_MULTI_B run')]
           stop = 'tool_use'
+        } else if (coordinator && lastText.includes('MULTI_NOTE')) {
+          blocks = [{ type: 'text', text: `COORD_SAW_MULTI_MENTION:${lastText.includes('@MultiA') && lastText.includes('@MultiB')}` }]
         } else if (!coordinator && /WORKER_MULTI_[AB]/.test(allText)) {
           const name = allText.includes('WORKER_MULTI_A') ? 'MULTI_A' : 'MULTI_B'
           blocks = [{ type: 'text', text: lastText.includes('MULTI_NOTE') ? `${name}_SAW_NOTE` : `${name}_OUT` }]
@@ -888,7 +890,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
 
       await page.reload()
       await page.locator('.session-row', { hasText: 'Renamed chat' }).waitFor({ timeout: 15_000 })
-      await page.getByRole('button', { name: '+ New session' }).click()
+      await page.getByRole('button', { name: 'New Conversation' }).click()
       await page.locator('.wl-hi').waitFor()
       expect(errors).toEqual([])
     } finally {
@@ -1011,6 +1013,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await page.evaluate(() =>
         addEventListener('contextmenu', e => document.body.setAttribute('data-cm', String(e.defaultPrevented))),
       )
+      await page.getByRole('button', { name: 'Search', exact: true }).click()
       const search = page.getByLabel('Search sessions', { exact: true })
       await search.click({ button: 'right' })
       expect(await page.locator('body').getAttribute('data-cm')).toBe('false')
@@ -1946,7 +1949,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await page.getByRole('button', { name: 'Project settings' }).click()
       const settings = page.locator('.dialog')
       await settings.locator('.pj-model').click()
-      const taskMenu = settings.locator('[role=menu]')
+      const taskMenu = page.locator('[role=menu]')
       const unreachable = await taskMenu.evaluate((menu: HTMLElement) => {
         menu.scrollTop = 0
         const box = menu.getBoundingClientRect()
@@ -2038,11 +2041,27 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       expect(project!.worker_model).toBe('haiku')
       const sessionId = project!.coordinator_session_id
 
-      // Stop the coordinator, reload and reopen: the same session resumes with its history.
-      await page.evaluate(async (id: string) => fetch(`/api/sessions/${id}`, { method: 'DELETE' }), sessionId)
+      // Right-click Exit stops the coordinator process without archiving/deleting the project;
+      // reloading and reopening stays read-only until focusing/sending in the composer resumes it.
+      await page.locator('.pjrow', { hasText: 'E2E project' }).click({ button: 'right' })
+      await page.locator('.ctxmenu').getByRole('menuitem', { name: /Exit/ }).click()
+      await page.waitForFunction(
+        async (id: string) =>
+          !((await (await fetch('/api/sessions')).json()) as { id: string }[]).some(s => s.id === id),
+        sessionId,
+        { timeout: 15_000 },
+      )
       await page.goto(new URL(signInUrl).origin)
       await page.locator('.pjrow', { hasText: 'E2E project' }).click()
       await page.locator('.pv-chat').getByText('please DISPATCH_TWO').waitFor({ timeout: 30_000 })
+      // Opening a stopped project stays read-only until the user interacts with its composer.
+      expect(
+        await page.evaluate(
+          async (id: string) =>
+            ((await (await fetch('/api/sessions')).json()) as { id: string }[]).some(s => s.id === id),
+          sessionId,
+        ),
+      ).toBe(false)
       const seen = coordinatorSeen.length
       const again = page.locator('.pv-chat').getByLabel('Message', { exact: true })
       await again.fill('AFTER_RESUME')
@@ -2136,6 +2155,9 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       expect(await tip.textContent()).toMatch(/\d/)
       await close()
 
+      // Hooks, Skills, and Memory now live inside the full-canvas Customization workbench.
+      const cust = page.locator('.cust-view')
+
       // Hooks: read-only like the TUI's /hooks; a hook added to web's settings.json by hand is listed.
       const userSettings = join(home, '.claude', 'web', 'settings.json')
       const before = readJson(userSettings)
@@ -2143,42 +2165,41 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
         userSettings,
         JSON.stringify({ ...before, hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'echo e2e-hook' }] }] } }),
       )
-      await page.locator('.snav button', { hasText: 'Hooks' }).click()
-      await dialog.locator('.hookrow', { hasText: 'echo e2e-hook' }).waitFor()
-      await dialog.locator('[data-hooks-readonly]').waitFor()
-      expect(await dialog.locator('.hookrow button').count()).toBe(0)
+      await page.locator('[data-nav="customize"]').click()
+      await cust.waitFor()
+      await cust.locator('[data-cust-tab="hooks"]').click()
+      await cust.locator('.hookrow', { hasText: 'echo e2e-hook' }).waitFor()
+      await cust.locator('[data-hooks-readonly]').waitFor()
+      expect(await cust.locator('.hookrow button').count()).toBe(0)
       writeFileSync(userSettings, JSON.stringify(before))
-      await close()
 
       // Skills: preview SKILL.md and turn the skill off in local settings.
       const localSettings = join(workspace, '.claude', 'settings.local.json')
-      await page.locator('.snav button', { hasText: 'Skills' }).click()
-      await dialog.locator('#skill-q').fill('e2e-skill')
-      await dialog.locator('[data-skill="e2e-skill"]').click()
-      await dialog.locator('.memview', { hasText: 'E2E_SKILL_BODY' }).waitFor()
-      const toggle = dialog.locator('.acts [role=switch]')
+      await cust.locator('[data-cust-tab="skills"]').click()
+      await cust.locator('#skill-q').fill('e2e-skill')
+      await cust.locator('[data-skill="e2e-skill"]').click()
+      await cust.locator('.memview', { hasText: 'E2E_SKILL_BODY' }).waitFor()
+      const toggle = cust.locator('.acts [role=switch]')
       expect(await toggle.getAttribute('aria-checked')).toBe('true')
       await toggle.click()
       await page.waitForFunction(
-        () => document.querySelector('.dialog .acts [role=switch]')?.getAttribute('aria-checked') === 'false',
+        () => document.querySelector('.cust-view .acts [role=switch]')?.getAttribute('aria-checked') === 'false',
       )
       expect(readJson(localSettings).skillOverrides).toEqual({ 'e2e-skill': 'off' })
       await toggle.click()
       await page.waitForFunction(
-        () => document.querySelector('.dialog .acts [role=switch]')?.getAttribute('aria-checked') === 'true',
+        () => document.querySelector('.cust-view .acts [role=switch]')?.getAttribute('aria-checked') === 'true',
       )
       expect(readJson(localSettings).skillOverrides?.['e2e-skill']).toBeUndefined()
-      await close()
 
       // Memory: the user CLAUDE.md is listed and shown in the viewer.
-      await page.locator('.snav button', { hasText: 'Memory' }).click()
-      const userMemory = dialog.locator('#memlist button', { hasText: 'User instructions' })
+      await cust.locator('[data-cust-tab="memory"]').click()
+      const userMemory = cust.locator('#memlist button', { hasText: 'User instructions' })
       await userMemory.waitFor({ timeout: 15_000 })
       await userMemory.click()
-      await dialog.locator('.memview', { hasText: 'E2E_MEMORY_MARKER' }).waitFor()
-      await dialog.locator('#mem-q').fill('E2E_MEMORY')
-      await dialog.locator('.memview mark', { hasText: 'E2E_MEMORY' }).waitFor()
-      await close()
+      await cust.locator('.memview', { hasText: 'E2E_MEMORY_MARKER' }).waitFor()
+      await cust.locator('#mem-q').fill('E2E_MEMORY')
+      await cust.locator('.memview mark', { hasText: 'E2E_MEMORY' }).waitFor()
       expect(errors).toEqual([])
     } finally {
       await browser.close()
@@ -2393,9 +2414,9 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       expect(await taskInput.inputValue()).toBe('WORKER_QUICK answer quickly')
       await page.keyboard.type(' QUICK_MORE')
       // Message: an ended task resumes on the model picked for it.
-      await side.getByRole('button', { name: 'Model' }).click()
+      await side.getByRole('button', { name: 'Model', exact: true }).click()
       await page.getByRole('menuitemradio', { name: /^Sonnet/ }).click()
-      expect(await side.getByRole('button', { name: 'Model' }).textContent()).toMatch(/^Sonnet/)
+      expect(await side.getByRole('button', { name: 'Model', exact: true }).textContent()).toMatch(/^Sonnet/)
       await taskInput.press('Enter')
       await showing(side.locator('.msg.user', { hasText: 'QUICK_MORE' }).waitFor({ timeout: 15_000 }), side)
       await side.getByText('QUICK_AGAIN').waitFor({ timeout: 60_000 })
@@ -2452,10 +2473,10 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       // The splitter: ← narrows the chat by 24px, a drag sets it, and the width survives a reload.
       const chatWidth = async () => (await page.locator('.pv-chat').boundingBox())!.width
       const before = await chatWidth()
-      await side.locator('.pv-drag').focus()
+      await page.locator('.projview > .pv-drag').focus()
       await page.keyboard.press('ArrowLeft')
       expect(Math.round(await chatWidth())).toBe(Math.round(before - 24))
-      const handle = (await side.locator('.pv-drag').boundingBox())!
+      const handle = (await page.locator('.projview > .pv-drag').boundingBox())!
       await page.mouse.move(handle.x + handle.width / 2, handle.y + 200)
       await page.mouse.down()
       await page.mouse.move(handle.x - 100, handle.y + 200, { steps: 5 })
@@ -2467,7 +2488,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       expect(Math.abs((await chatWidth()) - dragged)).toBeLessThan(2)
 
       // The coordinator's model is kept in the project.
-      const chatModel = page.locator('.pv-chat').getByRole('button', { name: 'Model' })
+      const chatModel = page.locator('.pv-chat').getByRole('button', { name: 'Model', exact: true })
       await chatModel.click()
       await page.getByRole('menuitemradio', { name: /^Haiku/ }).click()
       await page.waitForFunction(
@@ -2566,12 +2587,12 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await box.fill('')
 
       // A menu closed with Esc gives focus back to its button.
-      const folder = page.locator('.wl-bar .footbtn', { hasText: '⌂' })
+      const folder = page.locator('.wl-bar [data-picker="folder"]')
       await folder.click()
       await page.getByLabel('Search folders', { exact: true }).waitFor()
       await page.keyboard.press('Escape')
       expect(await page.locator('.wl-pick').count()).toBe(0)
-      expect(await page.evaluate(() => document.activeElement?.textContent?.includes('⌂') ?? false)).toBe(true)
+      expect(await page.evaluate(() => document.activeElement?.getAttribute('data-picker') === 'folder')).toBe(true)
 
       // Shortcuts: ? opens the list, Ctrl+K focuses search, Ctrl+Shift+O starts over.
       await page.locator('.welcome').click({ position: { x: 5, y: 5 } })
@@ -2584,8 +2605,8 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await page.keyboard.press('Escape')
 
       // A dialog keeps Tab inside, Esc closes it, and focus returns to the opener.
-      const hooks = page.locator('#sessions nav button', { hasText: 'Hooks' })
-      await hooks.focus()
+      const settingsBtn = page.locator('#sessions .foot-settings')
+      await settingsBtn.focus()
       await page.keyboard.press('Enter')
       await page.locator('.dialog').waitFor()
       for (let i = 0; i < 25; i++) {
@@ -2598,7 +2619,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       }
       await page.keyboard.press('Escape')
       await page.locator('.dialog').waitFor({ state: 'detached' })
-      expect(await focused()).toContain('Hooks')
+      expect(await focused()).toContain('Settings')
 
       // The account menu: Esc from the Auth submenu returns to the account button; a dialog
       // opened from the menu returns there too. Settings persist after a reload.
@@ -2624,7 +2645,8 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
         (v: string | null) => document.querySelector('.dialog [role="switch"]')?.getAttribute('aria-checked') !== v,
         was,
       )
-      await page.waitForTimeout(600)
+      await page.locator('[data-settings-save]').click()
+      await page.locator('[data-settings-save]').waitFor({ state: 'detached' })
       await page.keyboard.press('Escape')
       expect(await focused()).toBe('acct-btn')
       await page.reload()
@@ -2638,7 +2660,8 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await page.locator('.dialog .settabs button').first().click()
       await page.locator('.dialog [role="radiogroup"][aria-label="Appearance"] [role="radio"]', { hasText: 'System' }).click()
       await page.locator('#ui-name-input').fill('')
-      await page.waitForTimeout(600)
+      await page.locator('[data-settings-save]').click()
+      await page.locator('[data-settings-save]').waitFor({ state: 'detached' })
       await page.keyboard.press('Escape')
 
       // A chat: Enter sends, the code block copies to the clipboard, a reply keeps the browser's menu.
@@ -2718,7 +2741,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Search sessions')
       expect(await noScroll()).toBe(true)
       // A dialog opened from the drawer hands focus back to the menu button once both are closed.
-      await page.locator('#sessions nav button', { hasText: 'Hooks' }).click()
+      await page.locator('#sessions .foot-settings').click()
       await page.locator('.dialog').waitFor()
       expect(await inside('.dialog > div')).toBe(true)
       await page.keyboard.press('Tab')
@@ -2734,7 +2757,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await page.locator('.feed').getByText('Hello from the fake model').waitFor({ timeout: 30_000 })
       expect(await noScroll()).toBe(true)
       for (const [trigger, menu] of [
-        [page.locator('.export .footbtn'), '.export [role="menu"]'],
+        [page.locator('.export .footbtn'), '.export-menu[role="menu"]'],
         [page.getByLabel('Model', { exact: true }), '.composer [role="menu"]'],
         [page.locator('.footbtn.perm'), '.composer [role="menu"]'],
         [page.getByLabel('Add a file or skill'), '.composer .pop'],
@@ -2804,7 +2827,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
         await input.fill('@slo')
         await palette.getByRole('option', { name: /slow\.txt/ }).waitFor({ timeout: 10_000 })
         await input.fill('')
-        await scope.getByRole('button', { name: 'Model' }).waitFor({ timeout: 5_000 })
+        await scope.getByRole('button', { name: 'Model', exact: true }).waitFor({ timeout: 5_000 })
         // Shift+Tab cycles the permission mode, back to where it started. A live session shows
         // the new mode once it confirms it, so each press waits for that before the next one.
         const mode = () => scope.locator('.perm').getAttribute('data-mode')
@@ -3340,6 +3363,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await row.click({ button: 'right' })
       await page.locator('.ctxmenu').getByRole('menuitem', { name: /Archive/ }).click()
       await row.waitFor({ state: 'detached', timeout: 15_000 })
+      await page.getByRole('button', { name: 'Search', exact: true }).click()
       await search.fill('EMPTY_ATTACH')
       await row.click({ button: 'right' })
       await page.locator('.ctxmenu').getByRole('menuitem', { name: /Unarchive/ }).click()
@@ -3368,6 +3392,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await page.reload()
       await page.locator('.wl-hi').waitFor()
       expect(await project.count()).toBe(0)
+      await page.getByRole('button', { name: 'Search', exact: true }).click()
       await search.fill('archive targ')
       await page.locator('.pjrow.archived', { hasText: 'Archive target' }).click()
       await page.locator('.ctxmenu').getByRole('menuitem', { name: /Unarchive/ }).click()
@@ -3378,7 +3403,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await page.locator('#projview .pv-head b', { hasText: 'Archive target' }).waitFor({ timeout: 30_000 })
 
       // An approval leaves with the socket that could answer it, and is asked again once reconnected.
-      await page.getByRole('button', { name: 'New session' }).first().click()
+      await page.getByRole('button', { name: 'New Conversation' }).first().click()
       await page.getByLabel('Message', { exact: true }).fill('please DENYME')
       await page.getByLabel('Message', { exact: true }).press('Enter')
       const asking = page.getByRole('dialog').getByText('Claude wants to run a command')
@@ -3448,32 +3473,39 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await cardOf('MultiA').waitFor({ timeout: 60_000 })
       await cardOf('MultiB').waitFor({ timeout: 60_000 })
 
-      // Two @ picks make two chips; a picked target drops out of the menu.
-      await chatInput.fill('@MultiA')
+      // Picking @ targets inserts them inline at the cursor position inside custom text (not forced to line start)
+      // and sends the message to the coordinator instead of auto-forwarding to workers.
+      await chatInput.fill('please compare @MultiA')
       await chat.getByRole('option', { name: /MultiA/ }).first().click()
-      await chatInput.fill('@Multi')
-      expect(await chat.getByRole('option', { name: /MultiA/ }).count()).toBe(0)
+      expect(await chatInput.inputValue()).toBe('please compare @MultiA ')
+      await chatInput.fill('please compare @MultiA and @MultiB')
       await chat.getByRole('option', { name: /MultiB/ }).first().click()
-      expect(await chat.locator('.to-chip').count()).toBe(2)
-      await chatInput.fill('MULTI_NOTE for both')
-      await chatInput.press('Enter')
-      // Both picks got it; the chips are gone.
+      expect(await chatInput.inputValue()).toBe('please compare @MultiA and @MultiB ')
       expect(await chat.locator('.to-chip').count()).toBe(0)
-      await showing(side.getByText('MULTI_A_SAW_NOTE').waitFor({ timeout: 60_000 }), side)
-      await side.locator('.pv-crumb button').click()
-      await cardOf('MultiB').click()
-      await showing(side.locator('.msg.user', { hasText: 'MULTI_NOTE for both' }).first().waitFor({ timeout: 30_000 }), side)
-      await showing(side.getByText('MULTI_B_SAW_NOTE').waitFor({ timeout: 60_000 }), side)
+      await chatInput.fill('please compare @MultiA and @MultiB MULTI_NOTE for both')
+      await chatInput.press('Enter')
+      // The message goes to the coordinator with inline @MultiA/@MultiB references and the sidebar stays put.
+      await chat.locator('.msg.user', { hasText: 'please compare @MultiA and @MultiB MULTI_NOTE for both' }).first().waitFor({ timeout: 30_000 })
+      await chat.getByText('COORD_SAW_MULTI_MENTION:true').waitFor({ timeout: 60_000 })
+      expect(await side.locator('.pv-crumb').count()).toBe(0)
 
-      // A task box @s the coordinator: its message goes to the coordinator's chat.
+      // Open MultiB manually: it never received the coordinator's @ mention directly.
+      await cardOf('MultiB').click()
+      await showing(side.getByText('MULTI_B_OUT').waitFor({ timeout: 60_000 }), side)
+      expect(await side.getByText('MULTI_B_SAW_NOTE').count()).toBe(0)
+
+      // A task box never forwards via @ (neither @Coordinator nor sibling workers); messages typed there stay in that task.
       const taskInput = side.getByLabel('Message', { exact: true })
+      await taskInput.fill('@Multi')
+      expect(await side.getByRole('option', { name: /MultiA/ }).count()).toBe(0)
       await taskInput.fill('@Coord')
-      await side.getByRole('option', { name: /Coordinator/ }).first().click()
-      expect(await side.locator('.to-chip').count()).toBe(1)
-      await taskInput.fill('TASK_NOTE from MultiB')
+      expect(await side.getByRole('option', { name: /Coordinator/ }).count()).toBe(0)
+      expect(await side.locator('.to-chip').count()).toBe(0)
+      await taskInput.fill('@Coordinator MULTI_NOTE inside MultiB')
       await taskInput.press('Enter')
-      await chat.locator('.msg.user', { hasText: 'TASK_NOTE from MultiB' }).first().waitFor({ timeout: 30_000 })
-      await chat.getByText('COORD_SAW_TASK_NOTE').waitFor({ timeout: 60_000 })
+      await showing(side.locator('.msg.user', { hasText: '@Coordinator MULTI_NOTE inside MultiB' }).first().waitFor({ timeout: 30_000 }), side)
+      await showing(side.getByText('MULTI_B_SAW_NOTE').waitFor({ timeout: 60_000 }), side)
+      expect(await chat.getByText('COORD_SAW_TASK_NOTE').count()).toBe(0)
       expect(errors).toEqual([])
       await page.evaluate(async () => {
         for (const s of (await (await fetch('/api/sessions')).json()) as { id: string }[]) {
@@ -3566,7 +3598,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await dialog.getByRole('button', { name: 'Create project' }).click()
       await page.locator('#projview .pv-head b', { hasText: 'Move target' }).waitFor({ timeout: 30_000 })
 
-      await page.getByRole('button', { name: 'New session' }).first().click()
+      await page.getByRole('button', { name: 'New Conversation' }).first().click()
       const input = page.getByLabel('Message', { exact: true })
       await input.fill('MOVE_ME please')
       await input.press('Enter')
@@ -3596,6 +3628,7 @@ describe.skipIf(!binary)('claude web (built binary)', () => {
       await page.locator('.ctxmenu').getByRole('menuitem', { name: /Move to project/ }).click()
       await page.locator('.ctxmenu').getByRole('button', { name: 'Move target' }).click()
       await row.waitFor({ state: 'detached', timeout: 15_000 })
+      await page.getByRole('button', { name: 'Search', exact: true }).click()
       await page.getByLabel('Search sessions').fill(title)
       await row.waitFor({ timeout: 15_000 })
       await page.getByLabel('Search sessions').fill('')
@@ -4070,7 +4103,7 @@ describe.skipIf(!binary || process.platform === 'darwin')('claude web account (b
       expect(await input.isDisabled()).toBe(true)
       expect(await input.getAttribute('placeholder')).toBe('Sign in to send messages')
       expect(await page.getByRole('button', { name: 'Send' }).isDisabled()).toBe(true)
-      await page.getByRole('button', { name: '+ New session' }).click()
+      await page.getByRole('button', { name: 'New Conversation' }).click()
       const startInput = page.getByLabel('Message', { exact: true })
       await page.getByText('Not signed in').waitFor()
       expect(await startInput.isDisabled()).toBe(true)
@@ -4231,6 +4264,20 @@ describe.skipIf(!binary)('claude desktop sidecar branch and fork (built binary)'
           }
         })
       })
+
+      let seedFlushed = false
+      for (let i = 0; i < 40 && !seedFlushed; i++) {
+        const res = await sidecar.fetch(new Request(`${appOrigin}/api/history/${created.session_id}/messages`))
+        if (res.ok) {
+          const seeded = (await res.json()) as { messages?: unknown[] }
+          if (JSON.stringify(seeded.messages ?? []).includes('SIDECAR_SEED_DONE')) {
+            seedFlushed = true
+            break
+          }
+        }
+        await Bun.sleep(100)
+      }
+      expect(seedFlushed).toBe(true)
 
       // 1. Branch via Desktop sidecar API
       const branchRes = await apiPost(`/api/history/${created.session_id}/fork`, { title: 'Desktop Branch' })
@@ -4461,11 +4508,31 @@ export function register(on) {
       expect(await toggle.textContent()).toBe('[-]')
       expect(await band.getAttribute('hidden')).toBeNull()
 
-      // 2. Backdrop Svg + frosted glass vars on .app
+      // 2. Backdrop Svg + frosted glass vars on .app (floating workbench must not cover backdrop with opaque sheets)
       await page.locator('.app.has-mod-backdrop').waitFor({ timeout: 20_000 })
       await page.locator('.mod-backdrop img.mod-svg[alt="demo-backdrop"]').waitFor({ timeout: 20_000 })
-      const glassBlur = await page.locator('.app').evaluate(el => (el as HTMLElement).style.getPropertyValue('--mod-glass-blur'))
-      expect(glassBlur).toBe('14px')
+      const backdropStyles = await page.evaluate(() => {
+        const app = document.querySelector<HTMLElement>('.app')!
+        const feed = document.querySelector<HTMLElement>('.feed')!
+        const sessions = document.querySelector<HTMLElement>('.sessions')!
+        const side = document.querySelector<HTMLElement>('.side')!
+        return {
+          glassBlur: app.style.getPropertyValue('--mod-glass-blur'),
+          rootScheme: document.documentElement.dataset.modScheme,
+          rootHasBackdrop: document.documentElement.classList.contains('has-mod-backdrop'),
+          appBg: getComputedStyle(app).backgroundColor,
+          feedBg: getComputedStyle(feed).backgroundColor,
+          sessionsBlur: getComputedStyle(sessions).backdropFilter,
+          sideBlur: getComputedStyle(side).backdropFilter,
+        }
+      })
+      expect(backdropStyles.glassBlur).toBe('14px')
+      expect(backdropStyles.rootScheme).toBe('dark')
+      expect(backdropStyles.rootHasBackdrop).toBe(true)
+      expect(backdropStyles.appBg).toBe('rgba(0, 0, 0, 0)')
+      expect(backdropStyles.feedBg).toBe('rgba(0, 0, 0, 0)')
+      expect(backdropStyles.sessionsBlur).toContain('blur(14px)')
+      expect(backdropStyles.sideBlur).toContain('blur(14px)')
 
       // 3. Auto-focused self-framed Pane tab + plain hotkey button
       const modTab = page.getByRole('tab', { name: 'Demo Pane' })
@@ -4486,8 +4553,15 @@ export function register(on) {
       const placed = page.locator('.feed .mod-placed')
       await showing(placed.getByText('PLACED_ROW_OK').waitFor({ timeout: 20_000 }), placed)
 
-      // 5. Closing mod tab sends ui_close to Mods runtime
-      await page.getByRole('button', { name: 'Close Demo Pane' }).click()
+      // 5. Open on canvas keeps .meta unclipped inside narrow .main column, and closing canvas sends ui_close
+      await page.locator('.mod-pane.self-framed header button').click()
+      await page.locator('.artview .mod-canvas-view').waitFor({ timeout: 10_000 })
+      const metaOverflow = await page.evaluate(() => {
+        const meta = document.querySelector<HTMLElement>('.main > .meta')!
+        return meta.scrollWidth - meta.clientWidth
+      })
+      expect(metaOverflow).toBeLessThanOrEqual(1)
+      await page.locator('.artview .arthead button[aria-label="Close"]').click()
       await showing(band.getByText('closed=demo-pane').waitFor({ timeout: 20_000 }), band)
       expect(errors).toEqual([])
     } finally {
@@ -4579,6 +4653,26 @@ describe.skipIf(!binary || process.platform !== 'linux' || !existsSync('/usr/sbi
         const verMatch = /^(\S+)/.exec(verOut)?.[1] ?? ''
         const cacheVersionDir = verMatch ? join(realHome, '.cache', 'claude-ssh', verMatch) : ''
         const hadCacheBefore = cacheVersionDir ? existsSync(cacheVersionDir) : true
+        // Stage the freshly built binary with release-asset sibling names in a temp bin dir so
+        // `ensureLocalRemoteBinary` always deploys the PR binary under test (even when CI's
+        // CLAUDE_CODE_VERSION matches a published GitHub Release tag).
+        const stagedBinDir = join(home, 'bin')
+        mkdirSync(stagedBinDir, { recursive: true })
+        const stagedBinary = join(stagedBinDir, 'claude')
+        const placeBin = (dest: string) => {
+          try {
+            linkSync(binary!, dest)
+          } catch {
+            copyFileSync(binary!, dest)
+          }
+          chmodSync(dest, 0o755)
+        }
+        placeBin(stagedBinary)
+        if (verMatch) {
+          for (const target of ['linux-x64-baseline', 'linux-x64', 'linux-arm64', 'linux-x64-musl', 'linux-arm64-musl']) {
+            placeBin(join(stagedBinDir, `claude-code-v${verMatch}-${target}`))
+          }
+        }
 
         const sshd = Bun.spawn(['/usr/sbin/sshd', '-D', '-e', '-f', sshdConfig], {
           stdout: 'ignore',
@@ -4647,7 +4741,7 @@ describe.skipIf(!binary || process.platform !== 'linux' || !existsSync('/usr/sbi
         const browser = await chromium.launch()
         try {
           web = Bun.spawn(
-            [binary!, 'web', '--no-open', '--port', '0', '--workspace', localWorkspace, '--max-sessions', '6'],
+            [stagedBinary, 'web', '--no-open', '--port', '0', '--workspace', localWorkspace, '--max-sessions', '6'],
             {
               cwd: home,
               env: {
@@ -4712,17 +4806,64 @@ describe.skipIf(!binary || process.platform !== 'linux' || !existsSync('/usr/sbi
           await showing(remoteOpt.waitFor({ timeout: 15_000 }), page.locator('.composer'))
           await chatInput.fill('')
 
-          // 6. Stop live SSH process, reload page (reads mirror transcript), and send a follow-up to verify SSH --resume
+          // 5b. Verify remote SSH Workspace tree (ssh_list_tree), file preview & Range (ssh_read_file), and remote upload (ssh_upload_file)
           const hashSid = new URL(page.url()).hash.replace(/^#s=/, '')
           expect(hashSid.length).toBeGreaterThan(10)
           const signInRes = await fetch(signInUrl, { redirect: 'manual' })
           const cookie = (signInRes.headers.get('set-cookie') ?? '').split(';')[0]!
           const origin = new URL(signInUrl).origin
+
+          const remoteTreeRes = await fetch(`${origin}/api/sessions/${hashSid}/tree`, { headers: { cookie } })
+          expect(remoteTreeRes.status).toBe(200)
+          const remoteTree = (await remoteTreeRes.json()) as { entries: { name: string; type: string }[] }
+          expect(remoteTree.entries.some(e => e.name === 'remote-secret.txt' && e.type === 'file')).toBe(true)
+
+          const remoteFileUrl = `${origin}/api/files/${hashSid}?path=${encodeURIComponent(join(remoteProject, 'remote-secret.txt'))}`
+          const remoteRangeRes = await fetch(remoteFileUrl, { headers: { cookie, range: 'bytes=0-10' } })
+          expect(remoteRangeRes.status).toBe(206)
+          expect(remoteRangeRes.headers.get('accept-ranges')).toBe('bytes')
+          expect(await remoteRangeRes.text()).toBe('REMOTE_SSH_')
+
+          const remoteUploadRes = await fetch(`${origin}/api/files/${hashSid}?name=ssh-upload.txt`, {
+            method: 'POST',
+            headers: { cookie, origin, 'content-length': '15' },
+            body: 'SSH_UPLOAD_1780',
+          })
+          expect(remoteUploadRes.status).toBe(200)
+          const remoteUploaded = (await remoteUploadRes.json()) as { path: string; name: string; size: number }
+          expect(remoteUploaded.size).toBe(15)
+          const remoteUploadRead = await fetch(
+            `${origin}/api/files/${hashSid}?path=${encodeURIComponent(remoteUploaded.path)}`,
+            { headers: { cookie } },
+          )
+          expect(remoteUploadRead.status).toBe(200)
+          expect(await remoteUploadRead.text()).toBe('SSH_UPLOAD_1780')
+
+          // 5c. Verify real SSH fork endpoint and copied history (#1805)
+          const forkRes = await fetch(`${origin}/api/history/${hashSid}/fork`, {
+            method: 'POST',
+            headers: { cookie, origin, 'content-type': 'application/json' },
+            body: JSON.stringify({}),
+          })
+          expect(forkRes.status).toBe(200)
+          const forked = (await forkRes.json()) as { session_id: string }
+          expect(forked.session_id.length).toBeGreaterThan(10)
+          const forkedHistRes = await fetch(`${origin}/api/history/${forked.session_id}/messages?limit=50`, {
+            headers: { cookie },
+          })
+          expect(forkedHistRes.status).toBe(200)
+          const forkedHist = (await forkedHistRes.json()) as { ssh_host?: string; messages?: unknown[] }
+          expect(forkedHist.ssh_host).toBe('orb-e2e')
+          expect((forkedHist.messages ?? []).length).toBeGreaterThan(0)
+
+          // 6. Stop live SSH process -> offline 503 on remote file, Retry button beside .ssh-chip, reload page (reads mirror transcript), and resume
           const stopRes = await fetch(`${origin}/api/sessions/${hashSid}`, {
             method: 'DELETE',
             headers: { cookie, origin },
           })
           expect(stopRes.ok).toBe(true)
+          expect((await fetch(remoteFileUrl, { headers: { cookie } })).status).toBe(503)
+          await page.locator('.meta button', { hasText: 'Retry' }).waitFor({ state: 'visible', timeout: 15_000 })
 
           await page.reload()
           await showing(feed.getByText('SSH_E2E_VERIFIED:REMOTE_SSH_CONTENT_1780').waitFor({ timeout: 20_000 }), feed)

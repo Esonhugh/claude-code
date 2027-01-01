@@ -16,7 +16,6 @@ import type {
 import { getCwd } from '../cwd.js'
 import { isEnvTruthy } from '../envUtils.js'
 import { isApproveForMeAvailable } from './approveForMe.js'
-import { getAPIProvider } from '../model/providers.js'
 import { isPlanModeAvailable, PLAN_MODE_DISABLED_MESSAGE } from '../planModeV2.js'
 import type { SettingSource } from '../settings/constants.js'
 import {
@@ -75,7 +74,6 @@ import { NOTEBOOK_EDIT_TOOL_NAME } from '../../tools/NotebookEditTool/constants.
 import { MONITOR_TOOL_NAME } from '../../tools/MonitorTool/prompt.js'
 import { CRON_CREATE_TOOL_NAME } from '../../tools/ScheduleCronTool/prompt.js'
 import { WORKFLOW_TOOL_NAME } from '../../tools/WorkflowTool/constants.js'
-import { REMOTE_TRIGGER_TOOL_NAME } from '../../tools/RemoteTriggerTool/prompt.js'
 import { REPL_TOOL_NAME } from '../../tools/REPLTool/constants.js'
 import { WEB_FETCH_TOOL_NAME } from '../../tools/WebFetchTool/prompt.js'
 import {
@@ -1105,7 +1103,6 @@ const RESTRICTED_SESSION_TOOLS = [
   MONITOR_TOOL_NAME,
   CRON_CREATE_TOOL_NAME,
   WORKFLOW_TOOL_NAME,
-  REMOTE_TRIGGER_TOOL_NAME,
   WEB_FETCH_TOOL_NAME,
 ]
 

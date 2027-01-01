@@ -12,7 +12,9 @@ import type { ToolUseContext } from '../../Tool.js'
 import type { Message } from '../../types/message.js'
 import { getGlobalConfig } from '../../utils/config.js'
 import {
+  type ContextWindowSource,
   getContextWindowForModel,
+  getContextWindowTiers,
   resolveContextWindow,
 } from '../../utils/context.js'
 import { createAttachmentMessage } from '../../utils/attachments.js'
@@ -20,13 +22,17 @@ import { logForDebugging } from '../../utils/debug.js'
 import { isEnvTruthy } from '../../utils/envUtils.js'
 import { errorMessage, hasExactErrorMessage } from '../../utils/errors.js'
 import type { CacheSafeParams } from '../../utils/forkedAgent.js'
+import { getMessagesAfterCompactBoundary } from '../../utils/messages.js'
 import { getCanonicalName } from '../../utils/model/model.js'
 import { isModelAllowed } from '../../utils/model/modelAllowlist.js'
 import { getEnabledSettingSources } from '../../utils/settings/constants.js'
 import { getSettingsForSource } from '../../utils/settings/settings.js'
 import { logError } from '../../utils/log.js'
-import { tokenCountWithEstimation } from '../../utils/tokens.js'
-import { bytesPerTokenForModel } from '../tokenEstimation.js'
+import { getTokenUsage, tokenCountWithEstimation } from '../../utils/tokens.js'
+import {
+  bytesPerTokenForModel,
+  roughTokenCountEstimationForMessages,
+} from '../tokenEstimation.js'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../analytics/growthbook.js'
 import { getMaxOutputTokensForModel } from '../api/claude.js'
 import { notifyCompaction } from '../api/promptCacheBreakDetection.js'
@@ -74,7 +80,7 @@ export function getConfiguredAutoCompactWindow(
   const cli = getCliAutoCompactWindow()
   if (cli !== undefined) return cli === 'auto' ? undefined : cli
   const key = getAutoCompactWindowModelKey(model)
-  let topLevel: number | undefined
+  let topLevel: number | 'auto' | undefined
   let perModel: number | 'auto' | undefined
   for (const source of getEnabledSettingSources()) {
     const settings = getSettingsForSource(source)
@@ -222,6 +228,104 @@ function thresholdForWindow(effectiveContextWindow: number): number {
   }
 
   return autocompactThreshold
+}
+
+const MIN_CONVERSATION_HEADROOM_TOKENS = 80_000
+
+/**
+ * When a 1M-capable model is using an implicit `model-default` sweet-spot
+ * window (not an explicit env/settings/ceiling override), heavy static setups
+ * (many MCP servers + large CLAUDE.md) can consume most of the sweet-spot
+ * budget before conversation starts. Step up to the smallest model tier that
+ * leaves at least MIN_CONVERSATION_HEADROOM_TOKENS above static overhead.
+ */
+export function resolveSessionAutoCompactWindow(
+  messages: Message[],
+  model: string,
+  autoCompactWindowCeiling?: number,
+): { window: number; source: ContextWindowSource; threshold: number } {
+  const resolved = resolveAutoCompactWindow(model, autoCompactWindowCeiling)
+  const baseThreshold = getAutoCompactThreshold(model, autoCompactWindowCeiling)
+  if (
+    autoCompactWindowCeiling !== undefined ||
+    Boolean(process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE) ||
+    resolved.source !== 'model-default'
+  ) {
+    return { ...resolved, threshold: baseThreshold }
+  }
+  const physicalMax = getContextWindowForModel(model, getSdkBetas())
+  if (physicalMax <= resolved.window) {
+    return { ...resolved, threshold: baseThreshold }
+  }
+
+  const active = getMessagesAfterCompactBoundary(messages)
+  const firstAssistantIndex = active.findIndex(
+    m => m.type === 'assistant' && !m.isApiErrorMessage && Boolean(getTokenUsage(m)),
+  )
+  if (firstAssistantIndex <= 0) {
+    return { ...resolved, threshold: baseThreshold }
+  }
+  const usage = getTokenUsage(active[firstAssistantIndex]!)
+  if (!usage) {
+    return { ...resolved, threshold: baseThreshold }
+  }
+  const firstInputTokens =
+    usage.input_tokens +
+    (usage.cache_creation_input_tokens ?? 0) +
+    (usage.cache_read_input_tokens ?? 0)
+  const firstTurnPayload = roughTokenCountEstimationForMessages(
+    active
+      .slice(0, firstAssistantIndex)
+      .filter(
+        m => m.type === 'user' || m.type === 'assistant' || m.type === 'attachment',
+      ),
+    bytesPerTokenForModel(model),
+  )
+  const staticOverhead = Math.max(0, firstInputTokens - firstTurnPayload)
+  const requiredThreshold = staticOverhead + MIN_CONVERSATION_HEADROOM_TOKENS
+  if (requiredThreshold <= baseThreshold) {
+    return { ...resolved, threshold: baseThreshold }
+  }
+
+  const reservedOutput = Math.min(
+    getMaxOutputTokensForModel(model),
+    MAX_OUTPUT_TOKENS_FOR_SUMMARY,
+  )
+  const candidates = [
+    ...getContextWindowTiers(model).filter(
+      tier => tier > resolved.window && tier <= physicalMax,
+    ),
+    physicalMax,
+  ]
+  for (const candidateWindow of candidates) {
+    const candidateThreshold = thresholdForWindow(
+      candidateWindow - reservedOutput,
+    )
+    if (candidateThreshold >= requiredThreshold) {
+      return {
+        window: candidateWindow,
+        source: resolved.source,
+        threshold: candidateThreshold,
+      }
+    }
+  }
+  return {
+    window: physicalMax,
+    source: resolved.source,
+    threshold: thresholdForWindow(physicalMax - reservedOutput),
+  }
+}
+
+export function getSessionAutoCompactThreshold(
+  messages: Message[],
+  model: string,
+  autoCompactWindowCeiling?: number,
+): number {
+  return resolveSessionAutoCompactWindow(
+    messages,
+    model,
+    autoCompactWindowCeiling,
+  ).threshold
 }
 
 /** Official remote-stream projection; the threshold shares the engine calculation. */
@@ -386,7 +490,11 @@ export async function shouldAutoCompact(
   const tokenCount =
     tokenCountWithEstimation(messages, bytesPerTokenForModel(model)) -
     snipTokensFreed
-  const threshold = getAutoCompactThreshold(model, autoCompactWindowCeiling)
+  const threshold = getSessionAutoCompactThreshold(
+    messages,
+    model,
+    autoCompactWindowCeiling,
+  )
   const effectiveWindow = getEffectiveContextWindowSize(
     model,
     autoCompactWindowCeiling,
@@ -396,13 +504,7 @@ export async function shouldAutoCompact(
     `autocompact: tokens=${tokenCount} threshold=${threshold} effectiveWindow=${effectiveWindow}${snipTokensFreed > 0 ? ` snipFreed=${snipTokensFreed}` : ''}`,
   )
 
-  const { isAboveAutoCompactThreshold } = calculateTokenWarningState(
-    tokenCount,
-    model,
-    autoCompactWindowCeiling,
-  )
-
-  return isAboveAutoCompactThreshold
+  return isAutoCompactEnabled() && tokenCount >= threshold
 }
 
 /**
@@ -519,7 +621,8 @@ export async function autoCompactIfNeeded(
     isRecompactionInChain: tracking?.compacted === true,
     turnsSincePreviousCompact: tracking?.turnCounter ?? -1,
     previousCompactTurnId: tracking?.turnId,
-    autoCompactThreshold: getAutoCompactThreshold(
+    autoCompactThreshold: getSessionAutoCompactThreshold(
+      messages,
       model,
       autoCompactWindowCeiling,
     ),
@@ -577,6 +680,7 @@ export async function autoCompactIfNeeded(
               instructions,
               true,
               getCodexCompactOptions(),
+              recompactionInfo,
             )
           : compactConversation(
               compactMessages,

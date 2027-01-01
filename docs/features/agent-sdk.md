@@ -14,18 +14,19 @@
 
 本 fork 采用独立的 `2.1.2xx` / `2.1.30x` 发行版本号，**与官方 Claude Code CLI 的 `2.1.3xx` 版本号不是 1:1 同号对应关系**：
 
-- **不要按数字尾号误装旧版 SDK**：例如本 fork `v2.1.301` 的 stream-json 协议与插件/设置/Mods 契约对齐的是官方 **`2.1.352`**，**切勿**误装成 10 月份的 `@anthropic-ai/claude-agent-sdk@0.3.301`。
+- **不要按数字尾号误装旧版 SDK**：例如本 fork `v2.1.302` 的 stream-json 协议与插件/设置/Mods 契约对齐的是官方 **`2.1.352` – `2.1.358`**，**切勿**误装成旧版的 `@anthropic-ai/claude-agent-sdk@0.3.302`。
 - **不要不锁版本直接装 `@latest`**：官方每次发布新版 CLI `2.1.X` 都会同步推送同尾号的 `@anthropic-ai/claude-agent-sdk@0.3.X`，较新的 SDK 可能传入尚未移植到本 fork 的新隐藏 CLI 参数或 `control_request` 子类型。生产项目请按下方对照表**精确锁定 SDK 版本**：
 
 ```sh
-# 面向本 fork v2.1.301 推荐精确锁定：
-bun add --exact @anthropic-ai/claude-agent-sdk@0.3.352   # TypeScript / JS
-pip install claude-agent-sdk==0.2.189                    # Python
+# 面向本 fork v2.1.302 推荐精确锁定：
+bun add --exact @anthropic-ai/claude-agent-sdk@0.3.358   # TypeScript / JS
+pip install claude-agent-sdk==0.2.205                    # Python
 ```
 
 | 本 fork 版本 (`@esonhugh/claude-code`) | 对齐的官方 CLI 协议基线 | 推荐锁定 TS SDK (`@anthropic-ai/claude-agent-sdk`) | 推荐锁定 Python SDK (`claude-agent-sdk`) | 兼容说明 |
 | --- | --- | --- | --- | --- |
-| **`v2.1.301`**（当前） | 官方 **`2.1.352`** | **`0.3.352`**（亦兼容 `0.3.332`） | **`0.2.189`** | 完整对齐 `2.1.333`–`2.1.352` 权限/沙箱/Hooks/插件/MCP/网关与 Mods 150 事件契约 |
+| **`v2.1.302`**（当前） | 官方 **`2.1.352` – `2.1.358`** | **`0.3.358`**（亦兼容 `0.3.352` / `0.3.332`） | **`0.2.205`**（亦兼容 `0.2.189`） | 补齐启动期 stdin `initialize`（`mcpServers`、`--initialize-fields`、`--managed-settings-in-initialize` 与 `*_applied` 回执）、`CLAUDE_CODE_SDK_READS_SESSION_STATE`（双向后台子代理与 `wait_for_background_agents=True`）及 `2.1.358` `sandbox` Schema 归一 |
+| `v2.1.301` | 官方 `2.1.352` | **`0.3.352`**（亦兼容 `0.3.332`） | **`0.2.189`** | 完整对齐 `2.1.333`–`2.1.352` 权限/沙箱/Hooks/插件/MCP/网关与 Mods 150 事件契约 |
 | `v2.1.300` / `v2.1.299` | 官方 `2.1.329` – `2.1.332` | **`0.3.332`**（或 `0.3.329`） | **`0.2.189`**（或 `0.2.186`） | 完整对齐 `2.1.329` stream-json 事件与 `2.1.332` 插件/设置契约；基础查询会话亦实测兼容至 `0.3.352` |
 | `v2.1.298` | 官方 `2.1.325` – `2.1.327` | **`0.3.327`** | **`0.2.184`** | Code Mode / Advisor / 客户端版本 `2.1.327` 基线 |
 | `v2.1.297` | 官方 `2.1.318` – `2.1.319` | **`0.3.319`** | **`0.2.179`** | `reload_plugins` 与 `-p` 后台任务等待上限基线 |
@@ -44,18 +45,19 @@ This fork's CLI works as the SDK's executable: point `pathToClaudeCodeExecutable
 
 This fork maintains its own `2.1.2xx` / `2.1.30x` release line, which **does not map 1:1 by patch number to official Claude Code `2.1.3xx`**:
 
-- **Do not match patch numbers literally**: this fork's `v2.1.301` aligns its stream-json protocol and plugin/settings/Mods contracts with official **`2.1.352`** — do **not** install the much older `@anthropic-ai/claude-agent-sdk@0.3.301` from October.
+- **Do not match patch numbers literally**: this fork's `v2.1.302` aligns its stream-json protocol and plugin/settings/Mods contracts with official **`2.1.352` – `2.1.358`** — do **not** install the much older `@anthropic-ai/claude-agent-sdk@0.3.302`.
 - **Do not install unpinned `@latest`**: each official CLI `2.1.X` release ships a matching `@anthropic-ai/claude-agent-sdk@0.3.X` that may pass newly added hidden CLI flags or `control_request` subtypes before this fork ports them. Pin the exact SDK version from the matrix below:
 
 ```sh
-# Recommended exact pin for fork v2.1.301:
-bun add --exact @anthropic-ai/claude-agent-sdk@0.3.352   # TypeScript / JS
-pip install claude-agent-sdk==0.2.189                    # Python
+# Recommended exact pin for fork v2.1.302:
+bun add --exact @anthropic-ai/claude-agent-sdk@0.3.358   # TypeScript / JS
+pip install claude-agent-sdk==0.2.205                    # Python
 ```
 
 | Fork release (`@esonhugh/claude-code`) | Aligned official CLI baseline | Pinned TS SDK (`@anthropic-ai/claude-agent-sdk`) | Pinned Python SDK (`claude-agent-sdk`) | Notes |
 | --- | --- | --- | --- | --- |
-| **`v2.1.301`** (current) | Official **`2.1.352`** | **`0.3.352`** (also `0.3.332`) | **`0.2.189`** | Full `2.1.333`–`2.1.352` permissions/sandbox/Hooks/plugins/MCP/gateway and Mods 150-event contracts |
+| **`v2.1.302`** (current) | Official **`2.1.352` – `2.1.358`** | **`0.3.358`** (also `0.3.352`, `0.3.332`) | **`0.2.205`** (also `0.2.189`) | Adds launch-scoped stdin `initialize` (`mcpServers`, `--initialize-fields`, `--managed-settings-in-initialize`, `*_applied` receipts), `CLAUDE_CODE_SDK_READS_SESSION_STATE` (bidirectional background subagents & `wait_for_background_agents=True`), and `2.1.358` `sandbox` schema normalization |
+| `v2.1.301` | Official `2.1.352` | **`0.3.352`** (also `0.3.332`) | **`0.2.189`** | Full `2.1.333`–`2.1.352` permissions/sandbox/Hooks/plugins/MCP/gateway and Mods 150-event contracts |
 | `v2.1.300` / `v2.1.299` | Official `2.1.329` – `2.1.332` | **`0.3.332`** (or `0.3.329`) | **`0.2.189`** (or `0.2.186`) | Full `2.1.329` stream-json events + `2.1.332` plugin/settings contracts; basic `query()` sessions also smoke-tested through `0.3.352` |
 | `v2.1.298` | Official `2.1.325` – `2.1.327` | **`0.3.327`** | **`0.2.184`** | Code Mode / Advisor / `2.1.327` client-version baseline |
 | `v2.1.297` | Official `2.1.318` – `2.1.319` | **`0.3.319`** | **`0.2.179`** | `reload_plugins` and `-p` background-task wait ceiling baseline |
@@ -75,18 +77,19 @@ pip install claude-agent-sdk==0.2.189                    # Python
 
 本 fork 採用獨立的 `2.1.2xx` / `2.1.30x` 發行版本號，**與官方 Claude Code CLI 的 `2.1.3xx` 版本號不是 1:1 同號對應關係**：
 
-- **不要按數字尾號誤裝舊版 SDK**：例如本 fork `v2.1.301` 的 stream-json 協議與外掛/設定/Mods 契約對齊的是官方 **`2.1.352`**，**切勿**誤裝成 10 月份的 `@anthropic-ai/claude-agent-sdk@0.3.301`。
+- **不要按數字尾號誤裝舊版 SDK**：例如本 fork `v2.1.302` 的 stream-json 協議與外掛/設定/Mods 契約對齊的是官方 **`2.1.352` – `2.1.358`**，**切勿**誤裝成舊版的 `@anthropic-ai/claude-agent-sdk@0.3.302`。
 - **不要不鎖版本直接裝 `@latest`**：官方每次發佈新版 CLI `2.1.X` 都會同步推送同尾號的 `@anthropic-ai/claude-agent-sdk@0.3.X`，較新的 SDK 可能傳入尚未移植到本 fork 的新隱藏 CLI 參數或 `control_request` 子類型。正式專案請按下方對照表**精確鎖定 SDK 版本**：
 
 ```sh
-# 面向本 fork v2.1.301 推薦精確鎖定：
-bun add --exact @anthropic-ai/claude-agent-sdk@0.3.352   # TypeScript / JS
-pip install claude-agent-sdk==0.2.189                    # Python
+# 面向本 fork v2.1.302 推薦精確鎖定：
+bun add --exact @anthropic-ai/claude-agent-sdk@0.3.358   # TypeScript / JS
+pip install claude-agent-sdk==0.2.205                    # Python
 ```
 
 | 本 fork 版本 (`@esonhugh/claude-code`) | 對齊的官方 CLI 協議基線 | 推薦鎖定 TS SDK (`@anthropic-ai/claude-agent-sdk`) | 推薦鎖定 Python SDK (`claude-agent-sdk`) | 相容說明 |
 | --- | --- | --- | --- | --- |
-| **`v2.1.301`**（目前） | 官方 **`2.1.352`** | **`0.3.352`**（亦相容 `0.3.332`） | **`0.2.189`** | 完整對齊 `2.1.333`–`2.1.352` 權限/沙箱/Hooks/外掛/MCP/閘道與 Mods 150 事件契約 |
+| **`v2.1.302`**（目前） | 官方 **`2.1.352` – `2.1.358`** | **`0.3.358`**（亦相容 `0.3.352` / `0.3.332`） | **`0.2.205`**（亦相容 `0.2.189`） | 補齊啟動期 stdin `initialize`（`mcpServers`、`--initialize-fields`、`--managed-settings-in-initialize` 與 `*_applied` 回執）、`CLAUDE_CODE_SDK_READS_SESSION_STATE`（雙向背景子代理與 `wait_for_background_agents=True`）及 `2.1.358` `sandbox` Schema 歸一 |
+| `v2.1.301` | 官方 `2.1.352` | **`0.3.352`**（亦相容 `0.3.332`） | **`0.2.189`** | 完整對齊 `2.1.333`–`2.1.352` 權限/沙箱/Hooks/外掛/MCP/閘道與 Mods 150 事件契約 |
 | `v2.1.300` / `v2.1.299` | 官方 `2.1.329` – `2.1.332` | **`0.3.332`**（或 `0.3.329`） | **`0.2.189`**（或 `0.2.186`） | 完整對齊 `2.1.329` stream-json 事件與 `2.1.332` 外掛/設定契約；基礎查詢會話亦實測相容至 `0.3.352` |
 | `v2.1.298` | 官方 `2.1.325` – `2.1.327` | **`0.3.327`** | **`0.2.184`** | Code Mode / Advisor / 客戶端版本 `2.1.327` 基線 |
 | `v2.1.297` | 官方 `2.1.318` – `2.1.319` | **`0.3.319`** | **`0.2.179`** | `reload_plugins` 與 `-p` 背景任務等待上限基線 |
@@ -154,7 +157,7 @@ result success $0.0003 完成。
 
 ```sh
 cd examples/agent-sdk
-bun add --exact @anthropic-ai/claude-agent-sdk@0.3.332
+bun add --exact @anthropic-ai/claude-agent-sdk@0.3.358
 CLAUDE_FORK_BIN=/path/to/built-claude bun openai-provider.mjs
 ```
 
@@ -250,6 +253,7 @@ result success 完成。
 
 ### 会话事件
 
+- `system/session_state_changed`（`v2.1.302` 起）：支持通过 `CLAUDE_CODE_SDK_READS_SESSION_STATE=1` 向 SDK 宿主输出 `{"type":"system","subtype":"session_state_changed","state":"idle"|"running"|"requires_action","sdk_host_only":true}`（同时保留原有 `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1` 不带 `sdk_host_only` 的行为）；配合 `CLAUDE_CODE_BG_TASKS_REPORT_RUNNING=0` 可在等待后台任务期间上报 `idle`、恢复队列回合前切回 `running`。
 - `system/session_title_changed`（`title`）：启动时会话已有名称就发一次，之后每次改名再发。空闲时发 `rename_session` 控制请求，事件立即发出，排在 `control_response` 之前；之前要等下一轮才发。
 - stream-json 下执行 `/clear`，不再输出一条 `(no content)` 的 assistant 行，改为下面的顺序（与官方相同）：
 
@@ -260,7 +264,7 @@ result success 完成。
   {"type":"result","subtype":"success","result":"","local_command":"clear","num_turns":0,"duration_api_ms":0,"total_cost_usd":0,"session_id":<新 session>}
   ```
 
-  `new_conversation_id` 和 `uuid` 是同一个新 UUID，不是新的 session id。`/clear` 之后才发出的事件仍标原来的 session。`/clear <name>` 把名称写进离开的那个 session 的记录，不发 `session_title_changed`。`/clear` 后费用和时长从 0 开始，交互界面的 `/cost` 也一样。
+  `new_conversation_id` 和 `uuid` 是同一个新 UUID，不是新的 session id。`/clear` 之后才发出的事件仍标原来的 session。`/clear <name>` 把名称写进离开的那个 session 的记录，不发 `session_title_changed`。`/clear` 后费用和时长从 0 开始，交互界面的 `/cost` 也一样；`QueryEngine` 的 `setMessages` 会原地 `splice` 修改 `mutableMessages`，确保无头 `stream-json`、`claude ssh`、`cc://`、Web / 桌面端与 SDK `ask()` 后续回合都不会残留清屏前的历史消息。
 
 ### 任务事件
 
@@ -280,6 +284,7 @@ result success 完成。
 ## 和官方的区别
 
 - 补齐 SDK 0.3 会调用的控制请求：`reload_skills`、`reload_output_styles`、`read_file`（按 Read 工具的权限判断）、`update_settings`（只接受官方白名单内的设置）、`mcp_read_resource`（只读 `ui://`）。
+- 为 Web / 桌面端与远端宿主新增的 `stream-json` 控制请求：`list_config` / `set_config`（支持 `userSettings` / `projectSettings` / `localSettings` 三作用域 `/config` 读取与批量写入/取消，并广播 `system/config_changed`）、`sync_config`（跨会话重载配置）、`reload_auth`（进程内热重载凭据与环境变量）、`apply_session_config`（进程内零重启热重载插件/Mod、MCP 服务器、Channels、Hooks 及协调者说明与子代理默认模型/思考强度）；`claude ssh` 远端 `/autocompact` 复用 `apply_flag_settings`（`settings: { autoCompactWindow }`）。
 - 接受 `string[]` 形式的 `systemPrompt`（TS SDK 默认发送 `[""]`）。
 - `set_model`、`set_permission_mode` 对非法值返回错误码，而不是静默接受。
 - VS Code 插件面板用到的控制请求（`get_status`、`get_usage`、`background_tasks` 等）见 [vscode-extension.md](vscode-extension.md)。
@@ -288,6 +293,10 @@ result success 完成。
   - `--resume-drops-turn <prompt uuid>`（SDK 的 `resumeDropsTurn`）：配合 `--resume-session-at` 截断恢复时，检查被丢弃的部分只属于这一轮；混入了别的用户消息、排队消息或压缩摘要时，返回 `error_during_execution`，错误以 `Resume rejected by --resume-drops-turn:` 开头。
   - `--managed-settings <json>`（SDK 的 `managedSettings`）：作为 policy 层，只保留限制型设置（`permissions.deny` / `ask`、各类 deny 列表、`allowedMcpServers` 等允许清单、`allowManaged*Only` 等锁）；`model`、`env`、`permissions.allow` 之类会被丢弃。本机已有管理员的 managed settings 时默认忽略它，除非管理员设置 `parentSettingsBehavior: "merge"`。
   - `--project-config-root <绝对路径>`（SDK 的 `projectConfigRoot`）：项目设置、`.mcp.json`、`.claude` 下的 commands / agents / skills / workflows / output-styles 和 hooks 的 `CLAUDE_PROJECT_DIR` 都从这个目录读，而不是工作目录；此时不能改 project 范围的 MCP 配置。
+- `v2.1.302` 起对齐 SDK `0.3.352`–`0.3.358` 与 Python `0.2.205` 的启动期 `initialize` 与会话状态协议（#1818）：
+  - `--await-initialize` 首行 `initialize` 支持 launch-scoped `mcpServers`（TS SDK 默认 `mcpServersDelivery: 'initialize'`），以及配合 `--initialize-fields <csv>`（`settings`、`disallowedTools`、`additionalDirectories`）与 `--managed-settings-in-initialize`（`managedSettings`）在 `init()` 前应用启动配置；仅在首次启动应用时于 `SDKControlInitializeResponse` 返回 `mcp_servers_applied`、`settings_applied`、`disallowed_tools_applied`、`additional_directories_applied`、`managed_settings_applied`（重复 `initialize` 或未启用对应参数时为 `false`，未传入时省略）。`SDKLocalPlugin` 支持可选 `requiredByOrganization`。
+  - 支持 `CLAUDE_CODE_SDK_READS_SESSION_STATE=1`：向 SDK 流输出 `{"type":"system","subtype":"session_state_changed","state":"idle"|"running"|"requires_action","sdk_host_only":true}`（包含 MCP `elicitation` 期间的 `requires_action` 与全程实时微任务 flush），同时支持 `CLAUDE_CODE_BG_TASKS_REPORT_RUNNING=0` 在等待后台任务期间上报 `idle` 并在恢复回合前切回 `running`，打通 TS SDK 双向后台子代理与 Python SDK `0.2.205` 的 `wait_for_background_agents=True`。
+  - `sandbox` Schema 接受 `credentials.preset: "standard"` 以及 `2.1.358` 的 `limits`、`network.{covers,allow,ask,deny}`、`filesystem.{allow,deny,ask}` 并在适配器中归一化为运行时规则。
 - `tools: ['Read', 'Glob']` 这类限定工具清单会被严格遵守，不再多出 `ListAgents`、`SendMessage`。
 - 后台子代理（Agent 工具）的消息会实时流给 SDK，带 `parent_tool_use_id`；同时输出 `task_updated`（任务状态、结束时间等变化）和 `background_tasks_changed`（后台任务清单变化），`task_started` 也带 `subagent_type`、`is_backgrounded`。
 - `task_started` / `task_updated` / `task_progress` / `task_notification` 和 `background_tasks_changed` 的每项都带 `run_id`（同一任务 id 重新运行会换新值），`task_started` 也带 `spawn_depth`。

@@ -4,6 +4,7 @@ import { isAbsolute } from 'path'
 import { z } from 'zod/v4'
 import { PERMISSION_MODES } from '../types/permissions.js'
 import { lazySchema } from '../utils/lazySchema.js'
+import { getMainLoopModel } from '../utils/model/model.js'
 import type { ServerLogger } from './serverLog.js'
 import { type SessionManager, SessionManagerError } from './sessionManager.js'
 import type { ServerConfig } from './types.js'
@@ -106,6 +107,7 @@ export function startServer(
       session_id: session.id,
       ws_url: wsUrl.toString(),
       work_dir: session.workDir,
+      model: getMainLoopModel(),
       ...(session.sessionKey && { session_key: session.sessionKey }),
     })
   }
